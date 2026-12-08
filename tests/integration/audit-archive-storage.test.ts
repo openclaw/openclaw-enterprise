@@ -371,6 +371,19 @@ test("archive publication isolates database access and coordinates reader status
     "true",
   );
   assert.equal(reader!.volumeMounts[0]!.readOnly, true);
+  assert.equal(
+    readerJob.spec.template.spec.volumes.find((v) => v.name === "audit-archive-credential")?.secret
+      ?.optional,
+    true,
+  );
+  assert.equal(
+    writerJob.spec.template.spec.volumes.some((v) => v.name === "audit-archive-credential"),
+    false,
+  );
+  assert.equal(
+    writer!.env.some((e) => e.name === "OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE"),
+    false,
+  );
   assert.ok(readerJob.spec.template.spec.affinity);
   const db = named(enabled, "NetworkPolicy", "openclaw-enterprise-audit-archive-database")!;
   assert.equal(db.spec.podSelector.matchLabels?.["openclaw.dev/archive-role"], "writer");

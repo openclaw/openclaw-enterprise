@@ -1476,6 +1476,11 @@ export const auditEvents = occSchema.table(
     index("audit_events_agent_runtime_page_idx")
       .on(table.namespaceId, table.resourceId, table.occurredAt.desc(), table.id.desc())
       .where(sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity'`),
+    index("audit_events_review_identity_idx")
+      .on(table.namespaceId, table.resourceId, sql`occ.audit_review_identity(${table.details})`)
+      .where(
+        sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity' AND ${table.action} IN ('openclaw.runtime.approval.resolved','openclaw.runtime.tool_content.linked')`,
+      ),
     index("audit_events_auto_review_idx")
       .on(
         table.namespaceId,

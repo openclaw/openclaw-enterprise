@@ -19,35 +19,45 @@ REVOKE ALL ON FUNCTION occ.audit_review_identity(jsonb) FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION occ.audit_review_identity(jsonb) TO occ_app;
 --> statement-breakpoint
+-- One partial expression index bounds both insertion and lifecycle lookups to an exact identity.
+CREATE INDEX audit_events_review_identity_idx ON occ.audit_events(namespace_id,resource_id,occ.audit_review_identity(details))
+WHERE resource_kind='agent' AND kind='runtime_activity' AND action IN ('openclaw.runtime.approval.resolved','openclaw.runtime.tool_content.linked');
+--> statement-breakpoint
 CREATE FUNCTION occ.refresh_audit_review_withholding(p_namespace text,p_agent text,p_details jsonb) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
-DECLARE identity text; verdicts integer; links integer; mismatch boolean;
+DECLARE identity text;
 BEGIN
   IF p_namespace IS NULL OR p_agent IS NULL OR NOT (p_details ?& ARRAY['agentRevisionId','approvalId','runtimeSource','sessionId','turnId','toolCallId','toolName']) THEN RETURN; END IF;
   identity := occ.audit_review_identity(p_details);
   PERFORM pg_advisory_xact_lock(hashtextextended('occ.audit-review:'||p_namespace||':'||p_agent||':'||identity,0));
-  SELECT count(*) FILTER (WHERE action='openclaw.runtime.approval.resolved'),
-         count(DISTINCT ROW(details->>'transcriptMessageId',details->>'reviewStatus')) FILTER (WHERE action='openclaw.runtime.tool_content.linked'),
-         coalesce(bool_or(action='openclaw.runtime.tool_content.linked' AND details->>'reviewStatus'='conflict'),false)
-    INTO verdicts,links,mismatch
-  FROM occ.audit_events WHERE namespace_id=p_namespace AND resource_kind='agent' AND resource_id=p_agent AND kind='runtime_activity'
-    AND ((action='openclaw.runtime.approval.resolved' AND details->>'observedBy'='runtime' AND details->>'reviewerType'='auto')
-      OR (action='openclaw.runtime.tool_content.linked' AND details->>'contentKind'='classifierReason'))
-    AND occ.audit_review_identity(details)=identity;
-  IF verdicts>1 OR links>1 OR mismatch OR EXISTS (
-    SELECT 1 FROM occ.audit_events l JOIN occ.audit_events v ON v.namespace_id=l.namespace_id AND v.resource_id=l.resource_id
-      AND occ.audit_review_identity(v.details)=identity AND v.kind='runtime_activity' AND v.action='openclaw.runtime.approval.resolved'
-      AND v.details->>'observedBy'='runtime' AND v.details->>'reviewerType'='auto'
-    WHERE l.namespace_id=p_namespace AND l.resource_kind='agent' AND l.resource_id=p_agent AND l.kind='runtime_activity'
-      AND l.action='openclaw.runtime.tool_content.linked' AND l.details->>'contentKind'='classifierReason'
-      AND occ.audit_review_identity(l.details)=identity AND l.details->>'reviewStatus' IS DISTINCT FROM CASE v.details->>'decision'
-        WHEN 'allow-once' THEN 'approved' WHEN 'deny' THEN 'denied' WHEN 'expired' THEN 'timed_out' WHEN 'cancelled' THEN 'aborted' END
-  ) THEN
-    INSERT INTO occ.audit_review_withholding VALUES(p_namespace,p_agent,identity) ON CONFLICT DO NOTHING;
-  END IF;
+  INSERT INTO occ.audit_review_withholding(namespace_id,agent_id,identity_sha256)
+  SELECT p_namespace,p_agent,identity FROM (
+    SELECT count(*) FILTER (WHERE action='openclaw.runtime.approval.resolved') AS verdicts,
+      count(DISTINCT ROW(details->>'transcriptMessageId',details->>'reviewStatus')) FILTER (WHERE action='openclaw.runtime.tool_content.linked') AS links,
+      array_agg(details->>'reviewStatus') FILTER (WHERE action='openclaw.runtime.tool_content.linked') AS statuses,
+      min(CASE details->>'decision' WHEN 'allow-once' THEN 'approved' WHEN 'deny' THEN 'denied' WHEN 'expired' THEN 'timed_out' WHEN 'cancelled' THEN 'aborted' END) FILTER (WHERE action='openclaw.runtime.approval.resolved') AS expected
+    FROM occ.audit_events WHERE namespace_id=p_namespace AND resource_kind='agent' AND resource_id=p_agent AND kind='runtime_activity'
+      AND action IN ('openclaw.runtime.approval.resolved','openclaw.runtime.tool_content.linked') AND occ.audit_review_identity(details)=identity
+      AND ((action='openclaw.runtime.approval.resolved' AND details->>'observedBy'='runtime' AND details->>'reviewerType'='auto') OR (action='openclaw.runtime.tool_content.linked' AND details->>'contentKind'='classifierReason'))
+  ) grouped WHERE verdicts>1 OR links>1 OR 'conflict'=ANY(statuses) OR (verdicts>0 AND EXISTS (SELECT 1 FROM unnest(statuses) status WHERE status IS DISTINCT FROM expected))
+  ON CONFLICT DO NOTHING;
 END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION occ.refresh_audit_review_withholding(text,text,jsonb) FROM PUBLIC,occ_app;
+--> statement-breakpoint
+-- Backfill once per table scan, rather than rescanning one Agent's history for every approval.
+INSERT INTO occ.audit_review_withholding(namespace_id,agent_id,identity_sha256)
+SELECT namespace_id,resource_id,identity FROM (
+  SELECT namespace_id,resource_id,occ.audit_review_identity(details) AS identity,
+    count(*) FILTER (WHERE action='openclaw.runtime.approval.resolved') AS verdicts,
+    count(DISTINCT ROW(details->>'transcriptMessageId',details->>'reviewStatus')) FILTER (WHERE action='openclaw.runtime.tool_content.linked') AS links,
+    array_agg(details->>'reviewStatus') FILTER (WHERE action='openclaw.runtime.tool_content.linked') AS statuses,
+    min(CASE details->>'decision' WHEN 'allow-once' THEN 'approved' WHEN 'deny' THEN 'denied' WHEN 'expired' THEN 'timed_out' WHEN 'cancelled' THEN 'aborted' END) FILTER (WHERE action='openclaw.runtime.approval.resolved') AS expected
+  FROM occ.audit_events WHERE namespace_id IS NOT NULL AND resource_kind='agent' AND kind='runtime_activity'
+    AND details ?& ARRAY['agentRevisionId','approvalId','runtimeSource','sessionId','turnId','toolCallId','toolName']
+    AND ((action='openclaw.runtime.approval.resolved' AND details->>'observedBy'='runtime' AND details->>'reviewerType'='auto') OR (action='openclaw.runtime.tool_content.linked' AND details->>'contentKind'='classifierReason'))
+  GROUP BY namespace_id,resource_id,occ.audit_review_identity(details)
+) grouped WHERE verdicts>1 OR links>1 OR 'conflict'=ANY(statuses) OR (verdicts>0 AND EXISTS (SELECT 1 FROM unnest(statuses) status WHERE status IS DISTINCT FROM expected));
 --> statement-breakpoint
 CREATE FUNCTION occ.guard_audit_review_withholding() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
@@ -63,12 +73,6 @@ END $$;
 REVOKE ALL ON FUNCTION occ.guard_audit_review_withholding() FROM PUBLIC,occ_app;
 --> statement-breakpoint
 CREATE TRIGGER audit_review_withholding AFTER INSERT ON occ.audit_events FOR EACH ROW EXECUTE FUNCTION occ.guard_audit_review_withholding();
---> statement-breakpoint
-DO $$ DECLARE item record; BEGIN
-  FOR item IN SELECT DISTINCT ON (namespace_id,resource_id,occ.audit_review_identity(details)) namespace_id,resource_id,details FROM occ.audit_events
-    WHERE resource_kind='agent' AND kind='runtime_activity' AND action IN ('openclaw.runtime.approval.resolved','openclaw.runtime.tool_content.linked')
-  LOOP PERFORM occ.refresh_audit_review_withholding(item.namespace_id,item.resource_id,item.details); END LOOP;
-END $$;
 --> statement-breakpoint
 -- Release the digest only after authorized lifecycle deletion leaves no review evidence.
 CREATE FUNCTION occ.release_audit_review_withholding() RETURNS trigger

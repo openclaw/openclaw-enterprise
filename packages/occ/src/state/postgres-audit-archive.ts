@@ -55,6 +55,8 @@ const pointer = (r: StateRow): ArchivePointer | undefined =>
     ? {
         installationId: r.installation_id,
         locationId: r.location_id,
+        volumeId: r.volume_id,
+        volumeVerified: r.volume_verified,
         epoch: r.epoch,
         generation: Number(r.generation),
         batchId: r.batch_id,
@@ -229,6 +231,8 @@ export class PostgresAuditArchiveWorker {
           {
             installationId: state.installation_id,
             locationId,
+            volumeId: state.volume_id,
+            volumeVerified: state.volume_verified,
             epoch: state.epoch,
             generation: Number(state.generation) + 1,
             batchId: state.job_id,
@@ -598,6 +602,9 @@ export async function archivePointerCurrent(
   return (
     r !== undefined &&
     r.generation === snapshot.generation &&
+    r.volumeId === snapshot.volumeId &&
+    r.volumeVerified === true &&
+    snapshot.volumeVerified === true &&
     r.epoch === snapshot.epoch &&
     r.catalog.sha256 === snapshot.catalog.sha256 &&
     r.catalog.key === snapshot.catalog.key &&

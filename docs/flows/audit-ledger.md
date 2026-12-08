@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27"
+last_updated_session: "authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17"
 ---
 
 # Audit ledger flow
@@ -230,7 +230,7 @@ tombstones with Namespace read, exact `read_audit`, and retained denies. It retu
 Archive Jobs retain claim identity and isolate mounts; lock retries gate status, Helm excludes readiness, and disable/uninstall retires writers.
 `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` probes capacity and publishes atomically.
 `handleAuditPolicyOperation` rechecks authority after I/O. `fetchArchiveStatus` preserves legacy state, defaults absent fields to unknown, and rejects malformed fields.
-`BackgroundAuditDelivery.health` tracks FIFO/gap age; `ArchiveCapacitySamples` retains a sample. See [publication](audit-archive.md). Archive evidence failures withhold affected reads.
+`BackgroundAuditDelivery.health` tracks FIFO/gap age; `ArchiveCapacitySamples` retains a sample. See [publication](audit-archive.md). Missing evidence withholds reads.
 
 ## Debugging and Verification
 
@@ -251,7 +251,7 @@ Archive Jobs retain claim identity and isolate mounts; lock retries gate status,
 
 ## Changelog
 
-- 2026-12-08 12:29: Trace unified archive reads and post-I/O generation checks. (authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27 - 8435d1ea09c8bfdb30af5da1fcc0ca334ebc8064)
+- 2026-12-08 12:52: Trace unified reads through the corrected archive Jobs and State fences. (authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
 
 - 2026-12-08 12:20: Link publication handoff. (authoring-run/178c0be8-58ad-45eb-ab1f-3f87553fe7ef - f82e6dddb57f12b489c60c972b4db77c451c76ab)
 

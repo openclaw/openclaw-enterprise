@@ -2,6 +2,7 @@ import { DependencyUnavailableError } from "../errors.ts";
 import type { AgentAuditSelection } from "../ports/agent-audit.ts";
 import {
   createArchiveCatalogReader,
+  archiveSha256,
   type ArchiveCorrelation,
   type ArchiveIndexEntry,
   type ArchivePointer,
@@ -13,7 +14,10 @@ import type { createArchiveReader } from "./audit-archive-storage.ts";
 export const ARCHIVE_READ_MAX_RECORDS = 1001;
 export const ARCHIVE_READ_BATCH = 128;
 export type ArchivePosition = Readonly<{ occurredAt: string; id: string }>;
-export type ArchiveRelation = Readonly<{ kind: "approvalId" | "completionIdHash"; value: string }>;
+export type ArchiveRelation = Readonly<
+  | { kind: "approvalId"; value: string }
+  | { kind: "completionIdHash"; value: string; revisionId?: string; start?: string; end?: string }
+>;
 export interface ArchiveEvidenceRequest {
   readonly pointer: ArchivePointer;
   readonly scope: ArchiveScope;
@@ -48,7 +52,24 @@ export function archiveRelations(
     return [{ kind: "approvalId", value: details.approvalId }];
   }
   if (action.startsWith("openclaw.agents.chat.") && typeof details.completionIdHash === "string") {
-    return [{ kind: "completionIdHash", value: details.completionIdHash }];
+    const start = typeof details.startedAt === "string" ? Date.parse(details.startedAt) : NaN;
+    const end = typeof details.finishedAt === "string" ? Date.parse(details.finishedAt) : NaN;
+    return [
+      {
+        kind: "completionIdHash",
+        value: details.completionIdHash,
+        ...(typeof details.revisionId === "string" &&
+        Number.isFinite(start) &&
+        Number.isFinite(end) &&
+        start <= end
+          ? {
+              revisionId: details.revisionId,
+              start: new Date(start - 5000).toISOString().replace(/Z$/, "000Z"),
+              end: new Date(end + 5000).toISOString().replace(/Z$/, "000Z"),
+            }
+          : {}),
+      },
+    ];
   }
   return [];
 }
@@ -59,10 +80,18 @@ export async function readArchiveEvidence(
   locationId: string,
   request: ArchiveEvidenceRequest,
 ): Promise<ArchiveEvidenceResponse> {
+  const deadline = Date.now() + 4000;
+  const checkBudget = () => {
+    if (Date.now() >= deadline) {
+      return archiveUnavailable();
+    }
+  };
   const { pointer, scope, selection, eventId, hotIds, relations, hotBoundary } = request;
   if (
     !pointer ||
     pointer.locationId !== locationId ||
+    !pointer.volumeVerified ||
+    typeof pointer.volumeId !== "string" ||
     !scope ||
     scope.installationId !== pointer.installationId ||
     !(
@@ -88,18 +117,44 @@ export async function readArchiveEvidence(
         !r ||
         !["approvalId", "completionIdHash"].includes(r.kind) ||
         typeof r.value !== "string" ||
-        r.value.length > 1024,
+        r.value.length > 1024 ||
+        (r.kind === "completionIdHash" &&
+          ((r.revisionId !== undefined &&
+            (typeof r.revisionId !== "string" || r.revisionId.length > 128)) ||
+            (r.start !== undefined &&
+              (typeof r.start !== "string" || !Number.isFinite(Date.parse(r.start)))) ||
+            (r.end !== undefined &&
+              (typeof r.end !== "string" || !Number.isFinite(Date.parse(r.end)))))),
     ) ||
     (selection === undefined) === (eventId === undefined) ||
     (eventId !== undefined && (typeof eventId !== "string" || eventId.length > 128))
   ) {
     return archiveUnavailable();
   }
+  const verifyVolume = async () => {
+    const expected = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        installationId: pointer.installationId,
+        locationId: pointer.locationId,
+        volumeId: pointer.volumeId,
+      }),
+    );
+    try {
+      const actual = await reader.read(locationId, "volume-identity.json", 512);
+      if (!Buffer.from(actual).equals(expected)) {
+        return archiveUnavailable();
+      }
+    } catch {
+      return archiveUnavailable();
+    }
+  };
+  await verifyVolume();
   const catalog = createArchiveCatalogReader(reader, pointer);
   const entries = new Map<string, ArchiveIndexEntry>();
   const records = new Map<string, ArchiveRecord>();
   const pending = new Map<string, ArchiveRelation>();
-  const addRelation = (r: ArchiveRelation) => pending.set(`${r.kind}:${r.value}`, r);
+  const addRelation = (r: ArchiveRelation) => pending.set(JSON.stringify(r), r);
   const add = (entry: ArchiveIndexEntry | undefined) => {
     if (entry) {
       entries.set(entry.id, entry);
@@ -150,6 +205,7 @@ export async function readArchiveEvidence(
   }
   const globalIdentities = await catalog.identityCoverage();
   for (const id of hotIds) {
+    checkBudget();
     const entry = globalIdentities ? await catalog.findIdentity(id) : await catalog.find(scope, id);
     if (
       entry &&
@@ -177,6 +233,7 @@ export async function readArchiveEvidence(
   };
   await materialize();
   for (const relation of pending.values()) {
+    checkBudget();
     const related = await catalog.correlate(
       scope,
       relation.kind as ArchiveCorrelation,
@@ -187,8 +244,67 @@ export async function readArchiveEvidence(
       return archiveUnavailable();
     }
     related.forEach(add);
+    // Earlier catalogs indexed agentRevisionId, but did not derive completion hashes from runtime turn IDs.
+    // Search that verified, time-bounded relation when extending a legacy catalog.
+    if (
+      !globalIdentities &&
+      relation.kind === "completionIdHash" &&
+      relation.revisionId &&
+      relation.start &&
+      relation.end
+    ) {
+      let before: ArchivePosition | undefined;
+      for (;;) {
+        checkBudget();
+        const candidates = await catalog.correlateWindow(
+          scope,
+          "agentRevisionId",
+          relation.revisionId,
+          relation.start,
+          relation.end,
+          ARCHIVE_READ_BATCH,
+          before,
+        );
+        if (!candidates.length) {
+          break;
+        }
+        const checked = await catalog.readMany(candidates);
+        for (let i = 0; i < checked.length; i++) {
+          const record = checked[i]!;
+          if (
+            record.action !== "openclaw.runtime.turn.started" &&
+            record.action !== "openclaw.runtime.turn.completed"
+          ) {
+            continue;
+          }
+          let details: Record<string, unknown>;
+          try {
+            details = JSON.parse(record.details) as Record<string, unknown>;
+          } catch {
+            return archiveUnavailable();
+          }
+          if (
+            typeof details.turnId === "string" &&
+            archiveSha256(`audit-chat-completion-v1:${details.turnId}`) === relation.value
+          ) {
+            add(candidates[i]);
+            records.set(record.id, record);
+          }
+        }
+        const last = candidates.at(-1)!;
+        if (before && !greater(before, last)) {
+          return archiveUnavailable();
+        }
+        before = { occurredAt: last.occurredAt, id: last.id };
+        if (candidates.length < ARCHIVE_READ_BATCH) {
+          break;
+        }
+      }
+    }
   }
   await materialize();
+  checkBudget();
+  await verifyVolume();
   return {
     identityCoverage: globalIdentities,
     records: [...records.values()],

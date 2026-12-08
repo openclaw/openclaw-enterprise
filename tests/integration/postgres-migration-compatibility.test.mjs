@@ -1852,6 +1852,69 @@ test(
 );
 
 test(
+  "Audit review upgrade groups a dense Agent history and indexes concurrent inserts",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "review_dense", { prefix: 133 });
+    const namespace = `ns_${randomUUID()}`;
+    const agent = `agt_${randomUUID()}`;
+    const revision = `rev_${randomUUID()}`;
+    const details = {
+      agentRevisionId: revision,
+      runtimeSource: "openclaw",
+      sessionId: randomUUID(),
+      turnId: randomUUID(),
+      toolCallId: randomUUID(),
+      toolName: "exec",
+      observedBy: "runtime",
+      reviewerType: "auto",
+      decision: "allow-once",
+    };
+    await db.app.query(
+      `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+    SELECT 'aud_'||gen_random_uuid(),now(),'runtime_activity','upgrade-test','openclaw.runtime.approval.resolved',$1,'agent',$2,'success',$3::jsonb||jsonb_build_object('approvalId',n::text) FROM generate_series(1,20000) n`,
+      [namespace, agent, JSON.stringify(details)],
+    );
+    const insert = (approval, decision) =>
+      db.app.query(
+        `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) VALUES('aud_'||gen_random_uuid(),now(),'runtime_activity','upgrade-test','openclaw.runtime.approval.resolved',$1,'agent',$2,'success',$3::jsonb)`,
+        [namespace, agent, JSON.stringify({ ...details, approvalId: approval, decision })],
+      );
+    await insert("1", "deny");
+    const started = performance.now();
+    const migration = runHistoryMigration(db, "production");
+    const concurrent = insert("concurrent", "allow-once");
+    const [result] = await Promise.all([migration, concurrent]);
+    const elapsed = performance.now() - started;
+    assert.equal(result.ok, true);
+    assert.ok(elapsed < 30000, `Dense upgrade took ${elapsed.toFixed(0)}ms`);
+    context.diagnostic(
+      `20,000 distinct approvals upgraded in ${elapsed.toFixed(0)}ms while an insert completed`,
+    );
+    await insert("concurrent", "deny");
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT count(*)::int n FROM occ.audit_review_withholding WHERE namespace_id=$1 AND agent_id=$2",
+          [namespace, agent],
+        )
+      ).rows[0].n,
+      2,
+    );
+    await db.migrator.query("SET enable_seqscan=off");
+    const plan = await db.migrator.query(
+      `EXPLAIN SELECT id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND resource_kind='agent' AND kind='runtime_activity' AND action IN ('openclaw.runtime.approval.resolved','openclaw.runtime.tool_content.linked') AND occ.audit_review_identity(details)=occ.audit_review_identity($3::jsonb)`,
+      [namespace, agent, JSON.stringify({ ...details, approvalId: "1" })],
+    );
+    assert.match(
+      plan.rows.map((row) => row["QUERY PLAN"]).join("\n"),
+      /audit_events_review_identity_idx/,
+    );
+  },
+);
+
+test(
   "Canonical migration preserves pending SandboxPolicy custody across the published 0076 and 0077 predecessors",
   concurrentHistoryPostgres,
   async (context) => {

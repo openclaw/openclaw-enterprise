@@ -1,7 +1,7 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27"
+last_updated_session: "authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17"
 ---
 
 # Audit archive publication and retrieval flow
@@ -70,9 +70,9 @@ graph TD
 
 ### 6. State merges and confirms disclosure
 
-`packages/occ/src/state/audit-archive-evidence.ts:readArchiveEvidence` scans the digest-checked scoped timeline and follows indexed approval and chat-turn relations, including support outside the page window. It verifies the exact index and Parquet membership. State reauthorizes and rechecks generation, hot candidates, retention and exact retry fields after I/O. It merges archived and SQL events before applying the existing v5/v6 projection, order and extra-row pagination. Busy windows advance in bounded segments until the lookahead is known. Exact message and encrypted-content endpoints use the same selection; Gateway reads also recheck the storage identity. A missing or corrupt required archive returns unavailable without SQL fallback. Catalogs published before the global identity index retain scoped lookup compatibility; reclamation must require complete identity coverage. A required disclosure receipt still commits in the final authorized transaction.
+`packages/occ/src/state/audit-archive-evidence.ts:readArchiveEvidence` scans the digest-checked scoped timeline and follows indexed approval and chat-turn relations, including support outside the page window. For a legacy catalog, it searches the original revision correlation within the chat interval and verifies each candidate segment before matching the completion digest. It verifies the volume marker before and after I/O, the exact index and Parquet membership. State reauthorizes and rechecks generation, hot candidates, retention and exact retry fields after I/O. It merges archived and SQL events before applying the existing v5/v6 projection, order and extra-row pagination. Busy windows advance in bounded segments until the lookahead is known. Exact message and encrypted-content endpoints use the same selection; Gateway reads also recheck the storage identity. A missing or corrupt required archive returns unavailable without SQL fallback. Catalogs published before the global identity index retain scoped lookup compatibility; reclamation must require complete identity coverage. A required disclosure receipt still commits in the final authorized transaction.
 
-`migrations/0136_audit_review_withholding.sql` retains a scoped digest when contradictory automatic review evidence makes a reason unsafe to disclose. Expiry of one contradictory event cannot make that reason visible again. The marker contains no reason text and is released when authorized lifecycle deletion removes the review evidence or completes the Agent purge.
+`migrations/0136_audit_review_withholding.sql` retains a scoped digest when contradictory automatic review evidence makes a reason unsafe to disclose. Expiry of one contradictory event cannot make that reason visible again. A single grouped scan backfills historical identities, and a partial expression index bounds insertion and lifecycle lookups. The marker contains no reason text and is released when authorized lifecycle deletion removes the review evidence or completes the Agent purge.
 
 ## Debugging and Verification
 
@@ -91,6 +91,8 @@ graph TD
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 12:52: Integrate the corrected worker, legacy turn correlations, volume identity and progressing pages. (authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
 
 - 2026-12-08 12:29: Trace private unified retrieval, bounded pagination and disclosure fences. (authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27 - 8435d1ea09c8bfdb30af5da1fcc0ca334ebc8064)
 

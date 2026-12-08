@@ -99,7 +99,7 @@ export function postgresUnifiedAudit(
     if (request.selection) {
       const s = request.selection;
       parameters.push(s.start, s.end, s.after?.occurredAt ?? null, s.after?.id ?? null);
-      predicate = `e.occurred_at BETWEEN $3::timestamptz AND $4::timestamptz AND ($5::timestamptz IS NULL OR (e.occurred_at,e.id)<($5::timestamptz,$6::text))`;
+      predicate = `${(s.projectionVersion ?? 5) === 5 ? "e.action <> 'agent.tool_attempt.authorized' AND " : ""}e.occurred_at BETWEEN $3::timestamptz AND $4::timestamptz AND ($5::timestamptz IS NULL OR (e.occurred_at,e.id)<($5::timestamptz,$6::text))`;
     } else {
       parameters.push(request.verifyIds ?? request.eventId);
       predicate = request.verifyIds ? "e.id=ANY($3::text[])" : "e.id=$3";
@@ -242,9 +242,6 @@ export function postgresUnifiedAudit(
       >
     | undefined
   > {
-    if (passes >= 128) {
-      return archiveUnavailable();
-    }
     return prepare(
       unit,
       namespaceId,
@@ -293,6 +290,15 @@ export function postgresUnifiedAudit(
             return archiveUnavailable();
           }
           return { kind: "load", plan: verify };
+        }
+        if (
+          selection.after &&
+          !(
+            boundary.occurredAt < selection.after.occurredAt ||
+            (boundary.occurredAt === selection.after.occurredAt && boundary.id < selection.after.id)
+          )
+        ) {
+          return archiveUnavailable();
         }
         const next = await page(
           currentUnit,

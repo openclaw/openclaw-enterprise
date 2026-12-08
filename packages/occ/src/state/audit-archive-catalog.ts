@@ -36,6 +36,8 @@ export type ArchiveFile = Readonly<{ key: string; sha256: string }>;
 export type ArchivePointer = Readonly<{
   installationId: string;
   locationId: string;
+  volumeId: string;
+  volumeVerified: boolean;
   epoch: string;
   generation: number;
   batchId: string;
@@ -50,6 +52,7 @@ export type ArchiveIndexEntry = Readonly<{
   recordSha256: string;
   contentRefs?: readonly string[];
 }>;
+type ArchivePositionLike = Readonly<{ occurredAt: string; id: string }>;
 type Pair = { key: string; value: ArchiveIndexEntry };
 type Branch = { min: string; max: string; file: ArchiveFile };
 type Node = { leaf: Pair[] } | { children: Branch[] };
@@ -650,6 +653,61 @@ export function createArchiveCatalogReader(reader: Reader, pointer: ArchivePoint
         return fail();
       }
       return out;
+    },
+    async correlateWindow(
+      scope: ArchiveScope,
+      kind: ArchiveCorrelation,
+      value: string,
+      start: string,
+      end: string,
+      limit: number,
+      before?: ArchivePositionLike,
+    ) {
+      if (
+        scope.installationId !== pointer.installationId ||
+        !ARCHIVE_CORRELATIONS.includes(kind) ||
+        typeof value !== "string" ||
+        value.length > 1024 ||
+        typeof start !== "string" ||
+        typeof end !== "string" ||
+        start > end ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 1001
+      ) {
+        return fail();
+      }
+      const c = await get();
+      if (!c.correlations) {
+        return [];
+      }
+      const prefix = relationPrefix(scope, kind, value);
+      const low = `${prefix}${start}:`;
+      let high = `${prefix}${end}:\uffff`;
+      if (before) {
+        high = [high, `${prefix}${before.occurredAt}:${before.id}`].sort()[0]!;
+      }
+      const out: ArchiveIndexEntry[] = [];
+      await range(
+        reader,
+        pointer.locationId,
+        c.correlations,
+        low,
+        high,
+        limit + (before ? 1 : 0),
+        out,
+      );
+      if (out.some((e) => !sameScope(e.scope, scope))) {
+        return fail();
+      }
+      return out
+        .filter(
+          (e) =>
+            !before ||
+            e.occurredAt < before.occurredAt ||
+            (e.occurredAt === before.occurredAt && e.id < before.id),
+        )
+        .slice(0, limit);
     },
     readMany,
     async read(entry: ArchiveIndexEntry) {

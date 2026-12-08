@@ -183,7 +183,7 @@ export async function checkArchiveProgress(o: {
       if (key.endsWith(".node")) {
         const n = JSON.parse(Buffer.from(bytes).toString());
         if (n.leaf) {
-          await delay(Math.min(400, n.leaf.length * 45));
+          await delay(Math.min(400, n.leaf.length * 30));
         }
       }
       await writer.writeImmutable(id, key, bytes);

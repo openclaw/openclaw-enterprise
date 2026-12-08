@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
@@ -24,7 +24,10 @@ import {
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { RequestId, RevisionId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
-import { publishedAuditArchiveDisk } from "../fixtures/audit-archive-disk.ts";
+import {
+  legacyAuditArchiveCatalog,
+  publishedAuditArchiveDisk,
+} from "../fixtures/audit-archive-disk.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
@@ -76,7 +79,7 @@ test(
   "Agent audit reads require exact grants and honor the Installation disclosure policy",
   {
     skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 180_000,
+    timeout: 300_000,
   },
   async (t) => {
     // This test rejects audit writes and interrupts COMMIT on its own disposable database.
@@ -1433,12 +1436,36 @@ test(
           pressurePercent: 85,
         });
         try {
-          let disk: Awaited<ReturnType<typeof publishedAuditArchiveDisk>> | undefined;
           const scope = {
             installationId: fixture.controller.installation.id,
             namespaceId: target.namespace.id,
             agentId: target.agent.id,
           };
+          // Publish the supporting turn alone so corruption cannot be detected through
+          // the chat's own segment. Then start a fresh bounded sweep for this fixture.
+          await pool.query(
+            "UPDATE occ.audit_archive_state SET batch_rows=1,scan_at=(SELECT occurred_at FROM occ.audit_events WHERE id=$1),scan_id='',sweep_at=(SELECT occurred_at FROM occ.audit_events WHERE id=$1),sweep_id=$1 WHERE job_id IS NULL",
+            [turnEventId],
+          );
+          await worker.runOnce();
+          assert.ok(
+            await (
+              await publishedAuditArchiveDisk(
+                pool,
+                scope.installationId,
+                "primary",
+                archiveDirectory,
+              )
+            ).catalog.find(scope, turnEventId),
+          );
+          const sweep = (eventIds: readonly string[]) =>
+            pool.query(
+              `WITH selected AS MATERIALIZED (SELECT id,occurred_at FROM occ.audit_events WHERE id=ANY($1::text[])), first_row AS (SELECT * FROM selected ORDER BY occurred_at,id LIMIT 1), last_row AS (SELECT * FROM selected ORDER BY occurred_at DESC,id DESC LIMIT 1)
+            UPDATE occ.audit_archive_state SET batch_rows=128,scan_at=first_row.occurred_at,scan_id='',sweep_at=last_row.occurred_at,sweep_id=last_row.id FROM first_row,last_row WHERE installation_id=$2 AND job_id IS NULL`,
+              [eventIds, scope.installationId],
+            );
+          await sweep([...ids, deletedEventId, gapId]);
+          let disk: Awaited<ReturnType<typeof publishedAuditArchiveDisk>> | undefined;
           for (let i = 0; i < 30; i++) {
             await worker.runOnce();
             const pointer = await loadArchivePointer(pool, scope.installationId);
@@ -1462,7 +1489,10 @@ test(
           }
           assert.ok(disk);
           for (const id of ids) {
-            assert.ok(await disk.catalog.find(scope, id));
+            assert.ok(
+              await disk.catalog.find(scope, id),
+              `Archived event ${id} missing; worker progress ${JSON.stringify(worker.progress())}`,
+            );
           }
           assert.ok(await disk.catalog.identityCoverage());
           assert.equal(
@@ -1471,6 +1501,90 @@ test(
           );
           assert.ok(await disk.catalog.find(gapScope, gapId));
           assert.equal(await disk.catalog.find(scope, gapId), undefined);
+          // Upgrade a real worker catalog to the original published format: it has revision
+          // correlations but no derived completion hashes or global identity tree.
+          const originalPointer = disk.pointer;
+          const legacyPointer = await legacyAuditArchiveCatalog(
+            archiveDirectory,
+            originalPointer,
+            new Set([turnEventId]),
+          );
+          const setPointer = (pointer: typeof originalPointer) =>
+            withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
+              migrator.query(
+                "UPDATE occ.audit_archive_state SET catalog_key=$2,catalog_sha256=$3 WHERE installation_id=$1",
+                [scope.installationId, pointer.catalog.key, pointer.catalog.sha256],
+              ),
+            );
+          await setPointer(legacyPointer);
+          const legacyDisk = await publishedAuditArchiveDisk(
+            pool,
+            scope.installationId,
+            "primary",
+            archiveDirectory,
+          );
+          assert.equal(await legacyDisk.catalog.identityCoverage(), false);
+          assert.ok(
+            !(
+              await legacyDisk.catalog.correlate(scope, "completionIdHash", completionIdHash, 10)
+            ).some((e) => e.id === turnEventId),
+          );
+          const legacyTurnEntry = await legacyDisk.catalog.find(scope, turnEventId);
+          assert.ok(legacyTurnEntry);
+          const legacyChatEntry = await legacyDisk.catalog.find(scope, chatEventId);
+          assert.ok(legacyChatEntry);
+          assert.notEqual(legacyTurnEntry.index.key, legacyChatEntry.index.key);
+          const legacyTurn = await legacyDisk.catalog.read(legacyTurnEntry);
+          await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+            const c = await migrator.connect();
+            try {
+              await c.query("BEGIN");
+              await c.query("SET LOCAL occ.audit_retention_delete='on'");
+              await c.query("DELETE FROM occ.audit_events WHERE id=$1", [turnEventId]);
+              await c.query("COMMIT");
+            } finally {
+              c.release();
+            }
+          });
+          const legacyPage = await inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+          );
+          assert.equal(legacyPage.statusCode, 200, legacyPage.body);
+          assert.equal(
+            legacyPage.json().data.events.find((e: { id: string }) => e.id === chatEventId)?.turnId,
+            turnId,
+          );
+          await pool.query(
+            "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)",
+            [
+              legacyTurn.id,
+              legacyTurn.occurredAt,
+              legacyTurn.kind,
+              legacyTurn.actorId,
+              legacyTurn.action,
+              legacyTurn.namespaceId,
+              legacyTurn.resourceKind,
+              legacyTurn.resourceId,
+              legacyTurn.outcome,
+              legacyTurn.details,
+            ],
+          );
+          const turnIndex = JSON.parse(
+            await readFile(join(archiveDirectory, legacyTurnEntry.index.key), "utf8"),
+          ) as { segment: { key: string } };
+          const turnSegment = join(archiveDirectory, turnIndex.segment.key);
+          await rename(turnSegment, `${turnSegment}.detached`);
+          try {
+            const corrupt = await inject(
+              "GET",
+              `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+            );
+            assert.equal(corrupt.statusCode, 503, corrupt.body);
+          } finally {
+            await rename(`${turnSegment}.detached`, turnSegment);
+          }
+          await setPointer(originalPointer);
           availableCredential = undefined;
           const unavailableCredential = await inject(
             "GET",
@@ -1481,6 +1595,38 @@ test(
           availableCredential = archiveCredential;
           assert.deepEqual(await pages(5), before5);
           assert.deepEqual(await pages(6), before6);
+          await pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+            SELECT 'aud_'||gen_random_uuid(),$1::timestamptz,'runtime_activity',$2,'agent.tool_attempt.authorized',$3,'agent',$4,'success',jsonb_build_object('runtimeSource','openclaw') FROM generate_series(1,16384)`,
+            [end, fixture.principal.id, target.namespace.id, target.agent.id],
+          );
+          const filteredFirst = await inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&limit=2&projectionVersion=5`,
+          );
+          assert.equal(filteredFirst.statusCode, 200, filteredFirst.body);
+          assert.deepEqual(filteredFirst.json().data.events, before5.slice(0, 2));
+          assert.ok(filteredFirst.json().data.nextCursor);
+          const filteredNext = await inject(
+            "GET",
+            `${base}?cursor=${encodeURIComponent(filteredFirst.json().data.nextCursor)}&projectionVersion=5`,
+          );
+          assert.equal(filteredNext.statusCode, 200, filteredNext.body);
+          assert.deepEqual(filteredNext.json().data.events, before5.slice(2, 4));
+          await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+            const c = await migrator.connect();
+            try {
+              await c.query("BEGIN");
+              await c.query("SET LOCAL occ.audit_retention_delete='on'");
+              await c.query(
+                "DELETE FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='agent.tool_attempt.authorized' AND occurred_at=$3::timestamptz",
+                [target.namespace.id, target.agent.id, end],
+              );
+              await c.query("COMMIT");
+            } finally {
+              c.release();
+            }
+          });
           assert.deepEqual(
             (await disk.catalog.correlate(scope, "contentRef", descriptor.ref, 10)).map(
               (entry) => entry.id,
@@ -1732,6 +1878,32 @@ test(
               [scope.installationId],
             );
           }
+          const identityEntered = Promise.withResolvers<void>();
+          const identityRelease = Promise.withResolvers<void>();
+          holdEvidence = async () => {
+            identityEntered.resolve();
+            await identityRelease.promise;
+          };
+          const identityRead = inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+          );
+          await identityEntered.promise;
+          try {
+            await pool.query(
+              "UPDATE occ.audit_archive_state SET volume_id=$2 WHERE installation_id=$1",
+              [scope.installationId, randomUUID()],
+            );
+            identityRelease.resolve();
+            assert.equal((await identityRead).statusCode, 503);
+          } finally {
+            identityRelease.resolve();
+            holdEvidence = undefined;
+            await pool.query(
+              "UPDATE occ.audit_archive_state SET volume_id=$2 WHERE installation_id=$1",
+              [scope.installationId, disk.pointer.volumeId],
+            );
+          }
           // A valid busy window must page normally. Archive more than 1,001 events,
           // retain overlapping SQL copies, remove some source rows, then interleave
           // new SQL-only events at the top of the same ordered range.
@@ -1758,6 +1930,7 @@ test(
               ],
             );
           const archived = (await seed(1105, 0)).rows;
+          await sweep(archived.map((row) => row.id));
           for (let i = 0; i < 30; i++) {
             await worker.runOnce();
             disk = await publishedAuditArchiveDisk(
