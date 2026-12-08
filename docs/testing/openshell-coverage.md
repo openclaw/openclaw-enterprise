@@ -91,8 +91,10 @@ without sending an HTTP request. The test restores DNS before checking the outag
 - **Model provider.** A client in the Agent Gateway Pod asks the Codex app
   server to start a turn. Codex must acknowledge the turn and report that same
   turn failed. Before and after the request, the model hostname in that Pod
-  must resolve to the same Service with no endpoints. The test cannot tell
-  whether the supervisor tried that destination or why the turn failed.
+  must resolve to the same TCP relay. The relay must receive a TLS connection
+  during the turn. Each connection attempt from the relay to the same Service
+  with no endpoints must fail. The relay closes the client connection after
+  a failed dial or a two-second timeout. It does not decrypt the request.
   After DNS restoration, the client must receive the recovery reply on the
   same active revision. Neither result may expose the model credential.
 

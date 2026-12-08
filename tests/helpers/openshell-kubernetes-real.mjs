@@ -1913,8 +1913,7 @@ export function createOpenShellKubernetesFixture({
     observeFailure = false,
     timeoutMs = 300_000,
   }) {
-    const maxTurnMs = gatewayTurn && observeFailure ? 900_000 : 300_000;
-    assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= maxTurnMs);
+    assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 300_000);
     // Keep the tag out of RPC payloads and separate from the marker in script source
     // so Node's own startup diagnostics cannot accidentally contain a valid frame.
     const nativeTag = gatewayTurn && commandTimeoutMs !== undefined ? randomUUID() : undefined;

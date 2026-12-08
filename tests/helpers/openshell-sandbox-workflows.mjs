@@ -5512,10 +5512,71 @@ async function replacementActivationDiagnostic(topology, revision, worker) {
   return `\n${sections.join("\n")}${diagnostic}`;
 }
 
-/**
- * Check the empty destination before and after an accepted, failed turn.
- * The Gateway DNS answer does not prove that the supervisor tried that address.
- */
+// A direct dial to an empty Service can hang past the turn deadline. Close the
+// incoming TLS connection as soon as the fixed upstream dial fails. The relay
+// never terminates TLS and records only the outcome, never the client bytes.
+async function startModelOutageRelay(namespace, address) {
+  const program = `
+    const net = require("node:net");
+    net.createServer((client) => {
+      client.on("error", () => client.destroy());
+      client.once("data", (first) => {
+        if (first[0] !== 22) return client.destroy();
+        const upstream = net.connect(${modelPort}, ${JSON.stringify(address)});
+        const timer = setTimeout(() => finish("timeout"), 2000);
+        function finish(outcome) {
+          clearTimeout(timer);
+          console.log(outcome);
+          upstream.destroy();
+          client.destroy();
+        }
+        upstream.once("connect", () => finish("connected"));
+        upstream.once("error", () => finish("refused"));
+      });
+    }).listen(8444, "0.0.0.0");
+  `;
+  await kubectl(
+    "run",
+    "model-relay",
+    "--namespace",
+    namespace,
+    `--image=${gatewayImage}`,
+    "--image-pull-policy=IfNotPresent",
+    "--restart=Never",
+    "--port=8444",
+    "--command",
+    "--",
+    "node",
+    "-e",
+    program,
+  );
+  await kubectl(
+    "expose",
+    "pod/model-relay",
+    "--namespace",
+    namespace,
+    `--port=${modelPort}`,
+    "--target-port=8444",
+  );
+  await kubectl(
+    "wait",
+    "--namespace",
+    namespace,
+    "--for=condition=Ready",
+    "pod/model-relay",
+    "--timeout=180s",
+  );
+  const service = await resource("service", "model-relay", namespace);
+  assert.ok(isIP(service.spec.clusterIP));
+  return {
+    address: service.spec.clusterIP,
+    outcomes: async () =>
+      (await kubectl("logs", "pod/model-relay", "--namespace", namespace))
+        .split("\n")
+        .filter(Boolean),
+  };
+}
+
 async function assertModelProviderOutageFailsClosed(topology, replacementId) {
   if (!modelEndpointSupportsDnsProofs()) {
     process.stderr.write(
@@ -5554,15 +5615,18 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
   let restoreDns = false;
   let outageTurn;
   let destinationStillEmpty = false;
+  let dials = [];
   let failure;
   let stage = "Service read";
   try {
     const outage = await resource("service", "model-outage", untrustedTls.namespace);
     const address = outage.spec.clusterIP;
     assert.ok(isIP(address), "model outage requires a Service address");
+    stage = "outage relay";
+    const relay = await startModelOutageRelay(untrustedTls.namespace, address);
     restoreDns = true;
     stage = "DNS override";
-    await setModelProviderDns(topology, address);
+    await setModelProviderDns(topology, relay.address);
     stage = "Gateway Pod lookup";
     const gatewayPod = await currentGatewayPod(topology);
     assert.ok(gatewayPod, "model outage requires a Gateway Pod");
@@ -5583,10 +5647,11 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
               endpoints === null || (Array.isArray(endpoints) && endpoints.length === 0),
           ),
       );
-      assert.equal(await resolveModelProvider(topology, gatewayPod), address);
+      assert.equal(await resolveModelProvider(topology, gatewayPod), relay.address);
     };
     stage = "destination before turn";
     await checkDestination();
+    const before = await relay.outcomes();
     stage = "turn observation";
     outageTurn = await observeFailedGatewayTurn(
       (options) =>
@@ -5594,14 +5659,12 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
           namespace: topology.gatewayPlacement,
           gatewayPod,
           providerModel,
-          // A Service without endpoints can drop connection attempts. Allow Codex to
-          // exhaust its own retries without treating the probe deadline as a failed turn.
-          timeoutMs: 900_000,
           prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
           ...options,
         }),
       modelCredential,
     );
+    dials = (await relay.outcomes()).slice(before.length);
     // Keep recovery independent even if the second destination check fails.
     destinationStillEmpty = await checkDestination().then(
       () => true,
@@ -5666,6 +5729,11 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
     outageTurn,
     "accepted failed turn",
     "expected an acknowledged turn and its failed terminal",
+  );
+  assert.ok(dials.length > 0, "The model outage must reach the TLS relay during the turn.");
+  assert.ok(
+    dials.every((outcome) => outcome === "timeout" || outcome === "refused"),
+    "Every relay dial to the empty model Service must fail.",
   );
   assert.ok(destinationStillEmpty, "could not verify the same empty destination after the turn");
   // Recovery must succeed on the original revision.
