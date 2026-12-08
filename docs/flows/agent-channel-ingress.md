@@ -78,8 +78,9 @@ bindings. `deployment` projects the per-revision channel Secret only into the
 Gateway.
 `configuration-rules.ts:requireChannelProxyEnvironment` refuses Agent-authored
 proxy environment overrides. After the worker verifies the revision's Envoy
-binding, `deployment` sets `HTTPS_PROXY` and, for Teams, `NODE_USE_ENV_PROXY=1`
-on the Gateway, because the Teams SDK follows only Node's process-wide proxy.
+binding, `deployment` sets `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` on every
+channel Gateway, because a client such as the Teams SDK follows only Node's
+process-wide proxy.
 `NO_PROXY` names loopback and the exact hosts of the Compute-assigned Harness
 and peer status URLs, so Envoy carries only provider traffic.
 `OPENCLAW_PROXY_ACTIVE=1` delegates guarded-fetch address selection to Envoy

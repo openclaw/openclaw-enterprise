@@ -1205,7 +1205,13 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       );
       assert.ok(
         !freeEnv.some((entry) =>
-          ["HTTPS_PROXY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"].includes(string(entry.name)),
+          [
+            "HTTPS_PROXY",
+            "NODE_USE_ENV_PROXY",
+            "OPENCLAW_PROXY_ACTIVE",
+            "SLACK_BOT_TOKEN",
+            "SLACK_APP_TOKEN",
+          ].includes(string(entry.name)),
         ),
       );
       const channelProxy = `http://${egress.serviceName}.${namespace}.svc:${egress.listenerPortStart}`;
@@ -1299,6 +1305,11 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       ),
     );
     const proxy = httpsProxy(gatewayEnv);
+    // Every channel Gateway routes Node's built-in clients and native guarded fetches through
+    // its listener. The Slack reply and lookups below run with these variables set.
+    for (const name of ["NODE_USE_ENV_PROXY", "OPENCLAW_PROXY_ACTIVE"]) {
+      assert.equal(gatewayEnv.find((entry) => entry.name === name)?.value, "1", name);
+    }
     const gatewayName = serving.name;
     assert.deepEqual(await probeChannelConnect(tenant, gatewayName, proxy, "slack.com"), {
       status: 200,

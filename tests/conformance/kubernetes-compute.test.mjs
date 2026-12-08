@@ -5566,7 +5566,7 @@ test(
   renderDedicatedCodexSeccompProfile,
 );
 
-test("Teams Gateways route only provider traffic through the process-wide channel proxy", () => {
+test("channel Gateways route only provider traffic through the process-wide channel proxy", () => {
   const runtime = {
     transportSecretPrefix: "transport",
     gatewayStorageClassName: "local-path",
@@ -5631,10 +5631,9 @@ test("Teams Gateways route only provider traffic through the process-wide channe
     for (const name of peers) {
       assert.ok(bypass.includes(new URL(env[name]).hostname), name);
     }
-    // Slack's SDK reads HTTPS_PROXY itself; its Gateway keeps Node's default direct routing.
-    const slack = render(driver, ["slack"]);
-    assert.equal(slack.NODE_USE_ENV_PROXY, undefined);
-    assert.equal(slack.NO_PROXY, undefined);
+    // Every channel Gateway gets the same proxy environment, whatever its providers.
+    assert.deepEqual(render(driver, ["slack"]), env);
+    assert.equal(env.HTTP_PROXY, undefined);
   }
 });
 

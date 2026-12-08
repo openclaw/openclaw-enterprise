@@ -1385,6 +1385,17 @@ export async function proveControlledChannelProxy(
     ]);
     gatewayNamespaces.set(a.agent.id, aGateway.namespace);
     gatewayNamespaces.set(b.agent.id, bGateway.namespace);
+    // Every channel Gateway gets the process-wide proxy environment. These Slack-only
+    // Gateways reached the Slack stand-in with it, and kept their direct Harness route.
+    for (const gateway of [aGateway, bGateway]) {
+      const environment = await gatewayEnvironment(stack, gateway);
+      assert.equal(environment.NODE_USE_ENV_PROXY, "1");
+      assert.equal(environment.OPENCLAW_PROXY_ACTIVE, "1");
+      assert.ok(
+        environment.NO_PROXY!.split(",").includes(new URL(environment.APP_SERVER_URL!).hostname),
+        "a Slack Gateway would send its Harness connection to the channel proxy",
+      );
+    }
     const deniedAuthorities = [
       "example.org:443",
       "169.254.169.254:443",

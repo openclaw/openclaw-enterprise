@@ -38,7 +38,7 @@ async function guardedFetch(): Promise<{ status: unknown; release: () => Promise
   };
 }
 
-// Compute sets OPENCLAW_PROXY_ACTIVE, with HTTPS_PROXY, only on a Teams Gateway with an
+// Compute sets OPENCLAW_PROXY_ACTIVE, with HTTPS_PROXY, only on a channel Gateway with an
 // installed Envoy binding. The SDK's guarded fetch, which Teams media downloads use, must then
 // leave through that proxy, and must not use HTTPS_PROXY without the marker.
 test("guarded fetches use the channel proxy only when Compute marks it active", async (t) => {

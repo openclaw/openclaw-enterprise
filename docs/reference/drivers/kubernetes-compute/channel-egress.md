@@ -110,7 +110,10 @@ after a Driver upgrade can use different rules; no separate destination-policy
 snapshot is saved in PostgreSQL.
 
 Each binding has its own actual Envoy listener port. Gateway `HTTPS_PROXY`
-points directly to that listener. Source egress and Envoy ingress NetworkPolicies
+points directly to that listener. Compute also sets `NODE_USE_ENV_PROXY=1` and
+`OPENCLAW_PROXY_ACTIVE=1`, so provider clients and native guarded fetches use
+the listener. `NO_PROXY` names loopback and the Gateway's Harness and peer
+status hosts, which stay direct. Compute never sets `HTTP_PROXY`. Source egress and Envoy ingress NetworkPolicies
 select the exact Kubernetes namespace, platform Namespace, Agent, Agent revision,
 Gateway role, ordinary network profile and server-owned binding label. Other
 Agents and Harnesses receive no grant. Compute checks the complete policy sets

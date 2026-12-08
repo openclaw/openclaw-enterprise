@@ -19180,8 +19180,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       workloadServicePrincipalId === undefined
         ? metadata
         : this.ownershipMetadata({ ...ownership, servicePrincipalId: workloadServicePrincipalId });
-    // The Teams SDK reaches Microsoft through the channel proxy.
-    const teams = role === "gateway" && enabledChannels?.providers.includes("msteams") === true;
     const configurationAnnotations =
       role === "gateway" && configuration !== undefined
         ? {
@@ -19845,12 +19843,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }
       }
     }
-    if (teams) {
-      // The Teams SDK honors only Node's process-wide proxy. Envoy then admits only declared
-      // CONNECT targets, including redirects, and checks their final address unless the Agent
-      // selects an upstream proxy, which owns that check. The Compute-assigned Harness and peer
-      // status routes bypass it: NO_PROXY only selects a direct connection, and default-deny
-      // NetworkPolicy still admits just those routes.
+    if (role === "gateway" && enabledChannels !== undefined) {
+      // A provider client that ignores HTTPS_PROXY, such as the Teams SDK, honors only Node's
+      // process-wide proxy, and OPENCLAW_PROXY_ACTIVE sends OpenClaw's guarded fetch the same
+      // way. Envoy then admits only declared CONNECT targets, including redirects, and checks
+      // their final address unless the Agent selects an upstream proxy, which owns that check.
+      // The Compute-assigned Harness and peer status routes bypass it: NO_PROXY only selects a
+      // direct connection, and default-deny NetworkPolicy still admits just those routes.
+      // HTTP_PROXY must stay unset: with it, OpenClaw installs its managed proxy and resets
+      // NO_PROXY to loopback, which cuts the Gateway off from its Harness.
       const peers = variables.flatMap(({ name, value }) =>
         (name === "APP_SERVER_URL" || name === "OPENCLAW_PEER_PLUGIN_STATUS_URL") &&
         value !== undefined
