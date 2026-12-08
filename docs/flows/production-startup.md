@@ -170,13 +170,14 @@ and forwards arguments in-process. Flags require `NODE_ENV=production`.
 Legacy entries accept only unflagged apply. `formatStartupConfigurationFailure`
 and `configurationLogDetails` report up to 32 field names.
 
-[Startup](../../apps/controller/src/composition/installation-config.ts)
-checks Sandbox–Proxy compatibility. Admin Settings lists the Proxy.
-[OpenShell custody](../reference/credential-sources/openshell.md) requires the pair,
-Kubernetes Compute and a matching fixed authenticated HTTPS Backend. API and Worker
-share the optional operator Secret. Startup and the hook require
-matching mount and `operatorTls` paths or neither. The hook reads paths only.
-[Activation](../../apps/controller/src/composition/token-service.ts) checks Gateway store identity.
+[Startup](../../apps/controller/src/composition/installation-config.ts) checks
+the selected Proxy against its Sandbox. [OpenShell custody](../reference/credential-sources/openshell.md)
+requires neither. [Activation](../../apps/controller/src/composition/token-service.ts)
+checks Gateway store identity.
+
+Startup and Helm check `operatorTls` paths. Helm mounts the optional key in the API
+and Worker or just the Worker (`operatorWorkerOnly`). Hooks and
+[preflight](../../scripts/upgrade-startup-preflight.ts) omit it.
 
 Helm supplies `OCC_CHART_GATEWAY_ROUTING` even when disabled.
 [`effectiveComputeSelection`](../../apps/controller/src/composition/gateway-routing.ts)
@@ -269,9 +270,9 @@ or `shutdown.failed` (exit 1). Only `shutdown.started` means an interrupted drai
 
 The [production](../../apps/controller/src/composition/production.ts) and
 [development](../../apps/controller/src/composition/development-postgres.ts) APIs
-stop TokenService maintenance before closing the exchange binding,
-protected Driver, and database in order. Resource cleanup continues after an
-error and reports the first failure. Failed startup preserves its original error.
+stop TokenService maintenance, then close the exchange binding,
+[Drivers](../../apps/controller/src/composition/close-resources.ts)
+and database. Cleanup continues after errors and preserves the first failure.
 
 `apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the Worker
 loop and removes its readiness marker before closing the Git transport, prepared
@@ -305,8 +306,8 @@ The Kubernetes Compute Driver checks API server version and authenticated Namesp
 Below 1.35, the API logs both versions (`compute.preflight-warning`) and continues.
 Preflight fails on invalid versions, unreachable API or failed Namespace access.
 
-API and Worker check the [selected Proxy](../reference/drivers/selection.md#select-a-credential-proxy)
-against retained revisions. The Worker emits `worker.started`
+Settings lists the [Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
+API and Worker check it against retained revisions. The Worker emits `worker.started`
 before polling. Readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
@@ -399,6 +400,8 @@ The shell initializes the missing annotation, patches with UID and
 
 - 2026-12-07 18:39: Trace direct Argo CD bootstrap and verification (UTC). (authoring-run/1d3910bf-2c65-4d3b-b865-8528855879a4 - 24f8eeae991a444bb4530b5070b26d4258d3583b)
 
+- 2026-12-05 08:32: Distinguish Proxy selection from OpenShell custody at startup. (authoring-run/e8729a4b-ca0d-4bb7-8800-88f487859a4e - fc8ff926be80ca7ca920c448c72f966fa490e331)
+- 2026-12-04 20:02: Trace Worker-only operator access. (authoring-run/e8779e51-d5f3-4278-839a-e7b222109ec4 - 42d5f20df495736884bd18719e4b7d0e84260f28)
 - 2026-12-04 14:58: Use the same routing schema at startup and in Compute. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 

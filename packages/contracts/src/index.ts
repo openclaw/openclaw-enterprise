@@ -366,8 +366,9 @@ export interface OpenShellBackendDefinition {
   readonly id: string;
   readonly type: "openshell";
   readonly configuration: OpenShellBackendConfiguration;
+  /** At least one member must use this Gateway. */
   readonly drivers: {
-    readonly sandbox: string;
+    readonly sandbox?: string;
     readonly token_service?: string;
   };
 }

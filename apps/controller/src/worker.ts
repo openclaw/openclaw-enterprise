@@ -30,7 +30,7 @@ import type {
   CredentialProxyDriver,
 } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
-import { closeResources } from "./composition/close-resources.ts";
+import { closeDriverResources } from "./composition/close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
@@ -1839,8 +1839,7 @@ export class ControllerWorker {
     }
     this.closing = true;
     await this.stopLoop();
-    // A failed credential delivery close must not leave the database pool open.
-    await closeResources(this.credentialDeliveryRegistration, this.sandboxRegistration, this.state);
+    await closeDriverResources(this.tokenServiceDrivers, this.state);
     this.emit({ event: "worker.stopped" });
   }
 
@@ -3709,13 +3708,11 @@ export class ControllerWorker {
               workId: claim.idempotencyKey,
               ...evidence,
             });
-            // Compute completed its ensure before any participant runs. Persist that durable
-            // fact now, in its own transaction, so a concurrent delete cannot drop it after a
-            // participant holds effects outside the backing namespace.
-            await this.recordParticipantsRan(claim, evidence);
           },
           {
+            beforeParticipants: (owner) => this.recordParticipantsRan(claim, owner),
             skipParticipantCleanup: plan.skipParticipantCleanup,
+            ...(plan.cleanupOwner !== undefined && { cleanupOwner: plan.cleanupOwner }),
             onClientCleanupWarning: (warning) =>
               this.emit({ event: "worker.credential-client-cleanup.warning", ...warning }),
           },
@@ -3752,17 +3749,7 @@ export class ControllerWorker {
    * out of provisioning while participant hooks still run. A Namespace already deleting or
    * tombstoned must not accept participants, so this ends the pass without stamping.
    */
-  private async recordParticipantsRan(
-    claim: ClaimedWork,
-    evidence: NamespaceLifecycleEvidence,
-  ): Promise<void> {
-    if (
-      evidence.actor !== "compute" ||
-      evidence.phase !== "ensure" ||
-      evidence.outcome !== "complete"
-    ) {
-      return;
-    }
+  private async recordParticipantsRan(claim: ClaimedWork, cleanupOwner?: string): Promise<void> {
     await this.state.transactWithQueue(async (unit, queue) => {
       requireClaimRenewal(await queue.heartbeat(claim));
       const current = await unit.namespaces.lockNamespace(claim.namespaceId, {
@@ -3777,7 +3764,7 @@ export class ControllerWorker {
         // into a deleting Namespace would leak effects the teardown no longer cleans up.
         throw new NamespaceSetupSupersededError();
       }
-      await unit.namespaces.noteParticipantsRan(current.id);
+      await unit.namespaces.noteParticipantsRan(current.id, cleanupOwner);
     }, this.queueOptions);
   }
 

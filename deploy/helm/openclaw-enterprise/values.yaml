@@ -136,10 +136,13 @@ backend:
     # Mount a dedicated administrator mTLS Secret only in API and worker.
     # Keys: ca.crt, tls.crt, tls.key. Configure the Backend paths separately.
     clientSecretName: ""
-    # The API and Worker share this optional operator mTLS Secret. Upgrading
-    # an API-only installation also gives the Worker operator access. Set the Backend's
-    # operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
+    # This optional operator mTLS Secret grants access across Workspaces.
+    # Set the Backend's operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
     operatorSecretName: ""
+    # By default the API and Worker share the key. Set true when only the Worker
+    # reads Provider values, for example to start Embedded OpenClaw. API features
+    # that read credentials, such as Slack directory lookup, need the shared mount.
+    operatorWorkerOnly: false
   chatgpt:
     enabled: false
     secretName: occ-chatgpt-admin
