@@ -98,6 +98,13 @@ member the Role's permissions throughout that Namespace, subject to Restrictions
 
 ## How OCC applies the configuration
 
+OCC rejects obsolete Namespace Secret permissions such as `secret:operate` at
+startup. Removing stored policy rows does not edit your Installation file.
+Remove those permissions from `iam.roles`. If a Role is now empty, remove
+its bindings and the Role, and update `ownerRole` if it named that Role.
+Grant only the [Source access](#grant-an-agent-its-credentials-at-deployment)
+each caller needs. Save the configuration before retrying startup.
+
 At startup, and right after Installation bootstrap, OCC writes the configuration
 to IAM policy in one transaction:
 

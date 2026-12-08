@@ -73,6 +73,9 @@ that its Driver removed the backing objects. Older controllers can report
 success while deletion is pending. Resolve any remaining cleanup before the
 upgrade. Leave TokenService storage and Compute delivery copies to their owners.
 
+Check the target Installation file for [obsolete Secret permissions](../../reference/authorization/default-users.md#how-occ-applies-the-configuration).
+OCC cannot start until you remove them.
+
 Review **current saved Agent drafts**. Stop followed by Deploy creates a new
 Agent revision from that draft, including unpublished edits. Review the draft
 together with the Harness overrides requested by the revision running before

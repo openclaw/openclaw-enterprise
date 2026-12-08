@@ -55,9 +55,9 @@ not import values or translate grants.
 **Cleanup still belongs to the preceding release.** Stop new writes, settle
 queued work and retire affected revisions. Delete each obsolete value through
 the original Driver while its record still identifies the owner. If ownership
-or deletion is uncertain, retain the record and retry. Migration 0128 refuses
-remaining records. It preserves internal Source and Client storage. Compute
-still owns delivery copies until the corresponding workload retires.
+or deletion is uncertain, retain the record and retry. The retirement migration
+refuses to run while records remain. It preserves internal Source and Client
+storage. Compute owns each delivery copy until the workload retires.
 
 ## Remaining work
 

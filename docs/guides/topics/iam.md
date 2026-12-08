@@ -312,8 +312,9 @@ bound Credential Source. With managed transactional Native IAM, OCC can
 [grant the Agent access at deployment](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
 Otherwise, grant access in the selected IAM policy before deployment.
 
-For example, a Namespace administrator can reuse a Role that grants only
-Source `operate`. Set `AGENT_SP` to the Agent's ServicePrincipal ID.
+To create the binding, you need Installation `administer` and `read` on the
+Namespace and the exact Source. Reuse a Role that grants only Source `operate`.
+Set `AGENT_SP` to the Agent's ServicePrincipal ID.
 
 ```sh
 ROLE_ID="$(occ iam role list -o json | jq -r 'map(select(.permissions == [{"action":"operate","resourceKind":"credential_source"}]))[0].id // empty')"
@@ -322,10 +323,9 @@ if [ -z "$ROLE_ID" ]; then
   ROLE_ID="$(occ iam role create --file role.json -o json | jq -r .id)"
 fi
 jq -n --arg p "$AGENT_SP" --arg r "$ROLE_ID" --arg s '<source-id>' \
-  '{subjectKind:"identity",subjectId:$p,roleId:$r,resourceKind:"secret",resourceId:$s}' > binding.json
+  '{subjectKind:"identity",subjectId:$p,roleId:$r,resourceKind:"credential_source",resourceId:$s}' > binding.json
 occ iam access-binding create --file binding.json
 ```
 
-Repeat the last two commands for each Source. Creating the binding also needs
-`read` on that exact Source. `occ iam access-binding list` shows the Agent's
-grants: their `SUBJECT` is `$AGENT_SP`.
+Repeat the last two commands for each Source. Run `occ iam access-binding list`
+and check the grants with `SUBJECT` equal to `$AGENT_SP`.
