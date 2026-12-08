@@ -43,7 +43,8 @@ resolved identity and provisioning choice in its candidate values before both re
 It refuses live identity drift before stopping writers. After an interrupted
 provisioning attempt, retries reuse a claim only when its original attempt, UID,
 ownership and specification can be confirmed; an uncertain outcome requires reconciliation.
-The first observed UID is durably recorded on the original attempt before retry preparation.
+The first observed UID is durably recorded on the original attempt before retry preparation;
+direct recovery must honor it before and after rollback and on resume.
 Before that observation, Helm's hook history cannot distinguish a replacement with identical
 attempt evidence. A retry keeps the frozen identity even when Kubernetes canonicalizes the
 size or assigns a default StorageClass.

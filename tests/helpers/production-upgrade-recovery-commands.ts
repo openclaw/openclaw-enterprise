@@ -235,6 +235,13 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       unlinkSync(path);
       return true;
     };
+    const replaceArchiveClaim = () => {
+      const claim = record(state.retainedArchiveClaim, "retained archive claim");
+      record(claim.metadata, "archive claim metadata").uid = "replacement";
+      record(state.recoveryResources, "recovery resources")[
+        "PersistentVolumeClaim/openclaw-enterprise-audit-archive"
+      ] = structuredClone(claim);
+    };
     const out = (value: unknown) =>
       io.stdout(typeof value === "string" ? value : JSON.stringify(value));
     const fail = (code: number, message?: string) => {
@@ -352,6 +359,9 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         state.worker = 1;
         state.rollbackSubmissions =
           journalInteger(state.rollbackSubmissions ?? 0, "Helm rollback submissions") + 1;
+        if (take("replace-archive-claim-after-rollback")) {
+          replaceArchiveClaim();
+        }
         save();
         if (take("lost-rollback-response")) {
           return fail(9);
@@ -575,6 +585,13 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         args.includes("get") &&
         args.includes("persistentvolumeclaim/openclaw-enterprise-audit-archive")
       ) {
+        if (
+          existsSync(join(root, "evidence", "helm-recovery", "intent.json")) &&
+          take("replace-archive-claim-before-rollback")
+        ) {
+          replaceArchiveClaim();
+          save();
+        }
         if (state.retainedArchiveClaim) {
           out(state.retainedArchiveClaim);
         }

@@ -446,7 +446,7 @@ def validate_archive_receipt(directory, receipt):
             and documents(read(root / "values.yaml"))[0].get("auditArchive", {}).get("_provisionClaim") is True,
             "original archive provisioning evidence changed")
     observed = root / "observed-archive-claim.json"
-    if observed.exists():
+    if observed.exists() or observed.is_symlink():
         require(load(observed) == receipt, "original archive claim observation changed")
     return provisioner(root, nonce, intent["predecessor"]["name"])
 
@@ -464,9 +464,14 @@ def check_archive_claim(desired, nonce, release, kubeconfig, context, namespace,
 
 
 def check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace):
-    if "archiveClaimSha256" not in record:
+    inherited = "archiveClaimSha256" in record
+    path = root / ("archive-claim.json" if inherited else "observed-archive-claim.json")
+    if not inherited and not (path.exists() or path.is_symlink()):
         return None
-    receipt = load(root / "archive-claim.json")
+    receipt = load(path)
+    require((receipt.get("sourceNonce") != record["nonce"]) if inherited
+            else receipt.get("sourceNonce") == record["nonce"],
+            "archive claim receipt does not identify the selected provisioning attempt")
     desired = validate_archive_receipt(directory, receipt)
     actual = check_archive_claim(desired, receipt["sourceNonce"], release, kubeconfig, context, namespace, receipt["uid"])
     return desired, actual
@@ -488,7 +493,7 @@ def reconcile_archive_retry(directory, release, helm_args):
         return receipt
     desired = provisioner(root, record["nonce"], release)
     observed = root / "observed-archive-claim.json"
-    receipt = load(observed) if observed.exists() else None
+    receipt = load(observed) if observed.exists() or observed.is_symlink() else None
     if receipt is not None:
         validate_archive_receipt(directory, receipt)
     actual = check_archive_claim(desired, record["nonce"], release, kubeconfig, context, namespace,
@@ -812,12 +817,24 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
     observed = []
     receipted_claim = check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
     if receipted_claim:
-        observed.append(receipted_claim)
+        claim, actual_claim = receipted_claim
+        claim_key = resource_key(claim, namespace)
+        claim_hooks = [hook for hook in hooks if resource_key(hook, namespace) == claim_key]
+        claim_ordinary = [item for item in ordinary if resource_key(item, namespace) == claim_key]
+        original_hook = claim["metadata"]["annotations"][ATTEMPT_ANNOTATION] == record["nonce"]
+        require(not claim_ordinary and ((len(claim_hooks) == 1 and claim_hooks[0] == claim)
+                                        if original_hook else not claim_hooks),
+                "archive claim is not the selected original hook or an inherited claim")
+        if not original_hook:
+            observed.append(receipted_claim)
     for desired in [*ordinary, *hooks]:
         actual = get(desired)
         metadata = actual["metadata"]
         require(metadata.get("uid") and not metadata.get("deletionTimestamp"),
                 "a recovery resource is missing or being deleted")
+        if receipted_claim and resource_key(desired, namespace) == claim_key:
+            require(metadata["uid"] == actual_claim["metadata"]["uid"],
+                    "previously provisioned archive claim identity changed")
         if desired in hooks:
             pod = verify_hook(desired, actual, record["nonce"], kube)
             if pod is not None:

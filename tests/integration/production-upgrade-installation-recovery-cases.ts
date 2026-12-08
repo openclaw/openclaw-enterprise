@@ -576,6 +576,19 @@ export function registerInstallationRecoveryCases({
     await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
     await f.run(...args, ...recoverHelm);
     assert.equal((await f.state()).rollbackSubmissions, 1);
+    const selected = mapping(
+      mapping(JSON.parse(await f.readEvidence("helm-started"))).attempt,
+    ).nonce;
+    assert.ok(typeof selected === "string");
+    assert.equal(
+      existsSync(join(f.evidence, "helm-attempts", selected, "observed-archive-claim.json")),
+      false,
+    );
+    assert.equal(
+      archiveClaimObservations(JSON.parse(await f.readEvidence("helm-recovery", "intent.json")))
+        .length,
+      1,
+    );
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
@@ -705,6 +718,111 @@ export function registerInstallationRecoveryCases({
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
+  const archiveClaimKey = "PersistentVolumeClaim/openclaw-enterprise-audit-archive";
+
+  async function prepareObservedOriginalArchive(t: TestContext) {
+    const f = await fixture(t, { recoveryHooks: true });
+    const args = await archiveOptIn(f);
+    const seeded = await f.state();
+    seeded.recoveryCandidateResources = [
+      {
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        metadata: { name: "openclaw-enterprise-audit-archive" },
+        data: { locationId: "custom-archive" },
+      },
+      {
+        apiVersion: "batch/v1",
+        kind: "Job",
+        metadata: { name: "openclaw-enterprise-audit-archive-test" },
+        spec: { template: { spec: { restartPolicy: "OnFailure" } } },
+      },
+    ];
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(seeded));
+    const failed = await loseHelmResponseWithCompletedHook(f, () => f.run(...args));
+    failed.helmStatus = "failed";
+    for (const hook of failed.recoveryRelease.hooks) {
+      hook.last_run.phase = "Succeeded";
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(failed));
+    await runWithInjectedFault(
+      f,
+      "fail-server-dry-run",
+      ...args,
+      "--resume",
+      "--migration-history-checked",
+    );
+    return { f, args, observed: await f.state() };
+  }
+
+  function replaceObservedClaim(state: RecoveryState) {
+    const replacement = structuredClone(state);
+    mappingAt(replacement.retainedArchiveClaim, "metadata").uid = "replacement";
+    mapping(replacement.recoveryResources)[archiveClaimKey] = structuredClone(
+      replacement.retainedArchiveClaim,
+    );
+    return replacement;
+  }
+
+  function archiveClaimObservations(intent: unknown) {
+    return list(mapping(intent).observedResources, "recovery resources").filter(
+      (item) =>
+        list(mapping(item).key, "resource key").slice(0, 2).join("/") ===
+        "v1/PersistentVolumeClaim",
+    );
+  }
+
+  test("direct recovery of the original provisioning attempt honors an aborted retry's claim observation", async (t) => {
+    const { f, args, observed } = await prepareObservedOriginalArchive(t);
+    const replacement = replaceObservedClaim(observed);
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(replacement));
+    await assert.rejects(
+      f.run(...args, ...recoverHelm),
+      /archive claim identity changed|recovery preconditions failed/,
+    );
+    assert.equal((await f.state()).rollbackSubmissions ?? 0, 0);
+    assert.equal(existsSync(join(f.evidence, "helm-recovery")), false);
+
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(observed));
+    await runWithInjectedFault(f, "fail-rollout-api", ...args, ...recoverHelm);
+    const acknowledged = await f.state();
+    assert.equal(acknowledged.rollbackSubmissions, 1);
+    const claims = archiveClaimObservations(
+      JSON.parse(await f.readEvidence("helm-recovery", "intent.json")),
+    );
+    assert.equal(claims.length, 1);
+    assert.equal(mapping(claims[0]).uid, mappingAt(observed.retainedArchiveClaim, "metadata").uid);
+
+    await writeFile(
+      join(f.directory, "state.json"),
+      JSON.stringify(replaceObservedClaim(acknowledged)),
+    );
+    for (const options of [["--resume"], [...recoverHelm]]) {
+      await assert.rejects(
+        f.run(...args, ...options),
+        /archive claim identity changed|Helm recovery is unresolved/,
+      );
+      assert.equal((await f.state()).rollbackSubmissions, 1);
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));
+    await f.run(...args, "--resume");
+    assert.equal((await f.state()).rollbackSubmissions, 1);
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
+  for (const stage of ["before", "after"] as const) {
+    test(`direct recovery refuses an observed original claim replacement ${stage} rollback without replay`, async (t) => {
+      const { f, args } = await prepareObservedOriginalArchive(t);
+      await f.failNext(`replace-archive-claim-${stage}-rollback`);
+      await assert.rejects(f.run(...args, ...recoverHelm), /Helm recovery did not complete/);
+      const submitted = stage === "after" ? 1 : 0;
+      assert.equal((await f.state()).rollbackSubmissions ?? 0, submitted);
+      assert.equal(existsSync(join(f.evidence, "helm-recovery", "acknowledged.json")), false);
+      await assert.rejects(f.run(...args, ...recoverHelm), /Helm recovery is unresolved/);
+      assert.equal((await f.state()).rollbackSubmissions ?? 0, submitted);
+    });
+  }
+
   test("a partially applied opt-in safely retries an exact candidate identity without the archive Job", async (t) => {
     const f = await fixture(t, { recoveryHooks: true });
     const args = await archiveOptIn(f);
@@ -831,6 +949,11 @@ export function registerInstallationRecoveryCases({
     await runWithInjectedFault(f, "fail-rollout-api", ...args, ...recoverHelm);
     const acknowledged = await f.state();
     assert.equal(acknowledged.rollbackSubmissions, 1);
+    assert.equal(
+      archiveClaimObservations(JSON.parse(await f.readEvidence("helm-recovery", "intent.json")))
+        .length,
+      1,
+    );
     const changed = structuredClone(acknowledged);
     mappingAt(changed.retainedArchiveClaim, "spec", "resources", "requests").storage = "2Gi";
     mapping(changed.recoveryResources)[key] = changed.retainedArchiveClaim;

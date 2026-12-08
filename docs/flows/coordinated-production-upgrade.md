@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-08
-last_updated_session: authoring-run/a34a9f69-624b-490d-8478-94828c805681
+last_updated_session: authoring-run/8ca1a4a1-4448-4056-95b9-fa1cadba17df
 ---
 
 # Production image upgrade flow
@@ -112,9 +112,8 @@ and live mappings; invalid evidence fails.
 `scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
 Exceptions cover curated Codex plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`resolve_archive` freezes both renders. `reconcile_archive_retry` durably binds the first
-observed claim UID to its provisioning attempt, then verifies identity and spec before
-omitting the hook. `verify_partial_archive_identity` requires the submitted ConfigMap and receipt.
+`resolve_archive` freezes renders. `reconcile_archive_retry` durably binds the source claim UID.
+`verify_partial_archive_identity` requires the submitted ConfigMap and receipt.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
@@ -213,9 +212,9 @@ no deletion or Pods, and the Worker receipt. Recheck Helm status and initializer
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
 `scripts/upgrade-helm-state.py:recover` checks the original Helm payload, release ownership, manifest namespaces,
-completed Job and Pod, and security contexts. Pod and PVC requests use Kubernetes
-quantity comparison. Retry recovery verifies the original archive claim receipt before
-and after rollback and on resume. `check-recovery` repeats admission before preflight
+completed Job and Pod, and security contexts. Recovery compares Kubernetes quantities and
+checks source or inherited claim observations through rollback and resume.
+`check-recovery` repeats admission before preflight
 and dispatch, including both application identities. Accepted or uncertain recovery
 permits readback only.
 
@@ -376,6 +375,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 15:30: Honor source claim observations during recovery. (authoring-run/8ca1a4a1-4448-4056-95b9-fa1cadba17df - 147cd9ff03aadf0aaf3f2a75cbb23288cb79bc87)
 
 - 2026-12-08 15:21: Preserve archive retry identity. (authoring-run/a34a9f69-624b-490d-8478-94828c805681 - 2eceaa167791ca8cf13a84392581c089cbcac265)
 
