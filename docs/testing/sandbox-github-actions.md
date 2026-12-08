@@ -47,8 +47,8 @@ Each Agent input contains:
 | `serviceKeyFile`                       | Absolute path to a plain service key or CLI JSON response. The caller needs exact Agent read and chat permissions. |
 | `namespaceId`, `agentId`, `revisionId` | The selected OCE identifiers.                                                                                      |
 | `kubeconfig`, `context`                | Absolute kubeconfig path and explicit `k3d-*` context.                                                             |
-| `kubernetesNamespace`, `pod`           | The selected Harness Pod and its OCE-managed namespace.                                                            |
-| `container`, `workspacePath`           | OpenShell: `agent`, `/sandbox/enterprise`. Box: `box-workload`, `/home/node/workspace`.                            |
+| `kubernetesNamespace`, `pod`           | The selected Harness Pod and namespace: OpenShell-owned for OpenShell, OCE-managed for Box.                        |
+| `container`, `workspacePath`           | OpenShell: `agent`, `/sandbox/oce/workspace`. Box: `box-workload`, `/home/node/workspace`.                         |
 
 Reference files and the selected uncompressed entry must each be at most 8 MiB.
 The test sends no service key, cluster credential or expected digest to an Agent.
@@ -78,6 +78,11 @@ private workspace directory prevents reuse of
 previous output. The observer checks the Pod and Agent revision before and after,
 reads the downloaded bytes, and extracts only the selected ZIP entry in memory.
 Expected digests come from the runner, not the model's response.
+
+Managed OpenShell keeps Agent labels across revisions. OCC's Harness status
+verifies the native revision and loaded policy; the observer also checks the
+Pod's native Sandbox owner UID and supplier identity. Box retains its revision
+Pod-label check. Both cases refuse a changed Pod UID.
 
 The test removes its output directory and preserves the supplied Agents and
 installations. If identity changes, it refuses cleanup on the replacement Pod;

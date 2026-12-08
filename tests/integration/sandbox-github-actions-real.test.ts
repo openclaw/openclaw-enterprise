@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { isAbsolute, posix } from "node:path";
 import { text } from "node:stream/consumers";
 import test from "node:test";
 
 import type { AgentRevisionWire, AgentWire } from "../../packages/contracts/src/api/resources.ts";
+import { protectedText, registerQaSecret } from "../helpers/qa-secrets.ts";
 
 type Driver = "openshell" | "strands-box";
 interface Digest {
@@ -155,12 +156,15 @@ async function input(driver: Driver) {
   assert.match(agent.agentId, /^agt_[a-f0-9-]{36}$/);
   assert.match(agent.revisionId, /^rev_[a-f0-9-]{36}$/);
   assert.match(agent.context, /^k3d-[a-z0-9-]+$/);
-  assert.match(agent.kubernetesNamespace, /^oce-[a-f0-9]{15}$/);
+  assert.match(
+    agent.kubernetesNamespace,
+    driver === "openshell" ? /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/ : /^oce-[a-f0-9]{15}$/,
+  );
   assert.match(agent.pod, /^[a-z0-9][a-z0-9.-]*$/);
   assert.equal(agent.container, driver === "openshell" ? "agent" : "box-workload");
   assert.equal(
     agent.workspacePath,
-    driver === "openshell" ? "/sandbox/enterprise" : "/home/node/workspace",
+    driver === "openshell" ? "/sandbox/oce/workspace" : "/home/node/workspace",
   );
   assert.ok(isAbsolute(agent.kubeconfig) && isAbsolute(agent.serviceKeyFile));
   return { fixture, agent, hostname, port };
@@ -175,15 +179,20 @@ for (const [driver, name] of [
     { skip: !selected, timeout: 900_000 },
     async (t) => {
       const { fixture, agent, hostname, port } = await input(driver);
-      let key = (await readFile(agent.serviceKeyFile, "utf8")).trim();
+      let key = await protectedText(agent.serviceKeyFile, "OCC service key");
       if (key.startsWith("{")) {
-        const value = JSON.parse(key);
-        key = value.data?.key ?? value.key;
+        try {
+          const value = JSON.parse(key);
+          key = value.data?.key ?? value.key;
+        } catch {
+          throw new Error("Expected an OCC service-key response file.");
+        }
       }
       assert.ok(
         typeof key === "string" && /^occ_[A-Za-z0-9_-]+$/.test(key),
         "Expected an OCC service key.",
       );
+      registerQaSecret(key);
       async function request(path: string, body?: object) {
         const response = await new Promise<import("node:http").IncomingMessage>(
           (resolve, reject) => {
@@ -272,10 +281,46 @@ for (const [driver, name] of [
         const pod = JSON.parse(kube(["get", "pod", agent.pod, "-o", "json"]));
         assert.ok(
           pod.metadata.labels["openclaw.dev/agent"] === agent.agentId &&
-            pod.metadata.labels["openclaw.dev/revision"] === agent.revisionId &&
+            pod.metadata.namespace === agent.kubernetesNamespace &&
+            typeof pod.metadata.uid === "string" &&
+            pod.metadata.uid.length > 0 &&
             !pod.metadata.deletionTimestamp,
-          "The observer Pod must belong to this Agent revision.",
+          "The observer Pod must belong to this Agent.",
         );
+        if (driver === "openshell") {
+          // Managed Sandboxes retain their Agent identity across revisions. OCC's
+          // harness-status read verifies the current native revision and loaded
+          // policy; the owner chain binds our observer to that Agent's live Pod.
+          const owner = pod.metadata.ownerReferences?.find(
+            (entry: { controller?: boolean; kind: string }) =>
+              entry.controller === true && entry.kind === "Sandbox",
+          );
+          assert.ok(owner, "The Harness Pod must have a native Sandbox controller.");
+          assert.match(owner.name, /^[a-z0-9][a-z0-9.-]*$/);
+          const sandbox = JSON.parse(
+            kube(["get", "sandboxes.agents.x-k8s.io", owner.name, "-o", "json"]),
+          );
+          assert.equal(sandbox.metadata.namespace, agent.kubernetesNamespace);
+          assert.ok(sandbox.metadata.uid && !sandbox.metadata.deletionTimestamp);
+          assert.equal(owner.apiVersion, sandbox.apiVersion);
+          assert.equal(owner.name, sandbox.metadata.name);
+          assert.equal(owner.uid, sandbox.metadata.uid);
+          const sandboxId = sandbox.metadata.labels?.["openshell.ai/sandbox-id"];
+          assert.ok(typeof sandboxId === "string" && sandboxId.length > 0);
+          assert.equal(pod.metadata.annotations?.["openshell.ai/sandbox-id"], sandboxId);
+          assert.equal(pod.metadata.labels["openshell.ai/boundary-pair"], sandboxId.toLowerCase());
+          assert.equal(pod.metadata.labels["openshell.ai/boundary-role"], "workload");
+          assert.equal(pod.metadata.labels["openclaw.dev/namespace"], agent.namespaceId);
+          assert.ok(
+            pod.status?.conditions?.some(
+              (condition: { type: string; status: string }) =>
+                condition.type === "Ready" && condition.status === "True",
+            ),
+            "Wait for the managed Harness Pod to be ready.",
+          );
+        } else {
+          assert.equal(pod.metadata.labels["openclaw.dev/revision"], agent.revisionId);
+        }
         return pod.metadata.uid as string;
       }
       const uid = await identity();
