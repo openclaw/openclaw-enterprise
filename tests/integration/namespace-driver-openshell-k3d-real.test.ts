@@ -388,15 +388,30 @@ test(
     assert.equal(initial[0].status, "provisioning");
     const forwards = new Map<
       string,
-      Promise<{ client: GrpcOpenShellGatewayClient; stop: () => Promise<void> }>
+      Promise<{
+        client: GrpcOpenShellGatewayClient;
+        hasExited: () => boolean;
+        stop: () => Promise<void>;
+      }>
     >();
-    const connected = (namespace: string) => {
+    const connected = async (namespace: string) => {
+      // The later Namespace reconciles while Helm starts the Gateway. kubectl can bind
+      // locally, then exit when the first RPC reaches a Pod that is not listening yet.
+      const cached = forwards.get(namespace);
+      if (cached) {
+        const transport = await cached;
+        if (transport.hasExited() && forwards.get(namespace) === cached) {
+          transport.client.close();
+          forwards.delete(namespace);
+        }
+      }
       let pending = forwards.get(namespace);
       if (!pending) {
         pending = fixture
           .startOpenShellGatewayPortForward(namespace)
           .then((forward) => ({
             client: new GrpcOpenShellGatewayClient({ endpoint: forward.url }),
+            hasExited: forward.hasExited,
             stop: forward.stop,
           }))
           .catch((error: unknown) => {
@@ -603,7 +618,11 @@ test(
         await worker.start();
       }
       await fixture.waitFor(
-        "all Namespace participants complete",
+        () =>
+          `all Namespace participants complete (${JSON.stringify({
+            outcomes: namespaceOutcomes.slice(-3),
+            transportFailures: transportFailures.slice(-3),
+          })})`,
         async () => {
           const observed = await request("GET", `/namespaces/${id}`);
           assert.equal(observed.status, 200);
