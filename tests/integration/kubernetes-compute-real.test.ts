@@ -2038,16 +2038,23 @@ test(
       },
     );
     assert.equal(confirmedWithdrawal.revisionId, redeployed.id);
-    const confirmation = await observerPool.query<{ actor_id: string; revision_id: string }>(
-      "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success' AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb",
-      [
-        primaryNamespaceId,
-        sourceBoundAgent.id,
-        redeployed.id,
-        JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
-      ],
-    );
-    assert.deepEqual(confirmation.rows, [
+    // Stop commits the revocation before the background writer delivers its audit event.
+    const confirmation = await waitFor("Gateway withdrawal audit delivery", async () => {
+      const { rows } = await observerPool.query<{ actor_id: string; revision_id: string }>(
+        `SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events
+         WHERE namespace_id=$1 AND resource_id=$2
+           AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'
+           AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb`,
+        [
+          primaryNamespaceId,
+          sourceBoundAgent.id,
+          redeployed.id,
+          JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
+        ],
+      );
+      return rows.length > 0 ? rows : undefined;
+    });
+    assert.deepEqual(confirmation, [
       { actor_id: pendingWithdrawal.requestedBy, revision_id: redeployed.id },
     ]);
     const survivingOwner = await request<CredentialSourceResponse>(
