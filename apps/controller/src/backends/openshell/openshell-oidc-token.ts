@@ -1,5 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { urlToHttpOptions } from "node:url";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import * as tls from "node:tls";
@@ -197,7 +198,23 @@ export class OpenShellOidcTokenSource {
         `OpenShell OIDC token endpoint returned ${response.status}${detail}.`,
       );
     }
-    const bodyText = await response.text();
+    let bodyText: string;
+    try {
+      bodyText = await response.text();
+    } catch (error) {
+      // The exchange deadline can end the body read after the headers arrived;
+      // report it like any other token-request timeout instead of leaking the
+      // transport error.
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new TransientDependencyError(
+          "sandbox_gateway",
+          "timeout",
+          "OpenShell OIDC token request failed (TimeoutError).",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     let payload: unknown;
     try {
       payload = JSON.parse(bodyText) as unknown;
@@ -273,6 +290,9 @@ async function postTokenRequest(
 ): Promise<TokenHttpResponse> {
   const target = new URL(url);
   const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+  // urlToHttpOptions strips the brackets URL.hostname keeps on IPv6 literals;
+  // Node's HTTP client rejects the bracketed spelling as a hostname.
+  const { protocol, hostname, port, path } = urlToHttpOptions(target);
   // Providing ca replaces the roots, so the compiled-in list always stays beside
   // the selected bundle; public-CA issuers keep verifying either way.
   const authority =
@@ -280,12 +300,22 @@ async function postTokenRequest(
       ? {}
       : { ca: [...certificateAuthorities, ...tls.rootCertificates] };
   return new Promise<TokenHttpResponse>((resolve, reject) => {
+    // requestTimeoutMs bounds the whole exchange, not only socket idleness: an
+    // issuer that keeps the connection warm with a dribbling response would
+    // otherwise hold every caller sharing this refresh past its budget while
+    // the gRPC deadline has not started. The deadline also bounds the body read,
+    // which rejects when the destroyed socket errors the response stream.
+    const deadline = setTimeout(() => {
+      const error = new Error("OpenShell OIDC token request exceeded its deadline.");
+      error.name = "TimeoutError";
+      request.destroy(error);
+    }, timeoutMs);
     const request = send(
       {
-        protocol: target.protocol,
-        hostname: target.hostname,
-        port: target.port,
-        path: `${target.pathname}${target.search}`,
+        protocol,
+        hostname,
+        port,
+        path,
         method: "POST",
         headers: { ...headers, "content-length": String(body.toString().length) },
         timeout: timeoutMs,
@@ -306,6 +336,7 @@ async function postTokenRequest(
       request.destroy(error);
     });
     request.on("error", reject);
+    request.on("close", () => clearTimeout(deadline));
     request.end(body.toString());
   });
 }
@@ -317,6 +348,17 @@ function readBounded(
   return new Promise<string>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let received = 0;
+    let ended = false;
+    const incomplete = () => {
+      if (ended) {
+        return;
+      }
+      // A destroyed socket (the request deadline, a dropped issuer) closes the
+      // stream without an error event; without this the read would never settle.
+      const error = new Error("OpenShell OIDC token endpoint response ended early.");
+      error.name = "TimeoutError";
+      reject(error);
+    };
     message.on("data", (chunk: Buffer) => {
       received += chunk.length;
       if (received > MAX_TOKEN_RESPONSE_BYTES) {
@@ -326,8 +368,16 @@ function readBounded(
       }
       chunks.push(chunk);
     });
-    message.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    message.on("error", reject);
+    message.on("end", () => {
+      ended = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    message.on("error", (error) => {
+      ended = true;
+      reject(error);
+    });
+    message.on("aborted", incomplete);
+    message.on("close", incomplete);
   });
 }
 
