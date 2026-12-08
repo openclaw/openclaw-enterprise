@@ -114,8 +114,21 @@ both historical 141-host revisions, 21 ordinary policy cases and 65 migration
 restore checks. These tests use synthetic GitHub issuance; Worker Compute is
 stubbed for recovery qualification.
 
-Live Box execution could not start: the stock 0.3.3 containment trampoline reports
-`setgroups: Permission denied` on this host. No containment feature was disabled.
-Live log/artifact downloads and end-to-end native HTTPS enforcement remain
-unverified. Engine checks do not prove those outcomes. Build, typecheck, lint, formatting, documentation, OpenAPI and boundary checks
-passed. Final CI is pending.
+The initial standalone Box probe stopped at `setgroups: Permission denied`.
+Subsequent supported Kubernetes installations ran real Agents on both OpenShell
+and stock Strands Box in public-HTTPS mode without disabling containment.
+Normal OCE chat drove managed GitHub API requests and followed redirects. The
+observer compared downloaded job-log, artifact ZIP and extracted-entry bytes
+with independent GitHub references; both Drivers matched all lengths and hashes.
+No observer credential or pre-signed URL was supplied to either Agent.
+
+The shared integration now admits the three scoped read-only Actions API
+families needed for discovery and downloads. Source scope, approval loss,
+withdrawal and stored-policy checks have PostgreSQL regression coverage.
+OpenShell development setup supplies the private Gateway CA to the supervisor
+without disabling TLS inspection. Main's Box IPv6 repair passed native
+Kubernetes admission and private IPv4/mapped-IPv4 denial checks.
+
+The [real-Agent suite](../../docs/testing/sandbox-github-actions.md) records the
+repeatable procedure and proof limits. [The PR](https://github.com/openclaw/openclaw-enterprise/pull/8456)
+tracks the exact runtime commits, refreshed-main qualification and final CI.
