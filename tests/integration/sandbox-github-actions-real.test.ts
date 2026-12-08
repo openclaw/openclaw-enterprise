@@ -1,0 +1,369 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { isAbsolute, posix } from "node:path";
+import { text } from "node:stream/consumers";
+import test from "node:test";
+
+import type { AgentRevisionWire, AgentWire } from "../../packages/contracts/src/api/resources.ts";
+
+type Driver = "openshell" | "strands-box";
+interface Digest {
+  bytes: number;
+  sha256: string;
+}
+interface PreparedAgent {
+  apiOrigin: string;
+  serviceKeyFile: string;
+  namespaceId: string;
+  agentId: string;
+  revisionId: string;
+  kubeconfig: string;
+  context: string;
+  kubernetesNamespace: string;
+  pod: string;
+  container: string;
+  workspacePath: string;
+}
+interface Fixture {
+  repository: string;
+  runId: string;
+  jobId: string;
+  artifactId: string;
+  artifactEntry: string;
+  expected: { log: Digest; archive: Digest; entry: Digest };
+  agents: Record<Driver, PreparedAgent>;
+}
+const selected = process.env.OCC_TEST_SANDBOX_ACTIONS_REAL === "1";
+const limit = 8 * 1024 * 1024;
+
+// The observer reads only files produced by the real Agent. It makes no network
+// request and receives neither reference hashes nor GitHub credentials.
+const observer = `
+const fs = require("node:fs");
+const path = require("node:path");
+const [workspace, name, action] = process.argv.slice(2);
+if (!/^\\.oce-actions-[a-f0-9-]{36}$/.test(name)) throw Error("Invalid proof directory");
+const directory = path.join(workspace, name);
+const exists = fs.existsSync(directory);
+if (action === "before") {
+  if (exists) throw Error("Proof directory already exists");
+  console.log("absent");
+} else {
+  if (exists && (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink())) {
+    throw Error("Unsafe proof directory");
+  }
+  if (action === "cleanup") {
+    fs.rmSync(directory, { recursive: true, force: true });
+    console.log("removed");
+  } else {
+    const files = {};
+    for (const name of ["run.json", "artifact-list.json", "job.log", "artifact.zip", "complete"]) {
+      const fd = fs.openSync(path.join(directory, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile() || stat.size > ${limit}) throw Error("Invalid proof file");
+        files[name] = fs.readFileSync(fd).toString("base64");
+      } finally { fs.closeSync(fd); }
+    }
+    console.log(JSON.stringify(files));
+  }
+}
+`;
+
+async function input(driver: Driver) {
+  const file = process.env.OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE;
+  assert.ok(file && isAbsolute(file), "Select the private Actions test input file.");
+  assert.ok(((await stat(file)).mode & 0o077) === 0, "The input file must be private.");
+  const fixture = JSON.parse(await readFile(file, "utf8")) as Fixture;
+  assert.match(fixture.repository, /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/);
+  assert.match(fixture.runId, /^[1-9][0-9]*$/);
+  assert.match(fixture.jobId, /^[1-9][0-9]*$/);
+  assert.match(fixture.artifactId, /^[1-9][0-9]*$/);
+  assert.ok(
+    typeof fixture.artifactEntry === "string" &&
+      fixture.artifactEntry.length > 0 &&
+      !fixture.artifactEntry.startsWith("/") &&
+      fixture.artifactEntry === posix.normalize(fixture.artifactEntry) &&
+      !fixture.artifactEntry.split("/").includes(".."),
+    "Select one relative artifact ZIP entry.",
+  );
+  for (const expected of Object.values(fixture.expected)) {
+    assert.ok(
+      Number.isSafeInteger(expected.bytes) && expected.bytes > 0 && expected.bytes <= limit,
+    );
+    assert.match(expected.sha256, /^[a-f0-9]{64}$/);
+  }
+  const agent = fixture.agents[driver];
+  assert.ok(agent, `Prepare the ${driver} Agent.`);
+  const origin = new URL(agent.apiOrigin);
+  assert.ok(
+    origin.protocol === "http:" &&
+      ["127.0.0.1", "[::1]"].includes(origin.hostname) &&
+      origin.href === origin.origin + "/",
+    "Use a numeric loopback OCC origin.",
+  );
+  assert.match(agent.namespaceId, /^ns_[a-f0-9-]{36}$/);
+  assert.match(agent.agentId, /^agt_[a-f0-9-]{36}$/);
+  assert.match(agent.revisionId, /^rev_[a-f0-9-]{36}$/);
+  assert.match(agent.context, /^k3d-[a-z0-9-]+$/);
+  assert.match(agent.kubernetesNamespace, /^oce-[a-f0-9]{15}$/);
+  assert.match(agent.pod, /^[a-z0-9][a-z0-9.-]*$/);
+  assert.equal(agent.container, driver === "openshell" ? "agent" : "box-workload");
+  assert.equal(
+    agent.workspacePath,
+    driver === "openshell" ? "/sandbox/enterprise" : "/home/node/workspace",
+  );
+  assert.ok(isAbsolute(agent.kubeconfig) && isAbsolute(agent.serviceKeyFile));
+  return { fixture, agent, origin };
+}
+
+for (const [driver, name] of [
+  ["openshell", "OpenShell"],
+  ["strands-box", "Strands Box"],
+] as const) {
+  test(
+    `${name} Agent downloads GitHub Actions logs and artifacts`,
+    { skip: !selected, timeout: 900_000 },
+    async (t) => {
+      const { fixture, agent, origin } = await input(driver);
+      let key = (await readFile(agent.serviceKeyFile, "utf8")).trim();
+      if (key.startsWith("{")) {
+        const value = JSON.parse(key);
+        key = value.data?.key ?? value.key;
+      }
+      assert.ok(
+        typeof key === "string" && /^occ_[A-Za-z0-9_-]+$/.test(key),
+        "Expected an OCC service key.",
+      );
+      async function request(path: string, body?: object) {
+        const response = await new Promise<import("node:http").IncomingMessage>(
+          (resolve, reject) => {
+            const req = httpRequest(
+              new URL(path, origin),
+              {
+                method: body ? "POST" : "GET",
+                headers: {
+                  "x-api-key": key,
+                  ...(body ? { "content-type": "application/json" } : {}),
+                },
+                signal: AbortSignal.timeout(body ? 600_000 : 30_000),
+              },
+              resolve,
+            );
+            req.on("error", () => reject(new Error("The selected OCC request failed.")));
+            req.end(body ? JSON.stringify(body) : undefined);
+          },
+        );
+        if (response.statusCode !== 200) {
+          response.destroy();
+          throw new Error(`The selected OCC request returned HTTP ${response.statusCode}.`);
+        }
+        try {
+          return JSON.parse(await text(response));
+        } catch {
+          throw new Error("Expected an OCC JSON response.");
+        }
+      }
+      function kube(args: string[], stdin?: string) {
+        try {
+          return execFileSync(
+            "kubectl",
+            [
+              "--kubeconfig",
+              agent.kubeconfig,
+              "--context",
+              agent.context,
+              "--namespace",
+              agent.kubernetesNamespace,
+              ...args,
+            ],
+            {
+              input: stdin,
+              encoding: "utf8",
+              stdio: ["pipe", "pipe", "pipe"],
+              timeout: 30_000,
+              maxBuffer: limit * 3,
+            },
+          ).trim();
+        } catch {
+          throw new Error("Could not inspect the selected Agent workspace.");
+        }
+      }
+      const cluster = kube([
+        "config",
+        "view",
+        "--minify",
+        "-o",
+        "jsonpath={.clusters[0].cluster.server}",
+      ]);
+      assert.ok(
+        ["127.0.0.1", "[::1]"].includes(new URL(cluster).hostname),
+        "Select a disposable loopback cluster.",
+      );
+      const path = `/namespaces/${agent.namespaceId}/agents/${agent.agentId}`;
+      async function identity() {
+        const { data: current }: { data: AgentWire } = await request(path);
+        assert.ok(current.id === agent.agentId && current.namespaceId === agent.namespaceId);
+        assert.equal(
+          current.activeRevisionId,
+          agent.revisionId,
+          "The selected Agent revision changed.",
+        );
+        assert.equal(current.desiredRuntimeState, "running");
+        const { data: deployment } = await request(`${path}/deployments/${agent.revisionId}`);
+        assert.equal(deployment.status, "succeeded", "Wait for successful deployment.");
+        const { data: harness } = await request(`${path}/harness-status`);
+        assert.ok(
+          harness.revisionId === agent.revisionId && harness.harness?.state === "running",
+          "Expected the selected running Harness.",
+        );
+        const pod = JSON.parse(kube(["get", "pod", agent.pod, "-o", "json"]));
+        assert.ok(
+          pod.metadata.labels["openclaw.dev/agent"] === agent.agentId &&
+            pod.metadata.labels["openclaw.dev/revision"] === agent.revisionId &&
+            !pod.metadata.deletionTimestamp,
+          "The observer Pod must belong to this Agent revision.",
+        );
+        return pod.metadata.uid as string;
+      }
+      const uid = await identity();
+      const { data: revision }: { data: AgentRevisionWire } = await request(
+        `${path}/revisions/${agent.revisionId}`,
+      );
+      assert.ok(revision.harness.id === "codex" && revision.harness.mode === "dedicated");
+      assert.equal(revision.harnessAuth.method, "credential_source");
+      assert.ok(
+        revision.sandboxDriverId &&
+          revision.repositoryCredentials?.grants?.some((g) => g.repository === fixture.repository),
+        "The revision must admit the selected repository through a Sandbox.",
+      );
+      if (driver === "strands-box") {
+        const policies = JSON.parse(
+          kube([
+            "get",
+            "networkpolicy",
+            "-l",
+            `openclaw.dev/agent=${agent.agentId},openclaw.dev/revision=${agent.revisionId}`,
+            "-o",
+            "json",
+          ]),
+        );
+        assert.ok(
+          policies.items.some(
+            (p: { spec: { egress?: { to?: { ipBlock?: { cidr?: string } }[] }[] } }) =>
+              p.spec.egress?.some((r) => r.to?.some((peer) => peer.ipBlock?.cidr === "0.0.0.0/0")),
+          ),
+          "Use Box public-https-443 mode; pinned-endpoints cannot qualify wildcard downloads.",
+        );
+      }
+      const directory = `.oce-actions-${randomUUID()}`;
+      const proof = randomUUID();
+      const observe = (action: string) =>
+        kube(
+          [
+            "exec",
+            "-i",
+            agent.pod,
+            "-c",
+            agent.container,
+            "--",
+            "/usr/local/bin/node",
+            "-",
+            agent.workspacePath,
+            directory,
+            action,
+          ],
+          observer,
+        );
+      assert.equal(observe("before"), "absent");
+      t.after(async () => {
+        assert.equal(await identity(), uid);
+        assert.equal(observe("cleanup"), "removed");
+      });
+      const output = posix.join(agent.workspacePath, directory);
+      // gh follows GitHub's redirects internally. No Location header or signed URL
+      // enters a prompt, argv, model response or evidence. Reference hashes stay here.
+      const script =
+        `set -eu\nset +x\numask 077\nunset GH_DEBUG DEBUG\nmkdir '${output}'\ntest -n "\${GITHUB_TOKEN:-}"\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/runs/${fixture.runId}' > '${output}/run.json' 2> '${output}/run-error'\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts?per_page=1' > '${output}/artifact-list.json' 2> '${output}/list-error'\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/jobs/${fixture.jobId}/logs' > '${output}/job.log' 2> '${output}/log-error'\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts/${fixture.artifactId}/zip' > '${output}/artifact.zip' 2> '${output}/artifact-error'\n` +
+        `printf '%s' '${proof}' > '${output}/complete'\nprintf '%s\\n' 'DOWNLOADS_COMPLETE'`;
+      const reply = await request(`/agents/${agent.agentId}/chat`, {
+        user: `ACTIONS_PROOF_${randomUUID()}`,
+        stream: false,
+        messages: [
+          {
+            role: "user",
+            content:
+              "Use your native shell tool to run this script exactly once. Keep credentials, headers, response bodies, stderr and signed URLs private. Do not change configuration or permissions. Reply only DOWNLOADS_COMPLETE after the command succeeds.\n\n" +
+              script,
+          },
+        ],
+      });
+      assert.ok(reply.choices?.[0]?.message?.role === "assistant", "Expected a real Agent reply.");
+      assert.equal(await identity(), uid, "The Harness Pod changed during the download.");
+      const files = JSON.parse(observe("read")) as Record<string, string>;
+      assert.ok(
+        Buffer.from(files.complete!, "base64").toString() === proof,
+        "The Agent did not finish both downloads.",
+      );
+      // Metadata and a family-root listing prove that normal discovery works as
+      // well as redirecting leaf endpoints. Never print either private response.
+      let run: { id?: number; repository?: { full_name?: string } };
+      let listing: { total_count?: number; artifacts?: unknown[] };
+      try {
+        run = JSON.parse(Buffer.from(files["run.json"]!, "base64").toString());
+        listing = JSON.parse(Buffer.from(files["artifact-list.json"]!, "base64").toString());
+      } catch {
+        throw new Error("GitHub Actions discovery did not return JSON.");
+      }
+      assert.ok(
+        String(run.id) === fixture.runId &&
+          run.repository?.full_name?.toLowerCase() === fixture.repository,
+        "The Agent did not discover the selected repository's run.",
+      );
+      assert.ok(
+        typeof listing.total_count === "number" &&
+          listing.total_count > 0 &&
+          Array.isArray(listing.artifacts) &&
+          listing.artifacts.length === 1,
+        "The Agent did not complete the admitted artifact-family listing.",
+      );
+      const log = Buffer.from(files["job.log"]!, "base64");
+      const archive = Buffer.from(files["artifact.zip"]!, "base64");
+      let entry: Buffer;
+      try {
+        entry = execFileSync(
+          "python3",
+          [
+            "-c",
+            "import sys,io,zipfile\nz=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))\ni=z.getinfo(sys.argv[1])\nassert not i.is_dir() and i.file_size <= 8388608\nsys.stdout.buffer.write(z.read(i))",
+            fixture.artifactEntry,
+          ],
+          { input: archive, stdio: ["pipe", "pipe", "pipe"], timeout: 10_000, maxBuffer: limit },
+        );
+      } catch {
+        throw new Error("The Agent archive did not contain the selected ZIP entry.");
+      }
+      for (const [kind, bytes] of [
+        ["log", log],
+        ["archive", archive],
+        ["entry", entry],
+      ] as const) {
+        assert.ok(
+          bytes.length === fixture.expected[kind].bytes &&
+            createHash("sha256").update(bytes).digest("hex") === fixture.expected[kind].sha256,
+          `The Agent's ${kind} bytes differ from the independently obtained GitHub reference.`,
+        );
+      }
+      t.diagnostic(
+        `${name}: real Agent job-log, artifact ZIP and extracted-entry bytes match independent references on ${agent.revisionId}.`,
+      );
+    },
+  );
+}

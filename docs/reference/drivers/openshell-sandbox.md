@@ -1,6 +1,6 @@
 # OpenShell SandboxDriver
 
-Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
+Use [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/releases/tag/v0.1.11) with [Kubernetes Compute](kubernetes-compute.md) and dedicated Codex or native OpenClaw; embedded execution is unsupported. [Credential Proxy](credential-proxy.md) delivers managed Sources; revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [qualification](#remaining-qualification-work).
 
 For Namespace-owned Gateways, see [setup](openshell-sandbox/namespace-gateway.md).
 
@@ -13,7 +13,7 @@ routing, and the per-Agent Gateway. Sandbox owns:
 - `configureAgent` pins either dedicated Harness’s main workspace to the Sandbox data mount before OCC saves the revision. Codex retains app-server containment policy.
 - `validateWorkspaceSetup` admits initial files only for that workspace and one main Agent (or no roster). Compute checks storage and identity; Sandbox initializes the mount.
 - In `operator` mode, `ensureNamespace` applies labels, workspace resources, and NetworkPolicies and owns the active Workspace. A [preprovisioned namespace](kubernetes-compute/preprovisioned-namespace.md) only verifies them.
-- `provisionHarness` creates and returns a Sandbox with a [runtime Provider](openshell-sandbox/harness-providers.md#dedicated-runtime-providers), validating Codex routing. Codex exposes app-server; native OpenClaw connects outward to Gateway and may expose a failure endpoint until enrollment. [Workspace initialization](../../flows/workspace-files.md#2-deployment-initializes-storage-before-execution) precedes execution.
+- `provisionHarness` validates routing and creates a Sandbox with a [runtime Provider](openshell-sandbox/harness-providers.md#dedicated-runtime-providers). Codex exposes app-server; native OpenClaw connects outward and may expose a failure endpoint until enrollment. [Workspace initialization](../../flows/workspace-files.md#2-deployment-initializes-storage-before-execution) precedes execution.
 - `provisionStagedHarness` creates an idle Sandbox for managed credentials. After policy and Provider readiness, Compute installs launch inputs with `prepareStagedHarness`. `activateStagedHarness` passes current Provider placeholders via fresh `ExecSandbox`; the supervisor starts the Harness.
 - OpenShell's controller creates and owns the Sandbox's Harness Pod.
 - `cleanup` derives Sandbox identity on retirement, even without its Pod. Namespace cleanup verifies ownership and removes the Workspace and configured resources before Compute deletes the namespace.
@@ -86,7 +86,7 @@ Without `policy.filesystem`, read-only paths include `/bin`, `/usr`, `/lib`, `/p
 
 An explicit policy replaces defaults; the Driver adds required mounts, the runtime root, and `/tmp`. Include `/opt/devtools` in `policy.filesystem.readOnly` for packaged native tools. Deploy a new revision to change an existing Sandbox’s launch policy.
 
-Startup rejects unknown Kubernetes, policy, and Gateway readiness keys. Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses `spec.template.resources`; operator mounts remain in `spec.template.driver_config`. Ephemeral-storage defaults are `256Mi` request and `1Gi` limit. Provider templates can override sizing; verify the rendered container resources. Legacy adoption and maintenance reject sizing in `driver_config`. Redeploy after upgrading. See [service-mode recovery](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+Startup rejects unknown Kubernetes, policy, and Gateway readiness keys. Use quoted non-negative `kubernetes.agentResources` quantities. Sizing uses `spec.template.resources`; mounts use `spec.template.driver_config`. Ephemeral storage defaults to `256Mi` request and `1Gi` limit. Verify rendered resources: Provider templates can override sizing. Legacy adoption and maintenance reject `driver_config` sizing; redeploy after upgrading. See [service-mode recovery](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
 In operator mode, `kubernetes.agentResourceOverrides` binds exact `namespaceId` and `agentId`
 pairs. Set `cpu` or `memory` in `requests` and `limits`. Omitted keys inherit
@@ -147,7 +147,7 @@ listing `openclaw.dev/*`, `app.kubernetes.io/name`, and
 `app.kubernetes.io/managed-by`; otherwise deployment fails with
 `SANDBOX_POD_LABELS_NOT_PERMITTED`. Workspace names match pre-provisioned namespaces: `oce-` plus a 15-character digest.
 
-The [development profile](../../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile) installs the Gateway in `oce-system` (Kubernetes) or `openshell-system` (Compose) and Agent Sandbox in `agent-sandbox-system`. The launcher renders `openshell-workspace` separately. The Driver applies these trusted resources before creating each Workspace without additional Helm releases.
+The [development profile](../../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile) installs OpenShell in `oce-system` (Kubernetes) or `openshell-system` (Compose), and Agent Sandbox in `agent-sandbox-system`. The Driver applies separately rendered `openshell-workspace` resources before Workspace creation, without per-Workspace Helm releases.
 
 Kubernetes-only installations enable Gateway TLS, mTLS and authentication; static inference requires opt-in. Compose permits unauthenticated Gateway access. Control-plane RPCs and Harness traffic share a port; NetworkPolicies cannot give Agent Gateways service-only authority. Use only owned disposable development clusters.
 
@@ -160,8 +160,8 @@ before Sandbox creation. After supervisor readiness, Sandbox initializes
 [private workspace inputs](../../flows/workspace-files.md#2-deployment-initializes-storage-before-execution)
 through private stdin; the Harness verifies completion at its effective path.
 
-For dedicated Codex, OpenShell's `configureAgent` hook removes
-`appServer.networkProxy` and adds this before OCC validates and saves the Agent revision:
+`configureAgent` removes dedicated Codex's `appServer.networkProxy` and adds this
+before revision validation and save:
 
 ```json
 {
@@ -204,12 +204,11 @@ session releases its slot; idle workers are not retired automatically.
 ## Kubernetes and admission requirements
 
 Keep tenant namespaces under restricted Pod Security Admission. OCE does not
-create a RuntimeClass, select a node runtime, or configure PSA exemptions or API
-server admission flags. The supported OpenShell workload, bootstrap, and supervisor
-containers run non-root without added capabilities or privilege escalation.
-Retain approved images, ServiceAccounts, namespace ownership, and default-deny
-networking. A compatible node runtime and the qualification checks below remain
-required; omitting runtime selection does not establish runtime compatibility.
+create RuntimeClasses, select node runtimes, or configure PSA exemptions or API
+server admission flags. Workload, bootstrap, and supervisor containers run
+non-root without added capabilities or privilege escalation. Retain approved
+images, ServiceAccounts, namespace ownership, and default-deny networking.
+Verify node compatibility through the qualification checks below.
 
 ### Gateway Kubernetes authority
 
@@ -222,7 +221,6 @@ The [operator ClusterRole](https://github.com/ai-openshell/openshell/blob/2b03ec
 permits cluster-wide Sandbox and Pod mutations. The
 [0.1.11 Workspace Role](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/deploy/helm/openshell-workspace/templates/role.yaml#L40-L58)
 adds Pod create/delete/list/patch/watch and Service/NetworkPolicy create/get.
-The 0.1.6 operator ClusterRole already granted these verbs cluster-wide.
 Disabling sandbox updates, namespace labels and NetworkPolicies
 do not limit Kubernetes permissions. OCE's legacy integration requires operator mode.
 
@@ -298,7 +296,7 @@ access for authenticated Sandbox and Credential Proxy callers.
 OpenShell gateway authentication must bind each trusted control-plane caller to
 the requested Sandbox or Pod identity. Provider-managed files require real
 Kubernetes proof of their lifecycle, limits, direct-open behavior, and failures.
-The proxy-mediated workspace-node enrollment above requires an exact k3d proof.
+Proxy-mediated workspace-node enrollment needs k3d verification.
 Missing admission, node enrollment, or gateway guarantees must fail the Agent revision
 instead of launching a weakened Harness.
 
@@ -316,7 +314,6 @@ becomes `RUNTIME_LOGS_SANDBOX_NOT_FOUND`. See
 - If managed delivery fails, check that the selected TokenService owns the
   Source and that the paired Proxy can reach the Sandbox. Verify the
   [Source and delivery status](../credential-sources.md#retry-credential-delivery).
-- For an unavailable Gateway, check Service and Pod readiness.
 - For `SANDBOX_HARNESS_UNSUPPORTED`, select dedicated Codex or OpenClaw.
 - `OpenShell refused <method>: ... limit of durable request admissions ...`
   reports `SANDBOX_ADMISSION_LIMIT_REACHED`. Raise the
@@ -336,18 +333,15 @@ becomes `RUNTIME_LOGS_SANDBOX_NOT_FOUND`. See
 
 ### Private CAs for Gateway peers
 
-Inspected workspace-node traffic has a separate destination trust requirement.
-The OpenShell supervisor verifies the upstream OCE Gateway certificate. Its
-issuing CA must be in the public `ca.crt` bundle of the ConfigMap selected by
-the OpenShell chart's `supervisor.network.additionalCaConfigMapName`. Supplying
-the CA only to the workload does not configure the supervisor. Keep TLS
-inspection and certificate verification enabled.
+For inspected workspace-node traffic, configure supervisor trust with the OCE
+Gateway CA's public `ca.crt` ConfigMap through
+`supervisor.network.additionalCaConfigMapName`; workload trust alone is insufficient.
+Keep TLS inspection and certificate verification enabled.
 
-The Kubernetes-only `occ dev up` workflow configures this trust from its private
-routing CA before it returns ready. For an operator-managed installation,
-configure the [pinned chart's additional destination CAs](https://github.com/ai-openshell/openshell/blob/v0.1.11/deploy/helm/openshell/README.md#additional-destination-cas).
-After changing the bundle, restart the OpenShell Gateway and redeploy affected
-Agents so their supervisors receive it. Do not put private keys in the bundle.
+Kubernetes-only `occ dev up` configures this trust before returning ready.
+Operators configure [additional destination CAs](https://github.com/ai-openshell/openshell/blob/v0.1.11/deploy/helm/openshell/README.md#additional-destination-cas).
+After bundle changes, restart the OpenShell Gateway and redeploy affected Agents.
+Never include private keys.
 
 If both `pkiInitJob.enabled` and `certManager.enabled` are false and the Gateway container does not trust the issuing CA, set:
 

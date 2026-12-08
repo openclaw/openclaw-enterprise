@@ -245,6 +245,7 @@ function openShellGitCase(mode: "configured" | "live") {
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "write" },
+        { metadata: "read", contents: "read", actions: "read" },
       ],
       tokenResponse(packet) {
         if (corruptedReply === undefined) {
@@ -1505,6 +1506,67 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal(cleared.statusCode, 200);
       assert.deepEqual(cleared.json().data.repositoryAccess, empty);
       assert.equal(cleared.json().data.repositoryAssignmentVersion, undefined);
+
+      // A discovered installation must retain Actions approval, not just the
+      // Source's old token scope. Exercise review, deployment and withdrawal via HTTP.
+      github.installations[0]!.permissions.actions = "read";
+      const installationsPath = `/credential-clients/${clientId}/github-app/installations`;
+      const actionsReview = await request("GET", installationsPath);
+      assert.equal(actionsReview.statusCode, 200, actionsReview.body);
+      const actionsApproval = await request("PUT", installationsPath, {
+        version: actionsReview.json().data.version,
+        installations: actionsReview.json().data.installations,
+      });
+      assert.equal(actionsApproval.statusCode, 200, actionsApproval.body);
+      const actionsReader = await create((await offered())(["read", "read"]));
+      assert.equal(actionsReader.statusCode, 201, actionsReader.body);
+      const actionsAgentId: string = actionsReader.json().data.id;
+      const actionsDeploy = await request("POST", `${base}/agents/${actionsAgentId}/deploy`, {});
+      assert.equal(actionsDeploy.statusCode, 202, actionsDeploy.body);
+      const actionsRevision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, actionsAgentId, actionsDeploy.json().data.id),
+      );
+      assert.ok(actionsRevision?.credentialDeployment);
+      assert.deepEqual(
+        actionsRevision.credentialDeployment.injectionPolicies
+          .find(({ bindingRef }) => bindingRef === "repository")!
+          .allowedRequests.filter(({ host }) => host === "api.github.com")
+          .map(({ requestPolicy }) => requestPolicy?.path)
+          .sort(),
+        repositories
+          .flatMap(({ repository }) =>
+            ["runs", "jobs", "artifacts"].map(
+              (resource) => `/repos/${repository.toLowerCase()}/actions/${resource}/**`,
+            ),
+          )
+          .sort(),
+      );
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+        actions: "read",
+      });
+      Reflect.deleteProperty(github.installations[0]!.permissions, "actions");
+      const actionsLost = await request("GET", installationsPath);
+      assert.equal(actionsLost.statusCode, 200, actionsLost.body);
+      assert.ok(
+        await state.read((view) =>
+          view.operations.findWork(repositoryRemovalWorkKey(actionsRevision.id)),
+        ),
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), actionsRevision.id],
+        ),
+        {
+          code: "23514",
+          message: "GitHub Actions reads require current approval for the repository",
+        },
+      );
       return;
     }
     assert.ok(runtime.repositoryRegistry);
@@ -5758,6 +5820,101 @@ for (const scenario of actionsAdmissionCases) {
         );
       };
 
+      const assertActionsPersistence = async (revision: Readonly<AgentRevision>) => {
+        const stored = await pool.query(
+          "SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1",
+          [revision.id],
+        );
+        const original = stored.rows[0].admitted_spec;
+        const shapeIsValid = async (spec: unknown) =>
+          (
+            await pool.query(
+              "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+              [JSON.stringify(spec), namespaceId],
+            )
+          ).rows[0].valid;
+        const insert = async (spec: unknown) => {
+          const db = await pool.connect();
+          try {
+            await db.query("BEGIN");
+            const inserted = await db.query(
+              `INSERT INTO occ.agent_revisions
+                (id, namespace_id, agent_id, revision_number, admitted_spec,
+                 admitted_at, backend_id, gateway_managed_mode)
+               SELECT $1, namespace_id, agent_id, revision_number + 1, $3::jsonb,
+                      admitted_at, backend_id, gateway_managed_mode
+               FROM occ.agent_revisions WHERE id = $2`,
+              ["rev_" + randomUUID(), revision.id, JSON.stringify(spec)],
+            );
+            assert.equal(inserted.rowCount, 1);
+            await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+          } finally {
+            await db.query("ROLLBACK");
+            db.release();
+          }
+        };
+        await insert(original);
+        // Change both copies of a request so membership checks cannot mask the
+        // repository boundary or GET-only invariant being exercised.
+        for (const change of ["repository", "method"] as const) {
+          const spec = structuredClone(original);
+          const rules = [
+            ...spec.credential_deployment.networkAccessPolicy.allowed,
+            ...spec.credential_deployment.injectionPolicies.flatMap(
+              (policy: {
+                allowedRequests: { requestPolicy?: { method: string; path: string } }[];
+              }) => policy.allowedRequests,
+            ),
+          ];
+          for (const rule of rules) {
+            if (rule.requestPolicy?.path === `/repos/${fixtureRepository}/actions/runs/**`) {
+              if (change === "repository") {
+                rule.requestPolicy.path = "/repos/other/unselected/actions/runs/**";
+              } else {
+                rule.requestPolicy.method = "POST";
+              }
+            }
+          }
+          assert.equal(await shapeIsValid(spec), false);
+          await assert.rejects(insert(spec), { code: "23514" });
+        }
+
+        // Enroll a real narrower Source through TokenService. Its synthetic issuer
+        // grants Git read only; an otherwise valid Actions revision must not reuse it.
+        const narrower = await openShellDefault.owner.createSource(
+          {
+            type: "github-app-installation",
+            namespaceId,
+            name: "Git without Actions",
+            credentialClientId: clientId,
+            scope: {
+              appId: fixtureAppId,
+              installationId: fixtureInstallationId,
+              repositories: [{ repository: fixtureRepository, repositoryId: fixtureRepositoryId }],
+              permissions: { metadata: "read", contents: "read" },
+            },
+          },
+          t.signal,
+        );
+        const binding = revision.credentialDeployment!.bindings.find(
+          ({ consumer }) => consumer.kind === "repository",
+        );
+        assert.ok(binding);
+        const missingActions = JSON.parse(
+          JSON.stringify(original).replaceAll(binding.sourceRef.id, narrower.id),
+        );
+        assert.equal(await shapeIsValid(missingActions), true);
+        await assert.rejects(insert(missingActions), {
+          code: "23514",
+          message: "GitHub Actions reads require a ready Source with Actions read permission",
+        });
+        const removed = await openShellDefault.request(
+          "DELETE",
+          `${base}/credential-sources/${narrower.id}`,
+        );
+        assert.equal(removed.statusCode, 204, removed.body);
+      };
+
       const makeOpenShellRuntime = async (deploymentNetworkGrants?: boolean) => {
         const installation = structuredClone(baseInstallation);
         installation.drivers.compute.id = controller.selectedDriver("compute").id;
@@ -5837,11 +5994,18 @@ for (const scenario of actionsAdmissionCases) {
         occ.selectDriver("compute", runtime.computeDriver.id);
         installSelectedSandboxDrivers(occ, runtime);
         occ.installPluginDrivers([new OCCPluginDriver()]);
-        await installTokenServiceDriver(occ, withInstallationSecret(runtime, driver), state, {
-          githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
-        });
+        const owner = await installTokenServiceDriver(
+          occ,
+          withInstallationSecret(runtime, driver),
+          state,
+          {
+            githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
+          },
+        );
+        assert.ok(owner instanceof OCCTokenServiceDriver);
         const app = createApp(occ);
         return {
+          owner,
           runtime,
           occ,
           request: (
@@ -5987,6 +6151,9 @@ for (const scenario of actionsAdmissionCases) {
         );
         assert.ok(osRev?.credentialDeployment);
         assertActionsApi(osRev, !scenario.legacyInventory);
+        if (!scenario.legacyInventory) {
+          await assertActionsPersistence(osRev);
+        }
         assert.equal(osRev.sandboxPolicy?.deploymentGrants?.length, expectedGrantCount);
         assert.equal(osRev.sandboxPolicy?.additions.length, 0);
         // Exercise the database constraint's predicate on a real persisted revision.
@@ -6307,6 +6474,9 @@ for (const scenario of actionsAdmissionCases) {
           : expectedGrantCount;
       assert.equal(boxPublicRev.sandboxPolicy?.deploymentGrants?.length ?? 0, expectedDownloads);
       assertActionsApi(boxPublicRev, expectedDownloads > 0 && !scenario.legacyInventory);
+      if (expectedDownloads > 0 && !scenario.legacyInventory) {
+        await assertActionsPersistence(boxPublicRev);
+      }
       assert.equal(boxPublicRev.sandboxPolicy?.additions.length, 0);
       const boxActionsAllowed =
         boxPublicRev.credentialDeployment!.networkAccessPolicy.allowed.filter((m) =>

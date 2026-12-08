@@ -103,16 +103,15 @@ cap manifests at 32 MiB. Network/HTTP 408/429/5xx/618 failures allow eight cance
 60-second attempts starting within 120 seconds. Retries remove partial `0600`
 archives, preserving existing files.
 
-The launcher enables `enable_gateway_service_routing` in the OpenShell chart.
-OCC and the Agent Gateway use this listener for HTTP and WebSocket connections
-to the Harness. OpenShell 0.1.11 disables the listener's service routes by default.
+The launcher enables `enable_gateway_service_routing`, disabled by default in
+OpenShell 0.1.11, for OCC and Agent Gateway HTTP/WebSocket connections to the Harness.
 
 After private routing is ready,
 [`configureOpenShellDestinationTrust`](../../internal/occdev/openshell_destination_trust.go)
-copies only its public CA into an immutable ConfigMap and selects it with
-`supervisor.network.additionalCaConfigMapName`. OpenShell distributes the CA to
-its supervisors for inspected upstream TLS. An invalid CA or failed chart
-upgrade stops startup. Workload trust alone cannot satisfy this connection.
+supplies its public CA through an immutable ConfigMap selected by
+`supervisor.network.additionalCaConfigMapName`. Supervisors need this CA for
+inspected upstream TLS; workload trust alone is insufficient. An invalid CA
+or failed chart upgrade stops startup.
 
 `prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
 manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.

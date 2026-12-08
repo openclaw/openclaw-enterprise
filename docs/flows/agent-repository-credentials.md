@@ -182,11 +182,12 @@ request assembly for OpenShell and Box. Driver helpers select executable or
 whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
 Native compilers retain enforcement and withdrawal.
 
-Eligible Actions downloads add `githubActionsReadRequests` from the GitHub
-registry module: credentialed GET run, job and artifact families for each
-verified repository. The same opt-outs govern API requests and storage grants.
-The API requests let `gh` obtain its own signed redirects; storage destinations
-remain outside the credential-injection policy.
+`apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
+adds credentialed GET run, job and artifact families per verified repository.
+Opt-outs govern API and storage grants. `gh` follows signed
+redirects; storage destinations receive no GitHub credential.
+Migration [0130](../../migrations/0130_github_actions_repository_reads.sql) checks
+Source authority and request scope on INSERT; withdrawal remains mutable.
 
 The [access-level reference](../reference/repository-credentials/access-levels.md)
 owns publication, issue, read and download conditions. OCC freezes the Source and

@@ -5,6 +5,7 @@ const scenarioPresets = {
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
+  "sandbox-github-actions": ["Codex"],
   "namespace-lifecycle": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
   "scratch-volume": ["Codex"],
@@ -47,6 +48,7 @@ export function selectQaMatrix(env = process.env) {
         "openshell-template-resources",
         "openshell-optional-plugin-withdrawal",
         "openshell-token-service-agent",
+        "sandbox-github-actions",
         "codex-search-config",
         "harness-overrides",
       ].includes(name),
@@ -75,6 +77,12 @@ export function selectQaMatrix(env = process.env) {
     assert.equal(scenarios.length, 1, "oidc-agent-chat requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "oidc-agent-chat requires Kubernetes");
     assert.equal(preset, "OpenClaw", "oidc-agent-chat requires the OpenClaw preset");
+  }
+  const sandboxGithubActions = scenarios.includes("sandbox-github-actions");
+  if (sandboxGithubActions) {
+    assert.equal(scenarios.length, 1, "sandbox-github-actions requires an exclusive selection");
+    assert.equal(installation, "kubernetes", "sandbox-github-actions requires Kubernetes");
+    assert.equal(preset, "Codex", "sandbox-github-actions requires dedicated Codex");
   }
   const tokenServiceAgent = scenarios.includes("openshell-token-service-agent");
   if (tokenServiceAgent) {
@@ -123,6 +131,7 @@ export function selectQaMatrix(env = process.env) {
             "oidc-agent-chat",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && applies(scenario, value, name),
       ),
       unselected: allScenarios.filter(
@@ -138,6 +147,7 @@ export function selectQaMatrix(env = process.env) {
             "oidc-agent-chat",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) &&
           applies(scenario, value, name) &&
           !scenarios.includes(scenario),
@@ -155,6 +165,7 @@ export function selectQaMatrix(env = process.env) {
             "oidc-agent-chat",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && !applies(scenario, value, name),
       ),
     })),
@@ -180,6 +191,9 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (sandboxGithubActions) {
+    requiredEnv.push("OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE");
+  }
   if (tokenServiceAgent) {
     requiredEnv.push(...tokenServiceAgentLane.requiredEnv);
   }
@@ -410,6 +424,7 @@ export function selectQaMatrix(env = process.env) {
     presets,
     optionalPluginWithdrawal,
     tokenServiceAgent,
+    sandboxGithubActions,
     templateResources,
     cells,
     scenarios,

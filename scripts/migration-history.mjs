@@ -259,6 +259,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 126 && completedCount > 126) {
     return "preSandboxWildcardGrants";
   }
+  if (count === 127 && completedCount > 127) {
+    return "preGitHubActionsRepositoryReads";
+  }
   if (count === completedCount) {
     return "completed";
   }
