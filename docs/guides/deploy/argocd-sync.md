@@ -2,6 +2,28 @@
 
 Use this procedure with the [direct Argo CD example](argocd-control-plane.md) and its protected Bash session. Keep one operator. Limit project, repository, Application and sync access to trusted platform administrators. They can change cluster RBAC or bypass the checks.
 
+## Change settings at the same release
+
+After activation, [repeat a full sync](#run-a-full-sync) or edit the last verified site commit. Keep the chart commit, image digests, `verify` phase and Installation ID fixed.
+
+For example, if port 9465 is free, move both [private metrics listeners](../observability/metrics.md) from 9464 to 9465. Coordinate with your scraper owner. Review and publish the values change.
+
+```bash
+yq -e '.installation.argoCD.phase == "verify" and .metrics.enabled == true' "$SITE/oce/values.yaml"
+yq -i '.metrics.port = 9465' "$SITE/oce/values.yaml"
+git -C "$SITE" diff -- oce/values.yaml
+```
+
+Check out the published commit in `SITE`. Update only the second source in the protected Application. Review the file before applying it.
+
+```bash
+site_commit=$(git -C "$SITE" rev-parse HEAD)
+yq -e '.spec.sources[1].ref == "site"' "$APPS/application.yaml"
+SITE_COMMIT="$site_commit" yq -i '.spec.sources[1].targetRevision = strenv(SITE_COMMIT)' "$APPS/application.yaml"
+```
+
+Continue through **Update the Application** and **Run a full sync**. After both rollouts, check that each process serves `GET /metrics` on the new port. If verification fails, [recover the last verified settings](#recover-or-stop).
+
 ## Update the Application
 
 Skip this step on first creation or when repeating the same commits. For a change, compare the live Application with the accepted copy and the proposed file. Require the same owner, destination, project, chart and image pins. Resolve any active or uncertain operation before updating.
@@ -113,7 +135,7 @@ Check the live Deployment images, mounted Secret names and worker count. Keep th
 
 ## Exercise a configuration change
 
-Use a disposable installation. Preserve backups. Record the Installation ID, bootstrap UID, both Deployment generations, Agent ID and a workspace marker.
+For this optional drill, use a disposable installation. Preserve backups. Record the Installation ID, bootstrap UID, both Deployment generations, Agent ID and a workspace marker.
 
 1. Repeat a full sync at the same commits. Require a new verification Job and unchanged identities. Read the marker and send a fresh Agent request.
 2. In an isolated trial, propose a visible change such as moving the metrics listeners from 9464 to an unused port. Pair it with a deliberately wrong, well-formed Installation ID. Keep the correct record independently. Require a failed migration check for the identity mismatch, unchanged Deployments and the original serving ports. Preserve failure evidence.
