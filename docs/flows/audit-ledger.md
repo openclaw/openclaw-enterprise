@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/ccf144e8-ce7a-40c4-9e5d-9265cd4dc303"
+last_updated_session: "authoring-run/5b278c36-14c7-460c-a428-08faefee6040"
 ---
 
 # Audit ledger flow
@@ -238,13 +238,14 @@ also enforces retained denies. Neither returns protected content.
 
 ### 8. Archive status does not gate Agent work
 
-`audit-archive.yaml` retains claim identity and manages a separate Job with writer and read-only reader mounts. Lock acquisition retries; status stays unavailable until ownership. Helm readiness excludes archive binding. Disable or uninstall retires the writer. Immutable publication is atomic. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` probes filesystem
-capacity; `handleAuditPolicyOperation` rechecks authority after status I/O.
-`postgresAuditPolicy.storageUsage` does not scan events.
-`BackgroundAuditDelivery.health` reads bounded queue state, rate, and failures.
-`ArchiveCapacitySamples` retains one comparable sample per API process.
-`startArchiveService` projects a bounded State job snapshot, or unknown.
-Failures affect status only.
+`audit-archive.yaml` retains claim identity and manages a separate Job with isolated mounts.
+Lock acquisition retries; status stays unavailable until ownership. Helm readiness excludes
+archive binding. Disable or uninstall retires the writer. Immutable publication is atomic.
+`packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` probes isolated storage.
+`handleAuditPolicyOperation` rechecks authority after I/O. `fetchArchiveStatus`
+preserves legacy state and capacity; absent new fields are unknown, malformed fields rejected.
+`BackgroundAuditDelivery.health` checks the FIFO head and tracked gap for oldest age.
+`ArchiveCapacitySamples` retains one sample; State job progress is bounded or unknown.
 
 ## Debugging and Verification
 
@@ -268,6 +269,8 @@ Failures affect status only.
 - 2026-12-08 12:09: Preserve retained identity and recover writer locks. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
 
 - 2026-12-08 11:53: Separate archive readiness and publish immutable files atomically. (authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a - 6c6704ae30c21dcdff3d6a1b1ad7b0300a2dd9ec)
+
+- 2026-12-08 11:51: Preserve status and backlog accuracy across upgrades and retries. (authoring-run/5b278c36-14c7-460c-a428-08faefee6040 - 32c7228690c0ee93246bcf02aab8f3dcca819fd9)
 
 - 2026-12-08 11:39: Trace database, delivery, capacity sampling, and bounded archive progress status. (authoring-run/ccf144e8-ce7a-40c4-9e5d-9265cd4dc303 - 0f7a316c008891e724bbd2519fbb706eff1862c1)
 

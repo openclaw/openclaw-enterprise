@@ -2915,6 +2915,41 @@ test("gap-only failures back off independently while healthy events continue", a
   await queue.close();
 });
 
+test("queue age includes an old retried gap buried behind stalled newer events", async (t) => {
+  let gaps = 0;
+  let releaseStalled: (() => void) | undefined;
+  const queue = new BackgroundAuditDelivery({
+    retryDelayMs: 500,
+    write: async (event) => {
+      if (event.action === "audit.collection_gap.observed" && ++gaps === 1) {
+        throw new AuditWriteFailure("AUDIT_CAPACITY_EXCEEDED", "rejected");
+      }
+      if (event.id === "stalled") {
+        await new Promise<void>((resolve) => {
+          releaseStalled = resolve;
+        });
+      }
+    },
+  });
+  t.after(async () => {
+    releaseStalled?.();
+    await queue.close();
+  });
+  queue.recordLoss("AUDIT_QUEUE_FULL");
+  queue.enqueue(deliveryEvent("trigger"));
+  await waitFor("gap retry slot", () =>
+    gaps === 1 && queue.health().queuedEvents === 1 ? true : undefined,
+  );
+  const gapAt = queue.health().oldestQueuedAt;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  queue.enqueue(deliveryEvent("stalled"));
+  queue.enqueue(deliveryEvent("newer"));
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  queue.enqueue(deliveryEvent("tail"));
+  assert.equal(queue.health().queuedEvents, 4);
+  assert.equal(queue.health().oldestQueuedAt, gapAt);
+});
+
 test("oversized sealed sidecars preserve metadata without serializing content", async () => {
   const written: AuditEvent[] = [];
   const queue = new BackgroundAuditDelivery({
