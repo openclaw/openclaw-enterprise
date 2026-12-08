@@ -13,7 +13,8 @@ Changes do not revoke running access or replace Sandbox Driver defaults.
 on the server-selected Installation. The read returns `installationId`, `version`,
 `rules`, `updatedAt`, and `updatedBy` in the standard data envelope. PUT takes
 `{ expectedVersion, rules }`. A stale version returns a conflict. Successful
-changes and attributable audit evidence commit together.
+changes queue attributable [audit evidence](../../flows/audit-ledger.md) after commit.
+Audit delivery can lag the saved version or fail independently.
 
 `POST /installation/sandbox-network-policy-ceiling/validate` takes the same fields
 with a draft `rules` value. It requires the same authority and checks the

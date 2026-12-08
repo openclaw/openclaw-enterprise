@@ -50,8 +50,8 @@ Other admission checks apply.
 
 API composition calls
 `packages/occ/src/sandbox-policy.ts:initializeSandboxNetworkPolicyCeiling` before exposing
-routes. It takes the exclusive ceiling lock and creates absent state with audit
-attributed to the bootstrap identity. Concurrent starts serialize the seed; an
+routes. It takes the exclusive ceiling lock and creates absent state. After commit,
+it queues audit evidence attributed to the bootstrap identity. Concurrent starts serialize the seed; an
 existing record, including empty rules, is unchanged. No startup fingerprint or
 dedicated ownership session survives initialization. Workers never seed state.
 
@@ -61,7 +61,8 @@ retains drafts and requires server preview before an explicit save.
 `apps/controller/src/http/installation-handlers.ts:createInstallationHandlers` dispatches the
 Installation endpoints under exact-Installation `administer`.
 `updateInstallationSandboxNetworkPolicyCeiling` fences authority, validates grants,
-locks exclusively, rechecks the version, and commits rules with audit.
+locks exclusively, rechecks the version, and commits rules. The State owner then queues
+attributable [audit evidence](audit-ledger.md); delivery can fail independently.
 Preview uses the same checks without writes or reconciliation. Preview and save check
 Installation authority before reading bodies and share the finite 32 MiB policy
 request limit, including an explicit `maxBodyBytes` override.
@@ -296,7 +297,7 @@ counters, controls and empty rows.
 
 ## Changelog
 
-- 2026-12-08 08:38: Trace the current Installation handlers and request admission after the main refactor. (authoring-run/d37176fd-2d0b-4247-a17e-262e58f194cf - bad663da06)
+- 2026-12-08 08:38: Trace current Installation handlers, request admission, and asynchronous audit delivery after the main refactor. (authoring-run/d37176fd-2d0b-4247-a17e-262e58f194cf - 8b20080792)
 
 - 2026-12-07 18:11: Integrate persisted ceiling ownership with current Source-backed admission and 16,384-rule capacity. (authoring-run/1ec79df7-1542-406e-8108-dcb950ecb7dc - ca345f4548)
 

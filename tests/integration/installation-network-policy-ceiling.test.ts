@@ -28,8 +28,15 @@ test(
       authSecret: "ceiling-integration-session-secret-32-characters",
     });
     const { controller, pool, state, principal, databaseUrl: fixtureDatabaseUrl } = fixture;
+    const settleAudit = async (...writers: (typeof state)[]) =>
+      waitFor("ceiling audit delivery", async () =>
+        [state, ...writers].every((writer) => writer.auditDelivery.health().queuedEvents === 0)
+          ? true
+          : undefined,
+      );
     const request = async (method: string, body?: unknown) => {
       const response = await fixture.inject(method, path, body);
+      await settleAudit();
       return { status: response.statusCode, body: response.json(), data: response.json().data };
     };
     const restarted = (rules?: (typeof rule)[]) =>
@@ -37,7 +44,8 @@ test(
         state,
         ...(rules === undefined ? {} : { sandboxNetworkPolicyCeiling: rules }),
       });
-    await t.test("concurrent startup seeds once with attributable atomic audit", async () => {
+    await settleAudit();
+    await t.test("concurrent startup seeds once with attributable post-commit audit", async () => {
       const migrator = new pg.Pool({
         connectionString: localMigratorDatabaseUrl(fixtureDatabaseUrl),
         max: 1,
@@ -330,6 +338,7 @@ test(
               [authenticated.controller.installation.id],
             )
           ).rows[0].count;
+        await settleAudit(authenticated.state);
         const initialAuditCount = await mutationCount();
         const blocker = await authenticated.pool.connect();
         let pendingSave: ReturnType<typeof authenticated.inject> | undefined;
@@ -379,6 +388,7 @@ test(
           );
           await blocker.query("COMMIT");
           const [saved, signedOut] = await Promise.all([pendingSave, pendingSignOut]);
+          await settleAudit(authenticated.state);
           assert.equal(signedOut.statusCode, 200, signedOut.body);
           const current = await authenticated.controller.getInstallationSandboxNetworkPolicyCeiling(
             authenticated.principal.id,

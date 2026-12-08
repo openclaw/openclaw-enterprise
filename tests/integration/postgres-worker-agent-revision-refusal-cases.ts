@@ -7,6 +7,7 @@ import {
 import { asRecord } from "../../packages/utils/src/index.ts";
 import type { RevisionFixture, WorkerEvent } from "../helpers/postgres-worker-refused-candidate.ts";
 import { completion } from "../helpers/postgres-worker-revision-queue.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   assertFailedDeployment,
   runPreparationFailureCase,
@@ -111,11 +112,18 @@ export async function assertFailedReplacementStaysActive(
   rejectCredential = true;
   const rejected = await fixture.revision(owner, 2);
   await fixture.work(rejected, "failed_permanent");
-  const codes = await fixture.observerPool.query<{ reason: string | null }, [string]>(
-    `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+  // Terminal work commits before background audit delivery. Wait for the
+  // authentication evidence before asserting both recorded failure reasons.
+  const codes = await waitFor("replacement authentication failure audit", async () => {
+    const result = await fixture.observerPool.query<{ reason: string | null }, [string]>(
+      `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
          WHERE resource_id = $1 AND action = 'reconcile' ORDER BY occurred_at`,
-    [rejected.id],
-  );
+      [rejected.id],
+    );
+    return result.rows.some(({ reason }) => reason === "RUNTIME_AUTHENTICATION_FAILED")
+      ? result
+      : undefined;
+  });
   assert.deepEqual(
     [...new Set(codes.rows.map(({ reason }) => reason))],
     ["REVISION_FINALIZATION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"],
