@@ -2963,6 +2963,226 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(pathRequests(requests, "GET", other.status).length, 0);
     assert.equal(denials().length, 3);
     await expectNativeAdminHidden(page);
+
+    // A new visit opens at the top. A repeated Refresh of this same version stays under
+    // the pointer, even while the short loading page is on screen.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(detail.href);
+    await link.waitFor();
+    await waitForIdleFetches(page);
+    await waitForEnabled(refresh);
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+    await page.evaluate(() => globalThis.scrollTo(0, 56));
+    const measure = (point?: { x: number; y: number }) =>
+      refresh.evaluate((button, point) => {
+        const box = button.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        const hit = point ?? { x, y };
+        return {
+          x,
+          y,
+          scroll: globalThis.scrollY,
+          visible:
+            box.top >= 0 &&
+            box.bottom <= globalThis.innerHeight &&
+            box.left >= 0 &&
+            box.right <= globalThis.innerWidth,
+          onButton: button.contains(document.elementFromPoint(hit.x, hit.y)),
+        };
+      }, point);
+    const target = await measure();
+    assert.ok(target.scroll > 0 && target.visible && target.onButton);
+    const check = async (scroll: number) => {
+      const expected = { x: target.x, y: target.y + target.scroll - scroll };
+      const actual = await measure(expected);
+      assert.ok(actual.visible && actual.onButton, JSON.stringify({ expected, actual }));
+      assert.ok(Math.abs(actual.x - expected.x) <= 1 && Math.abs(actual.y - expected.y) <= 1);
+      assert.ok(Math.abs(actual.scroll - scroll) <= 1);
+    };
+    const copy = page.getByRole("button", { name: "Copy Agent ID" });
+    const moveWhileChecking = async () => {
+      await page
+        .locator(".page-header--agent .page-back")
+        .evaluate((link: HTMLElement) => link.focus({ preventScroll: true }));
+      await page.keyboard.press("Tab");
+      assert.ok(await copy.evaluate((button) => document.activeElement === button));
+      await page.mouse.wheel(0, -24);
+      const scroll = target.scroll - 24;
+      await page.waitForFunction((y) => Math.abs(globalThis.scrollY - y) <= 1, scroll);
+      await check(scroll);
+      return scroll;
+    };
+    for (const slow of [false, true]) {
+      requests.length = 0;
+      const admission = slow
+        ? await holdRequests(t, page, fixture.origin + "/namespaces", { once: true, method: "GET" })
+        : null;
+      const read = responseTo(page, "GET", statusURL);
+      let scroll = target.scroll;
+      try {
+        await page.mouse.click(target.x, target.y);
+        if (admission) {
+          await admission.requested;
+          await page.getByText("Checking Namespace access.", { exact: true }).waitFor();
+          await check(scroll);
+          scroll = await moveWhileChecking();
+        }
+      } finally {
+        admission?.release();
+      }
+      const refreshed = await read;
+      assert.equal(refreshed.status(), 200);
+      assert.equal(responseData(await refreshed.json()).activeRevisionId, active.revision.id);
+      await link.waitFor();
+      await waitForIdleFetches(page);
+      await waitForEnabled(refresh);
+      assert.equal(page.url(), sameRoute);
+      assert.equal(pathRequests(requests, "GET", statusPath).length, 1);
+      assert.deepEqual(nonAuthWriteRequests(requests), []);
+      assert.equal(popups, 0);
+      await check(scroll);
+      assert.ok(
+        await (slow ? copy : refresh).evaluate((button) => document.activeElement === button),
+      );
+    }
+
+    const snapshotPath = `${agentPath}/revisions/${active.revision.id}`;
+    const snapshotURL = fixture.origin + snapshotPath;
+    const loading = page.getByText("Loading configuration…", { exact: true });
+    const settings = page
+      .getByRole("tabpanel")
+      .getByRole("heading", { name: "Settings", exact: true });
+    const refusalHeading = page.getByRole("heading", {
+      name: VERSION_READ_DENIED_HEADING,
+      exact: true,
+    });
+    const checkSettledRefresh = async () => {
+      await waitForIdleFetches(page);
+      await waitForEnabled(refresh);
+      assert.equal(page.url(), sameRoute);
+      assert.equal(
+        await page.locator("#app").evaluate((app: HTMLElement) => app.style.minHeight),
+        "",
+      );
+      assert.equal(pathRequests(requests, "GET", snapshotPath).length, 1);
+      assert.deepEqual(nonAuthWriteRequests(requests), []);
+      assert.equal(popups, 0);
+    };
+
+    // Hold the overview's chat check so the refusal can render behind the loading page.
+    // Restrict only after the version GET starts. An earlier restriction could omit the
+    // version from the list and let the Console infer the denial without that request.
+    for (const move of [false, true]) {
+      requests.length = 0;
+      await page.evaluate((y) => globalThis.scrollTo(0, y), target.scroll);
+      await check(target.scroll);
+      const admission = await holdRequests(t, page, fixture.origin + "/namespaces", {
+        once: true,
+        method: "GET",
+      });
+      const chat = await holdRequests(t, page, statusURL, { once: true, method: "GET" });
+      const snapshot = await holdRequests(t, page, snapshotURL, { once: true, method: "GET" });
+      let scroll = 0;
+      try {
+        await page.mouse.click(target.x, target.y);
+        await admission.requested;
+        await page.getByText("Checking Namespace access.", { exact: true }).waitFor();
+        await check(target.scroll);
+        if (move) {
+          scroll = await moveWhileChecking();
+        }
+        admission.release();
+        await Promise.all([chat.requested, snapshot.requested]);
+        const restriction = restrict(fixture.policy, "read", "agent_revision", {
+          namespaceId: namespace.id,
+          resourceId: active.revision.id,
+        });
+        const read = responseTo(page, "GET", snapshotURL);
+        snapshot.release();
+        assert.equal((await read).status(), 403);
+        const refused = page.getByText(VERSION_READ_DENIED_HEADING, { exact: true });
+        assert.ok(
+          await refused.evaluate((heading) => heading.closest("[hidden]") !== null),
+          "The refusal must render before the new view is revealed",
+        );
+        chat.release();
+        await refusalHeading.waitFor();
+        await checkSettledRefresh();
+        assert.equal(await settings.count(), 0);
+        assert.equal(await page.getByText("View admitted native configuration").count(), 0);
+        assert.deepEqual(
+          await copy.evaluate((button) => ({
+            copyFocused: document.activeElement === button,
+            scroll: globalThis.scrollY,
+          })),
+          { copyFocused: move, scroll },
+        );
+
+        // Refresh forgets this tab's denial. Start each case on a readable version.
+        liftRestriction(fixture.policy, restriction);
+        await refresh.click();
+        await settings.waitFor();
+        await waitForIdleFetches(page);
+        await waitForEnabled(refresh);
+      } finally {
+        admission.release();
+        chat.release();
+        snapshot.release();
+      }
+    }
+
+    // Reverse the order. Hold the selected revision through the bounded reveal, then
+    // let the Controller answer the same request with a snapshot or a refusal.
+    for (const refuse of [false, true]) {
+      requests.length = 0;
+      await page.evaluate((y) => globalThis.scrollTo(0, y), target.scroll);
+      await check(target.scroll);
+      const snapshot = await holdRequests(t, page, snapshotURL, { once: true, method: "GET" });
+      let scroll = target.scroll;
+      try {
+        await page.mouse.click(target.x, target.y);
+        await snapshot.requested;
+        await loading.waitFor();
+        await check(scroll);
+        assert.equal(page.url(), sameRoute);
+        // The revealed toolbar has actions between Back and Copy. Namespace follows Copy.
+        const selector = page.getByRole("combobox", { name: "Namespace", exact: true });
+        await selector.evaluate((control: HTMLElement) => control.focus({ preventScroll: true }));
+        assert.ok(await selector.evaluate((control) => document.activeElement === control));
+        await page.keyboard.press("Shift+Tab");
+        assert.ok(await copy.evaluate((button) => document.activeElement === button));
+        if (refuse) {
+          denyRevisionRead(fixture, namespace, active.revision);
+        } else {
+          // A successful late render must keep the reader's newer position.
+          await page.mouse.wheel(0, -24);
+          scroll -= 24;
+          await page.waitForFunction((y) => Math.abs(globalThis.scrollY - y) <= 1, scroll);
+          await check(scroll);
+        }
+        const read = responseTo(page, "GET", snapshotURL);
+        snapshot.release();
+        const response = await read;
+        assert.equal(response.status(), refuse ? 403 : 200);
+        if (refuse) {
+          await refusalHeading.waitFor();
+        } else {
+          assert.equal(responseData(await response.json()).id, active.revision.id);
+          await settings.waitFor();
+        }
+      } finally {
+        snapshot.release();
+      }
+      await checkSettledRefresh();
+      if (refuse) {
+        assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+        assert.equal(await settings.count(), 0);
+      } else {
+        await check(scroll);
+      }
+      assert.ok(await copy.evaluate((button) => document.activeElement === button));
+    }
   });
 
   test("Header Refresh preserves native denials on negative, unavailable and abandoned permission reads", async (t) => {
