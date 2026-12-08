@@ -193,6 +193,10 @@ export function buildControllerTopologyManifests({
     ...(privateRuntimeAuditEnabled
       ? [
           {
+            name: "OCC_AGENT_NATIVE_AUTOMATION_VERIFIER_ENABLED",
+            value: "true",
+          },
+          {
             name: "OCC_CHART_RUNTIME_AUDIT",
             value: JSON.stringify({
               namespace: platformNamespace,
@@ -465,6 +469,7 @@ export function buildControllerTopologyManifests({
                     "OCC_AGENT_NATIVE_ADMIN_DOMAIN",
                     "OCC_CONTROL_PLANE_AUDIT_ENABLED",
                     "OCC_CHART_RUNTIME_AUDIT",
+                    "OCC_AGENT_NATIVE_AUTOMATION_VERIFIER_ENABLED",
                     "OCC_DATABASE_URL",
                     "OCC_INSTALLATION_SECRET_NAMESPACE",
                     "OCC_GATEWAY_API_KEY_PATH",

@@ -7742,9 +7742,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
       nativeRuntime,
       pluginRuntime?.runtime,
     );
-    const nativeDocument = runtimeAuditEnabled
+    const withoutAutomationVerifier = runtimeAuditEnabled
       ? gatewayAuditPluginDocument(baseDocument, "current")
       : baseDocument;
+    const nativeDocument = this.withGatewayAutomationVerifier(
+      revision,
+      gatewayNamespace,
+      withoutAutomationVerifier,
+    );
     const document = JSON.stringify(nativeDocument);
     // Before the prepared sender omitted the gh api skill, Compute rendered it into every
     // Dedicated Codex revision. A revision retained across the upgrade keeps that immutable document.
@@ -7752,6 +7757,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
       : undefined;
     const earlierDocuments: string[] = [];
+    if (nativeDocument !== withoutAutomationVerifier) {
+      earlierDocuments.push(JSON.stringify(withoutAutomationVerifier));
+    }
     // Re-preparing an immutable revision cannot grant new conversation access.
     // Reconstruct the exact prior plugin entry, including any submitted hooks.
     const previousDocument = (base: OpenClawConfigurationDocument) =>
@@ -11453,6 +11461,42 @@ export class KubernetesComputeDriver implements ComputeDriver {
 
   private generateRuntimeCredentialToken(): string {
     return randomBytes(32).toString("base64url");
+  }
+
+  private withGatewayAutomationVerifier(
+    revision: AgentRevision,
+    namespace: KubernetesNamespaceAddress,
+    document: OpenClawConfigurationDocument,
+  ): OpenClawConfigurationDocument {
+    const target = this.runtimeAuditTargetInNamespace(namespace);
+    const gateway = asRecord(document.gateway);
+    const auth = asRecord(gateway?.auth);
+    const proxy = asRecord(auth?.trustedProxy);
+    const delegation = asRecord(proxy?.delegation);
+    if (!target || !delegation || !this.canVerifyGatewayAutomationIn(namespace)) {
+      return document;
+    }
+    const verifier = new URL(target.endpoint);
+    verifier.pathname = `/runtime/automation-requester/${encodeURIComponent(revision.namespaceId)}/${encodeURIComponent(revision.agentId)}/${encodeURIComponent(revision.id)}`;
+    return {
+      ...document,
+      gateway: {
+        ...gateway,
+        auth: {
+          ...auth,
+          trustedProxy: {
+            ...proxy,
+            delegation: {
+              ...delegation,
+              automationVerifier: {
+                url: verifier.href,
+                caFile: `${RUNTIME_AUDIT_CA_DIRECTORY}/${RUNTIME_AUDIT_CA_FILE}`,
+              },
+            },
+          },
+        },
+      },
+    };
   }
 
   private canVerifyGatewayAutomationIn(namespace: KubernetesNamespaceAddress): boolean {
@@ -19690,17 +19734,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         );
       }
       if (auditTarget !== undefined && auditRevisionId !== undefined) {
-        if (configuration?.usesWritableNativeAdminConfig && this.options.gatewayRouting) {
-          const verifier = new URL(auditTarget.endpoint);
-          verifier.pathname = `/runtime/automation-requester/${encodeURIComponent(required(ownership.namespaceId, "Gateway Namespace ID"))}/${encodeURIComponent(agentId)}/${encodeURIComponent(auditRevisionId)}`;
-          variables.push(
-            { name: "OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_URL", value: verifier.href },
-            {
-              name: "OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_CA_FILE",
-              value: `${RUNTIME_AUDIT_CA_DIRECTORY}/${RUNTIME_AUDIT_CA_FILE}`,
-            },
-          );
-        }
         const auditNames = gatewayRuntimeAuditNames(agentId, auditRevisionId);
         volumes.push({
           name: RUNTIME_AUDIT_VOLUME,

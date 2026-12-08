@@ -59,10 +59,11 @@ See the [runtime flow](../flows/agent-automations.md) for implementation details
 ## Control UI scheduled automations
 
 For a single-cluster Kubernetes installation with a compatible Gateway, enable
-`controlPlaneAudit.enabled` in the Helm release. The flag enables the private TLS
-receiver that OCC also uses to verify automation starts. Apply the chart values,
-then deploy a new Agent revision so Compute configures the Gateway to reach the
-receiver. Open the native Control UI with `agent:administer` and save the job.
+`controlPlaneAudit.enabled` and `agentNativeAdmin.automationVerificationEnabled`
+in the Helm release. The first flag enables the private TLS receiver. The
+second tells Compute to configure newly deployed Agent revisions to use it.
+Apply the chart values, then deploy a new Agent revision with the compatible
+Gateway. Open the native Control UI with `agent:administer` and save the job.
 
 OCC checks the original requester's current `agent:administer` access on the
 same Agent at each start. The job can run after their browser closes or the

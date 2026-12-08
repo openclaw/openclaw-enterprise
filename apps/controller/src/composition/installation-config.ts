@@ -1838,7 +1838,9 @@ async function composeInstallationConfiguration(
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
       channelDrivers,
-      gatewayAutomationVerificationEnabled: privateGatewayRuntimeAudit,
+      gatewayAutomationVerificationEnabled:
+        privateGatewayRuntimeAudit &&
+        environment.OCC_AGENT_NATIVE_AUTOMATION_VERIFIER_ENABLED === "true",
       ...(options.gatewayRuntimeAudit === undefined
         ? {}
         : { gatewayRuntimeAudit: options.gatewayRuntimeAudit }),

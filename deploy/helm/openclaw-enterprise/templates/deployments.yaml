@@ -364,6 +364,8 @@ spec:
               value: "true"
             {{- end }}
             {{- if $privateRuntimeAudit }}
+            - name: OCC_AGENT_NATIVE_AUTOMATION_VERIFIER_ENABLED
+              value: {{ ternary "true" "false" ($.Values.agentNativeAdmin.automationVerificationEnabled | default false) | quote }}
             - name: OCC_CHART_RUNTIME_AUDIT
               value: {{ dict "namespace" $.Release.Namespace "release" $.Release.Name "servicePort" (include "openclaw.runtimeAuditServicePort" $ | int) "listenerPort" (include "openclaw.runtimeAuditListenerPort" $ | int) | toJson | quote }}
             {{- end }}
