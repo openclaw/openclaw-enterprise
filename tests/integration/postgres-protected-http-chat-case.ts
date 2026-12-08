@@ -269,4 +269,11 @@ export async function checkProtectedHttpChat(
       ).rowCount === 1,
   );
   assert.equal(calls, 4);
+  const admitted = rows.find(
+    (entry) => entry.event === "http_chat" && entry.action === "openclaw.agents.chat.admitted",
+  );
+  assert.ok(admitted?.event === "http_chat");
+  const captured = admitted.content?.find((item) => item.kind === "http_message_list");
+  assert.ok(captured && "ref" in captured && captured.ref);
+  return { eventId: admitted.id, contentRef: captured.ref };
 }

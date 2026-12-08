@@ -795,9 +795,12 @@ test(
       "legacy and v2 policy and tool evidence coexist without breaking v5 pages",
       async () => checkMixedAuditHistory(fixture, other, authSecret),
     );
+    let chatCapture: Awaited<ReturnType<typeof checkProtectedHttpChat>> | undefined;
     await t.test(
       "protected HTTP relay observations preserve v5 and never gate chat",
-      async (child) => checkProtectedHttpChat(child, fixture, other, verifiedMigrationUrl),
+      async (child) => {
+        chatCapture = await checkProtectedHttpChat(child, fixture, other, verifiedMigrationUrl);
+      },
     );
     await t.test(
       "deleted Agent audit retains scope and denies without restoring operational grants",
@@ -1358,6 +1361,14 @@ test(
         const contentPath = `${base}/${protectedEvent.id}/content/${descriptor.ref}`;
         const contentBefore = await inject("GET", contentPath);
         assert.equal(contentBefore.statusCode, 200, contentBefore.body);
+        assert.ok(chatCapture);
+        ids.push(chatCapture.eventId);
+        const workflowPath = `${base}/${chatCapture.eventId}/content/${chatCapture.contentRef}`;
+        const workflowBefore = await inject("GET", workflowPath);
+        assert.equal(workflowBefore.statusCode, 200, workflowBefore.body);
+        assert.ok(workflowBefore.json().data.content.includes("observed request"));
+        assert.ok(!workflowBefore.body.includes("INLINE-BYTES-MUST-NOT-PERSIST"));
+        assert.ok(!workflowBefore.body.includes("example.test"));
         const messagePath = `${base}/${turnEventId}/message`;
         const messageBefore = await inject("GET", messagePath);
         assert.equal(messageBefore.statusCode, 200, messageBefore.body);
@@ -1754,6 +1765,14 @@ test(
           assert.equal(contentAfter.statusCode, 200, contentAfter.body);
           assert.deepEqual(contentAfter.json().data, contentBefore.json().data);
           assert.equal(contentAfter.headers["cache-control"], "no-store");
+          const workflowAfter = await inject("GET", workflowPath);
+          assert.equal(workflowAfter.statusCode, 200, workflowAfter.body);
+          assert.deepEqual(workflowAfter.json().data, workflowBefore.json().data);
+          assert.equal(
+            (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [chatCapture.eventId]))
+              .rowCount,
+            0,
+          );
           assert.equal(
             (
               await pool.query("SELECT 1 FROM occ.audit_content_descriptors WHERE event_id=$1", [
