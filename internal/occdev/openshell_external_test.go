@@ -1,6 +1,7 @@
 package occdev
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -398,5 +399,31 @@ func TestSelectExternalOpenShellRefusesTheProtectedProfile(t *testing.T) {
 	}
 	if _, err := selectExternalOpenShell(env, true); err == nil || !strings.Contains(err.Error(), "protected egress profile") {
 		t.Fatalf("the protected profile must refuse an external gateway: %v", err)
+	}
+}
+
+func TestComposeControlPlaneRefusesExternalOpenShell(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "client-secret")
+	if err := os.WriteFile(secret, []byte("test-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(t.TempDir(), "state")
+	// The Compose control plane has no bridge Service or fenced route to an
+	// operator's gateway, so the selection must fail before any resource starts.
+	t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+	t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "compose")
+	t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "openshell")
+	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", state)
+	t.Setenv("OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT", "https://192.0.113.10:8443")
+	t.Setenv("OCC_DEVELOPMENT_OPENSHELL_OIDC_TOKEN_URL", "https://192.0.113.11:8443/token")
+	t.Setenv("OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_ID", "occ-openshell")
+	t.Setenv("OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE", secret)
+	var output strings.Builder
+	if err := Up(context.Background(), Options{Repository: t.TempDir(), Out: &output}); err == nil ||
+		!strings.Contains(err.Error(), "requires the Kubernetes-only control plane") {
+		t.Fatalf("the Compose control plane must refuse an external gateway before provisioning: %v", err)
+	}
+	if _, statErr := os.Stat(state); !os.IsNotExist(statErr) {
+		t.Fatalf("the refusal must precede state directory creation: %v", statErr)
 	}
 }

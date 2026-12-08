@@ -112,6 +112,15 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if err != nil {
 			return err
 		}
+		// This Compose control plane has no bridge Service for an operator's
+		// gateway: the compute driver's provider Harness route would need one in
+		// the owned cluster, and the Compose containers reach the gateway through
+		// Docker networking this launcher does not fence. Only the Kubernetes-only
+		// control plane installs the bridge and its NetworkPolicies, so refuse the
+		// combination before any database, cluster, or image work starts.
+		if external != nil {
+			return fmt.Errorf("an external OpenShell gateway requires the Kubernetes-only control plane: unset OCC_DEVELOPMENT_CONTROL_PLANE or clear the OCC_DEVELOPMENT_OPENSHELL_* selection")
+		}
 		state.openShellExternal = external
 	}
 	if external == nil {
