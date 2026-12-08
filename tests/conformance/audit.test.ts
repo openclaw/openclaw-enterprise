@@ -17,6 +17,10 @@ import {
   OpenShellAuditBatchError,
 } from "../../apps/controller/src/http/openshell-network-audit.ts";
 import {
+  createSealedCursorCodec,
+  sealedCursorScope,
+} from "../../apps/controller/src/http/sealed-cursor.ts";
+import {
   AuditEventFactory,
   AuditWriteFailure,
   BackgroundAuditDelivery,
@@ -3342,4 +3346,71 @@ test("audit content cipher supports dedicated secrets and key-ring rotation via 
   const postRetirement = auditContentCipher(keyTwo);
   assert.equal(postRetirement.open(scope, payloadTwo), "after rotation");
   assert.throws(() => postRetirement.open(scope, payloadOne), /unavailable/);
+});
+
+test("sealed cursor codec preserves AES-256-GCM wire format, domain separation, AAD binding, and expiry checks", () => {
+  const secret = "sealed-cursor-conformance-secret-0123456789";
+  const invalidMessage = "The Agent audit cursor is invalid or expired.";
+  const expectedFailure = { status: 400, code: "INVALID_REQUEST", message: invalidMessage };
+  const agentCodec = createSealedCursorCodec<{
+    readonly limit: number;
+    readonly expiresAt: number;
+    readonly marker: string;
+  }>({
+    secret,
+    purpose: "occ-agent-audit-cursor-v1",
+    invalidMessage,
+    validate: (value) => value.limit >= 1 && value.limit <= 100,
+  });
+  const deletedCodec = createSealedCursorCodec<{
+    readonly limit: number;
+    readonly expiresAt: number;
+    readonly marker: string;
+  }>({
+    secret,
+    purpose: "occ-deleted-agent-cursor-v1",
+    invalidMessage: "The deleted Agent cursor is invalid or expired.",
+  });
+
+  const scope = sealedCursorScope(6, "ins_1", "ns_1", "agt_1", "usr_1", "ses_1");
+  assert.deepEqual(
+    scope,
+    Buffer.from(JSON.stringify([6, "ins_1", "ns_1", "agt_1", "usr_1", "ses_1"])),
+  );
+
+  const payload = { limit: 25, expiresAt: Date.now() + 60_000, marker: "aud_1" };
+  const token = agentCodec.seal(payload, scope);
+  assert.deepEqual(agentCodec.open(token, scope), payload);
+  assert.deepEqual(
+    agentCodec.open(token, scope, (value) => value.limit === 25),
+    payload,
+  );
+
+  // Domain separation: a cursor sealed for one purpose must not open under another.
+  assert.throws(() => deletedCodec.open(token, scope), {
+    status: 400,
+    code: "INVALID_REQUEST",
+    message: "The deleted Agent cursor is invalid or expired.",
+  });
+
+  // AAD scope mismatch, tampered bytes, non-canonical base64url, and failed validators reject.
+  const otherScope = sealedCursorScope(6, "ins_1", "ns_1", "agt_2", "usr_1", "ses_1");
+  assert.throws(() => agentCodec.open(token, otherScope), expectedFailure);
+  const tampered = Buffer.from(token, "base64url");
+  tampered[tampered.length - 1] = (tampered.at(-1) ?? 0) ^ 0xff;
+  assert.throws(() => agentCodec.open(tampered.toString("base64url"), scope), expectedFailure);
+  assert.throws(() => agentCodec.open(`${token}=`, scope), expectedFailure);
+  assert.throws(
+    () => agentCodec.open(token, scope, (value) => value.limit === 50),
+    expectedFailure,
+  );
+
+  // Expired cursor and option-level validation failures reject with the configured error.
+  const expired = agentCodec.seal({ limit: 25, expiresAt: Date.now() - 1, marker: "aud_1" }, scope);
+  assert.throws(() => agentCodec.open(expired, scope), expectedFailure);
+  const outOfRange = agentCodec.seal(
+    { limit: 101, expiresAt: Date.now() + 60_000, marker: "aud_1" },
+    scope,
+  );
+  assert.throws(() => agentCodec.open(outOfRange, scope), expectedFailure);
 });
