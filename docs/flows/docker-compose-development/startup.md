@@ -1,6 +1,6 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
+updated: 2026-12-07
 last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
 ---
 
@@ -64,7 +64,7 @@ graph TD
 
 Build `bin/occ` with `pnpm cli:build`; arguments after `--` go to Compose.
 [Step 12](#12-select-kubernetes-development-and-preserve-cleanup-ownership) covers Kubernetes Compute.
-Compose Kubernetes requires Node without a Sandbox Driver unless `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`.
+Compose Kubernetes preflights `k3d` and `kubectl` (plus `helm` with a Sandbox Driver); neither Kubernetes profile requires host `node` for `workspace-write` verification.
 
 Engine and Compose probes select Docker or Podman despite `docker` aliases.
 Docker Compute on Podman pins `podman-compose` and converts rendered YAML via hidden `occ dev yaml-to-json` (`go.yaml.in/yaml/v3`, no external `yq`); Compose
@@ -190,8 +190,8 @@ PostgreSQL, and reauthorizes the actor before Compute. Only it has engine access
 
 Before tools or state creation, `upK3d` requires a Namespace DNS label (`<= 63`
 chars); cleanup accepts longer historical names after checking ownership.
-`upK3d` preflights `k3d`, `kubectl`, `helm`, `git`, and (Sandbox `none`, unless
-`OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`) `node`. Local
+`upK3d` preflights `k3d`, `kubectl`, `helm`, and `git` without host `node`
+(including Sandbox `none` `workspace-write` verification). Local
 managed channel egress is disabled by default (`OCC_DEVELOPMENT_CHANNEL_EGRESS=1`
 opts in using the pinned Envoy Gateway `gateway_k3d.go` installs), so `occ dev up`
 does not call `scripts/setup-channel-egress` and requires neither `python3` nor `yq`.
@@ -228,13 +228,19 @@ profile and reports workspace-write proof not applicable/not performed. Startup
 does not verify containment; real Agent QA must. Requires Sandbox `none`;
 presets are unchanged. See [development verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification).
 
-In default workspace-write mode, before Installation,
-`scripts/prepare-development-codex-seccomp.ts` probes
-`RuntimeDefault` in a credential-free Pod. Confirmed denial triggers
-[verified, content-addressed Localhost profile derivation](../../guides/deploy/local-kubernetes-development.md#start-the-profile).
-Failure triggers cluster rollback. On readiness failure, writable stderr receives
-`OCE_CODEX_SECCOMP_READINESS_FAILURE` before cleanup with operation
-`runtime-default-pod-readiness` and a recognized waiting reason or `null`.
+In default workspace-write mode, before Installation, the in-process Go preparer
+(`internal/occdev/codex_seccomp_k3d.go`, embedding `codex_sandbox_probe.sh`)
+validates owned single-node k3d state and probes `RuntimeDefault` in an ephemeral
+Namespace with a credential-free Pod. Confirmed denial triggers
+[content-addressed `Localhost` profile derivation](../../guides/deploy/local-kubernetes-development.md#start-the-profile)
+(`codex_seccomp_profile.go`), create-only `ln` install, CRI policy equality,
+confinement and missing-profile fail-closed checks, and private
+`codex-seccomp-provenance.json`. Before cleanup, non-canceled failures emit
+`OCE_CODEX_SECCOMP_READINESS_FAILURE` (`runtime-default-pod-readiness` plus
+allowlisted reason or `null`) or `OCE_CODEX_SECCOMP_PROBE_FAILURE` via
+SIGPIPE-safe, 250 ms-bounded pipe/socket writes. Cleanup uses a fresh context to
+delete the Namespace (`--wait=true`) and `codex-seccomp-*` scratch directory,
+preserving primary errors; failure triggers rollback.
 
 Startup awaits Gateway, certificate and proxy Pods. Envoy sources must match the
 node's Pod CIDR; tenant ingress admits only the Gateway's exact proxy peer.
@@ -432,6 +438,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 

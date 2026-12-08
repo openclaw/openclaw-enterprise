@@ -28,18 +28,19 @@ const (
 )
 
 // developmentCodexProfile matches the localhost seccomp profile name
-// `scripts/lib/codex-seccomp-k3d.ts` builds for the dedicated Codex sandbox.
+// `developmentCodexProfileName` in `codex_seccomp_profile.go` builds for the
+// dedicated Codex sandbox.
 //
-// The reviewed Codex version is deliberately not pinned here. That script owns
+// The reviewed Codex version is deliberately not pinned here. That helper owns
 // the list of reviewed versions and refuses to prepare a profile for any other,
 // so repeating the version would only let the two drift apart on the next bump.
-// This checks the shape of an untrusted subprocess result: a relative path under
+// This checks the shape of the preparer result: a relative path under
 // `openclaw/` naming a reviewed version and the profile's content digest.
 var developmentCodexProfile = regexp.MustCompile(`^openclaw/codex-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?-[a-f0-9]{64}\.json$`)
 
-// validDevelopmentCodexSeccompResult reports whether the preparation script
-// returned a result the lifecycle can act on: either the node's RuntimeDefault
-// profile already confines the Codex sandbox and no profile was installed, or a
+// validDevelopmentCodexSeccompResult reports whether the Go preparer returned
+// a result the lifecycle can act on: either the node's RuntimeDefault profile
+// already confines the Codex sandbox and no profile was installed, or a
 // localhost profile was installed and named.
 func validDevelopmentCodexSeccompResult(mode, profileName string) bool {
 	switch mode {
@@ -164,9 +165,6 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	required := []string{"k3d", "kubectl", "helm", "git"}
-	if sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access" {
-		required = append(required, "node")
-	}
 	for _, name := range required {
 		if _, err := exec.LookPath(name); err != nil {
 			return fmt.Errorf("%s is required on PATH", name)
