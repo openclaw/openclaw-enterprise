@@ -744,10 +744,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         this.store.withValue(this.storageRef(ref), async (value) => {
           const { credential, version, expiresAt, deliveryPending } =
             decodeGitHubAppSourceCredential(value);
+          const actual = Buffer.from(credential);
+          const candidate = Buffer.from(projected.credential);
+          const same = actual.length === candidate.length && timingSafeEqual(actual, candidate);
           if (projected.version !== version) {
+            // Shortening or closing a token keeps its bytes under a new version. Only
+            // then is the stored expiry this token's deadline.
             return {
               version: "changed" as const,
               gitDelivery: { version, pending: deliveryPending === true },
+              ...(same && { expiresAt }),
             };
           }
           if (
@@ -757,9 +763,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           ) {
             return { version: "current" as const, expiresAt };
           }
-          const actual = Buffer.from(credential);
-          const candidate = Buffer.from(projected.credential);
-          if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+          if (!same) {
             return { conflict: "The projected GitHub credential does not match its Source." };
           }
           return { version: "current" as const, expiresAt };
