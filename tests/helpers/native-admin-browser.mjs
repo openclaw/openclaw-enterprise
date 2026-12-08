@@ -1509,6 +1509,7 @@ export async function runNativeAdminScenario(context) {
       controlUi: { enabled: true },
     },
     workspaceGateway: true,
+    includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
   assert.equal(topology.revision.gatewayManagedMode, true);
@@ -1779,6 +1780,7 @@ export async function runSharedNativeScenario(context) {
     nativeAdmin: { enabled: true, domain: nativeDomain },
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
+    includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
   const unadmittedTarget = expectedNativeAdminTarget(topology, ingress.origin, nativeDomain);
@@ -1847,7 +1849,12 @@ export async function runOidcAgentChatUpgradeScenario(
   // A disposable client admits this run's exact Console callback without changing
   // the separately prepared sign-in fixture or weakening redirect validation.
   const [preparedClient] = keycloakRealmRows(
-    await keycloakRealmAdmin(issuer, secrets.admin, "GET", `/clients?clientId=${secrets.clientId}`),
+    await keycloakRealmAdmin(
+      issuer,
+      secrets.admin,
+      "GET",
+      `/clients?clientId=${encodeURIComponent(secrets.clientId)}`,
+    ),
   );
   assert.ok(preparedClient);
   const clientId = `oce-native-${randomUUID()}`;
@@ -1909,6 +1916,7 @@ export async function runOidcAgentChatUpgradeScenario(
     nativeAdmin: { enabled: true, domain: nativeDomain },
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
+    includeApprovedClient: false,
     oidc: {
       issuer,
       enrollment: {

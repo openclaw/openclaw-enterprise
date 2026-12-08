@@ -32,6 +32,7 @@
     "provider-cutover": "./test-suites/provider-cutover.json",
     "strands-listener-replacement": "./test-suites/strands-listener-replacement.json",
     "strands-stock-model": "./test-suites/strands-stock-model.json",
+    "strands-stock-workspaces": "./test-suites/strands-stock-workspaces.json",
     "openshell-token-service": "./test-suites/openshell-token-service.json",
     "openshell-token-service-renewable": "./test-suites/openshell-token-service-renewable.json",
     "openshell-token-service-agent": "./test-suites/openshell-token-service-agent.json",

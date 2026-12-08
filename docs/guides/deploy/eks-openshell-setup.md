@@ -65,7 +65,7 @@ for the volume and time of the failed attach.
 
 ### Enable Console workspace files
 
-Private gateway routing is enabled by default. Prepare its controllers, CRDs, GatewayClass and service-key Secret before installing OCC; the Helm chart does not install these prerequisites.
+Private gateway routing is enabled by default. Before installing or reusing the controllers, check the [routing requirements and Envoy Gateway security advisory](workspace-routing.md#requirements). Prepare the controllers, CRDs, GatewayClass and service-key Secret separately before installing OCC.
 
 To add Slack, also [prepare managed channel egress](channel-egress.md) before
 installing OCC. It needs EnvoyPatchPolicy support and matching Helm and

@@ -1,6 +1,8 @@
 package occcli
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -239,6 +241,156 @@ func assertOrdinaryDeployRecovery(t *testing.T, notices string) {
 		!strings.Contains(notices, prefix+"deployment-status "+testAgentID+" REVISION_ID") ||
 		strings.Contains(notices, "recover-first-deployment") {
 		t.Errorf("stderr = %q, want guidance to check the Agent's revisions", notices)
+	}
+}
+
+func TestOrdinaryDeployHTTPFailure(t *testing.T) {
+	const path = "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
+	const unknown = "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action."
+	const revision = `{"data":{"id":"` + testRevision1ID + `","namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `"},"meta":{"requestId":"untrusted-value"}}`
+	const failure = `{"error":{"code":"FORBIDDEN","message":"untrusted-value"}}`
+	for _, test := range []struct {
+		status      int
+		body        string
+		delay       time.Duration
+		want        string
+		badChecksum bool
+	}{
+		{408, "", 0, "HTTP 408", false},
+		{502, "Bad Gateway", 67 * time.Second, "HTTP 502", false},
+		{503, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + unknown + `"}}`, 67 * time.Second, "HTTP 503): DEPENDENCY_UNAVAILABLE: " + unknown, false},
+		{429, `{"error":{"code":"RATE_LIMITED","message":"Too many requests."}}`, 67 * time.Second, "HTTP 429): RATE_LIMITED: Too many requests.", false},
+		{502, failure, 67 * time.Second, "HTTP 502", true},
+		{408, failure, 0, "HTTP 408", true},
+		{202, revision, 67 * time.Second, "HTTP 202", true},
+	} {
+		name := http.StatusText(test.status)
+		if test.badChecksum {
+			name += " with invalid gzip checksum"
+		}
+		t.Run(name, func(t *testing.T) {
+			body := []byte(test.body)
+			if test.badChecksum {
+				var buf bytes.Buffer
+				compressed := gzip.NewWriter(&buf)
+				if _, err := compressed.Write(body); err != nil {
+					t.Fatal(err)
+				}
+				if err := compressed.Close(); err != nil {
+					t.Fatal(err)
+				}
+				// The reader can return the entire JSON document before rejecting the checksum.
+				body = buf.Bytes()
+				body[len(body)-8] ^= 1
+			}
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				if test.delay > 0 {
+					w.Header().Set("Retry-After", "67")
+				}
+				if test.badChecksum {
+					w.Header().Set("Content-Encoding", "gzip")
+				}
+				w.WriteHeader(test.status)
+				_, _ = w.Write(body)
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			var apiErr *occclient.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != test.status || apiErr.RetryAfter != test.delay || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %q with delay %v", err, test.want, test.delay)
+			}
+			if test.badChecksum && (!errors.Is(err, gzip.ErrChecksum) || apiErr.Code != "" || strings.Contains(notices+err.Error(), "untrusted-value")) {
+				t.Errorf("want checksum failure without response data: %q, %v", notices, err)
+			}
+			if out != "" || calls.Load() != 1 {
+				t.Fatalf("stdout = %q, requests = %d, want no output and one POST", out, calls.Load())
+			}
+			if test.status == http.StatusTooManyRequests {
+				if notices != "" || err.Error() != apiErr.Error() || !strings.Contains(err.Error(), "Retry after 67s.") {
+					t.Errorf("rate limit lost its usual guidance: %q, %v", notices, err)
+				}
+				return
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+			diagnostic := notices + err.Error()
+			if !strings.Contains(notices, "Do not retry") || strings.Contains(diagnostic, "Retry after ") {
+				t.Errorf("want guidance against retrying the deploy: %q", diagnostic)
+			}
+			if strings.Contains(diagnostic, "Retry-After delay of 67s") != (test.delay > 0) {
+				t.Errorf("want only the reported delay, without a retry instruction: %q", diagnostic)
+			}
+		})
+	}
+}
+
+func TestOrdinaryDeployAuditLookup(t *testing.T) {
+	const id = "req_11111111-1111-4111-8111-111111111111"
+	const other = "req_22222222-2222-4222-8222-222222222222"
+	const contentType = "application/json; charset=utf-8"
+	const message = "A required platform dependency is unavailable."
+	const problem = `"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + message + `"}`
+	const field = `"requestId":"` + id + `"`
+	const body = `{` + problem + `,"meta":{` + field + `}}`
+	for _, test := range []struct {
+		name        string
+		status      int
+		contentType string
+		ids         []string
+		body        string
+		wantHint    bool
+	}{
+		{"matching reply", 503, contentType, []string{id}, body, true},
+		{"no header", 503, contentType, nil, body, false},
+		{"no metadata", 503, contentType, []string{id}, `{` + problem + `}`, false},
+		{"different request", 503, contentType, []string{other}, body, false},
+		{"duplicate header", 503, contentType, []string{id, id}, body, false},
+		{"conflicting trailer", 503, contentType, []string{id}, body, false},
+		{"duplicate member", 503, contentType, []string{id}, `{` + problem + `,"meta":{` + field + `,"request\u0049d":"` + id + `"}}`, false},
+		{"invalid ID", 503, contentType, []string{"private-value"}, strings.Replace(body, id, "private-value", 1), false},
+		{"message at limit", 503, contentType, []string{id}, strings.Replace(body, message, strings.Repeat("é", 256), 1), true},
+		{"oversized message", 503, contentType, []string{id}, strings.Replace(body, message, strings.Repeat("a", 257), 1), false},
+		{"control in message", 503, contentType, []string{id}, strings.Replace(body, message, `line\nbreak`, 1), false},
+		{"unexpected metadata", 503, contentType, []string{id}, strings.Replace(body, field, field+`,"extra":"private-value"`, 1), false},
+		{"conflicting success", 503, contentType, []string{id}, `{"data":{},` + body[1:], false},
+		{"unexpected details", 503, contentType, []string{id}, strings.Replace(body, problem, problem[:len(problem)-1]+`,"details":null}`, 1), false},
+		{"truncated", 503, contentType, []string{id}, body[:len(body)-1], false},
+		{"gateway page", 503, "text/html", []string{id}, body, false},
+		{"other error", 503, contentType, []string{id}, strings.Replace(body, "DEPENDENCY_UNAVAILABLE", "NOT_IMPLEMENTED", 1), false},
+		{"other status", 502, contentType, []string{id}, body, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/namespaces/"+testNamespaceID+"/agents/"+testAgentID+"/deploy" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Content-Type", test.contentType)
+				for _, value := range test.ids {
+					w.Header().Add("X-Request-ID", value)
+				}
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+				if test.name == "conflicting trailer" {
+					w.(http.Flusher).Flush()
+					w.Header().Set(http.TrailerPrefix+"X-Request-ID", other)
+				}
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			if err == nil || out != "" || calls.Load() != 1 {
+				t.Fatalf("stdout = %q, error = %v, requests = %d", out, err, calls.Load())
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+			if strings.Contains(notices, "audit lookup hint") != test.wantHint ||
+				strings.Contains(notices, id) != test.wantHint ||
+				strings.Contains(notices, other) || strings.Contains(notices+err.Error(), "private-value") {
+				t.Errorf("unexpected lookup guidance: %q, %v", notices, err)
+			}
+		})
 	}
 }
 

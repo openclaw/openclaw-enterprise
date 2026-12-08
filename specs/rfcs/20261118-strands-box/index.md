@@ -129,7 +129,7 @@ Reuse `credential_source:operate`, repository grants, and `agent:operate`. Rejec
 
 Use the next available PostgreSQL migration after whole-Agent model support. Extend the v8
 `standalone` validator to admit `subject: "agent"` on `repository` `DeploymentRequestMatch`
-entries for Git and PR creation. Reject mixed subjects and preserve legacy executable grants.
+entries for Git, PR and issue creation, and issue and PR reads. Reject mixed subjects and preserve legacy executable grants.
 Persist startup identity and retirement state.
 
 ### Driver contracts

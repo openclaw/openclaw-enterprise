@@ -390,11 +390,15 @@ import {
   withoutNetworkProfile,
 } from "./resources/network.ts";
 import {
+  BOX_SKILLS_DIRECTORY,
+  copyImageSkills,
   includeDirectCredentialSkill,
   includeRepositoryRestSkill,
   REPOSITORY_CLIENT_BIN,
   repositoryNativeConfiguration,
   repositoryRestSkillConfiguration,
+  usesBoxRepositoryRestSkill,
+  withoutBundledSkills,
 } from "./repository-native-configuration.ts";
 import {
   githubPullRequestCreationRequest,
@@ -732,6 +736,8 @@ interface GatewayConfigurationSnapshot {
   readonly workspace: unknown;
   readonly nativeWorkerProfile?: string;
   readonly nativeWorkerNodeId?: string;
+  /** The skill list names the Box Pod's skills copy, so the Gateway Pod makes it too. */
+  readonly boxSkills?: true;
 }
 
 interface GatewaySecretEnvironmentProjection {
@@ -7116,6 +7122,85 @@ export class KubernetesComputeDriver implements ComputeDriver {
     });
   }
 
+  async observeCredentialDeployment(revision: Readonly<AgentRevision>, signal: AbortSignal) {
+    if (
+      revision.compute.id !== this.id ||
+      revision.compute.implementation !== this.implementation
+    ) {
+      throw new Error("Refusing to observe another Compute Driver's AgentRevision.");
+    }
+    return withComputeAbortSignal(signal, async () => {
+      const pair = await this.requireRetainedBoxPair(revision);
+      const { name, external } = await this.resolveNamespace(revision.namespaceId);
+      const observed = await this.getNamespace(name);
+      if (observed === undefined) {
+        return undefined;
+      }
+      this.verifyNamespaceOwnership(observed, { namespaceId: revision.namespaceId }, external);
+      if (observed.status?.phase !== "Active") {
+        return undefined;
+      }
+      const sourceNamespace =
+        this.options.executionCluster === undefined
+          ? name
+          : await this.controlNamespace(revision.namespaceId);
+      return (await this.retainedBoxDeploymentStatus(revision, name, sourceNamespace, pair)).status;
+    });
+  }
+
+  private async requireRetainedBoxPair(revision: Readonly<AgentRevision>) {
+    assertExecutionAdmission(revision);
+    const [{ StrandsBoxSandboxDriver }, { StrandsBoxCredentialProxyDriver }] = await Promise.all([
+      import("../../sandbox/strands-box/driver.ts"),
+      import("../../credential-proxy/strands-box/driver.ts"),
+    ]);
+    const deployment = revision.credentialDeployment;
+    const sandbox = this.sandboxDriverForRevision(revision);
+    const proxy = this.credentialDeploymentProxyDriver;
+    if (
+      revision.executionAdmission.mode !== "standalone" ||
+      revision.executionAdmission.version !== 8 ||
+      revision.egressPlan !== undefined ||
+      !deployment ||
+      deployment.bindings.length === 0 ||
+      !(sandbox instanceof StrandsBoxSandboxDriver) ||
+      !(proxy instanceof StrandsBoxCredentialProxyDriver) ||
+      proxy.id !== deployment.proxyDriverId ||
+      proxy.implementation !== deployment.driver.implementation ||
+      !this.matchesStagedDriverRegistration(deployment.driver) ||
+      !proxy.isPairedWith(sandbox)
+    ) {
+      throw new DependencyUnavailableError(
+        "This staged Sandbox cannot maintain a retained execution.",
+      );
+    }
+    return { sandbox, proxy };
+  }
+
+  /** Read-only: the retained Box target and the paired Proxy's status of its delivered material. */
+  private async retainedBoxDeploymentStatus(
+    revision: Readonly<AgentRevision>,
+    namespace: KubernetesNamespaceAddress,
+    sourceNamespace: KubernetesNamespaceAddress,
+    pair?: Awaited<ReturnType<KubernetesComputeDriver["requireRetainedBoxPair"]>>,
+  ) {
+    const { sandbox, proxy } = pair ?? (await this.requireRetainedBoxPair(revision));
+    const sandboxId = await this.credentialDeploymentTarget(revision, sourceNamespace);
+    if (!sandboxId) {
+      throw new DependencyUnavailableError("The retained Box target is missing.");
+    }
+    const expected = retainedBoxDeployment(revision, sandboxId);
+    const retained = {
+      ...(await this.sandboxNamespaceContext(
+        this.sandboxNamespaceForRevision(revision, namespace),
+        namespace,
+      )),
+      revision,
+    };
+    const status = await proxy.getDeploymentStatus(retained, expected);
+    return { sandbox, expected, retained, status };
+  }
+
   /** Verify the retained Compute-owned runtime through readbacks alone. */
   private async observePreparedNativeRuntime(
     revision: Readonly<AgentRevision>,
@@ -7353,35 +7438,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (revision.credentialDeployment && context?.existingHarnessOnly) {
       // The published Box must already be serving. Do not run ordinary
       // reconciliation, which can recreate inputs, pin a Pod or issue a release.
-      const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box/driver.ts");
-      if (!(sandboxDriver instanceof StrandsBoxSandboxDriver)) {
-        throw new DependencyUnavailableError(
-          "This staged Sandbox cannot maintain a retained execution.",
-        );
-      }
-      const sandboxId = await this.credentialDeploymentTarget(revision, sourceNamespace);
-      if (!sandboxId) {
-        throw new DependencyUnavailableError("The retained Box target is missing.");
-      }
-      const expected = retainedBoxDeployment(revision, sandboxId);
-      const retained = {
-        ...(await this.sandboxNamespaceContext(
-          this.sandboxNamespaceForRevision(revision, namespace),
-          namespace,
-        )),
+      const { sandbox, expected, retained, status } = await this.retainedBoxDeploymentStatus(
         revision,
-      };
-      const status = await this.credentialDeploymentProxyDriver!.getDeploymentStatus(
-        retained,
-        expected,
+        namespace,
+        sourceNamespace,
       );
       if (status.state === "failed") {
         throw new CredentialDeploymentFailedError(status.code);
       }
-      if (
-        status.state !== "ready" ||
-        !(await sandboxDriver.maintainStagedHarness(retained, expected))
-      ) {
+      if (status.state !== "ready" || !(await sandbox.maintainStagedHarness(retained, expected))) {
         return result;
       }
       const owner = { namespaceId: revision.namespaceId, agentId: revision.agentId };
@@ -14928,6 +14993,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }),
       ...(harnessNamespace === undefined ? {} : { harnessNamespace }),
       usesGatewayPasswordEnv,
+      ...(revision.credentialDeployment?.driver.implementation === "strands-box" &&
+      isNativeStagedRepositoryRevision(revision) &&
+      usesBoxRepositoryRestSkill(revision.configuration)
+        ? { boxSkills: true as const }
+        : {}),
       usesWritableNativeAdminConfig: this.usesWritableNativeAdminConfig(nativeConfiguration),
       annotations: {
         "openclaw.dev/configuration-id": revision.configurationId,
@@ -15090,6 +15160,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       repositoryRole !== "gateway"
         ? revision.configuration
         : repositoryNativeConfiguration(revision.configuration);
+    // Box's Shell cannot open image paths, so a Box Harness reads the Pod's copy.
+    const skillsDirectory =
+      revision.credentialDeployment?.driver.implementation === "strands-box"
+        ? BOX_SKILLS_DIRECTORY
+        : undefined;
+    if (skillsDirectory !== undefined) {
+      nativeConfiguration = withoutBundledSkills(nativeConfiguration);
+    }
     if (isNativeStagedRepositoryRevision(revision)) {
       const injection = revision.credentialDeployment?.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
@@ -15118,6 +15196,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
               isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
           ) === true,
+        skillsDirectory,
       );
     } else if (
       revision.harness.id === "codex" &&
@@ -15126,7 +15205,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.repositoryCredentials !== undefined &&
       revision.repositoryCredentials.authorization === undefined
     ) {
-      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration);
+      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration, skillsDirectory);
     }
     // Dedicated OpenClaw tools on OpenShell reach direct credentials only through the packaged reader.
     const deployment = revision.credentialDeployment;
@@ -17458,6 +17537,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     embedded: boolean,
     writableConfiguration = false,
     projectedSkillPath?: string,
+    boxSkills = false,
   ): KubernetesRecord {
     const directories = this.privateStateDirectories(role, projectedSkillPath);
     const volumeMounts: V1VolumeMount[] = [
@@ -17502,6 +17582,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               `${MANAGED_CONFIGURATION_DIRECTORY}/${CONFIGURATION_DOCUMENT}`,
             )}, ${JSON.stringify(writableConfigurationInitPath)});`,
             `chmodSync(${JSON.stringify(writableConfigurationInitPath)}, 0o600);`,
+          ]
+        : []),
+      // The Gateway builds the catalog before Box reads the same path in its own home.
+      ...(role === "gateway" && boxSkills
+        ? [
+            copyImageSkills(
+              BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "/runtime-state/home"),
+            ),
           ]
         : []),
     ].join("\n");
@@ -19113,6 +19201,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             embedded,
             writableConfiguration,
             publicGithubRead?.skillPath,
+            configuration?.boxSkills,
           ),
         ]
       : [];

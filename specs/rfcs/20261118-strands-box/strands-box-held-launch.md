@@ -165,6 +165,44 @@ of the block before confirming admission. HTTP `202` confirms admission only.
 After Worker or reply loss, adopt only the authenticated original Pod and release. A replacement
 Pod or restarted launcher rejects the predecessor's challenge, projections, and `-release`.
 
+### Driver-owned retirement and retained status
+
+A `CredentialProxyDriver` that cannot detach staged bindings in place declares
+`requiresRuntimeRetirementForWithdrawal: true`. Worker uses that Driver capability—never a
+hardcoded implementation name—for staged retirement semantics:
+
+- **Read retained status while pending.** A pending withdrawal of a staged non-model Source refuses
+  active maintenance until retirement. Before that refusal, Worker can call the optional
+  `ComputeDriver.observeCredentialDeployment(revision, signal)`. Compute verifies standalone v8
+  admission, registered Proxy identity, Sandbox pairing, Namespace ownership, and `Active`
+  Namespace phase, then returns the paired CredentialProxy's `getDeploymentStatus` (which enforces
+  `requireDeployment`) for the revision's retained target and expected configuration. It never
+  configures, refreshes, releases, or authorizes delivery, and refuses another Compute's revision.
+  - `failed` records `failed_permanent` on the maintenance work with the returned code, matching an
+    unblocked pass.
+  - `ready`, `pending`, or `undefined` (absent or non-`Active` Namespace) keeps the pending
+    withdrawal outcome.
+  - Without `observeCredentialDeployment`, Worker skips the read.
+  - Worker aborts and stops waiting at 5 seconds (racing the Driver promise against the deadline
+    and claim signal), treats deadline expiry or transient errors as unavailable, and discards any
+    late result, including a late `failed` status. Claim loss and `OwnershipFailure` are rethrown.
+- **Automatic runtime retirement.** When `requiresRuntimeRetirementForWithdrawal: true`, a terminal
+  `CredentialDeploymentFailedError` during first activation, recovery, or maintenance—or a first
+  activation that a pending staged withdrawal stops, on retry exhaustion or at the convergence
+  deadline—records failure (`CREDENTIAL_WITHDRAWN` for the stopped activation) and queues
+  terminal-runtime retirement in the same `READ COMMITTED` transaction while holding the Namespace
+  and Agent locks.
+  - Stale-lease and exhausted-queued recovery (`PostgresWorkQueue.recoverStale`) enforces the same
+    driver-configured boundary—including after a second lost lease or queued exhaustion—using a
+    two-step `READ COMMITTED` transaction: acquire the work, Namespace, and Agent `FOR UPDATE`
+    locks first, then read `occ.credential_withdrawals` in a subsequent statement so any
+    withdrawal that committed during the lock wait is visible, fail `CREDENTIAL_WITHDRAWN`, and
+    transfer terminal-runtime retirement atomically.
+- **Atomic late-withdrawal settlement.** After Compute confirms Pod and credential removal, both
+  retirement cleanup and explicit Agent Stop re-scan pending staged withdrawals under the Namespace
+  and Agent locks using a Read Committed snapshot and record `revoked`
+  (`WITHDRAWAL_REVISION_RETIRED`) before clearing the matching active revision pointer.
+
 ### Withdraw in place (stretch goal only)
 
 On the same running execution, verify the reduced policy on every serving copy before acknowledging
@@ -250,5 +288,6 @@ Kubernetes bootstrap hardening and any future proxy Pod.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.
 - 2026-11-30 — Align with `#7641` staged activation across multi-Source revisions, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
 - 2026-12-04 — Propose Worker authorization at send for the two initial staged Box writes.
+- 2026-12-04 — Define `CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal`, the 5-second bounded `ComputeDriver.observeCredentialDeployment` read, automatic retirement on failed credentials or withdrawal-blocked activation, and atomic Read Committed late-withdrawal settlement.
 - 2026-12-05 — Require ordered launch and initial material delivery at Stop or withdrawal admission, with separate post-send acceptance checks.
 - 2026-12-07 — Release a held child on its staged GitHub App or OAuth token until that token's deadline.
