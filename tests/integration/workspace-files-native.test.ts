@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createPrivateKey, randomUUID, X509Certificate } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { get } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,7 +213,15 @@ test(
       await writeFile(join(directory, "ca.pem"), await readFile(join(directory, "cert.pem")));
     }
     // The host directory stays private; only these owned leaf files enter containers.
+    await chmod(join(directory, "cert.pem"), 0o644);
     await chmod(join(directory, "key.pem"), 0o644);
+    const certificateStat = await stat(join(directory, "cert.pem"));
+    assert.equal(
+      certificateStat.mode & 0o004,
+      0o004,
+      `Envoy UID 1000 must read the public certificate even when host UID ${certificateStat.uid} differs`,
+    );
+    assert.equal((await stat(directory)).mode & 0o077, 0, "The host directory must stay private");
     await writeFile(join(directory, "envoy.json"), JSON.stringify(envoyConfiguration()));
     const mounts = (files: readonly string[], target: string) =>
       files.flatMap((file) => [
