@@ -1766,14 +1766,14 @@ export class ControllerWorker {
     validatePersistedNativeIAMState(await this.loadIAMState());
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
-    const { modelCredentialPreset, supportsCredentialDeployment } = installationControllerOptions(
-      this.tokenServiceDrivers,
-    );
+    const { iamConfiguration, modelCredentialPreset, supportsCredentialDeployment } =
+      installationControllerOptions(this.tokenServiceDrivers);
     const provisioningOptions = {
       oauthIssuer: oauthIssuerOperations,
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
+      ...(iamConfiguration === undefined ? {} : { iamConfiguration }),
       ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
       ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
       state: this.state,
