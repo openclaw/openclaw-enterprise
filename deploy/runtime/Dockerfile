@@ -473,16 +473,16 @@ RUN --mount=type=secret,id=build-ca,required=false \
     architecture="${TARGETARCH:-amd64}"; \
     case "$architecture" in amd64|arm64) ;; *) exit 1 ;; esac; \
     cd /tmp; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${architecture}.tar.gz"; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_checksums.txt"; \
-    echo '414d6009dc7f9f936d70831af818d1a32aa0ff07a77646861efd207356a36b2d  gh_2.103.2_checksums.txt' | sha256sum --check --strict; \
-    grep " gh_2.103.2_linux_${architecture}.tar.gz$" gh_2.103.2_checksums.txt | sha256sum --check --strict; \
-    tar -xzf "gh_2.103.2_linux_${architecture}.tar.gz"; \
-    install -m 0755 "gh_2.103.2_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
-    rm -rf /tmp/gh_2.103.2*; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_${architecture}.tar.gz"; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_checksums.txt"; \
+    echo 'ab339c5bf27a31b17ea7f705aaaa649e96bdc5a490ae169ccf0fc66b13fe5484  gh_2.106.1_checksums.txt' | sha256sum --check --strict; \
+    grep " gh_2.106.1_linux_${architecture}.tar.gz$" gh_2.106.1_checksums.txt | sha256sum --check --strict; \
+    tar -xzf "gh_2.106.1_linux_${architecture}.tar.gz"; \
+    install -m 0755 "gh_2.106.1_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
+    rm -rf /tmp/gh_2.106.1*; \
     /usr/bin/git --version; \
     gh_state="$(mktemp -d)"; \
-    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.103.2 '; \
+    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.106.1 '; \
     rm -rf "$gh_state"
 
 COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
@@ -501,6 +501,7 @@ COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-protected-content.ts /app/oce-plugins/oce-runtime-audit/protected-content.ts
 COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
@@ -581,7 +582,7 @@ RUN cd /usr/local/lib/oce && test ! -w . \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
     && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
-    && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
+    && for file in openclaw.plugin.json package.json index.mjs sink.mjs transport.ts capture-delivery.ts tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts protected-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
 
 # Keep this last: a client change then rebuilds only this layer (see repository-client-build).
 COPY --from=repository-client-build /build/.build/runtime-client/ /

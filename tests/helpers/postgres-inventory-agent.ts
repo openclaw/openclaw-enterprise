@@ -82,5 +82,5 @@ export async function seedInventoryAgent(t: TestContext, label: string) {
     keySuffix?: string,
     actorId = principal.id,
   ) => appendRevisionHistory(pool, revision.id, actorId, offset, count, workState, keySuffix);
-  return { agent, appendHistory, inject, namespace, pool, revision };
+  return { agent, appendHistory, inject, namespace, pool, revision, state };
 }

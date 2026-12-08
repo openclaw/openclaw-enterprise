@@ -32,6 +32,7 @@ import {
   codexNoPluginState,
   harnessAuthContext,
   items,
+  nativeModel,
   openClawPluginState,
   parseJson,
   property,
@@ -88,7 +89,7 @@ export function registerKubernetesDeployment(): void {
       .digest("hex");
     const id = "occ-import:" + digest;
     const release: InspectedPluginPackage = { ...content, digest, archiveSha256: "0".repeat(64) };
-    const driver = dedicatedPluginDriver();
+    const driver = dedicatedPluginDriver(nativeModel);
     const candidate = revision({
       harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
       plugins: {

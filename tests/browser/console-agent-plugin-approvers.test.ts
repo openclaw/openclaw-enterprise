@@ -150,7 +150,16 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     assert.equal(await dialog.locator("details.plugin-tool-row").count(), 0);
   }
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  assert.equal(
+    await dialog
+      .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+      .count(),
+    1,
+  );
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Google Workspace", description: "Enabled", exact: true })
+    .waitFor();
   assert.equal(await dialog.getByLabel("Google account", { exact: true }).inputValue(), "");
   await dialog
     .getByRole("option", { name: "Install without an account" })
@@ -183,6 +192,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   assert.equal(await dialog.getByLabel(/plugin approvers mode/).count(), 0);
   assert.equal(await dialog.getByLabel("Filter tools").count(), 0);
   await enabled.uncheck();
+  await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
   catalog.release();
 });
@@ -3614,9 +3624,13 @@ test("Attaching the first saved Plugin account keeps a sibling edit on a phone",
 test("Undoing the sibling edit after first attachment returns to a clean editor", async (t) => {
   const { ui, page, save, discard } = await attachFirstSavedAccount(t, 1440, true);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace", "Done"]) {
+  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace"]) {
     await ui.dialog.getByRole("button", { name, exact: true }).click();
   }
+  await ui.dialog
+    .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+    .waitFor();
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.equal(await save.isDisabled(), true);
   assert.equal(await discard.isDisabled(), true);
   await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
@@ -4022,6 +4036,7 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   await alphaHeading.waitFor();
   await alphaRow.waitFor();
   assert.equal(await alphaRow.locator(".badge").count(), 0);
+  await dialog.getByRole("button", { name: "Alpha", description: "", exact: true }).waitFor();
   assert.equal(await card.locator(".plugin-detail-header .badge").count(), 0);
   assert.equal(await add.count(), 0);
 
@@ -4081,6 +4096,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "Approver search",
     {
       defaultPresets: [preset],
+      dedicatedModelDelivery: () => "direct",
     },
   );
   const driver = new CodexPluginDriver();
@@ -5067,28 +5083,36 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
 // update and is skipped for this reader, so they show as text, as a version's snapshot does
 // (finding 2447).
 test("A reader sees the version draft's default plugin approvers and can read long plugin JSON", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers", {
+    dedicatedModelDelivery: () => "direct",
+  });
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
+  const token = await fixture.createStaticSource(
+    namespace.id,
+    "Reader plugin fixture token",
+    "at-controlled-console-token",
+    "codex-pat",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Reader Approver Agent",
     nativeValues("reader-approvers", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: null },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: token.id },
+      credentialSources: [{ sourceId: token.id }],
+    },
   );
-  const token = await fixture.createSecret(
-    namespace.id,
-    "Reader plugin fixture token",
-    "fixture-value",
-  );
-  await fixture.grantAgentSecretOperate(agent, token.ref);
+  await fixture.grantAgentSourceOperate(agent, token.id);
   const pluginId = `codex-plugin:${"workspace".repeat(6)}@openai-curated-remote`;
   const plugins = { [pluginId]: { enabled: true } };
   const approver = "team:TTEST123:user:UREADER1";
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    harnessAuth: { method: "codex_pat", source: token.ref },
+    harnessAuth: { method: "credential_source", sourceId: token.id },
+    credentialSources: [{ sourceId: token.id }],
     plugins,
     pluginApprovers: [{ channel: "slack", id: approver }],
   });

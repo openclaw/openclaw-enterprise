@@ -5,21 +5,24 @@ import pg from "pg";
 import type { InstallationDeploymentInventoryResponse } from "../../packages/contracts/src/index.ts";
 import { appendRevisionHistory, seedInventoryAgent } from "../helpers/postgres-inventory-agent.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
 test(
   "deployment inventory bounds PostgreSQL queries across retained revision history",
   requiresPostgres,
   async (t) => {
-    const { agent, appendHistory, inject, namespace, pool, revision } = await seedInventoryAgent(
-      t,
-      "inventory-history",
-    );
+    const { agent, appendHistory, inject, namespace, pool, revision, state } =
+      await seedInventoryAgent(t, "inventory-history");
 
     // Count real pg calls around each request, including both inventory snapshots.
     const sql = t.mock.method(pg.Client.prototype, "query");
     const inventoryPath = "/installation/deployment-inventory";
     const read = async () => {
+      await waitUntil(
+        "prior audit writes to settle before counting queries",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
       const before = sql.mock.callCount();
       const reply = await inject("GET", inventoryPath);
       const calls = sql.mock.calls.slice(before);
@@ -92,7 +95,7 @@ test(
   "revision listing bounds PostgreSQL queries across a page of settled revisions",
   requiresPostgres,
   async (t) => {
-    const { deployAgent, inject, pool, principal } = await createPostgresAgentApp(t, {
+    const { deployAgent, inject, pool, principal, state } = await createPostgresAgentApp(t, {
       label: "revision-list-work",
       authSecret: "synthetic-revision-list-auth-secret",
       controllerOptions: { recordOperations: true },
@@ -103,6 +106,10 @@ test(
     // Count real pg calls around each default-sized page read.
     const sql = t.mock.method(pg.Client.prototype, "query");
     const read = async () => {
+      await waitUntil(
+        "prior audit writes to settle before counting queries",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
       const before = sql.mock.callCount();
       const reply = await inject("GET", path);
       const queries = sql.mock.callCount() - before;

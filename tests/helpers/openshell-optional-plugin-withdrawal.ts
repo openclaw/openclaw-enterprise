@@ -37,8 +37,8 @@ import { fixtureOAuthIssuer } from "./oauth-issuer.ts";
 import {
   createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellKubernetesFixture,
-  waitForOpenShellRevisionActivation,
 } from "./openshell-kubernetes-real.mjs";
+import { observeOptionalActivation } from "./openshell-optional-activation.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -61,7 +61,10 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
-export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
+export async function verifyOpenShellOptionalPluginWithdrawal(
+  t: TestContext,
+  reportAt: "read" | "cleanup" = "read",
+): Promise<void> {
   assert.ok(
     databaseUrl,
     "The native withdrawal scenario requires a migrated disposable PostgreSQL database.",
@@ -95,6 +98,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const resources: {
     tenantNamespace?: string;
     worker?: ReturnType<typeof createControllerWorker>;
+    finishActivation?: () => void;
   } = {};
   t.after(async () => {
     await resources.worker?.stop();
@@ -114,6 +118,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       "--ignore-not-found=true",
       "--wait=false",
     );
+    if (!t.signal.aborted) {
+      resources.finishActivation?.();
+    }
   });
   await fixture.kubectl("create", "namespace", platformNamespace);
   const gateway = await createEnvoyWorkspaceGatewayPlan(t, { platformNamespace }, fixture);
@@ -166,6 +173,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const backend = asRecord((startup.backend as unknown[])[0])!;
   const sandbox = asRecord(asRecord(drivers.sandbox)?.configuration)!;
   const sandboxKubernetes = asRecord(sandbox.kubernetes)!;
+  // The MCP and skill turns share a node with retained session workers. The second
+  // turn can OOM-kill the Harness at 2 GiB. OpenShell copies its budget from Compute.
+  const computeResources = configuration.drivers.compute.configuration.resources;
+  computeResources.agent.limits.memory = "6Gi";
+  const agentResources = asRecord(sandboxKubernetes.agentResources)!;
+  asRecord(agentResources.limits)!.memory = computeResources.agent.limits.memory;
+  // Allow 6 GiB for the Harness, 4 GiB for the Agent Gateway, 2 GiB for the
+  // OpenShell Gateway and 1 GiB for the supervisor.
+  Object.assign(computeResources.namespace.quota, { "limits.memory": "13Gi" });
   Object.assign(drivers, {
     plugin: [{ id: "occ-plugin", configuration: {} }],
   });
@@ -482,15 +498,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   );
   const service = new GrpcOpenShellGatewayClient({ endpoint: forward.url });
   t.after(() => service.close());
+  // Keep the existing five attempts and bind the observation to this Worker's budget.
+  const maxAttempts = 5;
+  const activation = observeOptionalActivation({
+    namespaceId: admitted.namespaceId,
+    agentId: admitted.agentId,
+    revisionId: admitted.id,
+    maxAttempts,
+  });
   const worker = createControllerWorker({
     pool: new pg.Pool({ connectionString: databaseUrl }),
     drivers: runtime,
     pollIntervalMs: 100,
-    emit() {},
+    maxAttempts,
+    emit: activation.emit,
   });
   resources.worker = worker;
   await worker.start();
-  await waitForOpenShellRevisionActivation(
+  await activation.wait(
     (description, read) => waitFor(description, read, { timeoutMs: 180_000, intervalMs: 500 }),
     {
       request: async (method, path) => {
@@ -509,8 +534,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       },
       agentPath,
       revisionId: revision.id,
+      // The Worker publishes the active ID before creating the credential-backed chat route.
+      requireDeploymentSuccess: true,
       reportDeploymentStatusOnTimeout: true,
     },
+    reportAt === "cleanup"
+      ? (report) => {
+          resources.finishActivation = report;
+        }
+      : undefined,
   );
   assert.ok(runtime.sandboxDriver.harnessResource);
   const target = runtime.sandboxDriver.harnessResource({

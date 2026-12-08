@@ -1,7 +1,7 @@
 ---
 created: 2026-11-25
-updated: 2026-12-02
-last_updated_session: authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f
+updated: 2026-12-04
+last_updated_session: authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba
 ---
 
 # Console Credential Source discovery and creation
@@ -41,13 +41,11 @@ graph TD
 
 `apps/controller/src/console/console.mts:loadPage`; `apps/controller/src/console/credential-sources.mts:readInventorySource`
 
-Console requests `GET /namespaces/:namespaceId/credential-sources`. OpenClaw
+At `/console/credentials`, Console requests `GET /namespaces/:namespaceId/credential-sources`. OpenClaw
 Control Plane (OCC) requires Namespace `read` and returns managed TokenService
 Sources for which the caller has exact Source `read`. Console checks each
 Source's Namespace and reference before listing public metadata such as its name,
-ID, type, state, and purpose. The Namespace Secret controls remain in a separate
-section. Collection failures affect their own section. A Namespace access refusal
-clears the page.
+ID, type, state, and exact Namespace reference. A Namespace access refusal clears the page.
 
 ### 2. Discover creation choices
 
@@ -102,6 +100,8 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 23:33: Describe the Source collection as the Credentials inventory. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 
 - 2026-12-02 20:11: Distinguish available Templates from eligible Clients and trace callback validation. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
 

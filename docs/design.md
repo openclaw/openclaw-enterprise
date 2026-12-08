@@ -99,7 +99,7 @@ These approved requirements are not established by the implemented architecture:
 | Shared context               | The shared layer for knowledge retrieval, grounding, session history, and long-term memory is planned.                                                                                                                                                                                                                                                 |
 | External admission           | Sessions and service keys authenticate to OCC. The separate OpenClaw Access Gateway (OAG) and trusted-ingress admission protocol remain planned. See [access design](design/access.md).                                                                                                                                                                |
 | Agent Identity               | The Agent Identity component is planned. Agents own ServicePrincipals and may receive projected Kubernetes tokens. OCC token verification, identity exchange, and workload API authentication remain deferred. See [authorization](reference/authorization.md#principals).                                                                             |
-| Model mediation              | Model Registry and Router, general `InferenceDriver` mediation, and credential-free inference remain planned. Managed credential delivery covers a limited path and does not establish qualification. See [credential status](reference/credential-sources.md#implementation-status) and [runtime isolation](reference/security/runtime-isolation.md). |
+| Model mediation              | Model Registry and Router, general `InferenceDriver` mediation, and credential-free inference remain planned. [Managed delivery policy](design/credential-proxy-architecture.md) has [limited support](reference/credential-sources.md#implementation-status). Verify [runtime isolation](reference/security/runtime-isolation.md) on each deployment. |
 | Runtime trust                | Separate placement is implemented; general mutually authenticated, workload-bound transport and complete two-cluster runtime acceptance remain pending. See [Kubernetes Compute](reference/drivers/kubernetes-compute.md).                                                                                                                             |
 | Resource and policy coverage | Agent-owned SandboxPolicy network additions are implemented. General shared containment policies, the published Harness and Channel resource model, and Restrictions across every integration remain beyond the current contracts. See [resource requirements](design/resources.md) and [Sandbox contract](reference/drivers/sandbox.md).              |
 
@@ -122,7 +122,8 @@ native IAM Group; its existing bindings determine access. Namespace membership
 does not grant permissions. See [authentication](reference/authentication.md) and
 [authorization](reference/authorization.md).
 
-Resource mutations, queued work, and audit records commit together. The worker
+Resource mutations and queued work commit as business State. Most audit observations are
+delivered independently and may be delayed or lost. The worker
 reauthorizes the original actor and protected references before infrastructure
 effects, and commits results under its live work claim.
 [Platform repositories](reference/platform-repositories.md) defines transaction
@@ -191,13 +192,13 @@ An optional SandboxDriver participates through Compute and can provision a
 dedicated Harness. Its cleanup for each Agent revision and Namespace must complete before
 Compute releases the corresponding infrastructure.
 
-TokenService owns custody for managed Credential Sources. On the managed
-delivery path, OCC admits Source access and separate network and credential
-injection policies. Credential Proxy and Sandbox prepare and enforce delivery
-before activation. Start with [how Agent credentials work](design/credential-proxy.md)
-and check [current support](reference/credential-sources.md#implementation-status).
-The [Credential Design 1.0 RFC](../specs/rfcs/20261124-credential-design-1-0/index.md)
-records the detailed decisions.
+TokenService owns custody for managed Credential Sources. For
+[requests through Credential Proxy](design/credential-proxy-architecture.md), OCC admits
+Source bindings, network access and a separate injection policy per binding.
+Sandbox and Credential Proxy must enforce those decisions on the running Agent.
+See [delivery paths](design/credential-proxy.md),
+[current support](reference/credential-sources.md#implementation-status) and
+the [Credential Design 1.0 RFC](../specs/rfcs/20261124-credential-design-1-0/index.md).
 Credential Gateway and Credential Refresh selections are retired and unsupported.
 The separate legacy credential-egress Driver and its protected metadata and
 repository exchanges are retired. Ordinary credential-free requests use Sandbox
@@ -214,9 +215,13 @@ startup and cleanup operations.
 ## Security Boundaries
 
 IAM checks exact resources and protected references. Agent-scoped identities,
-Namespace isolation, and explicit Secret bindings constrain access. Secret
+Namespace isolation, and explicit Credential Source bindings constrain access. Secret
 values stay out of OCC resource responses, Agent revisions, and audit records.
-Required authorization or audit failures block mutations.
+Required authorization failures block mutations. The installation Job commits a
+[bootstrap receipt](reference/authentication.md#installation-and-account-ownership)
+with the first administrator grants. Operators can also require a committed
+[access record](reference/settings/production.md#control-plane-audit) for Agent
+audit reads. Background delivery can fail independently.
 
 Operators must configure disjoint trusted Gateway and untrusted Harness node
 pools. Sharing a namespace trusts its workload managers with both roles; credential

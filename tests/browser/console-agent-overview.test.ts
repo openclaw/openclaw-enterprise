@@ -78,6 +78,7 @@ import {
   STOP_RUNNING_VERSION,
   STOP_UNKNOWN_DEPLOYMENT_CONFIRMATION,
   NO_TEST_REQUEST,
+  VERSION_READ_DENIED_HEADING,
 } from "../helpers/refusal-text.mjs";
 import { LOG_TEXT_DENIED, NEW_VERSIONS_READ } from "../helpers/refusal-access.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -1043,10 +1044,14 @@ test("A failed first version's page says nothing runs and offers one Open draft"
 // Nothing restarts a lost Sandbox (finding 2152): after a node restart the current version's
 // Sandbox can stay stopped while the Agent still reads active and its gateway refuses requests.
 async function sandboxOverviewFixture(t: TestContext) {
-  const sandbox = createProviderSandboxDriver();
+  // This contract fixture models Strands-style dedicated Codex startup delivery. Its
+  // Sandbox observation transport is synthetic; OCC admission and Console HTTP are real.
+  const sandbox = createProviderSandboxDriver({ profile: "startup" });
   const { fixture, namespace } = await readyNamespace(t, "Lost Sandbox", {
     computeDriver: createRuntimeLogComputeDriver({ sandboxNamespaceName: () => "tenant-console" }),
     sandboxDriver: sandbox.driver,
+    dedicatedModelDelivery: (selected: unknown) =>
+      selected === sandbox.driver ? "direct" : undefined,
   });
   const agent = await fixture.createAgent(
     namespace.id,
@@ -1824,13 +1829,13 @@ test("Recovery offers no Credentials link for operator-managed harness credentia
 });
 
 // Open Credentials leads to the authentication source editor, an Agent update. Each Agent update
-// also checks operate on the Harness authentication Secret, so an Agent editor without it found
+// also checks operate on the Harness authentication Source, so an Agent editor without it found
 // every Credentials editor disabled (finding 2441). Recovery offers the link only when the
 // permission answer allows the update and its source grants.
 test("Recovery offers Open Credentials only when an Agent update would pass its source checks", async (t) => {
   const { fixture, namespace } = await readyNamespace(t, "Credentials recovery", runtimeLogs());
   const agent = await fixture.createAgent(namespace.id, "Credentials Recovery", nativeValues("v1"));
-  assert.equal(record(agent.harnessAuth).method, "api_key");
+  assert.equal(record(agent.harnessAuth).method, "credential_source");
   const failed = await fixture.deployAgent(namespace.id, agent.id);
   const member = await fixture.createNamespaceMember("credentials-recovery", namespace.id, [
     ...AGENT_READ,
@@ -1859,10 +1864,10 @@ test("Recovery offers Open Credentials only when an Agent update would pass its 
   await waitForIdleFetches(page);
   assert.equal(await recovery.getByRole("link", { name: "Open Credentials" }).count(), 0);
 
-  // With operate on the Harness authentication Secret the same member gets the link.
+  // With operate on the Harness authentication Source the same member gets the link.
   const role = fixture.policy.roles.find((role) => role.id === "role-credentials-recovery");
   assert.ok(role);
-  role.permissions.push({ action: "operate", resourceKind: "secret" });
+  role.permissions.push({ action: "operate", resourceKind: "credential_source" });
   await page.reload();
   await recovery.getByRole("link", { name: "Open Credentials", exact: true }).waitFor();
 });
@@ -1891,7 +1896,7 @@ function watchAgentPermissions(
 
 // Recovery opens the Configuration draft. Saving it needs Configuration
 // update and Source operate on each Source the Configuration binds, not an Agent update or the
-// Harness authentication Secret it checks, so recovery follows the Configuration's own answer
+// Harness authentication Source it checks, so recovery follows the Configuration's own answer
 // (finding 2450). Its label says "Open draft" only when that editor is read-only.
 test("Recovery offers Open Configuration draft when the caller may edit the Configuration", async (t) => {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
@@ -1905,7 +1910,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
     "Configuration Recovery",
     nativeValues("v1"),
   );
-  assert.equal(record(agent.harnessAuth).method, "api_key");
+  assert.equal(record(agent.harnessAuth).method, "credential_source");
   const failed = await fixture.deployAgent(namespace.id, agent.id);
   // The failed version predates the Source-bound draft. This fixture's selected IAM Driver does
   // not delegate Source access to Agent principals; recovery concerns the current draft's reader.
@@ -1925,7 +1930,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   );
   assert.equal(changed.status, 200);
   // Configuration read and update, and operate on the one Source the Configuration binds, so a
-  // Configuration save would pass; an Agent update would fail on the Harness API key Secret.
+  // Configuration save would pass; an Agent update would fail on the Harness Credential Source.
   const member = await fixture.createNamespaceMember("configuration-recovery", namespace.id, [
     ...AGENT_READ,
     ["read_logs", "agent"],
@@ -2024,7 +2029,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   // Configuration reads it too, and without deploy recovery offers nothing there.
   role.permissions = [
     ...without("update", "configuration"),
-    { action: "operate", resourceKind: "secret" },
+    { action: "operate", resourceKind: "credential_source" },
   ];
   fixture.policy.bindings.push(sourceBinding);
   answer = await shown();
@@ -2195,6 +2200,75 @@ test("A failed version raises no recovery while the current version is on no loa
   assert.equal(await page.locator(".deployment-recovery").isHidden(), true);
   assert.equal(await page.getByText("v2 deployment failed").count(), 0);
 });
+
+for (const name of ["Version details", "View current version"]) {
+  test(`Load older versions keeps keyboard focus on ${name}`, async (t) => {
+    const details = name === "Version details";
+    const { fixture, namespace, agent, page } = await agentPage(t, name, "Version focus");
+    const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const second = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
+    const third = await fixture.seedActiveAgentRevision(namespace.id, agent.id, second.revision.id);
+    const reader = await fixture.createNamespaceMember(
+      details ? "details-reader" : "current-reader",
+      namespace.id,
+      AGENT_READ,
+    );
+    const gate = Promise.withResolvers<void>();
+    await routeOneVersionPerPage(page, fixture, namespace, agent, () => gate.promise);
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, first.revision.id, "configuration"),
+      reader.credentials,
+    );
+    const metadata = page.locator(".agent-version-metadata");
+    const id = metadata.getByText(first.revision.id, { exact: true });
+    const control = details
+      ? metadata.getByText(name, { exact: true })
+      : page.getByRole("button", { name, exact: true });
+    await metadata.waitFor();
+
+    // Move on while history is pending. Only the original keyboard target should receive Enter.
+    const url = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/revisions?cursor=older-page`;
+    try {
+      await Promise.all([
+        page.waitForRequest(url),
+        page.getByRole("button", { name: "Load older versions", exact: true }).press("Enter"),
+      ]);
+      await page.keyboard.press("Tab");
+      if (details) {
+        await page.keyboard.press("Enter");
+        await id.waitFor();
+      } else {
+        await page.keyboard.press("Tab");
+      }
+      const original = required(await control.elementHandle());
+      const focused = () =>
+        original.evaluate(
+          (node) => node === document.activeElement && node.matches(":focus-visible"),
+        );
+      assert.ok(await focused(), `${name} has focus while history is pending`);
+      const loaded = responseTo(page, "GET", url);
+      gate.resolve();
+      assert.equal((await loaded).status(), 200);
+      await versionOption(page, 2).waitFor({ state: "attached" });
+      assert.equal(await versionChooser(page).inputValue(), first.revision.id);
+      assert.equal(await id.isVisible(), details);
+      assert.ok(await focused(), `${name} keeps focus after history arrives`);
+    } finally {
+      gate.resolve();
+    }
+    await page.keyboard.press("Enter");
+    if (details) {
+      await id.waitFor({ state: "hidden" });
+      assert.ok(await control.isVisible());
+    } else {
+      await waitForChosenVersion(page, 3);
+      assert.equal(new URL(page.url()).searchParams.get("revision"), third.revision.id);
+      assert.equal(await control.count(), 0);
+    }
+  });
+}
 
 for (const key of ["Escape", "Enter"]) {
   test(`Load older versions leaves a highlighted choice pending until ${key}`, async (t) => {
@@ -2390,7 +2464,7 @@ test("A readable current version on an older page is still read", async (t) => {
   await page.getByRole("heading", { name: "Paged current" }).waitFor();
   assert.equal((await snapshot).status(), 200);
   await waitForIdleFetches(page);
-  assert.equal(await page.getByText("You cannot read this version", { exact: true }).count(), 0);
+  assert.equal(await page.getByText(VERSION_READ_DENIED_HEADING, { exact: true }).count(), 0);
 });
 
 test("Recovery offers no draft link without Configuration update or Agent deploy permission", async (t) => {
@@ -2525,13 +2599,14 @@ test("Recovery stops offering a failed version's Logs once this page saw log tex
 test("A replaced current version still says who can check the logs once Logs is denied", async (t) => {
   const logs = runtimeLogs();
   const { fixture, namespace } = await readyNamespace(t, "Replaced denied", logs);
-  const model = await fixture.createSecret(namespace.id, "Replaced model key", "hidden-model");
   // Dedicated deploys stop the previous version's workload before the new one starts.
   const agent = await fixture.createAgent(
     namespace.id,
     "Replaced denied",
     nativeValues("v1", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: { method: "api_key", source: model.ref } },
+    {
+      executionMode: "dedicated",
+    },
   );
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const revision = await fixture.deployAgent(namespace.id, agent.id);
@@ -2868,6 +2943,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT",
       "CREDENTIAL_SOURCE_UNAVAILABLE",
       "CREDENTIAL_WITHDRAWN",
+      "DEVELOPMENT_MODE_REQUIRED",
       "EGRESS_PROVIDER_UNAVAILABLE",
       "GATEWAY_CREDENTIAL_DELIVERY_REFUSED",
       "GITHUB_APP_CONFIGURATION_REQUIRED",
@@ -3876,7 +3952,7 @@ test("Draft shows deployment in progress for the selected version until it compl
   deployment = deploymentStatusResponse(revision, { status: "succeeded" });
   await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await expectDeploymentOutcome(page, "Completed", { reveal: false });
-  await status.filter({ hasText: /^Ready to deploy\.$/ }).waitFor();
+  await status.filter({ hasText: /^Credentials ready\.$/ }).waitFor();
   assert.equal(await deploy.getAttribute("aria-description"), null);
 });
 
@@ -4374,6 +4450,159 @@ test("Workspace preserves focus on Deployment when the first version activates",
   assert.equal(new URL(page.url()).searchParams.get("revision"), pending.id);
   assert.equal(new URL(page.url()).searchParams.get("tab"), "deployment");
   assert.deepEqual(writeRequests(writes), []);
+});
+
+for (const [action, target, viewport] of [
+  ["click", "the pointer on Plugins", consoleViewports[0]],
+  ["move", "the pointer on Refresh", consoleViewports[0]],
+  ["tab", "keyboard focus on Refresh", consoleViewports[1]],
+  // The tab fits before the notice and would fall below the window afterward.
+  ["enter", "the focused Plugins tab in view", { width: 1440, height: 530 }],
+  ["scroll", "the reader's position away from Plugins", { width: 390, height: 600 }],
+] as const) {
+  test(`A late queued deployment keeps ${target}`, async (t) => {
+    const { fixture, namespace, agent, page } = await agentPage(t, "Late deployment", "Queued", {
+      recordOperations: true,
+    });
+    await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const pending = await fixture.deployAgent(namespace.id, agent.id);
+    const url = deploymentRecordUrl(fixture, namespace.id, agent.id, pending.id);
+    const held = await holdRequests(t, page, url, { method: "GET", once: true, afterServer: true });
+    await page.setViewportSize(viewport);
+    await trackSettledFetches(page);
+    const expected = detailUrl(fixture, namespace.id, agent.id, pending.id, "configuration");
+    await login(page, fixture, expected);
+    assert.equal(required(await held.requested).status(), 200);
+
+    // The bounded wait exposes Configuration before the first record arrives.
+    const configuration = page.getByRole("tab", { name: "Configuration", exact: true });
+    const plugins = page.getByRole("tab", { name: "Plugins", exact: true });
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    const notice = page.getByText("A deployment is queued or in progress.", { exact: true });
+    await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+    await waitForIdleFetches(page, { except: new URL(url).pathname });
+    await page.evaluate(() => globalThis.document.fonts.ready);
+    const requests = apiRequests(page, fixture.origin);
+    assert.equal(await notice.isVisible(), false);
+    assert.ok(await plugins.isEnabled());
+    if (action === "enter" || action === "scroll") {
+      await page.mouse.move(0, 0);
+    } else {
+      await plugins.hover();
+      assert.ok(await plugins.evaluate((node) => node.matches(":hover")));
+    }
+    let focused: Locator | undefined;
+    if (action === "tab") {
+      // Leave the pointer on Plugins while moving keyboard focus back to the header.
+      await refresh.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await plugins.evaluate((node) => node.matches(":hover")));
+      focused = refresh;
+    } else if (action !== "click") {
+      await configuration.press("ArrowRight");
+      focused = plugins;
+      if (action === "move") {
+        await refresh.hover();
+      } else if (action === "scroll") {
+        // Read the header without moving keyboard focus back from Plugins.
+        assert.ok(await page.evaluate(() => globalThis.scrollY > 0));
+        await page.mouse.wheel(0, -1000);
+        await page.waitForFunction(() => globalThis.scrollY === 0);
+        const below = await plugins.evaluate(
+          (node) => node.getBoundingClientRect().top >= globalThis.innerHeight,
+        );
+        assert.ok(below);
+      }
+    }
+    const checkReader = async () => {
+      if (focused) {
+        assert.ok(await focused.evaluate((node) => node.matches(":focus-visible")));
+        assert.equal(await inViewport(focused), action !== "scroll");
+      }
+      if (action === "move") {
+        assert.ok(await refresh.evaluate((node) => node.matches(":hover")));
+      }
+    };
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+    await checkReader();
+    const reply = responseTo(page, "GET", url);
+    held.release();
+    const response = await reply;
+    assert.equal(response.status(), 200);
+    const deployment = record(record(await response.json()).data);
+    assert.equal(deployment.deploymentId, pending.id);
+    assert.equal(deployment.status, "queued");
+    await notice.waitFor();
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    assert.equal(await configuration.getAttribute("aria-selected"), "true");
+    await checkReader();
+    if (action === "click" || action === "enter") {
+      if (action === "click") {
+        // A locator click would follow a moved tab. Use the pointer parked before the notice.
+        const clicks = await plugins.evaluateHandle((node) => {
+          const trusted: boolean[] = [];
+          node.addEventListener("click", (event) => trusted.push(event.isTrusted));
+          return trusted;
+        });
+        await page.mouse.down();
+        await page.mouse.up();
+        assert.deepEqual(await clicks.jsonValue(), [true], "the parked click reaches Plugins");
+      } else {
+        await page.keyboard.press("Enter");
+      }
+      assert.equal(await plugins.getAttribute("aria-selected"), "true");
+      await page.getByRole("tabpanel", { name: "Plugins", exact: true }).waitFor();
+      const actual = new URL(page.url());
+      expected.searchParams.set("tab", "plugins");
+      actual.searchParams.sort();
+      expected.searchParams.sort();
+      assert.equal(actual.href, expected.href);
+      await waitForIdleFetches(page);
+    } else {
+      assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+    }
+    assert.deepEqual(writeRequests(requests), []);
+  });
+}
+
+test("A failed deployment keeps focused Refresh in view with the pointer on Plugins", async (t) => {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { page, recordUrl, pending, open } = await pendingDeploy(t, consoleViewports[0], "Focus", {
+    recordOperations: true,
+  });
+  await open("Queued", "configuration");
+  await page.evaluate(() => globalThis.document.fonts.ready);
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  const plugins = page.getByRole("tab", { name: "Plugins", exact: true });
+  const checkRefresh = async () => {
+    assert.ok(await refresh.evaluate((node) => node.matches(":focus-visible")));
+    assert.ok(await inViewport(refresh), "the whole focused Refresh button stays in view");
+  };
+
+  // Move keyboard focus back to the header without moving the pointer off Plugins.
+  await plugins.hover();
+  await refresh.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await plugins.evaluate((node) => node.matches(":hover")));
+  await checkRefresh();
+
+  await pauseDeploymentClock(page);
+  const failure = deploymentStatusResponse(pending, {
+    status: "failed",
+    error: persistedDeploymentError("EXECUTION_ADMISSION_UNAVAILABLE"),
+  });
+  await page.route(recordUrl, (route, request) =>
+    request.method() === "GET" ? route.fulfill(failure) : route.fallback(),
+  );
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
+  await page.clock.resume();
+  const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+  await recovery.getByRole("heading", { name: "v2 deployment failed", exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  await nextFrames(page);
+  await checkRefresh();
+  assert.equal(await plugins.getAttribute("aria-selected"), "false");
 });
 
 test("A failed deployment keeps a parked click on its Deployment tab", async (t) => {
@@ -5665,7 +5894,7 @@ for (const viewport of [
       detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
     );
     const card = page.locator(".agent-draft-actions");
-    await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+    await card.getByText("Credentials ready.", { exact: true }).waitFor();
     await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
     assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
 
@@ -5687,7 +5916,11 @@ for (const viewport of [
     );
     assert.deepEqual(steps, [
       ["done", "Done: ", `Saved · Configuration ${agent.configurationId} · generation 1`],
-      ["done", "Done: ", "Saved · API key · Secret configured"],
+      [
+        "done",
+        "Done: ",
+        `Saved · Credential Source · ${agent.harnessAuth?.method === "credential_source" ? agent.harnessAuth.sourceId : ""}`,
+      ],
       ["pending", "Not done: ", "Use the Installation default at deployment."],
     ]);
 

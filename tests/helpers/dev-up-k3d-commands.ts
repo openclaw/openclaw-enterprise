@@ -49,6 +49,7 @@ type KubernetesCommandContext = {
   state: ResourceState;
   save: () => void;
   output: (value: string) => void;
+  stderr: (value: string) => void;
   fail: (message: string) => never;
 };
 
@@ -126,7 +127,39 @@ function k3d({ args, scenario, state, save, output, fail }: KubernetesCommandCon
   }
 }
 
-function kubectl({ args, output, fail }: KubernetesCommandContext): void {
+function kubectl({ args, output, stderr, fail }: KubernetesCommandContext): void {
+  if (args[0] === "--kubeconfig" && args[2] === "--context" && args[4] === "--request-timeout") {
+    // Isolate the launcher contract for the in-process Codex seccomp probe; real
+    // sandbox enforcement is covered by the real-cluster lifecycle suite.
+    const contextName = args[3];
+    const sub = args.slice(6);
+    if (sub[0] === "get" && sub[1] === "nodes" && contextName) {
+      output(JSON.stringify({ items: [{ metadata: { name: `${contextName}-server-0` } }] }));
+      return;
+    }
+    if (
+      (sub[0] === "create" && sub[1] === "namespace") ||
+      (sub[0] === "apply" && sub[1] === "-f") ||
+      (sub[0] === "delete" && sub[1] === "namespace")
+    ) {
+      return;
+    }
+    if (sub[0] === "get" && sub[1] === "pod") {
+      output(JSON.stringify({ status: { containerStatuses: [{ name: "probe", ready: true }] } }));
+      return;
+    }
+    if (sub[0] === "exec") {
+      const nonce = sub.at(-1);
+      if (!nonce || !/^[a-f0-9]{32}$/.test(nonce)) {
+        return fail("unexpected seccomp probe nonce");
+      }
+      stderr(
+        `OCE_SANDBOX_PROBE_V1:${nonce}:START\nOCE_SANDBOX_PROBE_V1:${nonce}:ENTERED\nOCE_SANDBOX_PROBE_V1:${nonce}:END:DONE:0\n`,
+      );
+      return;
+    }
+    return fail("unexpected seccomp probe kubectl: " + args.join(" "));
+  }
   if (args.includes("get") && args.includes("--raw=/version")) {
     // Reachable.
   } else if (
