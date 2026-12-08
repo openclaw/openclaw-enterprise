@@ -14,6 +14,8 @@ type Writer = ReturnType<typeof createArchiveWriter>;
 type StateRow = {
   installation_id: string;
   location_id: string;
+  volume_id: string;
+  volume_verified: boolean;
   epoch: string;
   generation: string;
   catalog_key: string | null;
@@ -21,6 +23,8 @@ type StateRow = {
   batch_id: string | null;
   scan_at: string | null;
   scan_id: string | null;
+  sweep_at: string | null;
+  sweep_id: string | null;
   job_id: string | null;
   job_ids: string[] | null;
   cleanup_epoch: string | null;
@@ -40,6 +44,7 @@ const sourceSql = `SELECT i.id AS "installationId", coalesce(e.namespace_id,'') 
   e.kind,e.actor_id AS "actorId",e.action,e.resource_kind AS "resourceKind",e.resource_id AS "resourceId",e.outcome,
   coalesce(e.details,'{}'::jsonb)::text AS details
   FROM occ.audit_events e CROSS JOIN occ.installation i`;
+const lifecycleSql = `(NOT EXISTS (SELECT 1 FROM occ.audit_metadata_retention_policy p WHERE e.occurred_at < statement_timestamp()-make_interval(days=>p.retention_days)) AND NOT EXISTS (SELECT 1 FROM occ.deleted_agents d WHERE d.namespace_id=e.namespace_id AND d.agent_id=occ.audit_agent_owner(e.namespace_id,e.resource_kind,e.resource_id,e.details) AND d.audit_disposition<>'keep'))`;
 const pointer = (r: StateRow): ArchivePointer | undefined =>
   r.catalog_key && r.catalog_sha256 && r.batch_id
     ? {
@@ -150,6 +155,17 @@ export class PostgresAuditArchiveWorker {
       if (state.location_id !== locationId) {
         throw new Error("Archive location changed without a verified move.");
       }
+      const availability = await writer.availability(locationId);
+      if (
+        availability.state !== "available" &&
+        !(state.cleanup_epoch && availability.state === "full")
+      ) {
+        this.failure(
+          availability.state === "full" ? "AUDIT_ARCHIVE_FULL" : "AUDIT_ARCHIVE_UNAVAILABLE",
+        );
+        return;
+      }
+      await this.verifyVolume(client, state);
       if (state.cleanup_epoch) {
         const done = await writer.removeUnreferencedBatch(
           locationId,
@@ -157,25 +173,16 @@ export class PostgresAuditArchiveWorker {
           100,
         );
         if (done) {
+          await this.verifyVolume(client, state);
           await client.query(
-            "UPDATE occ.audit_archive_state SET cleanup_epoch=NULL WHERE installation_id=$1 AND cleanup_epoch=$2 AND catalog_key IS NULL AND job_id IS NULL",
-            [state.installation_id, state.cleanup_epoch],
+            "UPDATE occ.audit_archive_state SET cleanup_epoch=NULL WHERE installation_id=$1 AND cleanup_epoch=$2 AND volume_id=$3 AND volume_verified AND catalog_key IS NULL AND job_id IS NULL",
+            [state.installation_id, state.cleanup_epoch, state.volume_id],
           );
         }
         return;
       }
-      const availability = await writer.availability(locationId);
-      if (
-        availability.state !== "available" ||
-        availability.availableBytes === null ||
-        availability.availableBytes < 16 * 1024 * 1024
-      ) {
-        this.failure(
-          availability.state === "full" ||
-            (availability.availableBytes !== null && availability.availableBytes < 16 * 1024 * 1024)
-            ? "AUDIT_ARCHIVE_FULL"
-            : "AUDIT_ARCHIVE_UNAVAILABLE",
-        );
+      if (availability.availableBytes === null || availability.availableBytes < 16 * 1024 * 1024) {
+        this.failure("AUDIT_ARCHIVE_FULL");
         return;
       }
       if (!state.job_id) {
@@ -294,7 +301,7 @@ export class PostgresAuditArchiveWorker {
   private async state(c: pg.PoolClient, lock = false) {
     return (
       await c.query<StateRow>(
-        `SELECT *,to_char(scan_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS scan_at FROM occ.audit_archive_state LIMIT 1${lock ? " FOR UPDATE" : ""}`,
+        `SELECT *,to_char(scan_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS scan_at,to_char(sweep_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sweep_at FROM occ.audit_archive_state LIMIT 1${lock ? " FOR UPDATE" : ""}`,
       )
     ).rows[0];
   }
@@ -311,13 +318,44 @@ export class PostgresAuditArchiveWorker {
       )
     ).rows;
   }
+  private async verifyVolume(c: pg.PoolClient, s: StateRow) {
+    const key = "volume-identity.json";
+    const expected = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        installationId: s.installation_id,
+        locationId: s.location_id,
+        volumeId: s.volume_id,
+      }),
+    );
+    if (!s.volume_verified) {
+      try {
+        await this.options.writer.writeImmutable(s.location_id, key, expected);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+          throw error;
+        }
+      }
+    }
+    const actual = await this.options.writer.read(s.location_id, key, 512);
+    if (!Buffer.from(actual).equals(expected)) {
+      throw new Error("Archive volume identity mismatch.");
+    }
+    if (!s.volume_verified) {
+      await c.query(
+        "UPDATE occ.audit_archive_state SET volume_verified=true WHERE installation_id=$1 AND volume_id=$2 AND NOT volume_verified",
+        [s.installation_id, s.volume_id],
+      );
+      s.volume_verified = true;
+    }
+  }
   private async eligible(c: pg.PoolClient, rows: readonly ArchiveRecord[]) {
     if (!rows.length) {
       return false;
     }
     const x = await c.query<{ ok: boolean }>(
-      `SELECT NOT EXISTS(SELECT 1 FROM occ.audit_events e LEFT JOIN occ.audit_metadata_retention_policy p ON true WHERE e.id=ANY($1::text[]) AND (e.occurred_at>statement_timestamp() OR (p.retention_days IS NOT NULL AND e.occurred_at<statement_timestamp()-make_interval(days=>p.retention_days)) OR EXISTS(SELECT 1 FROM occ.deleted_agents d WHERE d.namespace_id=e.namespace_id AND d.agent_id=occ.audit_agent_owner(e.namespace_id,e.resource_kind,e.resource_id,e.details) AND d.audit_disposition<>'keep'))) AS ok`,
-      [rows.map((r) => r.id)],
+      `SELECT count(*)=$2::int AND coalesce(bool_and(e.occurred_at<=statement_timestamp() AND ${lifecycleSql}),false) AS ok FROM occ.audit_events e WHERE e.id=ANY($1::text[])`,
+      [rows.map((r) => r.id), rows.length],
     );
     return x.rows[0]?.ok === true;
   }
@@ -326,19 +364,41 @@ export class PostgresAuditArchiveWorker {
       `SELECT (pg_total_relation_size('occ.audit_events'::regclass)+pg_total_relation_size('occ.audit_content_descriptors'::regclass)) >= coalesce(nullif(current_setting('occ.control_plane_audit_max_bytes',true),''),'1073741824')::bigint * $1::numeric / 100 AS pressure`,
       [this.options.pressurePercent],
     );
+    const pressure = cap.rows[0]?.pressure === true;
+    const candidate = `e.occurred_at<=statement_timestamp() AND ($1::boolean OR e.occurred_at<=statement_timestamp()-make_interval(secs=>$2)) AND ${lifecycleSql}`;
+    if (!s.sweep_at) {
+      const top = (
+        await c.query<{ at: string; id: string }>(
+          `SELECT to_char(e.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,e.id FROM occ.audit_events e WHERE ${candidate} ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1`,
+          [pressure, this.options.minimumAgeSeconds],
+        )
+      ).rows[0];
+      if (!top) {
+        this.update({ pendingEvents: 0, oldestPendingAt: null });
+        return;
+      }
+      await c.query(
+        "UPDATE occ.audit_archive_state SET sweep_at=$2::timestamptz,sweep_id=$3 WHERE installation_id=$1 AND sweep_at IS NULL AND job_id IS NULL AND generation=$4",
+        [s.installation_id, top.at, top.id, s.generation],
+      );
+      s.sweep_at = top.at;
+      s.sweep_id = top.id;
+    }
     const result = await c.query<ArchiveRecord>(
-      `${sourceSql} WHERE e.occurred_at<=statement_timestamp() AND ($1::boolean OR e.occurred_at<=statement_timestamp()-make_interval(secs=>$2)) AND ($3::timestamptz IS NULL OR (e.occurred_at,e.id)>($3::timestamptz,$4::text)) ORDER BY e.occurred_at,e.id LIMIT $5`,
+      `${sourceSql} WHERE ${candidate} AND ($3::timestamptz IS NULL OR (e.occurred_at,e.id)>($3::timestamptz,$4::text)) AND (e.occurred_at,e.id)<=($6::timestamptz,$7::text) ORDER BY e.occurred_at,e.id LIMIT $5`,
       [
-        cap.rows[0]?.pressure === true,
+        pressure,
         this.options.minimumAgeSeconds,
         s.scan_at,
         s.scan_id,
         ARCHIVE_BATCH_ROWS,
+        s.sweep_at,
+        s.sweep_id,
       ],
     );
     if (!result.rows.length) {
       await c.query(
-        "UPDATE occ.audit_archive_state SET scan_at=NULL,scan_id=NULL WHERE installation_id=$1 AND job_id IS NULL",
+        "UPDATE occ.audit_archive_state SET scan_at=NULL,scan_id=NULL,sweep_at=NULL,sweep_id=NULL WHERE installation_id=$1 AND job_id IS NULL",
         [s.installation_id],
       );
       this.update({ pendingEvents: 0, oldestPendingAt: null });
@@ -386,6 +446,7 @@ export class PostgresAuditArchiveWorker {
         100,
       )
     ) {
+      await this.verifyVolume(c, s);
       await c.query(
         "UPDATE occ.audit_archive_state SET job_id=NULL,job_ids=NULL WHERE installation_id=$1 AND job_id=$2 AND batch_id IS DISTINCT FROM $2::uuid",
         [s.installation_id, s.job_id],

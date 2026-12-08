@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
@@ -937,6 +937,100 @@ test(
             "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,1,$3)",
             [published.installationId, randomUUID(), principal.id],
           );
+          // An expired event retained for live protected content must not cancel eligible neighbors.
+          const retainedExpired = `aud_${randomUUID()}`;
+          const neighbor = `aud_${randomUUID()}`;
+          await pool.query(
+            "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,clock_timestamp()-interval '3 days','runtime_activity','fixture','agent.message.received',$2,'agent',$3,'success')",
+            [retainedExpired, namespace.id, agent.id],
+          );
+          await pool.query(
+            "INSERT INTO occ.audit_content_descriptors(event_id,ordinal,namespace_id,agent_id,kind,original_status,policy_version,ref,expires_at) VALUES($1,0,$2,$3,'message_input','captured',$4,$5,clock_timestamp()+interval '1 hour')",
+            [retainedExpired, namespace.id, agent.id, randomUUID(), randomUUID()],
+          );
+          await pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) SELECT $1,clock_timestamp()-interval '12 hours',kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details FROM occ.audit_events WHERE id=$2`,
+            [neighbor, source.id],
+          );
+          for (let i = 0; i < 5; i++) {
+            await worker.runOnce();
+            const f = await publishedAuditArchiveDisk(
+              pool,
+              published.installationId,
+              "primary",
+              archiveDirectory,
+            );
+            if (await f.catalog.find(scope, neighbor)) {
+              break;
+            }
+          }
+          const mixed = await publishedAuditArchiveDisk(
+            pool,
+            published.installationId,
+            "primary",
+            archiveDirectory,
+          );
+          assert.ok(await mixed.catalog.find(scope, neighbor));
+          assert.equal(
+            await mixed.catalog.find(
+              {
+                installationId: published.installationId,
+                namespaceId: namespace.id,
+                agentId: agent.id,
+              },
+              retainedExpired,
+            ),
+            undefined,
+          );
+          assert.equal(
+            (
+              await pool.query("SELECT count(*)::int AS n FROM occ.audit_events WHERE id=$1", [
+                retainedExpired,
+              ])
+            ).rows[0].n,
+            1,
+          );
+          // A fixed sweep watermark guarantees a backdated commit is revisited even while forward pages remain full.
+          for (let i = 0; i < 5; i++) {
+            const st = (await pool.query("SELECT sweep_at FROM occ.audit_archive_state")).rows[0];
+            if (!st.sweep_at) {
+              break;
+            }
+            await worker.runOnce();
+          }
+          const seedPage = async (n: number, age: string) =>
+            pool.query(
+              `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) SELECT 'aud_'||gen_random_uuid(),clock_timestamp()-$3::interval,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,'{}'::jsonb FROM occ.audit_events CROSS JOIN generate_series(1,$1::int) WHERE id=$2`,
+              [n, source.id, age],
+            );
+          await seedPage(256, "12 hours");
+          await worker.runOnce();
+          const backdated = `aud_${randomUUID()}`;
+          await pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) SELECT $1,clock_timestamp()-interval '13 hours',kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,'{}'::jsonb FROM occ.audit_events WHERE id=$2`,
+            [backdated, source.id],
+          );
+          let revisited = false;
+          for (let i = 0; i < 6 && !revisited; i++) {
+            await seedPage(128, "0 seconds");
+            const forward = (
+              await pool.query(
+                "SELECT count(*)::int AS n FROM occ.audit_events e CROSS JOIN occ.audit_archive_state s WHERE s.scan_at IS NOT NULL AND (e.occurred_at,e.id)>(s.scan_at,s.scan_id)",
+              )
+            ).rows[0].n;
+            if (i === 0) {
+              assert.ok(forward >= 128);
+            }
+            await worker.runOnce();
+            const f = await publishedAuditArchiveDisk(
+              pool,
+              published.installationId,
+              "primary",
+              archiveDirectory,
+            );
+            revisited = !!(await f.catalog.find(scope, backdated));
+          }
+          assert.equal(revisited, true);
           await pool.query("SELECT occ.expire_audit_metadata(100)");
           assert.equal(
             (
@@ -951,6 +1045,25 @@ test(
             (await pool.query("SELECT occ.purge_agent_audit_batch(100) AS n")).rows[0].n,
             -1,
           );
+          // Neither a detached volume nor an empty replacement at the same path proves cleanup.
+          await rename(archiveDirectory, `${archiveDirectory}-detached`);
+          await worker.runOnce();
+          assert.ok(
+            (await pool.query("SELECT cleanup_epoch FROM occ.audit_archive_state")).rows[0]
+              .cleanup_epoch,
+          );
+          await mkdir(archiveDirectory);
+          await worker.runOnce();
+          assert.ok(
+            (await pool.query("SELECT cleanup_epoch FROM occ.audit_archive_state")).rows[0]
+              .cleanup_epoch,
+          );
+          assert.equal(
+            (await pool.query("SELECT occ.purge_agent_audit_batch(100) AS n")).rows[0].n,
+            -1,
+          );
+          await rm(archiveDirectory, { recursive: true, force: true });
+          await rename(`${archiveDirectory}-detached`, archiveDirectory);
           for (let i = 0; i < 20; i++) {
             await worker.runOnce();
             const row = await pool.query("SELECT cleanup_epoch FROM occ.audit_archive_state");
@@ -963,6 +1076,32 @@ test(
               .cleanup_epoch,
             null,
           );
+          // The row is not due at the initial observation, then crosses its deadline before expiry.
+          const crossing = `aud_${randomUUID()}`;
+          await pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) SELECT $1,clock_timestamp()-interval '1 day'+interval '3 seconds',kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details FROM occ.audit_events WHERE id=$2`,
+            [crossing, source.id],
+          );
+          await worker.runOnce();
+          const crossingFixture = await publishedAuditArchiveDisk(
+            pool,
+            published.installationId,
+            "primary",
+            archiveDirectory,
+          );
+          assert.ok(await crossingFixture.catalog.find(scope, crossing));
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT occurred_at<clock_timestamp()-interval '1 day' AS due FROM occ.audit_events WHERE id=$1",
+                [crossing],
+              )
+            ).rows[0].due,
+            false,
+          );
+          await pool.query("SELECT pg_sleep(3.2)");
+          assert.ok((await pool.query("SELECT occ.expire_audit_metadata(100) AS n")).rows[0].n > 0);
+          assert.equal(await archivePointerCurrent(pool, crossingFixture.pointer), false);
           const missing = new PostgresAuditArchiveWorker({
             pool: archivePool,
             writer: createArchiveWriter({ primary: join(archiveDirectory, "missing") }),

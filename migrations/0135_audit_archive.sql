@@ -2,10 +2,11 @@
 CREATE TABLE occ.audit_archive_state (
   installation_id text PRIMARY KEY REFERENCES occ.installation(id),
   location_id text NOT NULL CHECK (location_id ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
+  volume_id uuid NOT NULL DEFAULT gen_random_uuid(), volume_verified boolean NOT NULL DEFAULT false,
   epoch uuid NOT NULL DEFAULT gen_random_uuid(),
   generation bigint NOT NULL DEFAULT 0 CHECK (generation BETWEEN 0 AND 9007199254740991),
   catalog_key text, catalog_sha256 text, batch_id uuid,
-  scan_at timestamptz, scan_id text,
+  scan_at timestamptz, scan_id text, sweep_at timestamptz, sweep_id text,
   job_id uuid, job_ids text[],
   cleanup_epoch uuid,
   CHECK ((catalog_key IS NULL AND catalog_sha256 IS NULL AND batch_id IS NULL) OR
@@ -13,6 +14,8 @@ CREATE TABLE occ.audit_archive_state (
   CHECK ((job_id IS NULL AND job_ids IS NULL) OR
          (job_id IS NOT NULL AND job_ids IS NOT NULL AND cardinality(job_ids) BETWEEN 1 AND 128)),
   CHECK ((scan_at IS NULL) = (scan_id IS NULL)),
+  CHECK ((sweep_at IS NULL) = (sweep_id IS NULL)),
+  CHECK (volume_verified OR (catalog_key IS NULL AND job_id IS NULL AND cleanup_epoch IS NULL)),
   CHECK (cleanup_epoch IS NULL OR (catalog_key IS NULL AND job_id IS NULL AND cleanup_epoch <> epoch))
 );
 --> statement-breakpoint
@@ -24,7 +27,7 @@ CREATE FUNCTION occ.invalidate_audit_archive() RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
   UPDATE occ.audit_archive_state SET cleanup_epoch=epoch, epoch=gen_random_uuid(),
     generation=generation+1, catalog_key=NULL, catalog_sha256=NULL, batch_id=NULL,
-    job_id=NULL, job_ids=NULL, scan_at=NULL, scan_id=NULL
+    job_id=NULL, job_ids=NULL, scan_at=NULL, scan_id=NULL, sweep_at=NULL, sweep_id=NULL
   WHERE cleanup_epoch IS NULL AND (catalog_key IS NOT NULL OR job_id IS NOT NULL)
 $$;
 --> statement-breakpoint
@@ -53,15 +56,14 @@ REVOKE ALL ON FUNCTION occ.expire_audit_metadata_sql(integer) FROM PUBLIC,occ_ap
 --> statement-breakpoint
 CREATE FUNCTION occ.expire_audit_metadata(p_limit integer) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
+DECLARE deleted_count integer;
 BEGIN
   IF p_limit IS NULL OR p_limit<1 OR p_limit>1000 THEN RAISE EXCEPTION 'invalid expiry batch'; END IF;
-  IF EXISTS (SELECT 1 FROM occ.audit_events e CROSS JOIN occ.audit_metadata_retention_policy p
-             WHERE e.occurred_at < clock_timestamp()-make_interval(days=>p.retention_days)
-               AND NOT EXISTS (SELECT 1 FROM occ.audit_content_descriptors d WHERE d.event_id=e.id
-                 AND d.ref IS NOT NULL AND d.removed_at IS NULL AND d.expires_at>clock_timestamp())) THEN
-    PERFORM occ.invalidate_audit_archive();
-  END IF;
-  RETURN occ.expire_audit_metadata_sql(p_limit);
+  -- Match publication lock order, then invalidate exactly when the existing M4 function deleted rows.
+  PERFORM 1 FROM occ.audit_archive_state FOR UPDATE;
+  deleted_count := occ.expire_audit_metadata_sql(p_limit);
+  IF deleted_count > 0 THEN PERFORM occ.invalidate_audit_archive(); END IF;
+  RETURN deleted_count;
 END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION occ.expire_audit_metadata(integer) FROM PUBLIC;

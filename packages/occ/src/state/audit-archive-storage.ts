@@ -220,6 +220,7 @@ export function createArchiveWriter(locations: ArchiveLocations) {
       ) {
         throw new TypeError("Invalid archive cleanup scope.");
       }
+      await directoryAt(backend.root(id));
       let remaining = limit;
       const path = await backend.pathFor(id, `${key}/cleanup-marker`).catch((error) => {
         if (codeOf(error) === "ENOENT") {
@@ -279,7 +280,15 @@ export function createArchiveWriter(locations: ArchiveLocations) {
           await file.close();
         }
         // A hard link publishes the fully synced inode atomically and refuses an existing key.
-        await link(temporary, path);
+        try {
+          await link(temporary, path);
+        } catch (error) {
+          if (codeOf(error) === "EEXIST") {
+            // A prior process may have linked its synced inode but died before syncing this directory.
+            await syncDirectory(parent);
+          }
+          throw error;
+        }
         await syncDirectory(parent);
       } finally {
         await unlink(temporary);

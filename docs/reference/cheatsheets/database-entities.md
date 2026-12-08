@@ -506,11 +506,11 @@ See the [audit guide](../../guides/topics/audit-log.md).
 
 ### `audit_archive_state`
 
-Keeps the current archive location, epoch, generation and verified catalog pointer, one bounded active job, scan position, and an unreferenced epoch awaiting cleanup. It has one row per Installation and no permanent event or batch bindings. See [archive settings](../settings/audit-archive.md).
+Keeps the current archive location, epoch, generation and verified catalog pointer, one bounded active job, a fixed sweep watermark and scan position, a verified volume identity, and an unreferenced epoch awaiting cleanup. It has one row per Installation and no permanent event or batch bindings. See [archive settings](../settings/audit-archive.md).
 
-- `installation_id`, `location_id`, `epoch`, `generation`
+- `installation_id`, `location_id`, `volume_id`, `volume_verified`, `epoch`, `generation`
 - `catalog_key`, `catalog_sha256`, `batch_id`
-- `scan_at`, `scan_id`, `job_id`, `job_ids`, `cleanup_epoch`
+- `scan_at`, `scan_id`, `sweep_at`, `sweep_id`, `job_id`, `job_ids`, `cleanup_epoch`
 
 ### `installation_audit_capture_policy`
 

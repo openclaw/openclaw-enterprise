@@ -45,11 +45,11 @@ graph TD
 
 ### 1. State selects one recoverable job
 
-`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` takes a session advisory lease, checks capacity and reserves 16 MiB of working space. It resumes the single durable job or selects at most 128 committed rows by age or combined audit-event and descriptor relation pressure. A rotating `(occurred_at,id)` scan revisits late events. The worker does not read protected payload tables or replay Agent work.
+`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` takes a session advisory lease, checks capacity and reserves 16 MiB of working space. It resumes the single durable job or selects at most 128 committed rows by age or combined audit-event and descriptor relation pressure. Lifecycle-ineligible rows are filtered before the limit. Each `(occurred_at,id)` sweep has a fixed upper watermark, so sustained new arrivals cannot prevent a later sweep from revisiting backdated commits. The worker does not read protected payload tables or replay Agent work.
 
 ### 2. The writer verifies immutable files
 
-`packages/occ/src/state/audit-archive-catalog.ts:writeArchiveBatch` writes ZSTD Parquet, an adjacent index with scoped IDs, ordinals, record digests and ordered membership, then copy-on-write catalog trees. SHA-256 covers each file. The writer flushes and reads back the same bytes, validates the Parquet schema and bounded decompression, and verifies exact membership. A pass checks a 15-second write budget. New files remain invisible until publication.
+`packages/occ/src/state/audit-archive-catalog.ts:writeArchiveBatch` writes ZSTD Parquet, an adjacent index with scoped IDs, ordinals, record digests and ordered membership, then copy-on-write catalog trees. SHA-256 covers each file. The writer syncs an inode before atomically linking it, syncs the directory on publication and on an existing-key retry, then reads back the same bytes, validates the Parquet schema and bounded decompression, and verifies exact membership. A pass checks a 15-second write budget. New files remain invisible until publication.
 
 ### 3. State commits the catalog generation
 
@@ -57,7 +57,7 @@ graph TD
 
 ### 4. Lifecycle invalidates before removal
 
-`migrations/0135_audit_archive.sql:invalidate_audit_archive` clears the pointer in the same transaction as accepted purge or due metadata expiry. The original SQL rows remain under the existing lifecycle. The writer removes the unreferenced epoch in batches; purge cannot report completion while cleanup is pending. A missing disk delays cleanup and purge completion, while accepted deletion still blocks access.
+`migrations/0135_audit_archive.sql:invalidate_audit_archive` clears the pointer in the same transaction as accepted purge or an actual metadata deletion. The original SQL rows remain under the existing lifecycle. The writer verifies the volume identity recorded in PostgreSQL against the immutable on-volume marker before accepting cleanup, including an absent epoch, and removes the unreferenced epoch in batches; purge cannot report completion while cleanup is pending. A missing disk delays cleanup and purge completion, while accepted deletion still blocks access.
 
 ### 5. The next reader receives a fenced snapshot
 

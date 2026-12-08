@@ -342,6 +342,20 @@ test("archive chart upgrades opt in and selected or existing claims preserve own
     "openclaw-enterprise-audit-archive",
   );
   assert.equal(named(ordinary, "PersistentVolumeClaim", active.metadata.name), undefined);
+  const publishingUpgrade = await upgradeWithLookup(active, undefined, {
+    "auditArchive.publication.enabled": true,
+  });
+  const upgradedJobs = publishingUpgrade.filter(
+    (r) => r.kind === "Job" && r.metadata.name.startsWith("openclaw-enterprise-audit-archive-"),
+  );
+  assert.equal(upgradedJobs.length, 2);
+  assert.ok(
+    upgradedJobs.every(
+      (j) =>
+        j.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName ===
+        "openclaw-enterprise-audit-archive",
+    ),
+  );
   const sizedFresh = await chart({
     "auditArchive.size": "24Gi",
     "auditArchive.storageClass": "fast-private",
@@ -643,6 +657,44 @@ test(
     );
   },
 );
+
+test("immutable publication and retries require file and directory sync", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-link-sync-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const moduleUrl = new URL(
+    "../../packages/occ/src/state/audit-archive-storage.ts",
+    import.meta.url,
+  ).href;
+  const code = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import {syncBuiltinESMExports} from "node:module";
+    const d=process.argv[1], original=fs.promises.open;
+    let failFile=true, failDirectory=false;
+    fs.promises.open=async (...args)=>{
+      const h=await original(...args), path=String(args[0]), sync=h.sync.bind(h);
+      h.sync=async()=>{
+        if ((failFile && path.includes(".oce-archive-write-")) || (failDirectory && path===d)) {
+          throw Object.assign(new Error("injected sync failure"),{code:"EIO"});
+        }
+        return sync();
+      };
+      return h;
+    };
+    syncBuiltinESMExports();
+    const {createArchiveWriter}=await import(${JSON.stringify(moduleUrl)});
+    const w=createArchiveWriter({primary:d}), write=()=>w.writeImmutable("primary","batch.parquet",Buffer.from("evidence"));
+    await assert.rejects(write(),{code:"EIO"});
+    await assert.rejects(w.read("primary","batch.parquet",100),{code:"ENOENT"});
+    failFile=false; failDirectory=true;
+    await assert.rejects(write(),{code:"EIO"});
+    await assert.rejects(write(),{code:"EIO"});
+    failDirectory=false;
+    await assert.rejects(write(),{code:"EEXIST"});
+    assert.equal(Buffer.from(await w.read("primary","batch.parquet",100)).toString(),"evidence");
+  `;
+  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code, directory]);
+});
 
 test(
   "writer retries a lock outage in the same Job and never starts a second writer",

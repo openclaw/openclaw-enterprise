@@ -1671,6 +1671,8 @@ export const auditArchiveState = occSchema.table(
       .primaryKey()
       .references(() => installation.id),
     locationId: text("location_id").notNull(),
+    volumeId: uuid("volume_id").notNull().defaultRandom(),
+    volumeVerified: boolean("volume_verified").notNull().default(false),
     epoch: uuid("epoch").notNull().defaultRandom(),
     generation: bigint("generation", { mode: "number" }).notNull().default(0),
     catalogKey: text("catalog_key"),
@@ -1678,6 +1680,8 @@ export const auditArchiveState = occSchema.table(
     batchId: uuid("batch_id"),
     scanAt: timestamp("scan_at", { withTimezone: true }),
     scanId: text("scan_id"),
+    sweepAt: timestamp("sweep_at", { withTimezone: true }),
+    sweepId: text("sweep_id"),
     jobId: uuid("job_id"),
     jobIds: text("job_ids").array(),
     cleanupEpoch: uuid("cleanup_epoch"),
@@ -1700,8 +1704,13 @@ export const auditArchiveState = occSchema.table(
       sql`(${t.jobId} IS NULL AND ${t.jobIds} IS NULL) OR (${t.jobId} IS NOT NULL AND ${t.jobIds} IS NOT NULL AND cardinality(${t.jobIds}) BETWEEN 1 AND 128)`,
     ),
     check("audit_archive_state_check2", sql`(${t.scanAt} IS NULL) = (${t.scanId} IS NULL)`),
+    check("audit_archive_state_check3", sql`(${t.sweepAt} IS NULL) = (${t.sweepId} IS NULL)`),
     check(
-      "audit_archive_state_check3",
+      "audit_archive_state_check4",
+      sql`${t.volumeVerified} OR (${t.catalogKey} IS NULL AND ${t.jobId} IS NULL AND ${t.cleanupEpoch} IS NULL)`,
+    ),
+    check(
+      "audit_archive_state_check5",
       sql`${t.cleanupEpoch} IS NULL OR (${t.catalogKey} IS NULL AND ${t.jobId} IS NULL AND ${t.cleanupEpoch} <> ${t.epoch})`,
     ),
   ],

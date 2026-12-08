@@ -19,6 +19,7 @@ affinity:
       - labelSelector:
           matchLabels:
             app.kubernetes.io/instance: {{ $root.Release.Name | quote }}
+            app.kubernetes.io/component: audit-archive
             openclaw.dev/archive-role: writer
         topologyKey: kubernetes.io/hostname
 {{- end }}
@@ -80,6 +81,9 @@ volumes:
   - name: database-ca
     secret:
       secretName: {{ $root.Values.database.caSecretName | quote }}
+      items:
+        - key: {{ $root.Values.database.caKey | quote }}
+          path: {{ $root.Values.database.caKey | quote }}
   {{- end }}
 {{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . }}
