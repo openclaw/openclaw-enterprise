@@ -26,7 +26,10 @@ import { KubernetesRequestTimeout, kubernetesRequest } from "../../kubernetes/re
 import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
-import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import {
+  currentComputeAbortSignal,
+  withComputeAbortSignal,
+} from "../../compute/operation-context.ts";
 import {
   compileStockPolicy,
   defaultStrandsBoxNetworkEgressMode,
@@ -1237,7 +1240,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         }),
       );
       // Only after the authorized CREATE succeeded: a refused or failed one throws above.
-      await this.nudgeLauncher(target, "release");
+      await this.nudgeLauncher(target, "release", context.signal);
     }
   }
 
@@ -1245,40 +1248,52 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   async nudgeLauncher(
     target: { client: KubernetesObjectApi; namespace: string; podName: string },
     projection: "material" | "release",
+    signal?: AbortSignal,
   ): Promise<void> {
+    const ownerSignal = currentComputeAbortSignal();
+    const callerSignal =
+      signal === undefined
+        ? ownerSignal
+        : ownerSignal === undefined || ownerSignal === signal
+          ? signal
+          : AbortSignal.any([ownerSignal, signal]);
+    callerSignal?.throwIfAborted();
     try {
       // Under the shared Kubernetes request deadline and the owner's cancellation, so a
       // reply that never comes cannot hold the pass after the write it follows succeeded.
-      await kubernetesRequest(
-        () =>
-          target.client.patch(
-            {
-              apiVersion: "v1",
-              kind: "Pod",
-              metadata: {
-                name: target.podName,
-                namespace: target.namespace,
-                annotations: { [PROJECTION_ANNOTATION]: projection },
+      const run = () =>
+        kubernetesRequest(
+          () =>
+            target.client.patch(
+              {
+                apiVersion: "v1",
+                kind: "Pod",
+                metadata: {
+                  name: target.podName,
+                  namespace: target.namespace,
+                  annotations: { [PROJECTION_ANNOTATION]: projection },
+                },
               },
-            },
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            PatchStrategy.MergePatch,
-          ),
-        {
-          cancelled: (reason) => reason,
-          timedOut: () => new KubernetesRequestTimeout("The launcher Pod patch timed out."),
-          deadlineElapsed: () =>
-            new KubernetesRequestTimeout("The launcher Pod patch was not sent."),
-          failed: (error) => error,
-        },
-        { mutating: true },
-      );
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              PatchStrategy.MergePatch,
+            ),
+          {
+            cancelled: (reason) => reason,
+            timedOut: () => new KubernetesRequestTimeout("The launcher Pod patch timed out."),
+            deadlineElapsed: () =>
+              new KubernetesRequestTimeout("The launcher Pod patch was not sent."),
+            failed: (error) => error,
+          },
+          { mutating: true },
+        );
+      await (callerSignal === undefined ? run() : withComputeAbortSignal(callerSignal, run));
     } catch {
       // A missing Pod, a refused or slow patch leaves delivery to the kubelet's resync.
     }
+    callerSignal?.throwIfAborted();
   }
 
   private runtimeHashOptions() {
