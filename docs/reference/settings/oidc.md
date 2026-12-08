@@ -28,6 +28,8 @@ Rendering rejects invalid endpoint settings,
 a Secret shared with Google or another chart credential Secret, or an HTTP base URL.
 OIDC supports native Agent access.
 
+Installation profiles map `controlPlane.oidc.caSecretName` and
+`controlPlane.oidc.caSecretKey` to the corresponding Helm settings.
 `auth.oidc.caSecretName` and `auth.oidc.caSecretKey` optionally select a public PEM
 CA bundle from a Secret in the release namespace. Both default to empty; set both
 or neither, and only while OIDC is enabled. The CA Secret must not be a credential

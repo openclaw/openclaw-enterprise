@@ -65,10 +65,9 @@ The production example uses one Keycloak host with a publicly trusted certificat
   signature algorithm at RS256 and do not add an audience mapper: OCE rejects an
   additional audience.
 
-For a private CA, set `auth.oidc.caSecretName` and `auth.oidc.caSecretKey`; see
-[Trust a private IdP CA](oidc-sign-in.md#trust-a-private-idp-ca). The chart combines
-the Keycloak root with any selected Gateway CA for the API only. Do not set
-`NODE_EXTRA_CA_CERTS` separately.
+For a private CA, [prepare the CA Secret and database trust](oidc-sign-in.md#trust-a-private-idp-ca).
+The chart combines the Keycloak root with any selected Gateway CA for the API
+only. Do not set `NODE_EXTRA_CA_CERTS` separately.
 
 The API has unrestricted control-plane egress. Verify the Keycloak endpoint's
 DNS, route, TLS trust, and destination-side ingress in the selected topology.
@@ -141,12 +140,25 @@ helm template oce deploy/helm/openclaw-enterprise --namespace openclaw-system \
 ```
 
 Copy the JSON to a protected operator input file and replace every site value.
-Copy the issuer and endpoints from Keycloak's discovery document. If you use
-private token or JWKS endpoints, enter those URLs instead. OCE does not fetch the
-discovery document. The JSON stores Secret names and keys, never credentials. Keep the rendered
-`values.yaml`, `installation.yaml`, and checksum together. Review the
-preflight prerequisites, including the
-actual ingress proxy CIDRs, database CA, storage class, DNS, and routing.
+Copy the issuer and endpoints from Keycloak's discovery document. OCE does
+not fetch it. If the API can reach a private HTTPS Service for the same realm,
+keep the public issuer and browser authorization URL. For example, replace
+these fields in `controlPlane.oidc` to send the two API requests through that
+Service and trust its private CA.
+
+```json
+{
+  "tokenUrl": "https://idp.identity.svc/realms/acme/protocol/openid-connect/token",
+  "jwksUrl": "https://idp.identity.svc/realms/acme/protocol/openid-connect/certs",
+  "caSecretName": "occ-oidc-ca-v1",
+  "caSecretKey": "ca.pem"
+}
+```
+
+Verify the Service name, certificate and both routes from the API network before
+switching. The API sends the client secret to the token endpoint. Only put
+Secret references in the profile. Keep the rendered `values.yaml`,
+`installation.yaml` and checksum together. Review the preflight prerequisites.
 
 ### Fresh installation
 
@@ -277,8 +289,8 @@ temporary resources. Never replay an uncertain create or migration.
 ### Advanced: manual chart values
 
 Opt in to the existing [manual YAML path](production-installation-preparation.md#advanced-copy-manual-yaml-examples)
-only when the profile cannot express a reviewed setting, such as a private IdP
-CA. Follow the [OIDC chart guide](oidc-sign-in.md#configure-the-chart) and keep
+only when the profile cannot express a reviewed setting. Follow the
+[OIDC chart guide](oidc-sign-in.md#configure-the-chart) and keep
 the same admission, recovery, migration, and verification requirements.
 
 ## Optional GitHub broker

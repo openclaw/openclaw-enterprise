@@ -41,6 +41,8 @@ interface SignInValues {
   authorizationUrl?: string;
   tokenUrl?: string;
   jwksUrl?: string;
+  caSecretName?: string;
+  caSecretKey?: string;
   tokenAuth?: string;
   displayName?: string;
   enrollment?: Omit<ReturnType<typeof oidcEnrollmentPolicy>, "createAccount"> & {
@@ -740,6 +742,9 @@ function validateDatabaseCaMount(values: SecretValues, diagnostics: Errors) {
   if (values.backend?.chatgpt.enabled) {
     reserved.add("/etc/openclaw/chatgpt");
   }
+  if (values.auth.oidc?.caSecretName) {
+    reserved.add("/etc/openclaw/api-extra-ca");
+  }
   const destination = runtimeMountDestination(values.database.caMountPath!);
   if ([...reserved].some((path) => runtimeMountDestination(path) === destination)) {
     diagnostics.errors.push(
@@ -1148,6 +1153,15 @@ function renderOidc(source: InputRecord, diagnostics: Errors) {
       description: "an https URL on port 443 with a DNS host name and no query or fragment",
     });
   }
+  if (source.caSecretName !== undefined || source.caSecretKey !== undefined) {
+    rendered.caSecretName = asString(
+      source,
+      [...path, "caSecretName"],
+      diagnostics,
+      resourceNameRule,
+    );
+    rendered.caSecretKey = asString(source, [...path, "caSecretKey"], diagnostics, secretKeyRule);
+  }
   const tokenAuth = optionalString(source, [...path, "tokenAuth"], diagnostics, {
     validate: (value) => ["client_secret_post", "client_secret_basic"].includes(value),
     description: "client_secret_post or client_secret_basic",
@@ -1469,6 +1483,8 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
       "secretName",
       "clientIdKey",
       "clientSecretKey",
+      "caSecretName",
+      "caSecretKey",
       "tokenAuth",
       "displayName",
     ],
@@ -1535,7 +1551,7 @@ function chartGatewaySecretNames(releaseName: string, namespace: string) {
 // listed before it. cert-manager writes the generated Gateway Secrets, and Envoy Gateway accepts
 // every entry of the gateway API key Secret as a client key (findings 1044, 1046, 1048). The
 // enabled log collector's config and exporter Secrets stay at the chart defaults (finding 1054).
-// The public CA settings may share one Secret with each other, as the chart allows (finding 1059).
+// Public CA settings may share a Secret, but the OIDC and database CAs must differ.
 const chartCollectorSecretNames = ["occ-otel-collector-config", "occ-otel-collector-exporter"];
 function dedicatedSecrets(
   values: SecretValues,
@@ -1555,6 +1571,12 @@ function dedicatedSecrets(
     ),
   ]);
   const repository = values.repositoryCredentials;
+  const oidcCa = values.auth.oidc?.caSecretName;
+  if (oidcCa && (!values.database.caSecretName || oidcCa === values.database.caSecretName)) {
+    diagnostics.errors.push(
+      "controlPlane.oidc.caSecretName requires controlPlane.databaseCa.secretName to name a separate database CA Secret.",
+    );
+  }
   const fields: (readonly [string, string | undefined, string?])[] = [
     ["controlPlane.bootstrapCredentialsSecretName", values.bootstrap.credentials.secretName],
     ...(values.backend?.chatgpt?.enabled
@@ -1576,6 +1598,7 @@ function dedicatedSecrets(
             values.auth[name as "google" | "oidc"]!.secretName ?? fallback,
           ] as const,
       ),
+    ["controlPlane.oidc.caSecretName", oidcCa, "ca"],
     ...(repository.enabled
       ? [
           ...(
@@ -2615,6 +2638,11 @@ function buildRendered(
     diagnostics.prerequisites.push(
       "External sign-in Secrets created, and controlPlane.recoveryUserId read from a verified password administrator's session, before the first helm upgrade that renders them.",
     );
+    if (signIn.oidc?.caSecretName) {
+      diagnostics.prerequisites.push(
+        "Create separate OIDC and database CA Secrets with PEM CA certificates only. Use a DNS hostname, sslmode=verify-full and sslrootcert=<database.caMountPath>/<database.caKey> in the application database URL.",
+      );
+    }
     if (signIn.passwordSignIn === "recovery-only") {
       diagnostics.prerequisites.push(
         "A Google or OIDC identity attached to every ordinary account before the helm upgrade that renders passwordSignIn: recovery-only; accounts without one cannot sign in until an administrator attaches it.",

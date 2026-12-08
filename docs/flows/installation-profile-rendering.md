@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: 2026-12-08
+last_updated_session: authoring-run/852436cc-9f9d-4f42-a5d6-379dd8273629
 ---
 
 # Installation Profile Rendering Flow
@@ -122,8 +122,12 @@ and client-secret keys must differ after chart defaults. `dedicatedSecrets`
 refuses bootstrap, ChatGPT admin, database CA, gateway API key, sign-in and
 repository Secret collisions with `occ-installation-startup`, `occ-database`,
 `occ-auth`, generated Gateway Secrets (`chartGatewaySecretNames`), enabled
-collector Secrets, or earlier listed Secrets. Only the two public CA Secrets
-may share.
+collector Secrets, or earlier listed Secrets. Public CA references can share a
+Secret, except that the OIDC and database CA Secrets must differ.
+
+`renderOidc` maps the optional `caSecretName` and `caSecretKey` pair to
+`auth.oidc`. With this pair, preflight requires the database CA and reserves
+`/etc/openclaw/api-extra-ca` for the API. It does not read Secret contents.
 
 `scripts/render-installation-profile.ts:nodeSelector` checks
 `controlPlane.nodeSelector`, `runtime.nodeSelector` and
@@ -300,6 +304,8 @@ activation, and repository registry creation need separate evidence.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 19:21: Render private OIDC CA references and check database trust prerequisites. (authoring-run/852436cc-9f9d-4f42-a5d6-379dd8273629 - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 
 - 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-03 16:46: Keep routing in Helm values. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)

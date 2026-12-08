@@ -17,6 +17,8 @@ import {
   profileFailure,
   readPreflight,
   assertPreflightFailure,
+  assertFieldRefusals,
+  type FieldRefusal,
   propertyAt,
   objectAt,
 } from "./profile-renderer-fixture.ts";
@@ -276,6 +278,44 @@ export function registerSignInCases(): void {
     }
   });
 
+  test("preflight requires a separate, complete OIDC CA reference and database trust", async () => {
+    const input = externalSignInInput({
+      google: undefined,
+      oidc: {
+        issuer: "https://tenant.idp.example.test/",
+        authorizationUrl: "https://tenant.idp.example.test/authorize",
+        tokenUrl: "https://idp.identity.svc/token",
+        jwksUrl: "https://idp.identity.svc/jwks",
+        caSecretName: "idp-ca",
+        caSecretKey: "roots.pem",
+      },
+      databaseCa: { secretName: "database-ca" },
+    });
+    for (const [field, values, message] of [
+      ["controlPlane.oidc.caSecretName", [undefined, ""], "must be a nonempty string"],
+      ["controlPlane.oidc.caSecretKey", [undefined, null], "must be a nonempty string"],
+      ["controlPlane.oidc.caSecretName", ["Bad_Name"], "must be a Kubernetes resource name"],
+      ["controlPlane.oidc.caSecretKey", ["..roots.pem"], "must be a Kubernetes Secret key"],
+      [
+        "controlPlane.oidc.caSecretName",
+        ["occ-oidc-login", "occ-private-gateway-key"],
+        "must name a dedicated Secret",
+      ],
+      [
+        "controlPlane.databaseCa",
+        [undefined, { secretName: "idp-ca" }],
+        /controlPlane\.oidc\.caSecretName requires controlPlane\.databaseCa\.secretName/,
+      ],
+      [
+        "controlPlane.databaseCa.mountPath",
+        ["/etc/openclaw/./api-extra-ca/"],
+        "must be distinct from other active mounts",
+      ],
+    ] satisfies FieldRefusal[]) {
+      await assertFieldRefusals("openclaw", input, field, values, message);
+    }
+  });
+
   test("preflight rejects external sign-in and trusted proxy inputs Helm would reject", async () => {
     await assertPreflightFailure(
       "openclaw",
@@ -364,6 +404,8 @@ export function registerSignInCases(): void {
           tokenUrl: "https://oauth2.idp.example.test/token",
           jwksUrl: "https://www.idp.example.test/oauth2/v3/certs",
         },
+        // Without an IdP CA, the combined API trust mount is free for the database.
+        databaseCa: { secretName: "database-ca", mountPath: "/etc/openclaw/api-extra-ca" },
       }),
     );
     assert.equal(split.summary.ok, true, split.preflight.errors.join("\n"));

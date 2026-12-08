@@ -218,7 +218,9 @@ existing `recoveryUserId`. Google disables native access; OIDC supports it. To u
 set `controlPlane.agentNativeAdminSessionMode: "host-only-exchange"` and use
 same-site HTTPS Console and Agent domains.
 
-For Keycloak, start with the [production profile example](oidc-keycloak.md#render-the-production-profile).
+For a [private IdP CA](oidc-sign-in.md#trust-a-private-idp-ca), set
+`controlPlane.oidc.caSecretName` and `caSecretKey` together. Use a separate
+`controlPlane.databaseCa.secretName`. See the [Keycloak example](oidc-keycloak.md#render-the-production-profile).
 
 Use `controlPlane.oidc.enrollment` for the
 [enrollment policy](../../reference/authentication/team-enrollment.md), including
@@ -344,11 +346,10 @@ Skip both configuration-generation branches and continue at the
 The runbook covers Secret creation, Helm installation, bootstrap key retrieval,
 and authenticated API verification.
 
-If `controlPlane.databaseCa` supplies a CA Secret, omit `mountPath` to use
-`/etc/openclaw/database-ca`, or choose a path distinct from the other active
-database-client mounts. Preflight rejects collisions with platform mounts and,
-when enabled, repository credentials or managed ChatGPT account mounts before
-writing deployment files. See the [rendering flow](../../flows/installation-profile-rendering.md#4-build-helm-values).
+`controlPlane.databaseCa.mountPath` defaults to `/etc/openclaw/database-ca`.
+[Preflight](../../flows/installation-profile-rendering.md#4-build-helm-values)
+rejects collisions with active mounts, including `/etc/openclaw/api-extra-ca`
+when you configure an OIDC CA.
 
 `controlPlane.nodeSelector`, `runtime.nodeSelector` and `runtime.gatewayNodeSelector`
 require Kubernetes label keys and label values that are empty or a label name of
