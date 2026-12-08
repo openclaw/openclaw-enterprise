@@ -5,7 +5,6 @@ import type {
   Agent,
   AgentRevision,
   Namespace,
-  Secret,
   SecretBindings,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
@@ -14,7 +13,6 @@ import type { PlatformStateStore, PlatformUnitOfWork } from "../../packages/occ/
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
-import { SECRET_NAME_CONFLICT } from "../helpers/refusal-text.mjs";
 
 type ConfigurationInput = Parameters<
   PlatformUnitOfWork["configurations"]["createConfiguration"]
@@ -25,10 +23,6 @@ function identifier(kind: string) {
   return `${kind}_${randomUUID()}`;
 }
 
-function shortName(prefix: string) {
-  return `${prefix}-${randomUUID().slice(0, 8)}`;
-}
-
 function resources() {
   const namespaceId = identifier("ns");
   const configurationId = identifier("cfg");
@@ -36,7 +30,7 @@ function resources() {
   const createdAt = new Date().toISOString();
   const namespace: Namespace = {
     id: namespaceId,
-    name: `Secret state ${randomUUID()}`,
+    name: `Source state ${randomUUID()}`,
     status: "ready",
     createdAt,
   };
@@ -50,7 +44,7 @@ function resources() {
   const agent: AgentInput = {
     id: agentId,
     namespaceId,
-    name: `Secret owner ${randomUUID()}`,
+    name: `Source owner ${randomUUID()}`,
     configurationId,
     backendId: null,
     harnessAuth: null,
@@ -61,22 +55,6 @@ function resources() {
     createdAt,
   };
   return { namespace, configuration, agent };
-}
-
-function secret(namespaceId: string, name = `model-key-${randomUUID()}`): Secret {
-  return {
-    id: identifier("sec"),
-    namespaceId,
-    name,
-    driverId: "kubernetes-secret",
-    backendRef: {
-      namespaceName: shortName("ns"),
-      name: `${shortName("agent")}.credentials`,
-      key: "value",
-      uid: randomUUID(),
-    },
-    createdAt: new Date().toISOString(),
-  };
 }
 
 function bindingsFor(
@@ -218,7 +196,7 @@ async function ensureInstallation(store: PlatformStateStore) {
   return store.transact((state) =>
     state.installations.createInstallation({
       id: identifier("ins"),
-      name: `Secret state ${randomUUID()}`,
+      name: `Source state ${randomUUID()}`,
       createdAt: new Date().toISOString(),
     }),
   );
@@ -267,18 +245,9 @@ function gatewayBindingFor(source: StaticCredentialSource): SecretBindings {
 async function exerciseRepository(store: PlatformStateStore, pool?: Pool) {
   await ensureInstallation(store);
   const { namespace, configuration, agent: initialAgent } = resources();
-  const storedSecret = secret(namespace.id);
   const source = await gatewaySource(store, namespace.id, pool);
-  const replacement = secret(namespace.id);
   const agent = await store.transact(async (state) => {
     await state.namespaces.createNamespace(namespace);
-    assert.equal(await state.namespaces.hasSecrets(namespace.id), false);
-    // Namespace-owned Secrets can be registered before any Agent exists.
-    assert.deepEqual(await state.secrets.createSecret(storedSecret), storedSecret);
-    assert.equal(await state.namespaces.hasSecrets(namespace.id), true);
-    assert.deepEqual(await state.secrets.findSecret(namespace.id, storedSecret.id), storedSecret);
-    assert.deepEqual(await state.secrets.listSecrets(namespace.id), [storedSecret]);
-    assert.deepEqual(await state.secrets.lockSecret(namespace.id, storedSecret.id), storedSecret);
     await state.credentialSources.createCredentialSource(source);
     await state.configurations.createConfiguration(configuration);
     return state.agents.createAgent(initialAgent);
@@ -300,42 +269,11 @@ async function exerciseRepository(store: PlatformStateStore, pool?: Pool) {
       undefined,
     );
   });
-
-  await assert.rejects(
-    store.transact((state) =>
-      state.secrets.createSecret({
-        ...secret(namespace.id, storedSecret.name),
-        backendRef: { ...storedSecret.backendRef, uid: randomUUID() },
-      }),
-    ),
-    {
-      name: "ResourceStateConflictError",
-      message: SECRET_NAME_CONFLICT,
-    },
-  );
-
-  await store.transact(async (state) => {
-    await state.secrets.createSecret(replacement);
-  });
-
   const foreign = resources();
-  const foreignSecret = secret(foreign.namespace.id);
   const foreignSource = await gatewaySource(store, foreign.namespace.id, pool);
   await store.transact(async (state) => {
     await state.namespaces.createNamespace(foreign.namespace);
-    await state.secrets.createSecret(foreignSecret);
     await state.credentialSources.createCredentialSource(foreignSource);
-    assert.deepEqual(
-      (await state.secrets.listSecrets(namespace.id))
-        .map((item) => item.id)
-        .includes(foreignSecret.id),
-      false,
-    );
-  });
-  // Secret IDs are unique, so lookups must still be scoped: a foreign ID is not found here.
-  await store.transact(async (state) => {
-    assert.equal(await state.secrets.findSecret(namespace.id, foreignSecret.id), undefined);
-    assert.equal(await state.secrets.lockSecret(namespace.id, foreignSecret.id), undefined);
   });
   // Both the reference and the stored Source must belong to this Namespace.
   const foreignBindings = [
@@ -357,7 +295,7 @@ async function exerciseRepository(store: PlatformStateStore, pool?: Pool) {
 
   return { namespace, agent, configuration };
 }
-test("in-memory state persists Secret metadata and binding references without values", async () => {
+test("in-memory state enforces Namespace ownership of Configuration Sources", async () => {
   const { InMemoryPlatformState } = await import("../../packages/occ/src/state/platform-state.ts");
   await exerciseRepository(new InMemoryPlatformState());
 });
@@ -593,7 +531,7 @@ test(
 );
 
 test(
-  "PostgreSQL state persists Secret metadata and enforces binding dependencies",
+  "PostgreSQL enforces Namespace ownership of Configuration Sources and their grants",
   requiresPostgres,
   async (context) => {
     const [{ Pool }, { PostgresPlatformState }] = await Promise.all([
@@ -605,9 +543,6 @@ test(
     const store = new PostgresPlatformState(pool);
 
     const { namespace, agent, configuration } = await exerciseRepository(store, pool);
-    const sqlSecret = secret(namespace.id, `sql-key-${randomUUID()}`);
-
-    await store.transact((state) => state.secrets.createSecret(sqlSecret));
     const sqlSource = await gatewaySource(store, namespace.id, pool);
     await store.transact((state) => state.credentialSources.createCredentialSource(sqlSource));
     for (const bindings of rejectedDestinationBindings(sqlSource)) {
@@ -626,18 +561,6 @@ test(
       { code: "23514" },
     );
 
-    await assert.rejects(
-      pool.query(
-        `INSERT INTO occ.secrets
-       (id, namespace_id, name, driver_id, backend_namespace_name, backend_name,
-        backend_key, backend_uid, created_at)
-       VALUES ($1, $2, $3, 'kubernetes-secret', 'valid-ns', 'valid.secret',
-        'value', $4, now())`,
-        [identifier("sec"), identifier("ns"), `bad-namespace-${randomUUID()}`, randomUUID()],
-      ),
-      { code: "23503" },
-    );
-
     const principalId = `principal-${randomUUID()}`;
     const roleId = `role-${randomUUID()}`;
     await pool.query(
@@ -651,15 +574,15 @@ test(
       [
         roleId,
         namespace.id,
-        `Secret operator ${randomUUID()}`,
-        JSON.stringify([{ action: "operate", resourceKind: "secret" }]),
+        `Source operator ${randomUUID()}`,
+        JSON.stringify([{ action: "operate", resourceKind: "credential_source" }]),
       ],
     );
     await pool.query(
       `INSERT INTO occ.iam_access_bindings
        (id, namespace_id, identity_subject_id, group_subject_id, role_id, resource_kind, resource_id)
-     VALUES ($1, $2, $3, NULL, $4, 'secret', $5)`,
-      [`binding-${randomUUID()}`, namespace.id, principalId, roleId, sqlSecret.id],
+     VALUES ($1, $2, $3, NULL, $4, 'credential_source', $5)`,
+      [`binding-${randomUUID()}`, namespace.id, principalId, roleId, sqlSource.id],
     );
 
     const other = resources();
@@ -672,8 +595,8 @@ test(
       pool.query(
         `INSERT INTO occ.iam_restrictions
          (id, namespace_id, action, resource_kind, resource_id, effect)
-       VALUES ($1, $2, 'operate', 'secret', $3, 'deny')`,
-        [`restriction-${randomUUID()}`, other.namespace.id, sqlSecret.id],
+       VALUES ($1, $2, 'operate', 'credential_source', $3, 'deny')`,
+        [`restriction-${randomUUID()}`, other.namespace.id, sqlSource.id],
       ),
       { code: "23514" },
     );
@@ -708,17 +631,5 @@ test(
       ),
       { code: "23514", constraint: "agent_revisions_admitted_snapshot" },
     );
-    const columns = await pool.query<Record<string, unknown>>(
-      `SELECT column_name
-     FROM information_schema.columns
-     WHERE table_schema = 'occ' AND table_name = 'secrets'
-     ORDER BY column_name`,
-    );
-    assert.ok(columns.rows.length > 0, "the Secret column inventory must exist");
-    for (const { column_name: columnName } of columns.rows) {
-      assert.ok(typeof columnName === "string", "the Secret column name must be a string");
-      assert.notEqual(columnName, "agent_id");
-      assert.doesNotMatch(columnName, /value|bytes|material/i);
-    }
   },
 );

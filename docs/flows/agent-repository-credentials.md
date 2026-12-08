@@ -186,7 +186,7 @@ Native compilers retain enforcement and withdrawal.
 adds credentialed GET run, job and artifact families per verified repository.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
-Migration [0132](../../migrations/0132_github_actions_repository_reads.sql) checks
+Migration [0133](../../migrations/0133_github_actions_repository_reads.sql) checks
 Source authority and request scope on INSERT; withdrawal remains mutable.
 
 The [access-level reference](../reference/repository-credentials/access-levels.md)

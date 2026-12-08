@@ -215,31 +215,6 @@ func (client *Client) DeleteServiceAccount(namespaceID, serviceAccountID string,
 	}
 }
 
-// CreateSecret creates a Secret in a Namespace and returns metadata only.
-func (client *Client) CreateSecret(namespaceID string, body jsontext.Value) (any, error) {
-	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "secrets"}, body)
-}
-
-// ListSecrets lists Secret metadata in a Namespace without material.
-func (client *Client) ListSecrets(namespaceID string) (any, error) {
-	return client.get("namespaces", namespaceID, "secrets")
-}
-
-// GetSecret fetches Secret metadata without material.
-func (client *Client) GetSecret(namespaceID, secretID string) (any, error) {
-	return client.get("namespaces", namespaceID, "secrets", secretID)
-}
-
-// UpdateSecret replaces Secret material and returns stable metadata.
-func (client *Client) UpdateSecret(namespaceID, secretID string, body jsontext.Value) (any, error) {
-	return client.send(http.MethodPatch, []string{"namespaces", namespaceID, "secrets", secretID}, body)
-}
-
-// DeleteSecret deletes an unbound Secret.
-func (client *Client) DeleteSecret(namespaceID, secretID string) error {
-	return client.sendEmpty(http.MethodDelete, []string{"namespaces", namespaceID, "secrets", secretID})
-}
-
 // ListPresets lists the Presets in a Namespace that the caller can read.
 func (client *Client) ListPresets(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "presets")

@@ -902,14 +902,21 @@
       "idx": 131,
       "version": "7",
       "when": 1787000000131,
-      "tag": "0131_sandbox_wildcard_grants",
+      "tag": "0131_retire_namespace_secrets",
       "breakpoints": true
     },
     {
       "idx": 132,
       "version": "7",
       "when": 1787000000132,
-      "tag": "0132_github_actions_repository_reads",
+      "tag": "0132_sandbox_wildcard_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1787000000133,
+      "tag": "0133_github_actions_repository_reads",
       "breakpoints": true
     }
   ]

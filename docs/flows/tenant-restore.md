@@ -21,9 +21,9 @@ cover storage adoption, external credential issuance, or workspace recovery.
   `scripts/split-layout-tenants.ts:importTenants`.
 - Assumptions: the operator has completed the export and upgrade procedure,
   selected separate destination Namespaces, and can create their tenant resources.
-  Export and discard require an administrator who can read all resources.
-  They refuse a Namespace that lists any old Secrets. A hidden Secret can block
-  Namespace deletion after discard has removed Agents.
+  Export and discard both check the Namespace permissions response. They refuse
+  controllers that still manage Namespace Secrets. A filtered inventory could
+  hide a Secret that the bundle cannot restore.
 
 ## Flow
 

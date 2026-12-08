@@ -1221,7 +1221,6 @@ function validSecretDriver(driver: SecretDriver): boolean {
     typeof driver.update === "function" &&
     typeof driver.compareAndSwap === "function" &&
     typeof driver.delete === "function" &&
-    typeof driver.resolve === "function" &&
     typeof driver.withValue === "function"
   );
 }

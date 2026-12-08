@@ -141,7 +141,6 @@ const RESET_TABLES = [
   "occ.agent_revisions",
   "occ.agents",
   "occ.configurations",
-  "occ.secrets",
   "occ.service_account_driver_bindings",
   "occ.service_accounts",
   "occ.namespaces",

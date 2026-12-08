@@ -263,9 +263,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preHarnessCredentialSources";
   }
   if (count === 128 && completedCount > 128) {
-    return "preSandboxWildcardGrants";
+    return "preNamespaceSecretRetirement";
   }
   if (count === 129 && completedCount > 129) {
+    return "preSandboxWildcardGrants";
+  }
+  if (count === 130 && completedCount > 130) {
     return "preGitHubActionsRepositoryReads";
   }
   if (count === completedCount) {
@@ -799,6 +802,20 @@ export async function migrateWithHistory(
             "If you abandon a failed request, delete its model Secret only after retiring its other uses. " +
             "Back up affected workspaces before deleting Agents with old revisions. " +
             "Deleting an Agent permanently removes its workspace and version history.",
+        });
+      }
+      const secrets = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_namespace_secrets"),
+      );
+      if (installedCount > 0 && installedCount <= secrets) {
+        const guard = migrations[secrets]?.sql[1];
+        if (!guard) {
+          refuse("the pending Namespace Secret retirement has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
+          message:
+            "Remove Namespace Secret references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion.",
         });
       }
     }

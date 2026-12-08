@@ -1326,6 +1326,63 @@ test("import requires own object mappings and restores literal names or explicit
   }
 });
 
+test("export, discard and import refuse controllers that still have Namespace Secrets", async () => {
+  const fixture = await createFixture();
+  const seeded = await seedTenant(fixture);
+  const bundle = await exportTenants(fixture.api);
+  // Simulate only the older permissions envelope. It always includes Secrets,
+  // even when the caller cannot create one.
+  let writesOnOldRelease = 0;
+  const oldRelease = createOccApi({
+    baseUrl: "https://console.oce.localhost",
+    async fetchImpl(url, init) {
+      if (init.method !== "GET") {
+        writesOnOldRelease += 1;
+      }
+      const response = await asAdministrator(fixture)(url, init);
+      if (!new URL(url).pathname.endsWith("/permissions")) {
+        return response;
+      }
+      const envelope = object((await response.json()) as unknown);
+      object(envelope.data).secrets = { create: false };
+      return Response.json(envelope);
+    },
+  });
+  await assert.rejects(exportTenants(oldRelease), /retired Namespace Secrets/u);
+  await assert.rejects(
+    discardTenants(oldRelease, bundle, { allowUnreadWorkspaceFiles: true, timeoutMs: 0 }),
+    /retired Namespace Secrets/u,
+  );
+  // An older destination can still hold Secrets when its Agent and Source lists
+  // are empty. Refuse adoption, resume and a new name before the first write.
+  const target = bundle.namespaces.find(({ name }) => name !== "team-a");
+  assert.ok(target);
+  for (const [name, ids] of [
+    [target.name, {}],
+    [target.name, { [seeded.namespace.id]: target.id }],
+    ["new-name", {}],
+  ] as const) {
+    const state = { ids, deployed: [] };
+    const before = structuredClone(state);
+    await assert.rejects(
+      importTenants(
+        oldRelease,
+        bundle,
+        { "team-a": { "model-key": "restored" } },
+        {
+          state,
+          skip: [target.name],
+          names: { "team-a": name },
+          save: () => assert.fail("refused import wrote the ID map"),
+        },
+      ),
+      /retired Namespace Secrets/u,
+    );
+    assert.deepEqual(state, before);
+  }
+  assert.equal(writesOnOldRelease, 0);
+});
+
 test("discard refuses a stale bundle or one missing workspace files, before deleting", async () => {
   const fixture = await createFixture();
   const seeded = await seedTenant(fixture);
@@ -1339,16 +1396,6 @@ test("discard refuses a stale bundle or one missing workspace files, before dele
     discard(),
     /lacks workspace files of team-a\/a1; deploy those Agents and export again/u,
   );
-  // Discard must check again for unsupported resources added after export.
-  const base = `/namespaces/${seeded.namespace.id}`;
-  const legacy = await created(fixture, `${base}/secrets`, { name: "late", value: "x" });
-  await assert.rejects(exportTenants(fixture.api), /still has Namespace Secrets/u);
-  await assert.rejects(
-    discard({ allowUnreadWorkspaceFiles: true }),
-    /still has Namespace Secrets/u,
-  );
-  await fixture.api.expect("GET", `${base}/agents/${seeded.agent.id}`);
-  await fixture.api.expect("DELETE", `${base}/secrets/${legacy.id}`, undefined, [204]);
 
   // Damage only the workspace HTTP response. Neither an unverified 404 nor
   // mixed success/error data proves that the source files can be discarded.
@@ -1459,23 +1506,6 @@ test("import refuses non-array destination inventories before adopting a populat
   const destination = await created(fixture, "/namespaces", { name: "existing-destination" });
   await markReady(fixture, destination.id);
   const base = `/namespaces/${destination.id}`;
-  const legacy = await created(fixture, `${base}/secrets`, { name: "existing", value: "x" });
-  await assert.rejects(
-    importTenants(
-      fixture.api,
-      bundle,
-      { "team-a": { "model-key": "synthetic-value" } },
-      {
-        state: { ids: {}, deployed: [] },
-        save: () => assert.fail("must refuse before adopting the destination"),
-        deploy: false,
-        names: { "team-a": string(destination.name) },
-      },
-    ),
-    /still has Namespace Secrets/u,
-  );
-  await fixture.api.expect("DELETE", `${base}/secrets/${legacy.id}`, undefined, [204]);
-
   const configuration = await created(fixture, `${base}/configurations`, {
     kind: "agent",
     values: { model: "destination-model" },

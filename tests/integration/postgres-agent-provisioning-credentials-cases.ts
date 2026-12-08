@@ -229,7 +229,7 @@ export function registerCredentialCases() {
       // The caller keeps every action on every Namespace resource kind, inside this Namespace
       // only, and loses its Installation grants.
       const principalId = await fixture.revokeCurrentPrincipal();
-      const kinds = ["agent", "configuration", "secret", "service_account", "credential_source"];
+      const kinds = ["agent", "configuration", "service_account", "credential_source"];
       const actions = ["create", "read", "update", "delete", "deploy", "operate"];
       const policy = (
         [
