@@ -1933,6 +1933,11 @@ test("Create Agent retries restricted Namespace capabilities before enrolling a 
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
   await page.getByText(/Agent capabilities unavailable\./).waitFor();
+  // Embedded accepts a static key only after the Namespace confirms delivery.
+  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  const picker = page.getByLabel("Model credential", { exact: true });
+  assert.equal(await picker.locator('option[value="new"]').isDisabled(), true);
+  assert.equal(await page.locator("#provider-api-key").isVisible(), false);
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
   const recovered = responseTo(page, "GET", fixture.origin + capabilityPath);
   await page.getByRole("button", { name: "Retry capability check", exact: true }).click();
@@ -1940,7 +1945,7 @@ test("Create Agent retries restricted Namespace capabilities before enrolling a 
   await page.getByLabel("Agent name", { exact: true }).fill("Recovered Source Agent");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  await picker.selectOption("new");
   await page.getByLabel("API key", { exact: true }).fill("synthetic-capability-retry-key");
   await enterModelId(page, "gpt-5");
   const enrolled = responseTo(page, "POST", fixture.origin + sourcePath);
