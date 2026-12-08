@@ -7,9 +7,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import { partialWrite } from "../helpers/partial-write-authorization.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -87,6 +89,7 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
     },
   );
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Policy capacity", {
+    computeDriver: createRuntimeLogComputeDriver({ sandboxNamespaceName: kubernetesNamespaceName }),
     sandboxDriver,
     sandboxNetworkPolicyCeiling: grants(16_384),
     driverConfigurations: [
@@ -98,11 +101,13 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
       },
     ],
   });
+  // This Installation tests Sandbox policy without a model Credential Proxy.
+  const placement = { executionMode: "dedicated", harnessAuth: { method: "runtime" } };
   const agent = await fixture.createAgent(
     namespace.id,
     "Policy capacity",
     createHarnessConfiguration("codex", "gpt-4.1"),
-    { executionMode: "dedicated" },
+    placement,
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
   const enabled = await fixture.request("PATCH", `${path}/editing`, { body: { enabled: true } });
@@ -211,7 +216,7 @@ test("HTTP policy preview and save preserve 16,384 rules and reject excess entri
     namespace.id,
     "Running capacity",
     createHarnessConfiguration("codex", "gpt-4.1"),
-    { executionMode: "dedicated" },
+    placement,
   );
   // An admitted active revision exercises HTTP enqueueing, not provider enforcement.
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, runningAgent.id);

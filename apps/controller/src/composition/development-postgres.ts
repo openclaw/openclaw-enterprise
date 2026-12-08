@@ -1,5 +1,5 @@
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
-import { closeResources } from "./close-resources.ts";
+import { closeDriverResources } from "./close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
@@ -135,8 +135,7 @@ export async function composePostgresDevelopment(
     ...(auditEnabled ? controlPlaneAuditDatabaseOptions : {}),
   });
 
-  const close = (database: { close(): Promise<void> }) =>
-    closeResources(drivers?.credentialDeliveryRegistration, drivers?.sandboxRegistration, database);
+  const close = (database: { close(): Promise<void> }) => closeDriverResources(drivers, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);

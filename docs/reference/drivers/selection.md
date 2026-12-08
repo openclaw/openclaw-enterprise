@@ -140,7 +140,7 @@ membership, and composition injects the Backend into the concrete member.
 The generic Driver contract has no Backend identity field. All declared members
 are required and must match the selected registry `(capability, id)`. The bundled ChatGPT Backend requires its selected
 ServiceAccount Driver; the bundled GitHub Backend requires its selected Repo
-Driver. The OpenShell Backend requires its Sandbox Driver. For
+Driver. The OpenShell Backend serves its Sandbox Driver, TokenService or both. For
 [OpenShell custody](../credential-sources/openshell.md#configure-the-installation),
 select `openshell` for `token_service` in both the Installation and the Backend.
 For OCC custody, omit the Backend's `token_service` member. The Installation

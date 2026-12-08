@@ -13,8 +13,6 @@ import type {
   OpenClawConfigurationValue,
 } from "../../../packages/contracts/src/index.ts";
 import { createDevelopmentComputeDriver } from "../../helpers/development.ts";
-import { createTestSecretDriver } from "../../helpers/secret-driver.ts";
-import { bindRole } from "../../helpers/iam-grants.ts";
 import {
   createTenantReaderFixture,
   tenantRequest,
@@ -100,12 +98,7 @@ const readableResources: Permission["resourceKind"][] = [
   "agent",
   "agent_revision",
 ];
-const creatableResources: Permission["resourceKind"][] = [
-  "namespace",
-  "configuration",
-  "secret",
-  "agent",
-];
+const creatableResources: Permission["resourceKind"][] = ["namespace", "configuration", "agent"];
 
 const fixture = await createTenantReaderFixture({
   installationId: "ins_0366c9eb-b61a-4f6b-8722-a885a9b0d94b",
@@ -116,12 +109,10 @@ const fixture = await createTenantReaderFixture({
     ...readableResources.map((resourceKind): Permission => ({ action: "read", resourceKind })),
     { action: "administer", resourceKind: "installation" },
     ...creatableResources.map((resourceKind): Permission => ({ action: "create", resourceKind })),
-    { action: "operate", resourceKind: "secret" },
     { action: "deploy", resourceKind: "agent" },
     { action: "operate", resourceKind: "agent" },
   ],
   computeDriver: compute,
-  secretDriver: createTestSecretDriver(),
   appOptions: () => ({
     workspaceFilesAccess: access,
     publicOrigin: "https://console.oce.localhost",
@@ -153,17 +144,12 @@ const admitRevision = async (
     body: { kind: "agent", values: { agents } },
   });
   assert.equal(configuration.response.status, 201);
-  const secret = await controller.createSecret(fixture.administrator.id, {
-    namespaceId,
-    name: `unused-model-key-${sequence}`,
-    value: "synthetic-workspace-model-key",
-  });
   const created = await call(`/namespaces/${namespaceId}/agents`, {
     body: {
       name: `Workspace Agent ${sequence}`,
       executionMode,
       configurationId: resourceId(configuration.payload.data),
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
     },
   });
   assert.equal(created.response.status, 201);
@@ -172,25 +158,9 @@ const admitRevision = async (
     namespaceId,
     resourceId(created.payload.data),
   );
-  fixture.state.identities.push({
-    kind: "service_principal",
-    id: agent.servicePrincipalId,
-    namespaceId,
-    agentId: agent.id,
-  });
-  const roleId = `model-${agent.id}`;
-  fixture.state.roles.push({
-    id: roleId,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  bindRole(fixture.state, agent.servicePrincipalId, {
-    id: roleId,
-    roleId,
-    namespaceId,
-    resource: { kind: "secret", id: secret.id },
-  });
   const deployed = await call(`/namespaces/${namespaceId}/agents/${agent.id}/deploy`, {
     method: "POST",
+    body: { development: true },
   });
   assert.equal(deployed.response.status, 202, JSON.stringify(deployed.payload));
   const { id: revisionId, harness: reportedHarness } = responseRecord(deployed.payload.data);

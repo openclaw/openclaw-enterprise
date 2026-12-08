@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { embeddedModelSourceAuth } from "../../harness-auth.ts";
+import { startupModelSourceAuth } from "../../harness-auth.ts";
 import {
   requestCovered,
   validateInjectionRules,
@@ -41,7 +41,7 @@ import type {
   HarnessAuthSnapshot,
   Namespace,
   RepositoryRevisionState,
-  SecretReference,
+  HistoricalSecretReference,
 } from "../../index.ts";
 
 /** Configuration generations never advance merely because Secret material rotates. */
@@ -64,7 +64,7 @@ export interface StaticEgressSource {
   readonly schemaVersion: 1;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly sender: EgressRef;
   readonly resolver: EgressRef;
@@ -271,7 +271,7 @@ export interface StaticMaterialEvidence {
   readonly isolationId: string;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly materialId: string;
   readonly materialVersion: string;
@@ -431,6 +431,13 @@ export interface CredentialDeploymentContext {
 /** Credential delivery for staged Agent deployments. */
 export interface CredentialProxyDriver extends Driver {
   readonly capability: "credential_proxy";
+  /**
+   * True when this Proxy cannot detach individual staged bindings from a running execution.
+   * Pending withdrawals wait until runtime retirement, active maintenance behind a pending
+   * non-model withdrawal observes retained status when Compute supports it, and terminal
+   * credential failure or withdrawal-blocked first activation retires the published execution.
+   */
+  readonly requiresRuntimeRetirementForWithdrawal?: true;
   /** Prepare staged proxy resources for this exact Namespace and Agent revision. */
   deployProxy(
     context: CredentialDeploymentContext,
@@ -652,33 +659,35 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
     if (
       auth?.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      (Object.hasOwn(auth, "credentialGatewayId") || Object.hasOwn(auth, "loginMode"))
+      (Object.hasOwn(auth, "credentialGatewayId") ||
+        Object.hasOwn(auth, "loginMode") ||
+        Object.hasOwn(auth, "startup"))
     ) {
       throw new Error("Invalid staged credential source snapshot.");
     }
     return;
   }
   const auth = revision.harnessAuth;
-  const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
-  const directEmbeddedModel =
+  const startupModel = startupModelSourceAuth(revision.harness, auth);
+  const directModel =
     admission.mode === "unprotected" &&
-    embeddedModel?.sourceType === "static" &&
-    !Object.hasOwn(embeddedModel, "credentialGatewayId") &&
-    !Object.hasOwn(embeddedModel, "loginMode")
-      ? embeddedModel
+    startupModel?.sourceType === "static" &&
+    !Object.hasOwn(startupModel, "credentialGatewayId") &&
+    !Object.hasOwn(startupModel, "loginMode")
+      ? startupModel
       : undefined;
   if (
     revision.credentialDeployment !== undefined ||
     (auth?.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      directEmbeddedModel === undefined) ||
+      directModel === undefined) ||
     revision.credentialSources?.some(
       (source) =>
         source.tokenServiceInstanceId !== undefined &&
-        (directEmbeddedModel === undefined ||
-          source.sourceId !== directEmbeddedModel.sourceId ||
+        (directModel === undefined ||
+          source.sourceId !== directModel.sourceId ||
           source.sourceType !== "static" ||
-          source.tokenServiceInstanceId !== directEmbeddedModel.tokenServiceInstanceId ||
+          source.tokenServiceInstanceId !== directModel.tokenServiceInstanceId ||
           Object.hasOwn(source, "credentialGatewayId") ||
           Object.hasOwn(source, "credentialProxyId") ||
           Object.hasOwn(source, "connectionTemplate")),

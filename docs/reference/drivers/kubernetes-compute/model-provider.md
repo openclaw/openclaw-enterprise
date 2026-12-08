@@ -6,7 +6,7 @@ takes precedence. Otherwise the default depends on the Harness and key.
 - For **Dedicated OpenClaw with a managed static model Source**, Compute reads
   `api` and `baseUrl` from `models.providers.openai` in the Agent Configuration.
   Changing the Installation default alone leaves this route unchanged.
-- For **Dedicated Codex**, **Embedded OpenClaw** or a direct Secret, Compute
+- For **Dedicated Codex**, or **Embedded OpenClaw**, Compute
   uses the Installation default. If you omit it, Compute uses
   `https://api.openai.com/v1` and the Harness's native API defaults.
 
@@ -47,11 +47,6 @@ the selected endpoint. Custom URLs and API adapters must match the selected
 provider, even with an override. Compute checks every Embedded model row and
 every row it renders for Dedicated OpenClaw. Dedicated OpenClaw requires
 complete model metadata and a Credential Source for custom endpoints.
-Direct Secret keys for Dedicated OpenClaw can use only OpenAI's default endpoint.
-
-For either Dedicated Harness, if the Installation offers a managed preset
-that matches the model request, OCC rejects a direct Secret. Enroll the key
-as a TokenService Source and select it for Harness authentication.
 
 New deployments save requested overrides in `harness.overrides` and resolved
 settings in `harness.configuration`. Compute fingerprints the saved provider.
@@ -94,6 +89,10 @@ receipt recovery, supply the same normalized values. See
 [Agent revisions](../../../guides/topics/agent-revisions.md).
 
 ## Credential destination authorization
+
+On a direct development path, select a static Source that the provider accepts
+at the resolved destination. Agent code can copy the key. To end access to
+any copies, revoke the key at the provider.
 
 For a Dedicated Harness with a managed static key, OCC checks the resolved
 request against the Source's preset or Connection Template. For inference,

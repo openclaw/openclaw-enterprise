@@ -12,7 +12,6 @@ import {
   record,
   records,
   text,
-  json,
   parsePrivateJson,
   row,
 } from "./postgres-production-sharing-cases.ts";
@@ -780,6 +779,10 @@ test(
 
       const apiLog = memoryLog();
       const startupPhases: { phase: ProductionStartupPhase; durationMs: number }[] = [];
+      const startupDrivers = await productionDrivers({
+        includeDefaults: true,
+        configurationRoot: join(passwordDirectory, "configurations"),
+      });
       app = await composeProduction({
         mode: "production",
         host: "127.0.0.1",
@@ -789,10 +792,7 @@ test(
         nativeAdmin,
         onStartupPhase: (phase: ProductionStartupPhase, durationMs: number) =>
           startupPhases.push({ phase, durationMs }),
-        drivers: await productionDrivers({
-          includeDefaults: true,
-          configurationRoot: join(passwordDirectory, "configurations"),
-        }),
+        drivers: startupDrivers,
         logger: apiLog.logger,
       });
       assert.deepEqual(
@@ -1006,16 +1006,15 @@ test(
       assert.equal(customized.status, 200);
       // Roll Standard OpenClaw back to an earlier shipped version, as a Namespace seeded
       // by that release holds it. The restart below must refresh it in place.
-      const archivedPreset = async (path: string) =>
-        record(
-          json(
-            await readFile(
-              new URL(`../../deploy/presets/archive/${path}`, import.meta.url),
-              "utf8",
-            ),
-          ),
+      // The loader represents archived templates in the format the database upgrade preserves.
+      const archivedPreset = (file: string, version: string) => {
+        const preset = startupDrivers.bundledPresetVersions?.find(
+          (entry) => entry.file === file && entry.version === version,
         );
-      const earlierOpenClaw = await archivedPreset("standard-openclaw/ed4bae5153f86b94.json");
+        assert.ok(preset);
+        return preset;
+      };
+      const earlierOpenClaw = archivedPreset("standard-openclaw.json", "ed4bae5153f86b94");
       const rolledBack = await request("PATCH", `${presetPath}/${recordId(copiedOpenClaw)}`, {
         template: earlierOpenClaw.template,
       });
@@ -1206,7 +1205,7 @@ test(
       );
       // An earlier release seeded this default under a name the bundle no longer ships.
       // The Namespace is still provisioning, so write the row as that seeding did.
-      const earlierCodex = await archivedPreset("standard-codex/a07d1e2070d95c99.json");
+      const earlierCodex = archivedPreset("standard-codex.json", "a07d1e2070d95c99");
       await pool.query<Record<string, unknown>>(
         "INSERT INTO occ.presets (id, namespace_id, name, template, created_at) VALUES ($1, $2, $3, $4, now())",
         [

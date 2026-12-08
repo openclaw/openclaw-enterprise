@@ -117,6 +117,7 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
     mode: "development",
     environment: { OCC_CONFIG_PATH: installationPath },
   });
+  assert.equal(installation.occ.development, undefined);
   assert.equal(installation.presets.includeDefaults, true);
   assert.deepEqual(
     Object.fromEntries(

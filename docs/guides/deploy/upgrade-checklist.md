@@ -175,9 +175,9 @@ Create a private evidence directory and record these values before mutation.
       and mounted Installation Secret or file. Resolve unexplained drift first.
 - [ ] Database migration catalog and receipts. Back up PostgreSQL when
       recovery could require restoring control-plane data.
-- [ ] Namespace, Agent, Configuration, Preset, Secret metadata, IAM Role,
+- [ ] Namespace, Agent, Configuration, Preset, IAM Role,
       AccessBinding, Backend, service account, selected version, desired state,
-      deployment work, and audit-record inventories. Never record Secret values.
+      deployment work, and audit-record inventories. Never record credential values.
 - [ ] Kubernetes Namespace labels, RoleBindings, Services, NetworkPolicies,
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
@@ -226,10 +226,10 @@ Create a private evidence directory and record these values before mutation.
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or
       channel grants.
-- [ ] Inventory Credential Source IDs, status and Agent bindings. Record the
+- [ ] Record Credential Source IDs, status, Agent bindings and any Client IDs. Note the
       selected TokenService and Credential Proxy and which credentials need
       [re-enrollment](production-upgrade-credentials.md) when upgrading retired Gateway delivery.
-      Keep Slack Channel startup Secrets in the separate channel inventory.
+      Include the Source IDs for Slack Channel credentials.
 - [ ] Compare Agent drafts and persisted Preset plugin policies with the
       candidate's [plugin policy contract](../../reference/agent-plugins.md).
       Resolve unsupported approval fields or values deliberately. Verify
@@ -284,8 +284,8 @@ Follow the [operator instructions for each surface](upgrade-dispositions.md).
       API and worker selected the same Driver identities.
 - [ ] Repeat the [operator access checks](#check-operator-access) before
       reopening traffic. Include every restarted or replaced ingress instance.
-- [ ] Namespace, Agent, Configuration, Preset, and Secret-metadata inventories
-      contain the expected IDs. IAM, Backend, service-account, deployment-work,
+- [ ] Namespace, Agent, Configuration, Preset, Credential Source and Client
+      inventories contain the expected IDs. IAM, Backend, service-account, deployment-work,
       and audit-record inventories also reconcile. The controller-only helper
       requests no deployments. Verify readiness after Agent Pod restarts and
       check any replacement revisions needed after broker restart.

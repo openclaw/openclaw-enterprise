@@ -1,9 +1,14 @@
 # Render installation profiles
 
-For a [custom production installation](production-installation.md),
-[render Helm values and Installation YAML](#render-files) from JSON.
-For OpenShell, follow [Kubernetes setup](kubernetes-setup.md) or
-[EKS setup](eks-openshell-setup.md) through the first Agent session.
+[Render Helm values and Installation YAML](#render-files) from JSON.
+The Embedded OpenClaw and plain Kubernetes Codex examples let Agent tools
+read model keys. Use test credentials and select
+[development mode](../../reference/agents/deployment.md#development-mode)
+on each deployment. The rendered Installation cannot opt in for an Agent.
+For [production](production-installation.md), use a Sandbox and isolate credentials.
+
+For OpenShell, use [Kubernetes setup](kubernetes-setup.md) or
+[EKS setup](eks-openshell-setup.md) and its first-Agent session.
 
 Before installation, meet the [routing prerequisites](workspace-routing.md#requirements).
 Rendering neither checks cluster readiness nor provisions clusters, Secrets,
@@ -12,21 +17,19 @@ accounts, repository registries or Slack consumers.
 
 ## Choose a profile
 
+All three profiles select OCC TokenService for Credential Sources.
 For new `stock-box` installations on EKS, see
 [Install OCE with Strands Box](strands-box-installation.md) for node preparation,
 guarded tenant transition, Agent verification and recovery.
 
-The following steps cover `openclaw` and `codex`. Each selects its bundled
-PluginDriver.
+The `openclaw` and `codex` profiles select their bundled PluginDriver.
 
-- `openclaw` runs embedded OpenClaw Agents. Select plugins manually or via the
-  API. Embedded Agents cannot use external Slack channels. Keep channels
-  disabled in the Standard OpenClaw Preset.
-- `codex` runs dedicated Codex Agents. For hosted plugin discovery and runtime
-  authentication, supply a `codex_pat` (same-Namespace Secret or PAT entered
-  at Agent creation) or a Codex OAuth Source from ChatGPT sign-in. For sign-in,
-  separately select a TokenService Driver supporting device authorization.
-  Rendering supplies no credentials or ready catalog.
+- `openclaw` runs Embedded Agents. Select plugins manually or via the API.
+  Keep channels disabled in the Standard OpenClaw Preset.
+- `codex` runs Dedicated Agents. For hosted discovery, enroll an account
+  Source in the Agent Namespace. Direct startup takes a static API key or
+  Codex PAT Source. Managed OAuth needs a compatible Sandbox, Credential
+  Proxy and TokenService. See [Harness authentication](../../reference/agents.md#harness-authentication).
 
 Both profiles enable:
 
