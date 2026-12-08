@@ -39,6 +39,12 @@ node --test tests/integration/secret-api.test.ts
 node --test --test-name-pattern='part of the test name' tests/integration/secret-api.test.ts
 ```
 
+To check archive capacity, missing paths, permissions, and a full filesystem,
+run `OCC_TEST_ARCHIVE_FULL_REAL=1 node --test tests/integration/audit-archive-storage.test.ts`.
+The selected full check requires Docker and a cached `node:24-bookworm-slim`
+image (or `NODE_BASE_IMAGE`). It fills only an owned, networkless 64 KiB tmpfs
+and removes the container. The images-packaging lane selects this check.
+
 The first-Agent startup suite invokes the checkout's real CLI. Rebuild it from
 current source before running that file by itself:
 

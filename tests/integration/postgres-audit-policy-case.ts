@@ -30,10 +30,17 @@ export async function checkAuditCapturePolicy(
   assert.equal(initialHealth.statusCode, 200, initialHealth.body);
   assert.equal(initialHealth.json().data.scope, "controller_process");
   assert.equal(typeof initialHealth.json().data.writer.unconfirmedContentItems, "number");
+  assert.equal(typeof initialHealth.json().data.writer.deliveredEvents, "number");
+  assert.ok(initialHealth.json().data.writer.observedSince);
   assert.equal((await app.inject({ method: "GET", url: storagePath })).statusCode, 401);
   const initialStorage = await inject("GET", storagePath);
   assert.equal(initialStorage.statusCode, 200, initialStorage.body);
   assert.equal(initialStorage.json().data.scope, "installation_database");
+  assert.ok(
+    initialStorage.json().data.databaseBytes >=
+      initialStorage.json().data.metadata.totalRelationBytes,
+  );
+  assert.equal(initialStorage.json().data.installationEventsPerSecond, null);
   assert.equal(initialStorage.json().data.protectedContent.capacityState, "disabled");
   assert.equal(initialStorage.json().data.protectedContent.policyCapacityBytes, null);
   const namespace = `/namespaces/${namespaceId}/audit-capture-policy`;
@@ -139,6 +146,8 @@ export async function checkAuditCapturePolicy(
     const blockedHealth = await inject("GET", healthPath);
     assert.equal(blockedHealth.statusCode, 200, blockedHealth.body);
     assert.ok(blockedHealth.json().data.writer.queuedEvents >= 1);
+    assert.ok(blockedHealth.json().data.writer.oldestQueuedAt);
+    assert.ok(blockedHealth.json().data.writer.oldestQueuedAgeSeconds >= 0);
     const blockedStorage = await inject("GET", storagePath);
     assert.equal(blockedStorage.statusCode, 200, blockedStorage.body);
     const measured = (

@@ -175,9 +175,8 @@ log text.
 ## Manage audit storage
 
 OCC retains audit rows after resource deletion. The application role cannot
-directly update, delete, or truncate ledger rows. An explicitly configured
-metadata retention policy permits bounded privileged expiry; without that policy,
-metadata remains indefinitely, preserving the installation's existing behavior.
+update, delete, or truncate them. Without an explicit metadata retention policy,
+metadata remains indefinitely; the policy permits bounded privileged expiry.
 
 PostgreSQL limits each metadata event to 8 KiB of JSON. By default, PostgreSQL
 stops new metadata at 1 GiB of combined ledger and content-descriptor table and
@@ -186,7 +185,7 @@ runtime events and content descriptors stop earlier at 90 % of the
 limit (`gateway_runtime_audit_headroom`) so control-plane events retain
 headroom. The Gateway [retries](#recover-delayed-runtime-events) its events.
 
-Check capacity before enabling Control Plane audit and while it runs:
+Check capacity before and during collection:
 
 ```sql
 SELECT occ.audit_metadata_used_bytes() AS used_bytes,
@@ -194,13 +193,10 @@ SELECT occ.audit_metadata_used_bytes() AS used_bytes,
        occ.control_plane_audit_capacity_available() AS accepts_new_events;
 ```
 
-`accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
-runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
-Encrypted content has a separate explicit quota. Expiry never removes unexpired
-content to make room, and metadata expiry skips events whose content is still
-within retention. Deleting rows does not necessarily shrink PostgreSQL relation
-files; normal vacuum and disk monitoring remain necessary, and backups follow
-their own lifecycle.
+`accepts_new_events` checks the 100 % limit. Encrypted content has a separate
+quota. Expiry does not remove unexpired content or its metadata to make room.
+Deleting rows might not shrink relation files; monitor disk space and vacuum.
+Backups have an independent lifecycle.
 Capacity limits apply to evidence writers. When a tier is full, the Gateway
 queue retries within its bounds and OCC reports delayed or missing records;
 ordinary Agent work, send receipts and worker claims continue.
@@ -210,6 +206,13 @@ existing rows and monitor database free disk space separately. A database
 administrator can provision space, raise `occ.control_plane_audit_max_bytes`
 (positive integer in bytes, up to 16 digits), restart the API and worker, and
 re-run the query.
+
+With collection enabled, administrators can call `GET /installation/audit-storage-status`
+for database usage and [archive capacity limits](../../reference/settings/audit-archive.md#check-availability).
+`GET /installation/audit-delivery-health` reports the responding controller's queue
+age, confirmed delivery rate, failures, drops, and unconfirmed writes. Unconfirmed
+writes may have committed. Installation throughput and database disk free space
+are unknown. Neither endpoint waits for an audit insert.
 
 For private archive claims and availability checks, see [audit archive storage](../../reference/settings/audit-archive.md).
 

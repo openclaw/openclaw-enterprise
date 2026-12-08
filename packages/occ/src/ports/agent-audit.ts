@@ -86,6 +86,7 @@ export interface AgentAuditState<Unit> {
     unit: Unit,
     installationId: string,
   ): Promise<{
+    databaseBytes: number | null;
     auditEventsRelationBytes: number | null;
     descriptorsRelationBytes: number | null;
     totalRelationBytes: number | null;

@@ -2730,12 +2730,15 @@ test("audit shutdown bounds an active writer and never retries after closure", a
   queue.enqueue(deliveryEvent("active"));
   queue.enqueue(deliveryEvent("queued"));
   queue.enqueue(deliveryEvent("overflow"));
+  assert.ok(queue.health().oldestQueuedAt);
+  assert.ok(queue.health().oldestQueuedAgeSeconds! >= 0);
   await queue.close(25);
   assert.equal(aborted, true);
   assert.equal(queue.health().lostEvents, 2);
   assert.equal(queue.health().unconfirmedEvents, 1);
   assert.equal(queue.health().queuedEvents, 0);
   assert.equal(queue.health().queuedBytes, 0);
+  assert.equal(queue.health().oldestQueuedAt, null);
   rejectWrite?.(new Error("late rejection"));
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(attempts, 1);
@@ -2807,6 +2810,39 @@ test("audit gaps distinguish rejected writes from uncertain acknowledgements and
   const aggregate = written.filter((e) => e.action === "audit.collection_gap.observed")[2];
   assert.equal(aggregate?.details?.lostEventCount, 2);
   assert.equal(aggregate?.details?.affectedEventId, undefined);
+  assert.equal(queue.health().deliveredEvents, 3, "generated gap records are excluded");
+  assert.equal(queue.health().lastFailureReasonCode, "AUDIT_CAPACITY_EXCEEDED");
+  await queue.close();
+});
+
+test("queue age retains the oldest ordinary event when a newer gap is prioritized", async () => {
+  let releaseFirst: (() => void) | undefined;
+  let releaseGap: (() => void) | undefined;
+  const queue = new BackgroundAuditDelivery({
+    write: async (event) => {
+      if (event.id === "first") {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      if (event.action === "audit.collection_gap.observed") {
+        await new Promise<void>((resolve) => {
+          releaseGap = resolve;
+        });
+      }
+    },
+  });
+  queue.enqueue(deliveryEvent("first"));
+  const before = Date.now();
+  queue.enqueue(deliveryEvent("oldest"));
+  const after = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  queue.recordLoss("AUDIT_QUEUE_FULL");
+  releaseFirst?.();
+  await waitFor("prioritized gap", () => (releaseGap ? true : undefined));
+  const oldest = Date.parse(queue.health().oldestQueuedAt!);
+  assert.ok(oldest >= before && oldest <= after);
+  releaseGap?.();
   await queue.close();
 });
 

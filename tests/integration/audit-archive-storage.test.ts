@@ -10,6 +10,7 @@ import {
   writeFile,
   readFile,
   readdir,
+  statfs,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +27,7 @@ import {
   fetchArchiveStatus,
   startArchiveService,
 } from "../../apps/controller/src/audit-archive/service.ts";
+import { ArchiveCapacitySamples } from "../../apps/controller/src/audit-archive/status.ts";
 import {
   parseProductionChart,
   renderProductionChart,
@@ -704,6 +706,16 @@ test("archive runtime reports missing and read-only storage without a startup de
     locationId: "primary",
     host: "127.0.0.1",
     port: 0,
+    progress: () =>
+      ({
+        scope: "archive_worker_process",
+        pendingEvents: 2,
+        oldestPendingAt: "2026-01-01T00:00:00.000Z",
+        completedEvents: 3,
+        lastFailureAt: null,
+        reasonCode: null,
+        privatePath: directory,
+      }) as const,
   });
   t.after(() => close(writer));
   const reader = await startArchiveService({
@@ -719,6 +731,11 @@ test("archive runtime reports missing and read-only storage without a startup de
   const available = await fetchArchiveStatus(url, "primary");
   assert.equal(available.state, "available");
   assert.ok(available.totalBytes! > 0);
+  const fs = await statfs(directory, { bigint: true });
+  assert.equal(available.usedBytes, Number((fs.blocks - fs.bfree) * fs.bsize));
+  assert.equal(available.availableBytes, Number(fs.bavail * fs.bsize));
+  assert.equal(available.progress?.pendingEvents, 2);
+  assert.ok(!JSON.stringify(available).includes(directory));
   await chmod(directory, 0o500);
   assert.equal((await fetchArchiveStatus(url, "primary")).state, "read_only");
   await chmod(directory, 0o700);
@@ -728,3 +745,68 @@ test("archive runtime reports missing and read-only storage without a startup de
   await close(writer);
   assert.equal((await fetchArchiveStatus(url, "primary")).state, "unavailable");
 });
+
+test("archive estimates require comparable, spaced capacity samples", () => {
+  const samples = new ArchiveCapacitySamples();
+  const status = {
+    state: "available",
+    locationId: "primary",
+    totalBytes: 1000,
+    usedBytes: 100,
+    availableBytes: 900,
+    progress: null,
+  } as const;
+  assert.equal(samples.observe(status, 0).estimatedDaysLeft, null);
+  assert.equal(samples.observe({ ...status, availableBytes: 800 }, 59_999).estimatedDaysLeft, null);
+  const measured = samples.observe({ ...status, availableBytes: 800 }, 60_000);
+  assert.equal(measured.sampleWindowSeconds, 60);
+  assert.ok(Math.abs(measured.estimatedDaysLeft! - (800 * 60) / 100 / 86400) < 1e-12);
+  assert.ok(samples.observe({ ...status, availableBytes: 799 }, 61_000).estimatedDaysLeft! > 0);
+  assert.equal(
+    samples.observe({ ...status, availableBytes: 850 }, 120_000).estimatedDaysLeft,
+    null,
+  );
+  assert.equal(samples.observe({ ...status, totalBytes: 2000 }, 180_000).estimatedDaysLeft, null);
+  assert.equal(
+    samples.observe({ ...status, state: "full", availableBytes: 0 }, 240_000).estimatedDaysLeft,
+    null,
+  );
+});
+
+test(
+  "archive writer reports a genuinely full filesystem",
+  {
+    skip:
+      process.env.OCC_TEST_ARCHIVE_FULL_REAL !== "1"
+        ? "Select the disposable Docker tmpfs check."
+        : false,
+  },
+  async () => {
+    // An owned, networkless tmpfs fixture reaches ENOSPC without filling the host disk.
+    const source = join(process.cwd(), "packages/occ/src/state/audit-archive-storage.ts");
+    const script = `import { writeFileSync } from "node:fs";
+    import { createArchiveWriter } from "/storage.ts";
+    try { writeFileSync("/archive/fill", Buffer.alloc(1024 * 1024)); } catch (e) { if (e.code !== "ENOSPC") throw e; }
+    const status = await createArchiveWriter({ primary: "/archive" }).availability("primary");
+    if (status.state !== "full" || status.availableBytes !== 0) throw Error(JSON.stringify(status));`;
+    await promisify(execFile)(
+      "docker",
+      [
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--tmpfs",
+        "/archive:rw,size=64k",
+        "--mount",
+        `type=bind,src=${source},dst=/storage.ts,readonly`,
+        process.env.NODE_BASE_IMAGE ?? "node:24-bookworm-slim",
+        "node",
+        "--input-type=module",
+        "-e",
+        script,
+      ],
+      { timeout: 30_000 },
+    );
+  },
+);

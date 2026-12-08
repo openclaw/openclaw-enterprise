@@ -11,6 +11,18 @@ export interface ArchiveAvailability {
   readonly locationId: string;
   readonly availableBytes: number | null;
   readonly totalBytes: number | null;
+  /** Allocated blocks on the containing filesystem, not bytes owned by the archive. */
+  readonly usedBytes: number | null;
+}
+
+/** Measured summary supplied by the State archive job owner; unknown until a job exists. */
+export interface ArchiveProgress {
+  readonly scope: "installation" | "archive_worker_process";
+  readonly pendingEvents: number;
+  readonly oldestPendingAt: string | null;
+  readonly completedEvents: number;
+  readonly lastFailureAt: string | null;
+  readonly reasonCode: string | null;
 }
 
 const locationPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
@@ -123,13 +135,15 @@ function storage(input: ArchiveLocations) {
     const directory = root(id);
     let availableBytes: number | null = null;
     let totalBytes: number | null = null;
+    let usedBytes: number | null = null;
     try {
       await directoryAt(directory);
       const stats = await statfs(directory, { bigint: true });
       availableBytes = safeBytes(stats.bavail * stats.bsize);
       totalBytes = safeBytes(stats.blocks * stats.bsize);
+      usedBytes = safeBytes((stats.blocks - stats.bfree) * stats.bsize);
       if (stats.bavail <= 0n) {
-        return { state: "full", locationId: id, availableBytes, totalBytes };
+        return { state: "full", locationId: id, availableBytes, totalBytes, usedBytes };
       }
       if (writable) {
         const probe = join(directory, `.oce-archive-probe-${randomUUID()}`);
@@ -146,9 +160,9 @@ function storage(input: ArchiveLocations) {
           await unlink(probe);
         }
       }
-      return { state: "available", locationId: id, availableBytes, totalBytes };
+      return { state: "available", locationId: id, availableBytes, totalBytes, usedBytes };
     } catch (error) {
-      return { state: stateOf(error), locationId: id, availableBytes, totalBytes };
+      return { state: stateOf(error), locationId: id, availableBytes, totalBytes, usedBytes };
     }
   }
   async function read(id: string, key: string, maximumBytes: number): Promise<Uint8Array> {

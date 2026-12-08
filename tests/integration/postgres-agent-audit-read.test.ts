@@ -122,6 +122,7 @@ test(
       await rm(archiveDirectory, { recursive: true, force: true });
       await rm(`${archiveDirectory}-detached`, { recursive: true, force: true });
     });
+    let holdArchiveStatus: (() => Promise<void>) | undefined;
     const fixture = await createPostgresAgentApp(t, {
       label: "agent-audit",
       authSecret,
@@ -132,7 +133,10 @@ test(
       stateOptions: { workQueue: { controlPlaneAuditEnabled: true }, auditPool },
       appOptions: {
         agentAuditCursorSecret: authSecret,
-        auditArchiveStatus: () => fetchArchiveStatus(archiveUrl, "primary"),
+        auditArchiveStatus: async () => {
+          await holdArchiveStatus?.();
+          return fetchArchiveStatus(archiveUrl, "primary");
+        },
         nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
         nativeAdminGatewayApiKey: async () => auditGatewayKey,
         logger,
@@ -148,6 +152,45 @@ test(
     const archiveStatus = await inject("GET", "/installation/audit-storage-status");
     assert.equal(archiveStatus.statusCode, 200, archiveStatus.body);
     assert.equal(archiveStatus.json().data.archive.state, "available");
+    assert.equal(archiveStatus.json().data.archive.capacityScope, "filesystem");
+    assert.ok(archiveStatus.json().data.archive.usedBytes >= 0);
+    assert.equal(archiveStatus.json().data.archive.estimatedDaysLeft, null);
+    assert.equal(archiveStatus.json().data.archive.progress, null);
+    assert.ok(!archiveStatus.body.includes(archiveDirectory));
+    const baseline = archiveStatus.json().data;
+    t.diagnostic(
+      `Storage baseline: database=${baseline.databaseBytes} audit_relations=${baseline.metadata.totalRelationBytes} metadata_limit=${baseline.metadata.maxBytes} filesystem_used=${baseline.archive.usedBytes} filesystem_available=${baseline.archive.availableBytes}; installation throughput and remaining days unknown.`,
+    );
+    // Installation authority can change while the API waits on the archive service.
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredStatus = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const releaseStatus = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    holdArchiveStatus = () => {
+      entered();
+      return releaseStatus;
+    };
+    const pendingStatus = inject("GET", "/installation/audit-storage-status");
+    await enteredStatus;
+    const deny = `rst_${randomUUID()}`;
+    try {
+      await pool.query(
+        "INSERT INTO occ.iam_restrictions(id,action,resource_kind,resource_id,effect) VALUES($1,'administer','installation',$2,'deny')",
+        [deny, fixture.controller.installation.id],
+      );
+      release();
+      assert.equal((await pendingStatus).statusCode, 403);
+    } finally {
+      release();
+      holdArchiveStatus = undefined;
+      await withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
+        migrator.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [deny]),
+      );
+    }
     assert.ok(archiveStatus.json().data.metadata.totalRelationBytes > 0);
     const healthyArchiveUrl = archiveUrl;
     const malformedArchive = createServer((_request, reply) =>
@@ -177,6 +220,7 @@ test(
     await rename(archiveDirectory, `${archiveDirectory}-detached`);
     const unavailable = await inject("GET", "/installation/audit-storage-status");
     assert.equal(unavailable.json().data.archive.state, "missing");
+    assert.equal(unavailable.json().data.archive.usedBytes, null);
     const other = await deployAgent("Other Agent");
     await rename(`${archiveDirectory}-detached`, archiveDirectory);
     const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
@@ -311,6 +355,15 @@ test(
           () => state.auditDelivery.health().lostEvents > lossesBefore,
         );
         assert.deepEqual(await disclosure(permitted.json().meta.requestId), []);
+        const health = await inject("GET", "/installation/audit-delivery-health");
+        assert.equal(health.statusCode, 200, health.body);
+        assert.equal(health.json().data.writer.state, "gap");
+        assert.ok(health.json().data.writer.lostEvents > lossesBefore);
+        assert.ok(health.json().data.writer.lastFailureAt);
+        assert.ok(health.json().data.writer.deliveredEvents > 0);
+        assert.ok(health.json().data.writer.eventsPerSecond > 0);
+        assert.match(health.json().data.writer.lastFailureReasonCode, /^AUDIT_/);
+        assert.equal((await inject("GET", "/installation/audit-storage-status")).statusCode, 200);
       } finally {
         await migrator.query(
           "ALTER TABLE occ.audit_events DROP CONSTRAINT reject_agent_disclosure",

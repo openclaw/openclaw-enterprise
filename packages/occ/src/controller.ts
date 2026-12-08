@@ -560,6 +560,12 @@ export class OpenClawController {
       holdSession,
     );
   }
+  authorizeInstallationAuditStatus(principalId: string, holdSession: AuthorityFence) {
+    return this.composition.agentAuditReader.authorizeInstallationAuditStatus(
+      principalId,
+      holdSession,
+    );
+  }
 
   installationAuditRetentionPolicy(
     principalId: string,

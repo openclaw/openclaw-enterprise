@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007"
+last_updated_session: "authoring-run/ccf144e8-ce7a-40c4-9e5d-9265cd4dc303"
 ---
 
 # Audit ledger flow
@@ -227,11 +227,20 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
-`installationAuditDeliveryHealth` and `installationAuditRetentionPolicy` require current Installation administration and session authority. Health reports this process's writer State and confirmed/unconfirmed content counts without waiting or aggregating. Retention reads metadata and new-content settings without deletion. On demand, `installationAuditStorageStatus` measures PostgreSQL event/descriptor sizes, metadata budget, writer thresholds and logical encrypted usage. `getDeletedAgent` and `listDeletedAgents` read durable tombstones independently of delivery. Discovery requires Namespace read and each Agent's exact `read_audit` grant; retained denies apply. Neither exposes protected content.
+`installationAuditDeliveryHealth`, `installationAuditRetentionPolicy`, and
+`installationAuditStorageStatus` require a human session and Installation
+administration. Health is process-local and independent of ledger writes.
+Retention reads policy without deleting evidence. Storage measures database
+and audit relation sizes, writer limits, and logical encrypted usage.
+`getDeletedAgent` and `listDeletedAgents` read durable tombstones independently.
+Discovery requires Namespace read and exact Agent `read_audit`; single lookup
+also enforces retained denies. Neither returns protected content.
 
 ### 8. Archive status does not gate Agent work
 
 `audit-archive.yaml` opts into one StatefulSet replica. Helm waits for its Pod. The reader mounts the retained disk read-only. Under the writer lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
+`ArchiveCapacitySamples` retains one comparable sample per API process.
+`startArchiveService` reports a bounded worker snapshot when available.
 
 ## Debugging and Verification
 
@@ -259,6 +268,8 @@ the native Credential Proxy does not issue those receipts.
 - 2026-12-08 12:09: Preserve retained identity and recover writer locks. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
 
 - 2026-12-08 11:53: Separate archive readiness and publish immutable files atomically. (authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a - 6c6704ae30c21dcdff3d6a1b1ad7b0300a2dd9ec)
+
+- 2026-12-08 11:39: Trace database, delivery, capacity sampling, and bounded archive progress status. (authoring-run/ccf144e8-ce7a-40c4-9e5d-9265cd4dc303 - 0f7a316c008891e724bbd2519fbb706eff1862c1)
 
 - 2026-12-08 11:29: Trace isolated archive storage and on-demand status. (authoring-run/f8525417-f12f-45dd-b2fc-230ee67dd9e1 - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 

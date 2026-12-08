@@ -19,6 +19,7 @@ await startArchiveService({
   directory,
   host: role === "writer" ? "127.0.0.1" : "0.0.0.0",
   port: role === "writer" ? 8081 : 8080,
+  // TODO: Supply the State job's measured progress snapshot when archive publication is implemented.
   ...(role === "reader"
     ? { writerStatusUrl: "http://127.0.0.1:8081/internal/audit-archive/status" }
     : {}),

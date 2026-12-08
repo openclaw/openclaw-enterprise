@@ -60,6 +60,11 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
             state: Type.Enum(["healthy", "delayed", "gap"]),
             queuedEvents: Type.Integer({ minimum: 0 }),
             queuedBytes: Type.Integer({ minimum: 0 }),
+            oldestQueuedAt: Type.Union([Timestamp, Type.Null()]),
+            oldestQueuedAgeSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
+            deliveredEvents: Type.Integer({ minimum: 0 }),
+            observedSince: Timestamp,
+            eventsPerSecond: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
             failedDeliveries: Type.Integer({ minimum: 0 }),
             lostEvents: Type.Integer({ minimum: 0 }),
             unconfirmedEvents: Type.Integer({ minimum: 0 }),
@@ -68,6 +73,7 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
             firstFailureAt: Type.Optional(Timestamp),
             lastFailureAt: Type.Optional(Timestamp),
             reasonCode: Type.Optional(Type.String({ maxLength: 64 })),
+            lastFailureReasonCode: Type.Optional(Type.String({ maxLength: 64 })),
           },
           closed,
         ),
@@ -116,6 +122,8 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
     data: Type.Object(
       {
         scope: Type.Literal("installation_database"),
+        databaseBytes: byteCount,
+        installationEventsPerSecond: Type.Null(),
         archive: Type.Object(
           {
             state: Type.Enum([
@@ -129,6 +137,28 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
             locationId: Type.Union([Type.String(), Type.Null()]),
             availableBytes: byteCount,
             totalBytes: byteCount,
+            usedBytes: byteCount,
+            capacityScope: Type.Literal("filesystem"),
+            estimatedDaysLeft: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
+            sampleWindowSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
+            estimateScope: Type.Literal("controller_process"),
+            progress: Type.Union([
+              Type.Object(
+                {
+                  scope: Type.Enum(["installation", "archive_worker_process"]),
+                  pendingEvents: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+                  oldestPendingAt: Type.Union([Timestamp, Type.Null()]),
+                  completedEvents: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+                  lastFailureAt: Type.Union([Timestamp, Type.Null()]),
+                  reasonCode: Type.Union([
+                    Type.String({ pattern: "^AUDIT_[A-Z0-9_]{1,58}$" }),
+                    Type.Null(),
+                  ]),
+                },
+                closed,
+              ),
+              Type.Null(),
+            ]),
           },
           closed,
         ),

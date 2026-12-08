@@ -6,6 +6,12 @@ export interface AuditDeliveryHealth {
   readonly state: "healthy" | "delayed" | "gap";
   readonly queuedEvents: number;
   readonly queuedBytes: number;
+  readonly oldestQueuedAt: string | null;
+  readonly oldestQueuedAgeSeconds: number | null;
+  /** Confirmed ordinary deliveries by this process, excluding generated gap records. */
+  readonly deliveredEvents: number;
+  readonly observedSince: string;
+  readonly eventsPerSecond: number | null;
   readonly failedDeliveries: number;
   /** Confirmed drops, such as queue overflow or a definitely rejected write. */
   readonly lostEvents: number;
@@ -16,6 +22,7 @@ export interface AuditDeliveryHealth {
   readonly firstFailureAt?: string;
   readonly lastFailureAt?: string;
   readonly reasonCode?: string;
+  readonly lastFailureReasonCode?: string;
 }
 
 export class AuditWriteFailure extends Error {
@@ -61,6 +68,7 @@ const opaqueAuditEventId =
 interface PendingEvent {
   readonly event: AuditEvent;
   readonly bytes: number;
+  readonly enqueuedAt: number;
   readonly content?: readonly SealedAuditContent[];
   readonly replayRefs?: readonly (string | null)[];
   readonly fallbackContentCount?: number;
@@ -77,6 +85,11 @@ export class BackgroundAuditDelivery {
   private active: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private failedDeliveries = 0;
+  private deliveredEvents = 0;
+  private readonly startedAt = Date.now();
+  private readonly startedMonotonic = performance.now();
+  private lastFailureAt: string | undefined;
+  private lastFailureReasonCode: string | undefined;
   private lostEvents = 0;
   private unconfirmedEvents = 0;
   private lostContentItems = 0;
@@ -221,6 +234,7 @@ export class BackgroundAuditDelivery {
     this.pending.push({
       event: copy,
       bytes,
+      enqueuedAt: Date.now(),
       ...(sealed ? { content: sealed } : {}),
       ...(replayRefs ? { replayRefs: [...replayRefs] } : {}),
       ...(fallbackContentCount
@@ -273,6 +287,9 @@ export class BackgroundAuditDelivery {
   }
 
   private disposition(event: AuditEvent, outcome: "delivered" | "lost" | "unconfirmed"): void {
+    if (outcome === "delivered") {
+      this.deliveredEvents++;
+    }
     try {
       this.options.onDisposition?.(event, outcome);
     } catch {
@@ -281,6 +298,15 @@ export class BackgroundAuditDelivery {
   }
 
   health(): AuditDeliveryHealth {
+    const now = Date.now();
+    const elapsed = (performance.now() - this.startedMonotonic) / 1000;
+    // Ordinary events are FIFO. A gap can precede the oldest ordinary event or sit at the tail.
+    const oldest = Math.min(
+      this.pending[0]?.enqueuedAt ?? Infinity,
+      this.pending[1]?.enqueuedAt ?? Infinity,
+      this.pending.at(-1)?.enqueuedAt ?? Infinity,
+      this.retryGap?.enqueuedAt ?? Infinity,
+    );
     return Object.freeze({
       state:
         this.lostEvents ||
@@ -293,14 +319,19 @@ export class BackgroundAuditDelivery {
             : "healthy",
       queuedEvents: this.pending.length + (this.retryGap ? 1 : 0),
       queuedBytes: this.bytes + (this.retryGap?.bytes ?? 0),
+      oldestQueuedAt: Number.isFinite(oldest) ? new Date(oldest).toISOString() : null,
+      oldestQueuedAgeSeconds: Number.isFinite(oldest) ? Math.max(0, (now - oldest) / 1000) : null,
+      deliveredEvents: this.deliveredEvents,
+      observedSince: new Date(this.startedAt).toISOString(),
+      eventsPerSecond: elapsed >= 1 ? this.deliveredEvents / elapsed : null,
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,
       lostContentItems: this.lostContentItems,
       unconfirmedContentItems: this.unconfirmedContentItems,
-      ...(this.incident
-        ? { firstFailureAt: this.incident.first, lastFailureAt: this.incident.last }
-        : {}),
+      ...(this.incident ? { firstFailureAt: this.incident.first } : {}),
+      ...(this.lastFailureAt ? { lastFailureAt: this.lastFailureAt } : {}),
+      ...(this.lastFailureReasonCode ? { lastFailureReasonCode: this.lastFailureReasonCode } : {}),
       ...(this.reasonCode ? { reasonCode: this.reasonCode } : {}),
     });
   }
@@ -338,6 +369,8 @@ export class BackgroundAuditDelivery {
       this.unconfirmedContentItems += count;
     }
     this.reasonCode = /^AUDIT_[A-Z0-9_]{1,58}$/.test(code) ? code : "AUDIT_WRITER_UNAVAILABLE";
+    this.lastFailureAt = new Date().toISOString();
+    this.lastFailureReasonCode = this.reasonCode;
     this.reportHealth(this.reasonCode);
   }
 
@@ -362,6 +395,8 @@ export class BackgroundAuditDelivery {
   ): void {
     const now = new Date().toISOString();
     const reason = /^AUDIT_[A-Z0-9_]{1,58}$/.test(code) ? code : "AUDIT_WRITER_UNAVAILABLE";
+    this.lastFailureAt = now;
+    this.lastFailureReasonCode = reason;
     this.incident ??= {
       first: now,
       last: now,
@@ -590,7 +625,14 @@ export class BackgroundAuditDelivery {
     }
     this.incident = undefined;
     this.gapQueued = true;
-    this.pending.unshift({ event, bytes, attempts: 0, uncertain: false, gap: incident });
+    this.pending.unshift({
+      event,
+      bytes,
+      enqueuedAt: Date.now(),
+      attempts: 0,
+      uncertain: false,
+      gap: incident,
+    });
     this.bytes += bytes;
   }
 
