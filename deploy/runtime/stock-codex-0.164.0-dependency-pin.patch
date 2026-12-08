@@ -1,5 +1,5 @@
 diff --git a/extensions/codex/package.json b/extensions/codex/package.json
-index 5fa04df26..85bdf9347 100644
+index 7c25fa19d..88e915b1d 100644
 --- a/extensions/codex/package.json
 +++ b/extensions/codex/package.json
 @@ -8,7 +8,7 @@
@@ -36,7 +36,7 @@ index fa8c3cded..b315cd3f3 100644
    "@codemirror/view@6.43.15>@codemirror/state": 6.7.6
    "@anthropic-ai/sdk": 0.137.0
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 9747b84fca..2e40ffd15f 100644
+index 9747b84fc..2e40ffd15 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -170,7 +170,7 @@ overrides:

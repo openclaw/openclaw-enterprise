@@ -11,7 +11,7 @@ index 270bf9da4..ecc225e06 100644
                ...(hasTranscriptMedia ? { media: transcriptMedia } : {}),
                senderIsOwner: params.opts.senderIsOwner,
 diff --git a/src/agents/command/types.ts b/src/agents/command/types.ts
-index 750bcc8c2..209a36aef 100644
+index 8ba87455a..81fb942cc 100644
 --- a/src/agents/command/types.ts
 +++ b/src/agents/command/types.ts
 @@ -61,6 +61,8 @@ export type AgentCommandOpts = {
@@ -23,7 +23,7 @@ index 750bcc8c2..209a36aef 100644
    /** Durable media metadata for the user-visible transcript turn. */
    transcriptMedia?: UserTurnInput["media"];
    images?: ImageContent[];
-@@ -287,6 +289,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
+@@ -289,6 +291,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
    operatorAuthority: undefined,
    requesterOrigin: undefined,
    runtimePolicySessionKey: undefined,

@@ -51,7 +51,7 @@ const GATEWAY_TOOL_BASELINE = {
       "group_rename",
       "group_delete",
     ],
-    subagents: ["list", "wait", "cancel"],
+    subagents: ["list", "cancel"],
     automations: [
       "status",
       "list",
@@ -162,7 +162,7 @@ const GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS = [
 
 // Reviewed core, automation and Codex adapter enforcement. Update together
 // with the runtime source pin and archive provenance.
-export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "b4c503c1fdd8ef34c7ec8ab4174a8539dd272862";
+export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "94979f0583f70c774148c767c554c980966621bc";
 
 type SettingError = (setting: string, requirement: string) => Error;
 

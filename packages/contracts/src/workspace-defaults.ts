@@ -1,9 +1,9 @@
 import type { InitialWorkspaceFileName } from "./workspace-setup.ts";
 
-// Rendered from OpenClaw b4c503c1fdd8ef34c7ec8ab4174a8539dd272862
+// Rendered from OpenClaw 94979f0583f70c774148c767c554c980966621bc
 // docs/reference/templates, matching src/agents/workspace.ts.
 // Keep the pin, content, and identity together when updating the runtime release.
-export const WORKSPACE_DEFAULTS_VERSION = "2026.12.3";
+export const WORKSPACE_DEFAULTS_VERSION = "2026.12.4";
 // SHA-256 of UTF-8 JSON.stringify([name, content][]), in the order below.
 export const WORKSPACE_DEFAULTS_ID: string =
   "e42a9a4cc73efd201834b4836b45691dcb09d556456acb98a288fdb99dbb6501";

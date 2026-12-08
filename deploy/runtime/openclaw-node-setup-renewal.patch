@@ -76,10 +76,10 @@ index 3f7fd7626..f46d4ea37 100644
  paired Gateway, without sending the local Gateway's password on restart.
  
 diff --git a/docs/plugins/sdk-runtime/gateway-and-nodes.md b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-index b1f548e3c..0e2fa2ed3 100644
+index 636a47cb6..9ee993ee3 100644
 --- a/docs/plugins/sdk-runtime/gateway-and-nodes.md
 +++ b/docs/plugins/sdk-runtime/gateway-and-nodes.md
-@@ -595,8 +595,14 @@ applicable policy also requires fresh publication admission.
+@@ -617,8 +617,14 @@ applicable policy also requires fresh publication admission.
      Shared preparation callbacks run once per node registry initialization, not
      per invocation or reconnect. Optional providers should retain a known
      unavailable state on expected preparation failure and let `isAvailable`
@@ -249,7 +249,7 @@ index 4333f616f..7155dba21 100644
  
    clear(
 diff --git a/packages/gateway-client/src/client.device-auth.test.ts b/packages/gateway-client/src/client.device-auth.test.ts
-index c54a7ccb6..a09e44998 100644
+index a6718c9b2..1f088291a 100644
 --- a/packages/gateway-client/src/client.device-auth.test.ts
 +++ b/packages/gateway-client/src/client.device-auth.test.ts
 @@ -85,9 +85,9 @@ function connectionAuthority() {
@@ -1500,7 +1500,7 @@ index 000000000..53feb1f39
 +  }
 +});
 diff --git a/packages/gateway-client/src/client.ts b/packages/gateway-client/src/client.ts
-index 5a4784456..7ab73bc48 100644
+index c567a0f61..358c9def9 100644
 --- a/packages/gateway-client/src/client.ts
 +++ b/packages/gateway-client/src/client.ts
 @@ -12,7 +12,12 @@ import {
@@ -1586,7 +1586,7 @@ index 5a4784456..7ab73bc48 100644
    private approvalRuntimeTokenCompatibilityDisabled = false;
    private approvalRuntimeTokenRetryBudgetUsed = false;
    private approvedGrantRetryPending = false;
-@@ -217,7 +244,11 @@ export class GatewayClient {
+@@ -218,7 +245,11 @@ export class GatewayClient {
    private readonly requestTimeoutMs: number;
    private pendingStop: PendingStop | null = null;
    private readonly deviceAuth: GatewayClientDeviceAuth;
@@ -1599,7 +1599,7 @@ index 5a4784456..7ab73bc48 100644
    private transportValidated = false;
    private suppressedTransientPreHelloCleanCloses = 0;
  
-@@ -227,6 +258,20 @@ export class GatewayClient {
+@@ -228,6 +259,20 @@ export class GatewayClient {
      this.deviceAuth = new GatewayClientDeviceAuth(this.deps);
      this.opts = {
        ...opts,
@@ -1620,7 +1620,7 @@ index 5a4784456..7ab73bc48 100644
        deviceIdentity:
          opts.deviceIdentity === null
            ? undefined
-@@ -264,6 +309,31 @@ export class GatewayClient {
+@@ -267,6 +312,31 @@ export class GatewayClient {
          const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
            authority.assertCurrent();
            const signedAtMs = challengeTs ?? Date.now();
@@ -1652,7 +1652,7 @@ index 5a4784456..7ab73bc48 100644
            // Auth selection is intentionally centralized: retry decisions depend on
            // whether a token was explicit, cached, or compatibility-derived.
            const selectedAuth = selectGatewayConnectAuth({
-@@ -292,11 +362,41 @@ export class GatewayClient {
+@@ -295,11 +365,41 @@ export class GatewayClient {
              usingStoredDeviceToken,
            } = selectedAuth;
  
@@ -1695,7 +1695,7 @@ index 5a4784456..7ab73bc48 100644
            const scopes = resolveGatewayConnectScopes({
              requestedScopes: this.opts.scopes,
              usingStoredDeviceToken,
-@@ -412,7 +512,13 @@ export class GatewayClient {
+@@ -415,7 +515,13 @@ export class GatewayClient {
              usingStoredDeviceToken,
            };
  
@@ -1710,7 +1710,7 @@ index 5a4784456..7ab73bc48 100644
            return assembled;
          };
          const storedAuth = this.opts.deviceIdentity
-@@ -435,19 +541,76 @@ export class GatewayClient {
+@@ -438,19 +544,76 @@ export class GatewayClient {
          } else {
            this.logError(msg);
          }
@@ -1790,7 +1790,7 @@ index 5a4784456..7ab73bc48 100644
              // This accepted receipt redeems setup auth even when its transport has retired.
              this.opts.token = undefined;
              this.opts.bootstrapToken = undefined;
-@@ -455,6 +618,37 @@ export class GatewayClient {
+@@ -458,6 +621,37 @@ export class GatewayClient {
              this.opts.preferBootstrapToken = false;
            }
          };
@@ -1828,7 +1828,7 @@ index 5a4784456..7ab73bc48 100644
          let stored: MaybePromise<void> = undefined;
          if (authInfo?.deviceToken && this.opts.deviceIdentity) {
            const tokenRole = authInfo.role ?? role;
-@@ -477,6 +671,13 @@ export class GatewayClient {
+@@ -480,6 +674,13 @@ export class GatewayClient {
              persisted,
              (error) => {
                assembled.persistenceFailed = true;
@@ -1842,7 +1842,7 @@ index 5a4784456..7ab73bc48 100644
                const reported = this.notifyConnectError(error);
                this.logError(
                  `gateway device token persistence failed: ${formatGatewayClientErrorForLog(error)}`,
-@@ -518,36 +719,98 @@ export class GatewayClient {
+@@ -521,36 +722,98 @@ export class GatewayClient {
              this.protocol.closeSocket(1012, "gateway protocol upgraded");
              return;
            }
@@ -1949,7 +1949,7 @@ index 5a4784456..7ab73bc48 100644
          clearInterval(this.tickTimer ?? undefined);
          this.tickTimer = null;
          if (decision.notify) {
-@@ -569,7 +832,40 @@ export class GatewayClient {
+@@ -572,7 +835,40 @@ export class GatewayClient {
          this.notifyReconnectPaused({ code: 1008, reason: error.message, detailCode: null }),
        onParseError: (error) =>
          this.logDebug(`gateway client parse error: ${formatGatewayClientErrorForLog(error)}`),
@@ -1991,7 +1991,7 @@ index 5a4784456..7ab73bc48 100644
        onGap: (info) => this.opts.onGap?.(info),
        onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
        onActivity: () => {
-@@ -645,7 +941,27 @@ export class GatewayClient {
+@@ -649,7 +945,27 @@ export class GatewayClient {
      handlers: GatewayProtocolSocketHandlers,
      handshakeTimeoutMs: number,
    ): GatewayProtocolSocket {
@@ -2019,7 +2019,7 @@ index 5a4784456..7ab73bc48 100644
      const configuredEdgeAuthHeaders = this.opts.edgeAuthHeaders;
      const edgeAuthHeaders =
        configuredEdgeAuthHeaders && Object.keys(configuredEdgeAuthHeaders).length > 0
-@@ -804,6 +1120,8 @@ export class GatewayClient {
+@@ -808,6 +1124,8 @@ export class GatewayClient {
    }
  
    private beginStop(): Promise<void> | null {
@@ -2028,7 +2028,7 @@ index 5a4784456..7ab73bc48 100644
      this.stopped = true;
      this.pendingDeviceTokenRetry = false;
      this.deviceTokenRetryBudgetUsed = false;
-@@ -843,6 +1161,12 @@ export class GatewayClient {
+@@ -847,6 +1165,12 @@ export class GatewayClient {
      return null;
    }
  
@@ -2041,7 +2041,7 @@ index 5a4784456..7ab73bc48 100644
    private resolvePendingStop(ws: WebSocket): void {
      if (this.pendingStop?.ws !== ws) {
        return;
-@@ -901,6 +1225,10 @@ export class GatewayClient {
+@@ -905,6 +1229,10 @@ export class GatewayClient {
      error: GatewayProtocolRequestError,
      assembled: AssembledConnect,
    ) {
@@ -2052,7 +2052,7 @@ index 5a4784456..7ab73bc48 100644
      // Both v3 and early v4 Gateways validate fields before negotiating the version.
      if (
        assembled.params.computerUse &&
-@@ -926,6 +1254,13 @@ export class GatewayClient {
+@@ -930,6 +1258,13 @@ export class GatewayClient {
        return { closeCode: 1008, closeReason: "connect retry" };
      }
      this.nodeProtocolTransitionPending = false;
@@ -2066,7 +2066,7 @@ index 5a4784456..7ab73bc48 100644
      const grantScopes = this.resolveApprovedGrantScopes(error);
      if (grantScopes) {
        this.opts = { ...this.opts, scopes: grantScopes };
-@@ -942,9 +1277,18 @@ export class GatewayClient {
+@@ -946,9 +1281,18 @@ export class GatewayClient {
        explicitToken: this.opts.token?.trim() || undefined,
        storedToken: assembled.storedToken,
        trustedEndpoint: this.isTrustedDeviceRetryEndpoint(),
@@ -2085,7 +2085,7 @@ index 5a4784456..7ab73bc48 100644
        this.pendingDeviceTokenRetry = true;
        this.deviceTokenRetryBudgetUsed = true;
        this.protocol.resetReconnectBackoff(250);
-@@ -1007,6 +1351,36 @@ export class GatewayClient {
+@@ -1011,6 +1355,36 @@ export class GatewayClient {
        closeError instanceof GatewayClientRequestError ? closeError.details : undefined;
      const detailCode = readConnectErrorDetailCode(details);
      const info = describeGatewayClientClose(context, this.transportValidated, closeError);
@@ -2122,7 +2122,7 @@ index 5a4784456..7ab73bc48 100644
      if (this.approvedGrantRetryPending) {
        this.approvedGrantRetryPending = false;
        return { retry: true, notify: false };
-@@ -1042,6 +1416,7 @@ export class GatewayClient {
+@@ -1046,6 +1420,7 @@ export class GatewayClient {
        shouldPauseGatewayReconnect({
          details,
          deviceTokenRetryPending: this.pendingDeviceTokenRetry,
@@ -2130,7 +2130,7 @@ index 5a4784456..7ab73bc48 100644
          tokenMismatchIsTerminal: true,
          protocolMismatchIsTerminal: !this.nodeProtocolTransitionPending,
          clientVersionMismatchIsTerminal: true,
-@@ -1067,10 +1442,25 @@ export class GatewayClient {
+@@ -1071,10 +1446,25 @@ export class GatewayClient {
      ) {
        return;
      }
@@ -2158,7 +2158,7 @@ index 5a4784456..7ab73bc48 100644
      void this.clearDeviceToken(
        this.opts.deviceIdentity.deviceId,
        observation,
-@@ -1127,6 +1517,12 @@ export class GatewayClient {
+@@ -1131,6 +1521,12 @@ export class GatewayClient {
    }
  
    private notifyReconnectPaused(info: GatewayReconnectPausedInfo): void {
@@ -2171,7 +2171,7 @@ index 5a4784456..7ab73bc48 100644
      try {
        this.opts.onReconnectPaused?.(info);
      } catch (err) {
-@@ -1144,6 +1540,40 @@ export class GatewayClient {
+@@ -1148,6 +1544,40 @@ export class GatewayClient {
      return message.includes("invalid connect params") && message.includes(field);
    }
  
@@ -4885,7 +4885,7 @@ index ab7265d12..1c0514df1 100644
  import { decodePairingSetupCode } from "../../pairing/setup-code.js";
  
  type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
-
+ 
 -function gatewayHostForComparison(host: string): string {
 -  return host.includes(":") ? (parseCanonicalIpAddress(host)?.toString() ?? host) : host;
 -}
@@ -9685,20 +9685,49 @@ index 679935786..5c39f02f5 100644
    }
  }
 diff --git a/src/node-host/runtime.test-support.ts b/src/node-host/runtime.test-support.ts
-index fc3ffba6c..99e3e7ea7 100644
+index 91f61794f..98db0dabd 100644
 --- a/src/node-host/runtime.test-support.ts
 +++ b/src/node-host/runtime.test-support.ts
-@@ -58,7 +58,7 @@ vi.mock("./node-worker-workspace.js", () => ({
- }));
+@@ -59,7 +59,7 @@ vi.mock("./node-worker-workspace.js", () => ({
  
+ // mock-isolation: lifecycle tests control plugin activity and availability without loading host plugins.
  vi.mock("./plugin-node-host.js", () => ({
 -  ensureNodeHostPluginRegistry: vi.fn(async () => undefined),
 +  ensureNodeHostPluginRegistry: vi.fn(async () => async () => {}),
    hasRegisteredNodeHostCommandActiveWork: mocks.pluginHasActiveWork,
    notifyRegisteredNodeHostCommandDisconnect: mocks.disconnectPlugins,
    isRegisteredNodeHostCommandDuplex: vi.fn((command: string) => command === "test.duplex"),
+@@ -68,7 +68,10 @@ vi.mock("./plugin-node-host.js", () => ({
+     commands: ["test.duplex"],
+     nodePluginTools: [],
+   })),
+-  watchRegisteredNodeHostCommandAvailability: vi.fn(() => async () => {}),
++  createNodeHostCommandAvailabilityWatcher: vi.fn(() => ({
++    start: () => {},
++    close: async () => {},
++  })),
+ }));
+ 
+ // mock-isolation: runtime lifecycle tests have no host skills to discover.
+diff --git a/src/node-host/runtime.test.ts b/src/node-host/runtime.test.ts
+index 64f9eda6f..05d297568 100644
+--- a/src/node-host/runtime.test.ts
++++ b/src/node-host/runtime.test.ts
+@@ -28,10 +28,10 @@ it.each([NODE_WORKER_BUNDLE_INSTALL_COMMAND, NODE_WORKER_WORKSPACE_PREPARE_COMMA
+   "settles %s before reconnecting for a changed command manifest",
+   async (command) => {
+     let availabilityChanged: (() => void) | undefined;
+-    const watcher = vi.mocked(pluginNodeHost.watchRegisteredNodeHostCommandAvailability);
++    const watcher = vi.mocked(pluginNodeHost.createNodeHostCommandAvailabilityWatcher);
+     watcher.mockImplementationOnce((_context, changed) => {
+       availabilityChanged = changed;
+-      return async () => {};
++      return { start: () => {}, close: async () => {} };
+     });
+     const held = holdInvoke();
+     const onManifestChanged = vi.fn();
 diff --git a/src/node-host/runtime.ts b/src/node-host/runtime.ts
-index bf819cc53..9be7f888b 100644
+index a30b9acd1..05a0c935a 100644
 --- a/src/node-host/runtime.ts
 +++ b/src/node-host/runtime.ts
 @@ -1,6 +1,6 @@
@@ -9709,7 +9738,7 @@ index bf819cc53..9be7f888b 100644
  import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-protocol.js";
  import {
    NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
-@@ -54,7 +54,7 @@ import {
+@@ -56,7 +56,7 @@ import {
    isRegisteredNodeHostCommandDuplex,
    listRegisteredNodeHostCapsAndCommands,
    notifyRegisteredNodeHostCommandDisconnect,
@@ -9718,7 +9747,7 @@ index bf819cc53..9be7f888b 100644
  } from "./plugin-node-host.js";
  import {
    requireRequestedCommands,
-@@ -154,617 +154,696 @@ export async function prepareNodeHostRuntime(params?: {
+@@ -156,634 +156,713 @@ export async function prepareNodeHostRuntime(params?: {
    const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
    const env = params?.env ?? process.env;
    const platform = process.platform;
@@ -10018,7 +10047,7 @@ index bf819cc53..9be7f888b 100644
 +          throw new Error(
 +            'Container-isolated node workers are unsupported on Windows because native paths cannot be mounted at their container paths; run the node host on Linux or macOS, or set isolation to "none".',
 +          );
-         }
++        }
 +        const containerEngine = await resolveNodeWorkerContainerEngine({ env });
 +        preparedContainerSupervisor = createNodeWorkerSupervisor({
 +          env,
@@ -10042,7 +10071,7 @@ index bf819cc53..9be7f888b 100644
 +          } else {
 +            logDebug(`node-host: worker capacity reconciliation failed: ${String(error)}`);
 +          }
-+        }
+         }
 +      } catch (error) {
 +        await disablePreparedWorkerHosting(error);
        }
@@ -10222,6 +10251,8 @@ index bf819cc53..9be7f888b 100644
 -      let skillBins = new SkillBinsCache(client, pathEnv);
 -      const activeInvokes = new Map<string, ActiveNodeInvoke>();
 -      const pendingInvokes = new Set<Promise<void>>();
+-      let provisioningInvokes = 0;
+-      let manifestChangePending = false;
 -      let disconnectCleanup: Promise<void> = Promise.resolve();
 -      let pendingDisconnectCleanups = 0;
 -      let disconnectCleanupFailed = false;
@@ -10289,17 +10320,22 @@ index bf819cc53..9be7f888b 100644
 -      const refreshAvailability = () => {
 -        if (closing) {
 -          return;
--        }
--        const nextPluginNodeHost = resolvePluginNodeHost();
--        const nextManifest = buildManifest(nextPluginNodeHost);
--        currentPluginNodeHost = nextPluginNodeHost;
--        if (!sameNodeHostManifest(currentManifest, nextManifest)) {
--          currentManifest = nextManifest;
--          onManifestChanged?.(nextManifest);
 +        };
 +        if (workerSupervisor && !preparedContainerInitialized) {
 +          initializeWorkerSupervisor();
          }
+-        const nextPluginNodeHost = resolvePluginNodeHost();
+-        const nextManifest = buildManifest(nextPluginNodeHost);
+-        currentPluginNodeHost = nextPluginNodeHost;
+-        if (!sameNodeHostManifest(currentManifest, nextManifest)) {
+-          // Manifest publication reconnects the socket; settle provisioning responses first.
+-          if (provisioningInvokes > 0) {
+-            manifestChangePending = true;
+-            return;
+-          }
+-          currentManifest = nextManifest;
+-          onManifestChanged?.(nextManifest);
+-        }
 -        publishInventory();
 -      };
 -      const stopAvailabilityWatch = onManifestChanged
@@ -10341,6 +10377,8 @@ index bf819cc53..9be7f888b 100644
 +        let skillBins = new SkillBinsCache(client, pathEnv);
 +        const activeInvokes = new Map<string, ActiveNodeInvoke>();
 +        const pendingInvokes = new Set<Promise<void>>();
++        let provisioningInvokes = 0;
++        let manifestChangePending = false;
 +        let disconnectCleanup: Promise<void> = Promise.resolve();
 +        let pendingDisconnectCleanups = 0;
 +        let disconnectCleanupFailed = false;
@@ -10398,17 +10436,17 @@ index bf819cc53..9be7f888b 100644
 -              "node host is updating; retry shortly",
 -            );
 -            return;
-+          const nextPluginNodeHost = resolvePluginNodeHost();
-+          const nextManifest = buildManifest(nextPluginNodeHost);
-+          currentPluginNodeHost = nextPluginNodeHost;
-+          if (!sameNodeHostManifest(currentManifest, nextManifest)) {
-+            currentManifest = nextManifest;
-+            onManifestChanged?.(nextManifest);
-           }
+-          }
 -          // Admission precedes the first await; disconnects and duplicate IDs do
 -          // not release update ownership before the original command settles.
 -          const settled = createDeferredCore();
 -          pendingInvokes.add(settled.promise);
+-          const provisioning =
+-            frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
+-            frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
+-          if (provisioning) {
+-            provisioningInvokes++;
+-          }
 -          // A queued launch cannot inherit a later generation's MCP permission.
 -          const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
 -          try {
@@ -10422,7 +10460,19 @@ index bf819cc53..9be7f888b 100644
 -                  "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
 -                );
 -              }
--              return;
++          const nextPluginNodeHost = resolvePluginNodeHost();
++          const nextManifest = buildManifest(nextPluginNodeHost);
++          currentPluginNodeHost = nextPluginNodeHost;
++          if (!sameNodeHostManifest(currentManifest, nextManifest)) {
++            // Manifest publication reconnects the socket; settle provisioning responses first.
++            if (provisioningInvokes > 0) {
++              manifestChangePending = true;
+               return;
+             }
+-            if (closing || generation !== connectionGeneration) {
++            currentManifest = nextManifest;
++            onManifestChanged?.(nextManifest);
++          }
 +          publishInventory();
 +        };
 +        if (onManifestChanged) {
@@ -10465,8 +10515,7 @@ index bf819cc53..9be7f888b 100644
 +                invokeId: frame.id,
 +                launchId: frame.idempotencyKey,
 +              });
-             }
--            if (closing || generation !== connectionGeneration) {
++            }
 +            if (closing) {
                return;
              }
@@ -10504,23 +10553,7 @@ index bf819cc53..9be7f888b 100644
 -                    (payload) => Buffer.byteLength(payload, "utf8"),
 -                  ),
 -                  inputFailed: false,
-+            // Admission precedes the first await; disconnects and duplicate IDs do
-+            // not release update ownership before the original command settles.
-+            const settled = createDeferredCore();
-+            pendingInvokes.add(settled.promise);
-+            // A queued launch cannot inherit a later generation's MCP permission.
-+            const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
-+            try {
-+              const generation = connectionGeneration;
-+              try {
-+                await disconnectCleanup;
-+              } catch {
-+                if (!closing && generation === connectionGeneration) {
-+                  await createNodeInvokeResponder(client, frame).error(
-+                    "UNAVAILABLE",
-+                    "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
-+                  );
-                 }
+-                }
 -              : undefined;
 -            const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
 -            // Redelivered IDs must not orphan the original command's process or
@@ -10552,10 +10585,32 @@ index bf819cc53..9be7f888b 100644
 -                : undefined;
 -            if (framedIo) {
 -              controller.signal.addEventListener("abort", () => framedIo.close(), { once: true });
--            }
++            // Admission precedes the first await; disconnects and duplicate IDs do
++            // not release update ownership before the original command settles.
++            const settled = createDeferredCore();
++            pendingInvokes.add(settled.promise);
++            const provisioning =
++              frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
++              frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
++            if (provisioning) {
++              provisioningInvokes++;
+             }
 -            let framedInputRegistered = false;
 -            const pluginCommandIo: OpenClawPluginNodeHostCommandIo | undefined =
 -              input && progress && framedIo
++            // A queued launch cannot inherit a later generation's MCP permission.
++            const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
++            try {
++              const generation = connectionGeneration;
++              try {
++                await disconnectCleanup;
++              } catch {
++                if (!closing && generation === connectionGeneration) {
++                  await createNodeInvokeResponder(client, frame).error(
++                    "UNAVAILABLE",
++                    "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
++                  );
++                }
 +                return;
 +              }
 +              if (closing || generation !== connectionGeneration) {
@@ -10651,12 +10706,6 @@ index bf819cc53..9be7f888b 100644
 -                ...(workerSupervisor ? { workerSupervisor } : {}),
 -                ...(workerWorkspace ? { workerWorkspace } : {}),
 -              });
--            } finally {
--              framedIo?.close();
--              progress?.stop();
--              await progress?.flush();
--              if (activeInvokes.get(frame.id) === active) {
--                activeInvokes.delete(frame.id);
 +              const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
 +              // Redelivered IDs must not orphan the original command's process or
 +              // let its cleanup unregister the replacement invocation.
@@ -10673,43 +10722,7 @@ index bf819cc53..9be7f888b 100644
 +                : undefined;
 +              if (duplexCommand) {
 +                progress?.startHeartbeats();
-               }
--            }
--          } finally {
--            pendingInvokes.delete(settled.promise);
--            settled.resolve();
--          }
--        },
--        handleInput(invokeId: string, seq: number, payloadJSON: string) {
--          const input = activeInvokes.get(invokeId)?.input;
--          if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
--            logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
--          }
--        },
--        cancel(invokeId: string) {
--          activeInvokes.get(invokeId)?.controller.abort();
--        },
--        setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
--        cancelAll() {
--          connectionGeneration += 1;
--          localMcpPolicy?.setAllowed(false);
--          // Retired refreshes may still finish; their cache must never serve the next connection.
--          skillBins = new SkillBinsCache(client, pathEnv);
--          // Close can reenter from an abort listener and must see this cleanup barrier.
--          pendingDisconnectCleanups += 1;
--          const idleCleanup = workerSupervisor?.retireIdle();
--          const cleanup = settleNodeHostCleanup([
--            disconnectCleanup.catch(() => {}).then(notifyRegisteredNodeHostCommandDisconnect),
--            idleCleanup,
--          ]).finally(() => {
--            pendingDisconnectCleanups -= 1;
--          });
--          disconnectCleanup = cleanup;
--          // Logging observes the failure; invocation and shutdown retain the rejected result.
--          void cleanup.then(
--            () => {
--              if (disconnectCleanup === cleanup) {
--                disconnectCleanupFailed = false;
++              }
 +              const framedIo =
 +                input && progress
 +                  ? createNodeDuplexEndpoint({
@@ -10725,11 +10738,7 @@ index bf819cc53..9be7f888b 100644
 +                  : undefined;
 +              if (framedIo) {
 +                controller.signal.addEventListener("abort", () => framedIo.close(), { once: true });
-               }
--            },
--            (error: unknown) => {
--              if (disconnectCleanup === cleanup) {
--                disconnectCleanupFailed = true;
++              }
 +              let framedInputRegistered = false;
 +              const pluginCommandIo: OpenClawPluginNodeHostCommandIo | undefined =
 +                input && progress && framedIo
@@ -10800,7 +10809,70 @@ index bf819cc53..9be7f888b 100644
 +                if (activeInvokes.get(frame.id) === active) {
 +                  activeInvokes.delete(frame.id);
 +                }
++              }
+             } finally {
+-              framedIo?.close();
+-              progress?.stop();
+-              await progress?.flush();
+-              if (activeInvokes.get(frame.id) === active) {
+-                activeInvokes.delete(frame.id);
++              pendingInvokes.delete(settled.promise);
++              settled.resolve();
++              if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
++                manifestChangePending = false;
++                refreshAvailability();
                }
+             }
+-          } finally {
+-            pendingInvokes.delete(settled.promise);
+-            settled.resolve();
+-            if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
+-              manifestChangePending = false;
+-              refreshAvailability();
++          },
++          handleInput(invokeId: string, seq: number, payloadJSON: string) {
++            const input = activeInvokes.get(invokeId)?.input;
++            if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
++              logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
+             }
+-          }
+-        },
+-        handleInput(invokeId: string, seq: number, payloadJSON: string) {
+-          const input = activeInvokes.get(invokeId)?.input;
+-          if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
+-            logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
+-          }
+-        },
+-        cancel(invokeId: string) {
+-          activeInvokes.get(invokeId)?.controller.abort();
+-        },
+-        setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
+-        cancelAll() {
+-          connectionGeneration += 1;
+-          localMcpPolicy?.setAllowed(false);
+-          // Retired refreshes may still finish; their cache must never serve the next connection.
+-          skillBins = new SkillBinsCache(client, pathEnv);
+-          // Close can reenter from an abort listener and must see this cleanup barrier.
+-          pendingDisconnectCleanups += 1;
+-          const idleCleanup = workerSupervisor?.retireIdle();
+-          const cleanup = settleNodeHostCleanup([
+-            disconnectCleanup.catch(() => {}).then(notifyRegisteredNodeHostCommandDisconnect),
+-            idleCleanup,
+-          ]).finally(() => {
+-            pendingDisconnectCleanups -= 1;
+-          });
+-          disconnectCleanup = cleanup;
+-          // Logging observes the failure; invocation and shutdown retain the rejected result.
+-          void cleanup.then(
+-            () => {
+-              if (disconnectCleanup === cleanup) {
+-                disconnectCleanupFailed = false;
+-              }
+-            },
+-            (error: unknown) => {
+-              if (disconnectCleanup === cleanup) {
+-                disconnectCleanupFailed = true;
+-              }
 -              logDebug(`node-host: disconnect cleanup failed: ${String(error)}`);
 -            },
 -          );
@@ -10828,51 +10900,6 @@ index bf819cc53..9be7f888b 100644
 -            if (!wasClosing && initializationRetry) {
 -              clearTimeout(initializationRetry);
 -              initializationRetry = undefined;
-+            } finally {
-+              pendingInvokes.delete(settled.promise);
-+              settled.resolve();
-             }
--            if (!wasClosing || disconnectCleanupFailed) {
--              // cancelAll publishes the cleanup barrier joined below.
--              void this.cancelAll();
-+          },
-+          handleInput(invokeId: string, seq: number, payloadJSON: string) {
-+            const input = activeInvokes.get(invokeId)?.input;
-+            if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
-+              logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
-             }
--            const watcherClose = stopAvailabilityWatch();
--            // Startup observes this signal before either independent owner is joined.
--            mcpAbort.abort();
--            const disconnectClose = disconnectCleanup;
--            supervisorClose ??= Promise.resolve()
--              .then(() => workerSupervisor?.close())
--              .catch((error: unknown) => {
--                // The supervisor retains failed retirement records and an open journal for retry.
--                supervisorClose = undefined;
--                throw error;
--              });
--            // MCP close is terminal: another call after failure can return an empty success.
--            mcpClose ??= startup.then((resolved) => resolved?.close());
--            // Aborting an invocation does not settle its subprocess, stream or
--            // finally block. Join those tails before registrations can be retired.
--            await settleNodeHostCleanup([
--              watcherClose,
--              disconnectClose,
--              supervisorClose,
--              mcpClose,
--              ...pendingInvokes,
--            ]);
--          };
--          void closeOwners().then(completion.resolve, (error: unknown) => {
--            closePromise = undefined;
--            completion.reject(error);
--          });
--          return completion.promise;
--        },
--      };
--    },
--  };
 +          },
 +          cancel(invokeId: string) {
 +            activeInvokes.get(invokeId)?.controller.abort();
@@ -10909,7 +10936,10 @@ index bf819cc53..9be7f888b 100644
 +            );
 +            for (const active of activeInvokes.values()) {
 +              active.controller.abort();
-+            }
+             }
+-            if (!wasClosing || disconnectCleanupFailed) {
+-              // cancelAll publishes the cleanup barrier joined below.
+-              void this.cancelAll();
 +            activeInvokes.clear();
 +            return cleanup;
 +          },
@@ -10921,7 +10951,39 @@ index bf819cc53..9be7f888b 100644
 +          close(): Promise<void> {
 +            if (closePromise) {
 +              return closePromise;
-+            }
+             }
+-            const watcherClose = stopAvailabilityWatch();
+-            // Startup observes this signal before either independent owner is joined.
+-            mcpAbort.abort();
+-            const disconnectClose = disconnectCleanup;
+-            supervisorClose ??= Promise.resolve()
+-              .then(() => workerSupervisor?.close())
+-              .catch((error: unknown) => {
+-                // The supervisor retains failed retirement records and an open journal for retry.
+-                supervisorClose = undefined;
+-                throw error;
+-              });
+-            // MCP close is terminal: another call after failure can return an empty success.
+-            mcpClose ??= startup.then((resolved) => resolved?.close());
+-            // Aborting an invocation does not settle its subprocess, stream or
+-            // finally block. Join those tails before registrations can be retired.
+-            await settleNodeHostCleanup([
+-              watcherClose,
+-              disconnectClose,
+-              supervisorClose,
+-              mcpClose,
+-              ...pendingInvokes,
+-            ]);
+-          };
+-          void closeOwners().then(completion.resolve, (error: unknown) => {
+-            closePromise = undefined;
+-            completion.reject(error);
+-          });
+-          return completion.promise;
+-        },
+-      };
+-    },
+-  };
 +            const wasClosing = closing;
 +            closing = true;
 +            // Install the shared completion before abort listeners or cleanup can reenter close.

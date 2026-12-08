@@ -40,19 +40,19 @@ const appliedPatches: readonly AppliedPatch[] = [
   },
   {
     file: "stock-codex-0.164.0-dependency-pin.patch",
-    sha256: "9d01af4e8fe05f21c8a7836e12dc235dfcd21753e34c0b172e6923ad2da25a97",
+    sha256: "2c45151c8d631a80b56af62d3d7ff2dd3af0567847fa9e4ed571174b7c5e1dcc",
   },
   {
     file: "openclaw-node-setup-renewal.patch",
-    sha256: "f0d5c0baf66e5936e38decfb58368b78604a4a35c51100bc1e60ea9a31db0495",
+    sha256: "662edc22137d8d67360de9c9e4bc28e16138269d45c07cd8d5c336572df738f3",
   },
   {
     file: "openclaw-planned-completion.patch",
-    sha256: "1840e849e8d0ec611fe353a3a66f580b16be2f6b3c8402fee389c3263dff72b1",
+    sha256: "4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef",
   },
   {
     file: "openclaw-http-chat-input.patch",
-    sha256: "7962556580f1f9a242ac95268713ba26af3cf6dbdfb95fc10b41e091532b6ad5",
+    sha256: "5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154",
   },
 ];
 const runtimePaths = new Set([
