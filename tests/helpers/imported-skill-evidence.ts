@@ -186,7 +186,7 @@ export async function verifyImportedSkill({
   assert.match(workspace, /^\/[a-zA-Z0-9_./-]+$/u);
   const proof = `import-proof-${randomUUID()}.txt`;
   const observed = await performImportedTurn(
-    `Use the import-probe skill from your available skills. Read its SKILL.md. Use the exec tool on the worker to run the skill's scripts/read-marker executable and pipe its output through tee ${workspace}/${proof} in the same command. Reply with only the complete output.`,
+    `Use the import-probe skill from your available skills. Read its SKILL.md. Use the exec tool on the worker to run the skill's scripts/read-marker executable and pipe its output through tee ${workspace}/${proof} in the same command. Return exactly the single line printed by the executable, including the IMPORT_SCRIPT_RESULT= prefix and the entire value after it. Copy it verbatim as plain text, without Markdown, quotes, or commentary.`,
     agentId,
     inject,
   );
@@ -220,6 +220,8 @@ export async function verifyImportedSkill({
   assert.equal(
     observed.trim() === expected,
     true,
-    "The model reply did not contain the skill marker.",
+    observed.includes(expected)
+      ? "The model added text around the skill result."
+      : "The model reply did not contain the complete skill result.",
   );
 }
