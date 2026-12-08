@@ -107,16 +107,14 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
-`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
-before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
-Other exceptions cover curated Codex plugins, registration wrapping and
-retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
-`resolve_archive` confirms retained claim identity and freezes archive values before both Helm renders.
-If a failed attempt already provisioned the claim, `reconcile_archive_retry` binds
-its UID, original attempt and specification to the retry before suppressing the PVC hook.
+and live mappings; invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`.
+`scripts/upgrade-gateway-routing.py:validated_baseline` checks equivalent routing while preserving originals for recovery.
+Exceptions cover curated Codex plugins, registration wrapping and retired
+`agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
+`resolve_archive` freezes confirmed identity for both Helm renders. On retry,
+`reconcile_archive_retry` verifies the provisioned claim's UID, attempt and specification
+before omitting its PVC hook.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
@@ -210,29 +208,23 @@ For pending mutable Installation Secret writes, preparation and resume call
 `check_installation_update_access` before stopping Agents or writers.
 Denials block. Inconclusive reviews warn.
 
-Before retry preparation or preflight, verify the submitted migration mode.
-At the original separate revision, check both handoff identities, ownership
-labels, zero replicas, no deletion, Pod absence and the Worker receipt.
-Recheck Helm status and terminal initializers before submission.
+Before retry or preflight, verify migration mode. At the original separate revision,
+check handoff identities, ownership, zero replicas, no deletion or Pods, and the
+Worker receipt. Recheck Helm status and terminal initializers before submission.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
-`scripts/upgrade-helm-state.py:recover` checks Helm payload, ownership, completed
-Job and Pod, and security contexts. `pod_matches` compares resource quantities.
-On a retry, recovery also confirms the original archive claim receipt before rollback,
-after rollback and on acknowledged resume. PVC storage requests use Kubernetes quantity
-comparison so equivalent representations are accepted.
-Reads use manifest namespaces and release ownership. `check-recovery` checks the
-original attempt before preflight and both application identities before rollback.
-Repeat admission before exclusive intent and dispatch. Accepted or uncertain
-recovery permits readback only.
+`scripts/upgrade-helm-state.py:recover` checks the original Helm payload, release ownership, manifest namespaces,
+completed Job and Pod, and security contexts. Pod and PVC requests use Kubernetes
+quantity comparison. Retry recovery verifies the original archive claim receipt before
+and after rollback and on resume. `check-recovery` repeats admission before preflight
+and dispatch, including both application identities. Accepted or uncertain recovery
+permits readback only.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
-`verify_workload_changes` checks retired entries and placements before rollback,
-and changed selections afterward. These checks leave resources intact. Match
-changed nonnative specs and recorded UIDs, allowing resource-version changes.
-Require pre-upgrade hooks and successor acknowledgement. Operators attest
-client shutdown, exclusive ownership, resource reconciliation and database
-history.
+`verify_workload_changes` checks retired entries before rollback and changed selections
+afterward. Match changed nonnative specs and UIDs; resource versions may change.
+Require pre-upgrade hooks and successor acknowledgement. Operators attest client
+shutdown, exclusive ownership, resource reconciliation and database history.
 
 ### 3. Quiesce writers and run the candidate release
 
@@ -386,7 +378,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
-- 2026-12-08 14:57: Trace archive claim verification across retry recovery. (authoring-run/ff78a4b4-fc5e-40de-9ad5-68fdd975502f - c69f3d3d46963adc453b05c388a8af471baac11b)
+- 2026-12-08 15:02: Verify archive claims across retry recovery. (authoring-run/ff78a4b4-fc5e-40de-9ad5-68fdd975502f - 2f30f83b836c39e0a0242201097586f6dc50e9d6)
 
 - 2026-12-08 12:09: Confirm retained archive claim identity. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
 

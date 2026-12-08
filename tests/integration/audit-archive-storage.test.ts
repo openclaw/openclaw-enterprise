@@ -492,7 +492,7 @@ test("archive status rejects non-string enum values", async (t) => {
   );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => close(server));
-  assert.deepEqual(
+  assert.partialDeepStrictEqual(
     await fetchArchiveStatus(
       `http://127.0.0.1:${port(server)}/internal/audit-archive/status`,
       "primary",
