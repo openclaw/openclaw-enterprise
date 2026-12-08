@@ -98,6 +98,8 @@ version selection, flags, output formats, retries and exit codes.
 | Log text                                                                   | Agent `read_logs` or `administer`, and Agent `read`          | Before each view’s first read as `openclaw.agents.runtime_logs.view` |
 | Log download                                                               | Same as log text                                             | Before reading logs as `openclaw.agents.runtime_logs.download`       |
 
+OCC attempts to record these reads. An authorized read can succeed even if audit delivery fails.
+
 Installation administrators hold Agent `administer`, which also reaches Gateway
 log text in the [native admin UI](../../reference/agent-native-admin.md). To
 delegate log reading, bind a Namespace Role with Agent `read_logs` and `read` to
@@ -287,7 +289,6 @@ Do not infer from the logs:
 | `501 NOT_IMPLEMENTED`                 | The Compute Driver does not expose runtime logs, or an operator disabled them.                |
 | `503 RUNTIME_LOGS_CLUSTER_RBAC`       | The cluster or OpenShell denied the read. An operator must grant the roles or scope.          |
 | `503 RUNTIME_LOGS_SANDBOX_NOT_FOUND`  | OpenShell reports no such sandbox: not provisioned yet, removed, or outside OCC's Workspace.  |
-| `503 RUNTIME_LOGS_AUDIT_UNAVAILABLE`  | The view could not be audited, so nothing was read. Retry.                                    |
 | `503 RUNTIME_LOGS_UNAVAILABLE`        | The runtime or cluster is unreachable. Retry.                                                 |
 | `504 RUNTIME_LOGS_TIMEOUT`            | The read exceeded 10 seconds. Retry or read fewer lines.                                      |
 

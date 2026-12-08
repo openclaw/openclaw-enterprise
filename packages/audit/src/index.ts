@@ -5,6 +5,7 @@ import {
   type AuditEventKind,
   type AuditOutcome,
   type AuthorizationRequest,
+  type ResourceRef,
 } from "@openclaw-enterprise/contracts";
 
 import { REDACTED, redactAuditText } from "./runtime-reference.ts";
@@ -23,7 +24,14 @@ export {
 export type { RuntimeAuditReplayFields } from "./runtime-replay.ts";
 export type { AuditEvent, AuditEventKind, AuditOutcome } from "@openclaw-enterprise/contracts";
 
-export type AuditEventInput = Omit<AuditEvent, "id" | "occurredAt" | "kind" | "outcome">;
+// Only historical reads can name retired resources.
+export type AuditEventInput = Omit<
+  AuditEvent,
+  "id" | "occurredAt" | "kind" | "outcome" | "resource" | "authorization"
+> & {
+  readonly resource: ResourceRef;
+  readonly authorization?: AuthorizationRequest;
+};
 
 export interface AuditActor {
   readonly principalId?: string;
@@ -211,7 +219,7 @@ export class InMemoryAuditSink implements AuditSink {
   }
 }
 
-function validateInput(input: AuditEventInput): void {
+function validateInput(input: AuditEvent): void {
   if (!input.installationId || !input.actorId || !input.action || !input.resource?.id) {
     throw new Error("Audit events require an exact scope, actor, action, and resource.");
   }
@@ -252,7 +260,7 @@ export class AuditEventFactory {
         : occurredAt.toISOString();
 
     const event: AuditEvent = {
-      schemaVersion: 1,
+      schemaVersion: input.schemaVersion ?? 1,
       id: this.idGenerator(),
       installationId: input.installationId,
       ...(input.namespaceId === undefined ? {} : { namespaceId: input.namespaceId }),
@@ -281,3 +289,21 @@ export class AuditEventFactory {
     return sanitizeEvent(event);
   }
 }
+
+export { AuditWriteFailure, BackgroundAuditDelivery } from "./background-delivery.ts";
+export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";
+
+export {
+  auditContentCipher,
+  effectiveCapturePolicy,
+  prepareRuntimeAuditContent,
+  validateInstallationAuditCapturePolicy,
+} from "./protected-content.ts";
+export type {
+  AuditContentScope,
+  AuditContentSecret,
+  EffectiveCapturePolicy,
+  ProtectedAuditContent,
+  SealedAuditContent,
+  VersionedPolicy,
+} from "./protected-content.ts";

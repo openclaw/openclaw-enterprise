@@ -1,79 +1,31 @@
 import assert from "node:assert/strict";
 import type { Locator, Page } from "playwright";
-import { Check } from "typebox/value";
-import { AgentResponse, SecretResponse } from "../../packages/contracts/src/api/resources.ts";
+import { AgentResponse } from "../../packages/contracts/src/api/resources.ts";
 import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { settledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 
-export async function openCreateSecretDialog(
-  scope: Page | Locator,
-  label: string,
-  options: { query?: string } = {},
-) {
-  const field = scope.getByLabel(label, { exact: true });
-  await field.fill(options.query ?? "Create a new Secret");
-  await scope.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-}
-
-export async function createModelCredentialSecret(page: Page, secretValue: string) {
-  // Preset quick-start reads the installed template before rendering its credential fields.
+// Stage a write-only value for the regular Create Agent Source enrollment flow. The Source is
+// not created until Create submits its preflight and enrollment requests.
+export async function enterModelCredential(page: Page, value: string) {
   await page.locator("#create-agent-form").waitFor();
-  // The model credential is on the Basics tab.
   await openCreateTab(page, "basics");
-  // Capability discovery determines whether this installation uses Sources or Secrets. Do not
-  // choose from the temporary form shown while that real read is still pending.
-  await page.waitForFunction(
-    () =>
-      globalThis.document.querySelector("#create-agent-capability-status")?.textContent !==
-      "Checking installation capabilities…",
-  );
-  const picker = page.locator("#provider-credential-secret");
-  if ((await picker.count()) === 0 || !(await picker.isVisible())) {
-    const choice = page.getByLabel("Model credential", { exact: true });
-    if ((await choice.count()) > 0 && (await choice.isVisible())) {
-      await choice.selectOption("new");
-    }
-    const legacyCredential = page.getByLabel("API key", { exact: true });
-    await legacyCredential.fill(secretValue);
-    await legacyCredential.press("Tab");
-    return null;
-  }
-  const created = page.waitForResponse((response) => {
-    if (response.request().method() !== "POST" || !response.url().includes("/secrets")) {
-      return false;
-    }
-    const body: unknown = response.request().postDataJSON();
-    return (
-      typeof body === "object" && body !== null && "value" in body && body.value === secretValue
-    );
-  });
-  await picker.fill("Create a new Secret");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create model credential Secret" });
-  await dialog.getByLabel("Value", { exact: true }).fill(secretValue);
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.waitFor({ state: "hidden" });
-  const response = await created;
-  assert.equal(response.status(), 201, "Create Secret: unexpected HTTP status");
-  const body: unknown = await response.json();
-  if (!Check(SecretResponse, body)) {
-    throw new Error("Create Secret: invalid response envelope");
-  }
-  return body.data;
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  const method = await page.getByLabel("Authentication method", { exact: true }).inputValue();
+  const label = method === "codex_pat" ? "Service account token" : "API key";
+  await page.getByLabel(label, { exact: true }).fill(value);
 }
 
 export async function enterManualModel(page: Page, apiKey: string, modelId = "gpt-4.1") {
-  const secret = await createModelCredentialSecret(page, apiKey);
+  await enterModelCredential(page, apiKey);
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   }
   await model.fill(modelId);
   await model.press("Tab");
-  return secret;
 }
 
 // Selects Create Agent and returns the API's answer to the form's POST to `path` in the

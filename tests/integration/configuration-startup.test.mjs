@@ -517,6 +517,7 @@ test("production embedded replacements preserve their active Service across fail
     id: `rev_production-${harness.mode}-active`,
     namespaceId,
     agentId,
+    development: true,
     revision: 1,
     configurationId: `cfg_production-${harness.mode}-cutover`,
     configurationKind: "agent",
@@ -528,9 +529,10 @@ test("production embedded replacements preserve their active Service across fail
       "info",
     ),
     harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId, id: "sec_production-model" },
-      secretDriverId: "secret-kubernetes",
+      method: "credential_source",
+      sourceId: "cs_00000000-0000-4000-8000-000000000001",
+      sourceType: "static",
+      tokenServiceInstanceId: "00000000-0000-4000-8000-000000000002",
     },
     harness,
     compute: { id: computeDriver.id, implementation: computeDriver.implementation },
@@ -550,13 +552,13 @@ test("production embedded replacements preserve their active Service across fail
     revision: 2,
   };
   const authContext = {
-    harnessAuth: {
-      ...candidate.harnessAuth,
-      backendRef: {
-        namespaceName: kubernetesNamespaceName(namespaceId),
-        name: "model-key",
-        key: "value",
-        uid: "model-key-uid",
+    harnessAuth: candidate.harnessAuth,
+    gatewayStartupCredentials: {
+      async authorize() {
+        assert.fail("Stale activation must not launch a Gateway");
+      },
+      async resolve() {
+        assert.fail("Stale activation must not stage a model credential");
       },
     },
   };
@@ -719,10 +721,7 @@ test("production embedded replacements preserve their active Service across fail
     configuration: computeDriver.gatewayConfiguration(candidate),
     embedded: true,
     workloadServicePrincipalId: servicePrincipalId,
-    harnessAuth: computeDriver.harnessAuthForRevision(candidate, authContext, {
-      name: kubernetesNamespaceName(namespaceId),
-      plane: "control",
-    }),
+    harnessAuth: computeDriver.harnessAuthForRevision(candidate, authContext),
   });
   const originalGet = computeDriver.get;
   computeDriver.get = async (kind, requestedName) => {
@@ -791,7 +790,7 @@ test("native repository delivery names a missing or misplaced broker peer in sta
   );
 });
 
-test("closed Installation observes only its operator-bound Namespace, including Secret and Configuration custody", async (t) => {
+test("closed Installation limits Compute and Configuration to its operator-bound Namespace", async (t) => {
   const { gatewayRouting, digest } = await import("../helpers/kubernetes-routed-scenarios.mjs");
   const controllerRequire = createRequire(
     new URL("../../apps/controller/package.json", import.meta.url),
@@ -846,6 +845,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
         clientForNamespace: () => ({
           health: async () => {},
           getWorkspace: async () => ({
+            id: "workspace-id",
             name,
             phase: 1,
             labels: {
@@ -858,7 +858,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
     }),
   });
   assert.equal(drivers.credentialDeliveryRegistration, undefined);
-  const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
+  const { computeDriver: driver, configurationDriver } = drivers;
   const ns = {
     apiVersion: "v1",
     kind: "Namespace",
@@ -953,8 +953,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   });
   await driver.preflight();
   await configurationDriver.controlNamespace(core, id);
-  await secretDriver.readyNamespace(core, id);
-  assert.equal(reads.length, 3);
+  assert.equal(reads.length, 2);
 
   const tenant = { id };
   assert.equal((await driver.ensureNamespace(tenant)).namespaceReady, true);
@@ -977,7 +976,8 @@ test("closed Installation observes only its operator-bound Namespace, including 
   policies = [workspacePolicy];
 
   account.automountServiceAccountToken = true;
-  // Sandbox validation now runs through the shared lifecycle after Compute observation.
+  // Sandbox validation runs through the shared lifecycle after Compute observation.
+  let cleanupOwner;
   const observation = await reconcileNamespaceLifecycle(
     driver,
     drivers.namespaceLifecycleBindings.map(({ owner, hooks }) => ({ id: owner.id, hooks })),
@@ -985,7 +985,13 @@ test("closed Installation observes only its operator-bound Namespace, including 
     "ready",
     new AbortController().signal,
     () => {},
+    {
+      beforeParticipants: async (owner) => {
+        cleanupOwner = owner;
+      },
+    },
   );
+  assert.ok(cleanupOwner);
   assert.equal(observation.namespaceReady, false);
   account.automountServiceAccountToken = false;
   writes.length = 0;
@@ -1014,9 +1020,6 @@ test("closed Installation observes only its operator-bound Namespace, including 
   }
   await assert.rejects(configurationDriver.controlNamespace(core, id), {
     message: /does not match the Installation|control-plane storage namespace/,
-  });
-  await assert.rejects(secretDriver.readyNamespace(core, id), {
-    message: /Kubernetes Secret namespace verification/,
   });
   assert.deepEqual(writes, []);
 });

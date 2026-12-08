@@ -19,6 +19,7 @@ references to Secrets, never Secret values. `name` selects the Agent.
   Configuration and Agent. It saves each change and deploys once. The result is
   `updated`. If nothing changed, it makes no write or deployment, and the result
   is `unchanged`. A `secretBindings` list that the file omits keeps its saved value.
+  Pass [`--development`](../../reference/agents/deployment.md#development-mode) to deploy with development mode, as `occ agent deploy` does.
 
 `apply` refuses a file with an unknown field or without `configuration.values`
 before any write. It changes only `configuration` and these Agent fields: `backendId`,

@@ -28,6 +28,7 @@ var applyConfigurationFields = []string{"kind", "values", "secretBindings"}
 
 func (app *application) agentApplyCommand() *cobra.Command {
 	var file string
+	var development bool
 	command := &cobra.Command{
 		Use:     "apply --file FILE",
 		Short:   "Create an Agent, or update the Agent with the same name and deploy it if a value changed",
@@ -38,7 +39,7 @@ func (app *application) agentApplyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := app.applyAgent(client, namespace, body)
+			result, err := app.applyAgent(client, namespace, body, development)
 			if err != nil {
 				return err
 			}
@@ -51,11 +52,12 @@ func (app *application) agentApplyCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&file, "file", "", "JSON document path")
+	command.Flags().BoolVar(&development, "development", false, developmentHelp)
 	_ = command.MarkFlagRequired("file")
 	return command
 }
 
-func (app *application) applyAgent(client *occclient.Client, namespace string, body jsontext.Value) (map[string]any, error) {
+func (app *application) applyAgent(client *occclient.Client, namespace string, body jsontext.Value, development bool) (map[string]any, error) {
 	var desired map[string]any
 	if err := json.Unmarshal(body, &desired); err != nil || desired == nil {
 		return nil, fmt.Errorf("the file must hold one JSON object")
@@ -87,7 +89,7 @@ func (app *application) applyAgent(client *occclient.Client, namespace string, b
 	if agent == nil {
 		return provisionAgent(client, namespace, desired)
 	}
-	return app.updateAgent(client, namespace, agent, desired)
+	return app.updateAgent(client, namespace, agent, desired, development)
 }
 
 func findAgentByName(client *occclient.Client, namespace, name string) (map[string]any, error) {
@@ -140,7 +142,7 @@ func provisionAgent(client *occclient.Client, namespace string, desired map[stri
 	}, nil
 }
 
-func (app *application) updateAgent(client *occclient.Client, namespace string, agent, desired map[string]any) (map[string]any, error) {
+func (app *application) updateAgent(client *occclient.Client, namespace string, agent, desired map[string]any, development bool) (map[string]any, error) {
 	if fields := presentFields(desired, applyCreateOnlyFields); len(fields) > 0 {
 		return nil, fmt.Errorf("apply cannot change %s on an existing Agent; remove them from the file or use occ agent update", strings.Join(fields, ", "))
 	}
@@ -219,7 +221,7 @@ func (app *application) updateAgent(client *occclient.Client, namespace string, 
 			return nil, fmt.Errorf("saved the Configuration but not the Agent fields; fix the file and run apply again, and if it reports unchanged run \"%s\": %w", agentCommand("deploy"), err)
 		}
 	}
-	revision, err := client.DeployAgent(namespace, agentID, nil, configurationID)
+	revision, err := client.DeployAgent(namespace, agentID, nil, development, configurationID)
 	if isDefiniteRefusal(err) {
 		return nil, fmt.Errorf("saved the changes but could not deploy; run \"%s\": %w", agentCommand("deploy"), err)
 	}

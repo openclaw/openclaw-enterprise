@@ -32,7 +32,6 @@ func TestCreateCommandsShowAJSONExample(t *testing.T) {
 		{"iam", "role", "create"},
 		{"iam", "access-binding", "create"},
 		{"configuration", "create"},
-		{"secret", "create"},
 		{"agent", "create"},
 		{"agent", "apply"},
 		{"credential-source", "create"},

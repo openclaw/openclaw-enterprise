@@ -32,23 +32,14 @@ JSON
   For a complete example, see
   https://docs-enterprise.openclaw.org/guides/deploy/production-agents/`
 
-const secretCreateExample = `  (
-    umask 077
-    secret_file=$(mktemp -- "${TMPDIR:-/tmp}/occ-secret.XXXXXX") || exit
-    trap 'rm -f -- "$secret_file"' EXIT
-    jq -Rs '{name: "openai-model-key", value: gsub("\n"; "")}' < /path/to/key > "$secret_file" &&
-      occ secret create --file "$secret_file"
-  )
-
-  The body is {"name": "<name>", "value": "<secret value>"}. The example keeps
-  the value off the command line and removes the temporary file on exit.`
-
 const agentCreateExample = `  cat > agent.json <<'JSON'
   {"name": "example-agent", "configurationId": "<configuration-id>", "executionMode": "embedded"}
 JSON
   occ agent create --file agent.json
 
-  Add harnessAuth to select model authentication. See
+  This creates a draft. To use a model Source, set harnessAuth to
+  {"method":"credential_source","sourceId":"<source-id>"} and include
+  {"sourceId":"<source-id>"} in credentialSources. See
   https://docs-enterprise.openclaw.org/reference/agents/`
 
 const credentialSourceCreateExample = `  (
@@ -104,11 +95,12 @@ JSON
 
 const agentUpdateExample = `  cat > agent.json <<'JSON'
   {"configurationId": "<configuration-id>",
-   "harnessAuth": {"method": "api_key",
-     "source": {"kind": "secret", "namespaceId": "<namespace-id>", "id": "<secret-id>"}}}
+   "harnessAuth": {"method": "credential_source", "sourceId": "<source-id>"},
+   "credentialSources": [{"sourceId": "<source-id>"}]}
 JSON
   occ agent update <agent-id> --file agent.json
 
+  Include other Source bindings you want to keep in credentialSources.
   Each update names configurationId or gatewayManagedMode (or both); send
   configurationId also when you change only harnessAuth: copy it from
   occ agent get <agent-id>. Changing gatewayManagedMode needs Installation

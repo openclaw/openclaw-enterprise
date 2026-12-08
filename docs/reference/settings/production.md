@@ -3,6 +3,10 @@
 For startup configuration and precedence, see the
 [settings reference](../settings.md).
 
+Omit `installation.argoCD` for Helm releases. The [direct Argo CD experiment](../../guides/deploy/argocd-control-plane.md)
+requires full syncs, one guarded bootstrap and the recorded Installation ID on
+later verification. Pending migrations block rollout.
+
 ## Required production controller environment
 
 The production API is internal-only by default. Operators must provision an
@@ -131,19 +135,25 @@ Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
 Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
 before enablement. Rejected requests can fill the ledger.
 
-With Helm-managed routing and Control Plane audit enabled, Helm sets
-`OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
-audit listener's service identity and ports. Not an operator input.
-Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
-or redeployed. See
+Require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events)
+via `controlPlaneAudit.requireDisclosureReceipt=true` or
+`OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on all API replicas
+(default `false`, including upgrades; explicit booleans).
+Plan [mandatory receipt upgrades](../../guides/deploy/one-off-upgrades.md#required-audit-receipts)
+and pause reads until every replica enforces them.
+
+With Helm routing and audit enabled, Helm sets `OCC_CHART_RUNTIME_AUDIT`
+with the private listener's service identity and ports (not an operator input).
+`controlPlaneAudit.enabled` changes apply on Agent deploy or redeploy. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
 Gateway runtime audit uses the Agent state volume for its delivery queue. See
 [local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
-For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`
-to receive [OpenShell network decisions](../../guides/topics/openshell-audit.md).
-When the OpenShell exporter is enabled, the API requires at least two PostgreSQL
-pool connections. Set `OCC_DATABASE_POOL_MAX` to `2` or higher to override a
-smaller pool limit in the database URL.
+For `legacy` Sandboxes, set `controlPlaneAudit.openShellExporterSecret`
+for [OpenShell decisions](../../guides/topics/openshell-audit.md)
+(`OCC_DATABASE_POOL_MAX >= 2`). For protected content, configure a dedicated
+Secret via `controlPlaneAudit.contentEncryptionSecretName`
+(`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
+omitting it falls back to `OCC_AUTH_SECRET` for demos.
 
 ### External sign-in and trusted proxies
 

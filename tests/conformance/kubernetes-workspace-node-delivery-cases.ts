@@ -371,6 +371,8 @@ export async function checkUpgradeRemovesSetupCode(createFixture: DedicatedDeplo
   const previous = createFixture({ clock: { now: 0 } });
   await prepareAndMarkWorkloadsReady(previous);
   assert.equal((await previous.prepare()).ready, false);
+  // Both old Pods exist when Compute requests that they reload their mounted files.
+  save(previous.read("Deployment", gatewayName));
   const secret = workspaceSetupSecret(previous.objects);
   const nodeName = secret.metadata.name;
   const encode = (value: string) => Buffer.from(value, "utf8").toString("base64");

@@ -52,8 +52,8 @@ it is not available with the bundled [SSH Driver](../../reference/drivers/ssh-co
 4. Reload the file to confirm the expected content was stored.
 
 There is no version check: if two people edit a file, the last write wins. Do
-not put credentials in these files. Use a [Secret](../../reference/configuration/secrets.md)
-for credential values.
+not put credentials in these files. Use a
+[Credential Source](../../reference/configuration/secrets.md) for credential values.
 
 ## If files cannot be loaded or saved
 

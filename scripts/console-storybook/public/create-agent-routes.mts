@@ -72,6 +72,7 @@ function isWorkspaceFiles(value: unknown): value is Record<string, string> {
 // Unknown optional fields are transport input, not claims about the Agent model.
 function isCreateInput(value: unknown): value is {
   name: string;
+  development?: unknown;
   initialWorkspaceFiles?: unknown;
   workspaceDefaultsId?: unknown;
   activeRevisionId?: unknown;
@@ -173,7 +174,7 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
           "The preview requires a Configuration and string request ID.",
         );
       }
-      const { configuration: rawConfiguration, requestId, ...agentBody } = input;
+      const { configuration: rawConfiguration, requestId, development, ...agentBody } = input;
       const configuration = configurationInput(rawConfiguration);
       if (configuration === undefined) {
         return error(
@@ -223,6 +224,7 @@ export function createAgentRoutes(scenario: CreateScenario, dependencies: Create
         saved.desiredRuntimeState = "stopped";
       }
       if (revision) {
+        revision.development = development === true;
         saveRevision(revision);
         deployments.set(revision.id, {
           deploymentId: revision.id,
