@@ -63,8 +63,8 @@ export interface CreateIAMAccessBindingInput {
   readonly subjectKind: "identity";
   readonly subjectId: string;
   readonly roleId: string;
-  readonly resourceKind: ResourceKind;
-  readonly resourceId: string;
+  readonly resourceKind?: ResourceKind;
+  readonly resourceId?: string;
 }
 
 /** Resource kinds that Namespace IAM Roles and AccessBindings may name. */
@@ -79,14 +79,9 @@ const NAMESPACE_POLICY_RESOURCE_KINDS: ReadonlySet<ResourceKind> = new Set<Resou
   "service_account",
 ]);
 
-/**
- * Why the Namespace policy API refuses `create` Permissions. `create` is authorized against
- * the Namespace collection, never an existing resource, and this API binds only exact
- * resources, so such a Permission could never take effect through it. Role creation and
- * binding creation share the reason so their refusals stay consistent.
- */
+/** Why an exact-target AccessBinding cannot grant `create`. */
 const NAMESPACE_POLICY_CREATE_REASON =
-  "Create is checked on the Namespace, and this API binds only exact resources";
+  "Create is checked on the Namespace collection, so an exact-target binding cannot grant it";
 
 /**
  * Refuses an AccessBinding whose Role cannot take effect on the binding's target, so a
@@ -242,8 +237,8 @@ function iamRolePermissions(permissions: readonly Permission[]): readonly Permis
   if (unsupported.length > 0) {
     throw new IAMPolicyValidationError("/permissions", unsupportedPermissionsMessage(unsupported));
   }
-  // A create Permission would be stored and then refused by every binding request
-  // (assertAccessBindingRoleApplies), so the Role is refused here instead.
+  // Namespace Roles cannot grant create; the configured-Role ServicePrincipal path
+  // is separate and does not create a Namespace Role.
   const firstCreate = checked.findIndex((permission) => permission.action === "create");
   if (firstCreate !== -1) {
     throw new IAMPolicyValidationError(
@@ -253,7 +248,7 @@ function iamRolePermissions(permissions: readonly Permission[]): readonly Permis
         checked
           .filter((permission) => permission.action === "create")
           .map((permission) => `${permission.resourceKind}:create`),
-        `. ${NAMESPACE_POLICY_CREATE_REASON}; omit them from the Role.`,
+        ". Use an Installation-configured Role for a ServicePrincipal grant instead.",
       ),
     );
   }
@@ -406,25 +401,77 @@ export function createIAMPolicyOperations({
     if (!isNonEmptyString(input.roleId)) {
       throw new IAMPolicyValidationError("/roleId", "The IAM AccessBinding Role is invalid.");
     }
-    const { resourceKind } = input;
+    const hasResourceKind = input.resourceKind !== undefined;
+    const hasResourceId = input.resourceId !== undefined;
+    if (hasResourceKind !== hasResourceId) {
+      throw new IAMPolicyValidationError(
+        hasResourceKind ? "/resourceId" : "/resourceKind",
+        "Supply both resourceKind and resourceId for an exact-target binding, or omit both for a Namespace ServicePrincipal binding.",
+      );
+    }
+    const namespace = await admitIAMPolicyOperation(principalId, input.namespaceId);
+
+    if (input.resourceKind === undefined) {
+      if (!configuration?.roles.some((role) => configuredRoleId(role.id) === input.roleId)) {
+        throw new IAMPolicyValidationError(
+          "/roleId",
+          "A Namespace ServicePrincipal binding must name an Installation-configured Role.",
+        );
+      }
+      const driver = occBindingDriver("createNamespaceServicePrincipalRoleBinding");
+      if (driver === undefined) {
+        throw new DependencyUnavailableError(
+          "The selected IAM Driver does not support transactional Namespace ServicePrincipal Role bindings.",
+        );
+      }
+      const subjectReader = iamPolicyDriver("getNamespaceServicePrincipal");
+      return transactions.transact(async (state) => {
+        await holdIAMPolicyAuthority(state, principalId, namespace.id);
+        const subject = await iamPolicyOperation(() =>
+          subjectReader.getNamespaceServicePrincipal!(
+            { policy: state.iamPolicy },
+            namespace.id,
+            input.subjectId,
+          ),
+        );
+        if (subject === undefined) {
+          throw new IAMPolicyValidationError(
+            "/subjectId",
+            "The ServicePrincipal must exist in the exact Namespace and must not belong to an Agent.",
+          );
+        }
+        return iamPolicyOperation(() =>
+          driver.createNamespaceServicePrincipalRoleBinding!(
+            { policy: state.iamPolicy },
+            {
+              id: `binding_${crypto.randomUUID()}`,
+              namespaceId: namespace.id,
+              subjectId: input.subjectId,
+              roleId: input.roleId,
+            },
+          ),
+        );
+      });
+    }
+
+    const resourceKind = input.resourceKind;
+    const resourceId = input.resourceId;
     assertNamespacePolicyResourceKind(resourceKind);
-    if (!isNonEmptyString(input.resourceId)) {
+    if (!isNonEmptyString(resourceId)) {
       throw new IAMPolicyValidationError(
         "/resourceId",
         "The IAM AccessBinding resource is invalid.",
       );
     }
-    const namespace = await admitIAMPolicyOperation(principalId, input.namespaceId);
     const deletedTarget =
       resourceKind === "agent" &&
       (await transactions.read(
-        async (state) =>
-          (await state.agents.hasDeletedAgent?.(namespace.id, input.resourceId)) === true,
+        async (state) => (await state.agents.hasDeletedAgent?.(namespace.id, resourceId)) === true,
       ));
     if (!deletedTarget) {
       await authority.authorize(principalId, "read", {
         kind: resourceKind,
-        id: input.resourceId,
+        id: resourceId,
         namespaceId: namespace.id,
       });
     }
@@ -439,11 +486,11 @@ export function createIAMPolicyOperations({
           ? undefined
           : {
               kind: resourceKind,
-              id: input.resourceId,
+              id: resourceId,
               namespaceId: namespace.id,
             },
       );
-      await verifyNamespacePolicyResource(namespace.id, resourceKind, input.resourceId);
+      await verifyNamespacePolicyResource(namespace.id, resourceKind, resourceId);
       const role = await iamPolicyOperation(() =>
         roles.getNamespaceRole!({ policy: state.iamPolicy }, namespace.id, input.roleId),
       );
@@ -473,7 +520,7 @@ export function createIAMPolicyOperations({
             subjectId: input.subjectId,
             roleId: input.roleId,
             resourceKind,
-            resourceId: input.resourceId,
+            resourceId,
           },
         ),
       );
@@ -697,7 +744,11 @@ export function createIAMPolicyOperations({
    * source can hold bindings it will read.
    */
   function occBindingDriver(
-    method: "createOwnerBinding" | "applyConfiguredPolicy" | "createNamespaceAccessBinding",
+    method:
+      | "createOwnerBinding"
+      | "applyConfiguredPolicy"
+      | "createNamespaceAccessBinding"
+      | "createNamespaceServicePrincipalRoleBinding",
   ): IAMDriver | undefined {
     if (hasAuthorizationOverride) {
       return undefined;

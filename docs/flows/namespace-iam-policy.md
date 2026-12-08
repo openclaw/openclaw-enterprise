@@ -1,15 +1,16 @@
 ---
 created: "2026-09-20"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/1af26446-5c4b-40da-84b1-4b08872b1e3d"
 ---
 
 # Namespace IAM Policy Flow
 
 ## Overview
 
-OCC authorizes Namespace Role, AccessBinding and ServicePrincipal changes
-in the target Namespace. PostgreSQL commits policy before [audit delivery](audit-ledger.md).
+OCC authorizes Namespace policy changes in the target Namespace. Installation
+administrators can grant configured Roles to non-Agent ServicePrincipals.
+PostgreSQL commits policy before [audit delivery](audit-ledger.md).
 
 ## Entry Points
 
@@ -35,8 +36,11 @@ graph TD
   L -->|yes, held through transaction| CFI["Hold shared IAM configuration lock"]
   L -->|revoked or expired| X["Roll back and deny"]
   S -->|no| CFI
-  CFI --> E["Controller validates Role, subject, and exact target"]
-  E --> T{"IAM Driver joins transaction?"}
+  CFI --> E{"Exact target supplied?"}
+  E -->|yes| EX["Validate exact target"]
+  E -->|no| NS["Validate configured Role and non-Agent ServicePrincipal"]
+  EX --> T{"IAM Driver joins transaction?"}
+  NS --> T
   T -->|yes| F["Selected IAM Driver mutates platform IAM policy"]
   T -->|no| U["Reject with 503 before policy write"]
   F --> G["Controller stages the audit event"]
@@ -102,32 +106,31 @@ Configured Roles cannot grant Installation permissions.
 
 [Plugin publication](agent-plugins.md) uses this fence.
 
-Roles require nonempty, duplicate-free Namespace resource permissions.
-Namespace actions include `read` and `publish_plugins`. `iamRolePermissions`
-also refuses action/kind pairs outside `SUPPORTED_PERMISSION_ACTIONS` (contracts),
-because no operation checks them, and then any `create` Permission, because `create`
-is checked on the Namespace and this API binds only exact resources
-(`NAMESPACE_POLICY_CREATE_REASON`). AccessBinding creation accepts identity subjects and exact
-targets in the same Namespace, including the Namespace itself when the target
-ID matches the path Namespace. OCC verifies the target resource exists and that
-the caller can read it before asking the IAM Driver to create the binding.
-`assertAccessBindingRoleApplies` then refuses, with `400`, a Role that has no
-Permission for the target's kind, or a `create` Permission stored before Role
-creation refused them, because evaluation would drop those grants.
+Roles require unique, supported Namespace permissions. Namespace actions include
+`read` and `publish_plugins`; Namespace Roles reject `create`, but configured
+Roles can retain it for this form. Exact-target bindings require both targets,
+target `read`, and a Role for that kind without `create`. Deleted Agent targets
+accept only Agent audit permissions and skip target `read`.
+
+Without targets, `createIAMAccessBinding` requires a configured Role and
+existing non-Agent ServicePrincipal in this Namespace. It checks the subject in
+the transaction, then calls `createNamespaceServicePrincipalRoleBinding`.
+Standard AccessBinding list, get, delete and audit paths manage the grant.
 
 ### 4. The IAM Driver persists or reads policy
 
 `packages/iam/src/index.ts:NativeIAMDriver`
 
-The native IAM Driver uses the platform policy repository. Before calling a
-mutation method, OCC returns `503` if the selected Driver lacks
-`namespacePolicyTransaction: "platform-unit-of-work"`. Reads need no declaration.
-The native Driver rejects missing Roles, cross-Namespace targets, unsupported
-subjects, duplicate IDs, referenced Role deletion, and unknown exact bindings.
+The native IAM Driver uses the platform policy repository. Mutations require the
+selected Driver to declare `namespacePolicyTransaction: "platform-unit-of-work"`.
+The targetless form also requires `createNamespaceServicePrincipalRoleBinding`.
+Native IAM verifies the configured Role and exact-Namespace non-Agent
+ServicePrincipal, then writes the ordinary AccessBinding without a target.
+Exact-target checks remain unchanged.
 HTTP maps `IAMPolicyValidationError` to `400 INVALID_REQUEST` with the offending
 field as the detail path for invalid Role or binding input. Deleting a referenced Role raises `IAMRoleInUseError`
-(`409 RESOURCE_CONFLICT`). Human Principals can receive bindings directly.
-ServicePrincipal subjects must belong to the exact Namespace.
+(`409 RESOURCE_CONFLICT`). Exact-target grants retain their existing subject
+rules; the targetless form excludes human Principals and Agent ServicePrincipals.
 
 `PostgresPlatformState.loadNativeIAMState` reuses the original transaction inside
 a State callback, so authorization sees pending grants and removals. Outside a
@@ -246,6 +249,8 @@ See [Default users](../reference/authorization/default-users.md).
 - `node --test tests/integration/occ-api-namespace-iam-policy.test.ts` checks the
   Namespace IAM HTTP contract and API admission, including refusal of all five
   writes without declared transaction participation.
+- Targetless grants: [PostgreSQL API/CLI test](../../tests/integration/postgres-namespace-configured-role-binding.test.ts)
+  and the [QA scenario](../testing/ci/qa-advisory.md#select-scenarios).
 - The Agent Backend case in `tests/integration/occ-api.test.mjs` checks equal
   create denials for configured and unknown valid Backend IDs,
   request-correlated authorization audit, unchanged process-local Agent,
@@ -291,6 +296,7 @@ See [Default users](../reference/authorization/default-users.md).
 
 ## Changelog
 
+- 2026-12-08 00:11: Document targetless configured-Role grants to Namespace ServicePrincipals. (authoring-run/1af26446-5c4b-40da-84b1-4b08872b1e3d - a0d0e1d263b396a656e8a03c0d55ded03885fa1c)
 - 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 - 2026-12-05 05:42: Trace Source ownership and exact Agent grants after Namespace Secret retirement. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 9e7ef1f0d75f4e386b1220ddaaf5b7328a2faceb)

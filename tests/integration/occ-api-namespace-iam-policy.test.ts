@@ -31,7 +31,7 @@ import {
   createAgent,
 } from "./occ-api-namespace-iam-policy-fixture.ts";
 
-type BindingKind = CreateIAMAccessBindingBody["resourceKind"];
+type BindingKind = Exclude<CreateIAMAccessBindingBody["resourceKind"], undefined>;
 
 test("Namespace IAM routes manage exact Role and AccessBinding policy through the selected Driver", async () => {
   const { controller, fixture, namespace } = await readyNamespaceFixture(
@@ -306,7 +306,7 @@ test("Namespace IAM refuses bindings whose Role cannot apply to the target", asy
     assert.deepEqual(rejectedError.details, [{ path: "/roleId", code: "INVALID_VALUE" }]);
     assert.match(
       rejectedError.message,
-      /^Role role_\S+ has Permissions this API cannot bind: agent:create, configuration:create, credential_source:create\. Create is checked on the Namespace, and this API binds only exact resources; bind a Role without them\.$/,
+      /^Role role_\S+ has Permissions this API cannot bind: agent:create, configuration:create and 1 more\. Create is checked on the Namespace collection, so an exact-target binding cannot grant it; bind a Role without them\.$/,
     );
   }
 

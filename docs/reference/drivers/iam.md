@@ -24,6 +24,7 @@ kind: reference/driver
   - [`listNamespaceAccessBindings`](#method-list-namespace-access-bindings)
   - [`getNamespaceAccessBinding`](#method-get-namespace-access-binding)
   - [`createNamespaceAccessBinding`](#method-create-namespace-access-binding)
+  - [`createNamespaceServicePrincipalRoleBinding`](#method-create-namespace-service-principal-role-binding)
   - [`deleteNamespaceAccessBinding`](#method-delete-namespace-access-binding)
   - [`listNamespaceServicePrincipals`](#method-list-namespace-service-principals)
   - [`getNamespaceServicePrincipal`](#method-get-namespace-service-principal)
@@ -64,24 +65,25 @@ All methods return promises. The [policy operations](../../../packages/occ/src/i
 receive a repository in `context.policy`. If a Namespace policy API operation
 needs a missing method, OCC returns `503 DEPENDENCY_UNAVAILABLE`.
 
-| Method                                                                                  | Requirement | Caller and behavior                                                                                                                                                           |
-| --------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <a id="method-lookup-identity"></a>`lookupIdentity`                                     | Required    | Resolve `issuer` and `subject`, or `servicePrincipalId`, with optional `namespaceId`. Return one provisioned Identity or `undefined`.                                         |
-| <a id="method-authorize"></a>`authorize`                                                | Required    | Decide the exact `action` on `resource` for `principalId`. Return `allowed`, `reason`, `driverId` and `evidence`.                                                             |
-| <a id="method-covers-identity-access"></a>`coversIdentityAccess`                        | Optional    | Return `true` only if `principalId` covers every effective grant of `targetIdentityId` at the same or a broader scope. Omission prevents service key issuance and revocation. |
-| <a id="method-list-namespace-roles"></a>`listNamespaceRoles`                            | Optional    | List Roles in the Namespace.                                                                                                                                                  |
-| <a id="method-get-namespace-role"></a>`getNamespaceRole`                                | Optional    | Return the Namespace Role by ID or `undefined`.                                                                                                                               |
-| <a id="method-create-namespace-role"></a>`createNamespaceRole`                          | Optional    | Store and return a Role with the supplied permissions and optional name.                                                                                                      |
-| <a id="method-delete-namespace-role"></a>`deleteNamespaceRole`                          | Optional    | Delete the exact unreferenced Role. Return whether deletion succeeded.                                                                                                        |
-| <a id="method-list-namespace-access-bindings"></a>`listNamespaceAccessBindings`         | Optional    | List Namespace bindings, including existing Group and broad bindings.                                                                                                         |
-| <a id="method-get-namespace-access-binding"></a>`getNamespaceAccessBinding`             | Optional    | Return the Namespace binding by ID or `undefined`.                                                                                                                            |
-| <a id="method-create-namespace-access-binding"></a>`createNamespaceAccessBinding`       | Optional    | Bind an identity to a Namespace Role on one exact resource. Return the binding.                                                                                               |
-| <a id="method-delete-namespace-access-binding"></a>`deleteNamespaceAccessBinding`       | Optional    | Delete the exact binding. Return whether deletion succeeded.                                                                                                                  |
-| <a id="method-list-namespace-service-principals"></a>`listNamespaceServicePrincipals`   | Optional    | List non-Agent ServicePrincipals in the Namespace.                                                                                                                            |
-| <a id="method-get-namespace-service-principal"></a>`getNamespaceServicePrincipal`       | Optional    | Return one such ServicePrincipal by ID or `undefined`.                                                                                                                        |
-| <a id="method-create-namespace-service-principal"></a>`createNamespaceServicePrincipal` | Optional    | Create and return a non-Agent identity in one Namespace with no grants or keys.                                                                                               |
-| <a id="method-create-owner-binding"></a>`createOwnerBinding`                            | Optional    | Create and return the creator’s Owner binding. OCC skips this grant if omitted.                                                                                               |
-| <a id="method-apply-configured-policy"></a>`applyConfiguredPolicy`                      | Optional    | Apply configured Roles, Groups and Group bindings. Return changes for audit. If OCC skips this method, new accounts receive no configured default Group memberships.          |
+| Method                                                                                                          | Requirement | Caller and behavior                                                                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="method-lookup-identity"></a>`lookupIdentity`                                                             | Required    | Resolve `issuer` and `subject`, or `servicePrincipalId`, with optional `namespaceId`. Return one provisioned Identity or `undefined`.                                         |
+| <a id="method-authorize"></a>`authorize`                                                                        | Required    | Decide the exact `action` on `resource` for `principalId`. Return `allowed`, `reason`, `driverId` and `evidence`.                                                             |
+| <a id="method-covers-identity-access"></a>`coversIdentityAccess`                                                | Optional    | Return `true` only if `principalId` covers every effective grant of `targetIdentityId` at the same or a broader scope. Omission prevents service key issuance and revocation. |
+| <a id="method-list-namespace-roles"></a>`listNamespaceRoles`                                                    | Optional    | List Roles in the Namespace.                                                                                                                                                  |
+| <a id="method-get-namespace-role"></a>`getNamespaceRole`                                                        | Optional    | Return the Namespace Role by ID or `undefined`.                                                                                                                               |
+| <a id="method-create-namespace-role"></a>`createNamespaceRole`                                                  | Optional    | Store and return a Role with the supplied permissions and optional name.                                                                                                      |
+| <a id="method-delete-namespace-role"></a>`deleteNamespaceRole`                                                  | Optional    | Delete the exact unreferenced Role. Return whether deletion succeeded.                                                                                                        |
+| <a id="method-list-namespace-access-bindings"></a>`listNamespaceAccessBindings`                                 | Optional    | List Namespace bindings, including existing Group and broad bindings.                                                                                                         |
+| <a id="method-get-namespace-access-binding"></a>`getNamespaceAccessBinding`                                     | Optional    | Return the Namespace binding by ID or `undefined`.                                                                                                                            |
+| <a id="method-create-namespace-access-binding"></a>`createNamespaceAccessBinding`                               | Optional    | Bind an identity to a Namespace Role on one exact resource. Return the binding.                                                                                               |
+| <a id="method-create-namespace-service-principal-role-binding"></a>`createNamespaceServicePrincipalRoleBinding` | Optional    | Bind an existing non-Agent ServicePrincipal in the input Namespace to an Installation-configured Role without a resource target. Return the binding.                          |
+| <a id="method-delete-namespace-access-binding"></a>`deleteNamespaceAccessBinding`                               | Optional    | Delete the exact binding. Return whether deletion succeeded.                                                                                                                  |
+| <a id="method-list-namespace-service-principals"></a>`listNamespaceServicePrincipals`                           | Optional    | List non-Agent ServicePrincipals in the Namespace.                                                                                                                            |
+| <a id="method-get-namespace-service-principal"></a>`getNamespaceServicePrincipal`                               | Optional    | Return one such ServicePrincipal by ID or `undefined`.                                                                                                                        |
+| <a id="method-create-namespace-service-principal"></a>`createNamespaceServicePrincipal`                         | Optional    | Create and return a non-Agent identity in one Namespace with no grants or keys.                                                                                               |
+| <a id="method-create-owner-binding"></a>`createOwnerBinding`                                                    | Optional    | Create and return the creator’s Owner binding. OCC skips this grant if omitted.                                                                                               |
+| <a id="method-apply-configured-policy"></a>`applyConfiguredPolicy`                                              | Optional    | Apply configured Roles, Groups and Group bindings. Return changes for audit. If OCC skips this method, new accounts receive no configured default Group memberships.          |
 
 ### Identity and authorization operations
 
@@ -98,15 +100,24 @@ its Principal's grants.
 ### Namespace policy operations
 
 The [Namespace policy API](../authorization.md#manage-namespace-policy) requires
-Installation `administer` and exact Namespace `read`. Binding creation also
-requires `read` on the target and `getNamespaceRole`. Each delete needs its
-matching get method. OCC supplies the Namespace and generates IDs for creates.
+Installation `administer` and exact Namespace `read`. Exact-target binding
+creation also requires `read` on its target and `getNamespaceRole`. A targetless
+ServicePrincipal binding requires `getNamespaceServicePrincipal` and
+`createNamespaceServicePrincipalRoleBinding`; the Driver must verify the
+configured Role and exact-Namespace non-Agent ServicePrincipal. Each delete
+needs its matching get method. OCC supplies the Namespace and generates IDs for
+creates.
 
 For writes, declare `namespacePolicyTransaction` and use the supplied
 `IAMPolicyRepository` in the original transaction. PostgreSQL queues the success observation
 after the policy transaction commits. Delivery can fail independently. OCC rechecks authority under lock and refuses
 to invoke the write method without the declaration. The same transaction
-requirement applies to configured policy and Owner bindings.
+requirement applies to configured policy, Owner bindings, and targetless
+ServicePrincipal bindings. For the latter, the Driver uses the transaction's
+`listConfiguredPolicy` and `createOCCBinding` methods. A selected Driver without
+`createNamespaceServicePrincipalRoleBinding` returns
+`503 DEPENDENCY_UNAVAILABLE` for targetless ServicePrincipal requests; it remains
+available for other IAM operations.
 
 ### Configured policy and Owner binding operations
 

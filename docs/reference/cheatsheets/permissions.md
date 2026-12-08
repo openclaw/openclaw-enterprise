@@ -192,7 +192,9 @@ operation was not authorized.`
   must create missing generated transport credentials.
 - [Namespace IAM operations](../api.md#iam) require `installation:administer`
   and `namespace:read`. [Creating an AccessBinding](../api.md#post-namespacesnamespaceidiamaccessbindings)
-  also requires `read` on its exact target. [Listing Backends](../api.md#get-backends)
+  with an exact target also requires `read` on that target. A targetless binding
+  requires an Installation-configured Role and an existing non-Agent
+  ServicePrincipal in the path Namespace. [Listing Backends](../api.md#get-backends)
   uses `installation:administer`; Backend and IAM policy objects have no
   separate permission resource kinds.
 - [Reading the observability destination](../api.md#get-observability) uses
@@ -201,18 +203,20 @@ operation was not authorized.`
 The [Namespace policy API](../authorization.md#manage-namespace-policy) accepts
 the per-kind actions in the table above on `agent`, `agent_revision`,
 `configuration`, `credential_source`, `preset`, `sandbox_policy`, and
-`service_account`, except `create`.
-It refuses, with `400 INVALID_REQUEST`, a Role with a combination no operation
+`service_account`. Namespace Role creation rejects `create` Permissions. The
+API refuses, with `400 INVALID_REQUEST`, a Role with a combination no operation
 checks, such as `credential_source:read_logs` or `configuration:deploy`, because it would
-grant nothing, and a Role with any `create` Permission, which no exact-resource
-binding can grant. On the exact Namespace in the request path, a Role can
-grant `read` or `publish_plugins`.
-It can bind an existing human Principal or a Namespace-local ServicePrincipal
-to an existing exact resource, including the path Namespace itself. Exact
-Namespace access does not grant access to child resources.
-It cannot create Installation or Namespace-wide grants, including the collection
-permission needed to create resources. Existing Namespace-wide and Group
-bindings can still be listed or deleted. Groups and Restrictions cannot be
-managed through this API.
+grant nothing. An exact-target binding cannot grant `create`.
+
+The API can bind an existing human Principal or a Namespace-local
+ServicePrincipal to an existing exact resource, including the path Namespace
+itself. An exact Namespace binding does not cover child resources. A targetless request can bind an Installation-configured Role to an
+existing non-Agent ServicePrincipal in that Namespace. This form can grant the
+Role's selected `create` Permissions across matching resource kinds, including
+future resources. It cannot create Installation-wide grants. Existing
+Namespace-wide and Group bindings can still be listed or deleted. Groups and
+Restrictions cannot be managed through this API. Installation-configured Group
+bindings remain the path for granting configured `create` Permissions to human
+Group members.
 
 Per-Agent policy editing configuration requires Installation and exact-Agent `administer`. See [policy authority](../sandbox-policies.md#authority-and-admission).

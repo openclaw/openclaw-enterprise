@@ -6,6 +6,7 @@ const scenarioPresets = {
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
   "namespace-lifecycle": ["OpenClaw"],
+  "namespace-service-principal-role-binding": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
   "scratch-volume": ["Codex"],
   "openshell-linear-read": ["Codex"],

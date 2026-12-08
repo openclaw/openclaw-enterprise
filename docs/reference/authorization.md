@@ -166,8 +166,8 @@ interface AccessBinding {
 `id` identifies the binding. `subjectKind` selects whether `subjectId` names a
 Principal/ServicePrincipal (`identity`) or a Group; `roleId` selects the Role.
 `namespaceId` bounds the grant's Namespace. `resourceKind` and `resourceId`
-select an exact target and must appear together or both be absent. Only Role
-Permissions matching the target kind apply.
+select an exact target and must appear together or both be absent. For an exact
+target, only Role Permissions matching that target kind apply.
 
 With neither target field, a Namespace-scoped binding grants the Role's actions
 across matching resource kinds in that Namespace, including future resources.
@@ -177,7 +177,7 @@ An exact `namespace` target instead grants only Namespace actions; Namespace
 
 The [Namespace read schemas](../../packages/contracts/src/api/resources.ts)
 require `id` and `namespaceId`, retain optional Role `name`, and can return Group
-or untargeted bindings. Their broader shapes do not expand creation support.
+or untargeted bindings. The API creation forms are narrower, as described below.
 
 Groups collect human Principals so one binding can grant the same Role to
 multiple members; ServicePrincipals receive direct AccessBindings rather than
@@ -210,22 +210,23 @@ Lists exclude Installation bootstrap policy but include existing broad and
 Group bindings in the Namespace, which deletion can revoke by exact ID. The
 narrower subject and target requirements below apply to creation.
 
+The targetless form binds an existing non-Agent ServicePrincipal in this
+Namespace to a Role declared in the Installation's `iam.roles` configuration.
+It does not create identities or keys, or bind human or Agent identities.
+
 Every operation requires Installation `administer` and exact Namespace `read`,
-evaluated by the selected IAM Driver and applicable Restrictions. Creating a
-binding also requires `read` on its exact target.
+checked by the selected IAM Driver against applicable Restrictions. Exact-target
+binding creation requires target `read`. A binding to a deleted Agent skips
+target `read` and accepts only Agent audit permissions.
 
-`create` is checked against the Namespace rather than an existing resource,
-so this API cannot grant it. Binding creation returns `400 INVALID_REQUEST`
-(detail path `/roleId`) naming the Permissions when the Role has none for the
-target's kind, or holds `create` (a Role stored before Role creation refused
-it). One Role may still name several kinds and be bound to a target of each.
-Ordinary resource access does not authorize delegation. Drivers without policy
-management return `503 DEPENDENCY_UNAVAILABLE`; OCC never substitutes native IAM.
+`create` is checked on the Namespace collection. Namespace Roles and exact-
+target bindings cannot grant it. The targetless form grants configured `create`
+actions to its non-Agent ServicePrincipal for matching resource kinds in this
+Namespace. Exact-target creation rejects a Role without a Permission for its
+target kind at `/roleId`. Without transactional Driver support, OCC returns `503 DEPENDENCY_UNAVAILABLE`.
 
-These interfaces summarize the [HTTP creation bodies](../../packages/contracts/src/api/common.ts).
-All binding fields are required, including `resourceId`; Role `name` is optional.
-OCC generates `id` and supplies `namespaceId` from the URL. Neither belongs in
-these request bodies; extra fields are rejected.
+The [HTTP schemas](../../packages/contracts/src/api/common.ts) require both
+target fields or neither. OCC assigns the binding ID and uses the path Namespace.
 
 ```ts
 import type { ManagedIAMResourceKind, PermissionAction } from "@openclaw-enterprise/contracts";
@@ -242,15 +243,12 @@ interface CreateAccessBindingRequest {
   subjectKind: "identity";
   subjectId: string;
   roleId: string;
-  resourceKind: ManagedIAMResourceKind;
-  resourceId: string;
+  resourceKind?: ManagedIAMResourceKind;
+  resourceId?: string;
 }
 ```
 
-Role creation requires 1–64 duplicate-free Permissions with supported action/kind
-pairs. Unsupported pairs such as `credential_source:read_logs` return `400 INVALID_REQUEST`
-at `/permissions`. Although the HTTP enum includes `create`, OCC rejects it at
-`/permissions/<i>/action`. Creation cannot produce Group or Namespace-wide bindings.
+Namespace Roles require 1–64 unique supported permissions and reject `create`.
 
 To let an Agent use one model Source, POST this Role body to
 `/namespaces/:namespaceId/iam/roles`:
@@ -283,7 +281,18 @@ With managed transactional Native IAM, OCC can
 Otherwise the selected IAM policy must already allow the Agent to use that Source.
 For the CLI procedure, see [Let an Agent use a Source](../guides/topics/iam.md#let-an-agent-use-a-source).
 
-The subject must be an existing human Principal or a ServicePrincipal in the
+To grant a Namespace ServicePrincipal `configuration:create` through an
+Installation-configured Role, send the following AccessBinding body:
+
+```json
+{
+  "subjectKind": "identity",
+  "subjectId": "<namespace-service-principal-id>",
+  "roleId": "role_config_configuration_creator"
+}
+```
+
+For an exact target, the subject must be an existing human Principal or a ServicePrincipal in the
 path Namespace, by its ID: an email address is refused with a message that says
 to use the person's `principalId`. A human does not need a separate Namespace
 ServicePrincipal.

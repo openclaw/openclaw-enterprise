@@ -127,12 +127,35 @@ account keeps one that nobody uses. It is still a credential:
   account there cannot be disabled.
 
 Add actions such as `update` or `deploy` to the Role for more access. See
-[Authorization](../../reference/authorization.md) for actions and scope. The
-Namespace policy API refuses Roles with `create` Permissions and bindings to
-Roles with no permission for the target's kind. Use exact Namespace bindings for
-access to existing resources. Use
+[Authorization](../../reference/authorization.md) for actions and scope.
+Namespace Role creation rejects `create` Permissions. Exact-target bindings
+grant access to existing resources and require a Role with a Permission for the
+target's kind. Use an Installation-configured Role for ServicePrincipal
+collection-level create access, as described below. Use
 [Installation-configured Roles and Group bindings](#let-people-create-agents)
-for collection-level create permissions.
+for human collection-level create permissions.
+
+## Grant a configured Role to a ServicePrincipal
+
+An Installation administrator can bind an Installation-configured Role to an
+existing non-Agent ServicePrincipal in one Namespace. Set `OCC_NAMESPACE` to
+that Namespace and select an administrator service key. Use the Role ID
+`role_config_<configured-id>` from the Installation's `iam.roles` configuration.
+
+Create the binding without `resourceKind` or `resourceId`:
+
+```bash
+jq -n --arg subject '<service-principal-id>' --arg role 'configuration_creator' \
+  '{subjectKind:"identity",subjectId:$subject,roleId:("role_config_" + $role)}' > binding.json
+occ iam access-binding create --file binding.json --output json
+```
+
+The Role must already exist in the Installation configuration, and the
+ServicePrincipal must belong to `OCC_NAMESPACE` and not belong to an Agent. The
+grant applies to the Role's actions on matching resources in that Namespace,
+including resources created later, subject to the usual IAM checks. Use
+`occ iam access-binding list` and `get` to inspect it, and `delete` to revoke it.
+A selected IAM Driver without support returns `503`.
 
 ## Appoint an administrator
 

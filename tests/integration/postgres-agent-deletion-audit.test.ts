@@ -12,7 +12,10 @@ import type {
   NamespaceWire,
   Restriction,
 } from "../../packages/contracts/src/index.ts";
-import type { RemovedAccessBinding } from "../../packages/occ/src/index.ts";
+import type {
+  InstallationIAMConfiguration,
+  RemovedAccessBinding,
+} from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -57,9 +60,24 @@ test(
   "Agent deletion request does not predict finalizer removals or wait for audit enrichment",
   requiresPostgres,
   async (t) => {
-    const { pool, principal, inject, deployAgent } = await createPostgresAgentApp(t, {
+    const configuredRoleId = "role_config_agent_deletion_configuration_creator";
+    const configuredRolePermissions = [
+      { action: "create", resourceKind: "configuration" },
+    ] as const;
+    const iamConfiguration: InstallationIAMConfiguration = {
+      roles: [
+        {
+          id: "agent_deletion_configuration_creator",
+          permissions: configuredRolePermissions,
+        },
+      ],
+      defaultUserGroups: [],
+      roleBindings: [],
+    };
+    const { pool, state, principal, inject, deployAgent } = await createPostgresAgentApp(t, {
       label: "agent-deletion-audit",
       authSecret,
+      controllerOptions: { iamConfiguration },
     });
     const {
       namespace,
@@ -78,6 +96,36 @@ test(
     ).rows;
     assert.ok(persistedAgent);
     const servicePrincipalId = persistedAgent.service_principal_id;
+
+    // An Agent-owned identity must not receive the broader Namespace grant.
+    await state.transact((unit) =>
+      unit.iamPolicy.putConfiguredRole({
+        id: configuredRoleId,
+        name: "Agent deletion Configuration creator",
+        permissions: configuredRolePermissions,
+      }),
+    );
+    const refusedNamespaceGrant = await inject(
+      "POST",
+      `/namespaces/${namespace.id}/iam/access-bindings`,
+      {
+        subjectKind: "identity",
+        subjectId: servicePrincipalId,
+        roleId: configuredRoleId,
+      },
+    );
+    assert.equal(refusedNamespaceGrant.statusCode, 400, refusedNamespaceGrant.body);
+    assert.equal(
+      refusedNamespaceGrant.json<ErrorResponse>().error.details?.[0]?.path,
+      "/subjectId",
+    );
+    const targetlessAgentBindings = await pool.query(
+      `SELECT id FROM occ.iam_access_bindings
+       WHERE namespace_id = $1 AND identity_subject_id = $2
+         AND resource_kind IS NULL AND resource_id IS NULL`,
+      [namespace.id, servicePrincipalId],
+    );
+    assert.equal(targetlessAgentBindings.rowCount, 0);
 
     const policyPath = `/namespaces/${namespace.id}/iam`;
     const role = await inject("POST", `${policyPath}/roles`, {
@@ -245,5 +293,7 @@ test(
     }
     assert.deepEqual(await finalizerTargets(), expected);
     assert.deepEqual(await finalizerRestrictions(), expectedRestrictions);
+
+    await state.transact((unit) => unit.iamPolicy.deleteConfiguredRole(configuredRoleId));
   },
 );

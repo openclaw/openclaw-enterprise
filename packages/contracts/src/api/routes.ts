@@ -1179,7 +1179,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "List exact Namespace IAM AccessBindings",
+    summary: "List Namespace IAM AccessBindings",
     tags: ["IAM"],
     schema: {
       querystring: EmptyQuery,
@@ -1195,7 +1195,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "Create an immutable exact-resource Namespace IAM AccessBinding",
+    summary: "Create an immutable Namespace IAM AccessBinding",
     tags: ["IAM"],
     schema: {
       querystring: EmptyQuery,
@@ -1212,7 +1212,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "Get an exact Namespace IAM AccessBinding",
+    summary: "Get a Namespace IAM AccessBinding",
     tags: ["IAM"],
     schema: {
       querystring: EmptyQuery,
@@ -1228,7 +1228,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "namespace_iam",
-    summary: "Delete one exact Namespace IAM AccessBinding",
+    summary: "Delete one Namespace IAM AccessBinding",
     tags: ["IAM"],
     schema: {
       querystring: EmptyQuery,

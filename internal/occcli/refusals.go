@@ -55,7 +55,7 @@ var commandPermissions = map[string]commandPermission{
 	"iam role delete":                     {[]string{"deleteIAMRole"}, []string{"installation.administer", "namespace.read"}, ""},
 	"iam access-binding list":             {[]string{"listIAMAccessBindings"}, []string{"installation.administer", "namespace.read"}, ""},
 	"iam access-binding get":              {[]string{"getIAMAccessBinding"}, []string{"installation.administer", "namespace.read"}, ""},
-	"iam access-binding create":           {[]string{"createIAMAccessBinding"}, []string{"installation.administer", "namespace.read"}, "read on the bound resource"},
+	"iam access-binding create":           {[]string{"createIAMAccessBinding"}, []string{"installation.administer", "namespace.read"}, "read on an exact target, or an Installation-configured Role and an existing non-Agent ServicePrincipal in this Namespace when no target is supplied"},
 	"iam access-binding delete":           {[]string{"deleteIAMAccessBinding"}, []string{"installation.administer", "namespace.read"}, ""},
 	"iam service-principal create":        {[]string{"createIAMServicePrincipal"}, []string{"installation.administer", "namespace.read"}, ""},
 	"iam service-principal list":          {[]string{"listIAMServicePrincipals"}, []string{"installation.administer", "namespace.read"}, ""},

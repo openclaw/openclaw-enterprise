@@ -163,6 +163,109 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   });
 }
 
+const qaServicePrincipalRole = "qa_service_principal_agent_reader";
+
+async function verifyNamespaceServicePrincipalRoleBinding(f, agent) {
+  const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
+  const namespaceId = agent.namespaceId;
+  const agentPath = `/namespaces/${namespaceId}/agents/${agent.id}`;
+  // This principal belongs to the Namespace but is not owned by the Agent.
+  const servicePrincipal = await f.api(
+    "POST",
+    `/namespaces/${namespaceId}/iam/service-principals`,
+    {},
+  );
+  let serviceKeyId;
+  let bindingId;
+  const cleanupErrors = [];
+  let scenarioFailed = false;
+  let scenarioFailure;
+
+  try {
+    // Issue the identity's key before the grant so the same credential proves the binding's effect.
+    const key = await f.api("POST", "/api/auth/service-keys", {
+      name: `qa-role-${randomUUID().slice(0, 8)}`,
+      namespaceId,
+      servicePrincipalId: servicePrincipal.id,
+    });
+    serviceKeyId = key.id;
+    registerQaSecret(key.key);
+
+    const readAgent = async (status) => {
+      const response = await fetch(`${f.apiUrl}${agentPath}`, {
+        headers: { "x-api-key": key.key },
+        signal: AbortSignal.timeout(30_000),
+      });
+      assert.equal(response.status, status, `Read Agent: HTTP ${response.status}`);
+      return response.json();
+    };
+    const beforeGrant = await readAgent(403);
+    assert.equal(beforeGrant.error.code, "FORBIDDEN");
+
+    const binding = await f.api("POST", `/namespaces/${namespaceId}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: servicePrincipal.id,
+      roleId: `role_config_${qaServicePrincipalRole}`,
+    });
+    bindingId = binding.id;
+    assert.equal(binding.namespaceId, namespaceId);
+    assert.equal(binding.subjectId, servicePrincipal.id);
+    assert.equal(binding.roleId, `role_config_${qaServicePrincipalRole}`);
+    assert.equal(Object.hasOwn(binding, "resourceKind"), false);
+    assert.equal(Object.hasOwn(binding, "resourceId"), false);
+
+    // Read the Agent deployed by the QA cell using the newly granted permission.
+    const afterGrant = await readAgent(200);
+    assert.equal(afterGrant.data.id, agent.id);
+
+    // Reuse the same key to prove revocation takes effect without credential rotation.
+    await f.api("DELETE", `/namespaces/${namespaceId}/iam/access-bindings/${bindingId}`);
+    bindingId = undefined;
+    const afterRevocation = await readAgent(403);
+    assert.equal(afterRevocation.error.code, "FORBIDDEN");
+
+    await f.record("namespace-service-principal-role-binding", {
+      namespaceId,
+      servicePrincipalId: servicePrincipal.id,
+      bindingId: binding.id,
+      agentId: agent.id,
+      agentReadStatuses: [403, 200, 403],
+    });
+  } catch (error) {
+    scenarioFailed = true;
+    scenarioFailure = error;
+  }
+
+  for (const cleanup of [
+    bindingId === undefined
+      ? undefined
+      : () => f.api("DELETE", `/namespaces/${namespaceId}/iam/access-bindings/${bindingId}`),
+    serviceKeyId === undefined
+      ? undefined
+      : () => f.api("DELETE", `/api/auth/service-keys/${serviceKeyId}`),
+  ]) {
+    if (cleanup !== undefined) {
+      try {
+        await cleanup();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+  }
+  if (cleanupErrors.length > 0) {
+    if (scenarioFailed) {
+      throw new AggregateError(
+        [scenarioFailure, ...cleanupErrors],
+        "QA ServicePrincipal grant and cleanup failed",
+      );
+    }
+    throw new AggregateError(cleanupErrors, "QA ServicePrincipal grant cleanup failed");
+  }
+  if (scenarioFailed) {
+    throw scenarioFailure;
+  }
+}
+
 async function verifyAgentAudit(f, agent) {
   const transport = createConsoleFixtureTransport(f.consoleUrl, f.apiUrl);
   const signIn = (credentials) =>
@@ -458,6 +561,26 @@ test(
                 selection.cells.some(
                   (cell) =>
                     cell.installation === installation &&
+                    cell.scenarios.includes("namespace-service-principal-role-binding"),
+                )
+              ) {
+                const iam = fixture.configuration.iam ?? {};
+                fixture.configuration.iam = {
+                  ...iam,
+                  // Keep the QA Role narrow so the scenario can verify independent action checks.
+                  roles: [
+                    ...(iam.roles ?? []),
+                    {
+                      id: qaServicePrincipalRole,
+                      permissions: ["agent:read"],
+                    },
+                  ],
+                };
+              }
+              if (
+                selection.cells.some(
+                  (cell) =>
+                    cell.installation === installation &&
                     cell.scenarios.includes("gateway-startup-credentials"),
                 )
               ) {
@@ -705,6 +828,15 @@ test(
                           assert.ok(browser, "blocked by browser setup failure");
                           await browser.verify(agent);
                         },
+                      );
+                    },
+                  ]);
+                  scenarios.push([
+                    "namespace-service-principal-role-binding",
+                    async (agent, step) => {
+                      await step(
+                        "configured Namespace Role grants selected ServicePrincipal operations",
+                        () => verifyNamespaceServicePrincipalRoleBinding(f, agent),
                       );
                     },
                   ]);
