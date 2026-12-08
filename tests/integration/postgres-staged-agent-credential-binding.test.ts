@@ -3539,21 +3539,22 @@ test(
             }
             assert.equal(activate.mock.callCount(), 0);
 
-            const auditEvents = await state.transact((unit) => unit.audit.list());
-            const denial = auditEvents.find(
-              (event) =>
-                event.kind === "authorization_denial" &&
-                event.namespaceId === namespaceId &&
-                event.details?.revisionId === iamRevision.id &&
-                event.authorization?.principalId === iamRevision.servicePrincipalId &&
-                event.authorization?.action === "operate" &&
-                event.authorization?.resource.kind === "credential_source" &&
-                event.authorization?.resource.namespaceId === namespaceId &&
-                event.authorization?.resource.id === directSourceId,
-            );
-            assert.ok(
-              denial,
-              `expected persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+            await waitUntil(
+              `persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+              async () => {
+                const auditEvents = await state.transact((unit) => unit.audit.list());
+                return auditEvents.some(
+                  (event) =>
+                    event.kind === "authorization_denial" &&
+                    event.namespaceId === namespaceId &&
+                    event.details?.revisionId === iamRevision.id &&
+                    event.authorization?.principalId === iamRevision.servicePrincipalId &&
+                    event.authorization?.action === "operate" &&
+                    event.authorization?.resource.kind === "credential_source" &&
+                    event.authorization?.resource.namespaceId === namespaceId &&
+                    event.authorization?.resource.id === directSourceId,
+                );
+              },
             );
           },
           2,
