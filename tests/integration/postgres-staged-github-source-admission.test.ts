@@ -6005,7 +6005,6 @@ for (const scenario of actionsAdmissionCases) {
       Reflect.deleteProperty(boxBaseInstallation.drivers, "credential_gateway");
       const makeBoxRuntime = async (
         agentGrant: {
-          profile: "openai-responses";
           agentId: string;
           sourceId: string;
           allowRepositoryAccess?: boolean;
@@ -6131,7 +6130,6 @@ for (const scenario of actionsAdmissionCases) {
       ) => {
         const bootstrap = await makeBoxRuntime(
           {
-            profile: "openai-responses",
             agentId: randomUUID(),
             sourceId: randomUUID(),
             allowRepositoryAccess: true,
@@ -6154,7 +6152,6 @@ for (const scenario of actionsAdmissionCases) {
         const boxAgentId: string = agentRes.json().data.id;
         const active = await makeBoxRuntime(
           {
-            profile: "openai-responses",
             agentId: boxAgentId,
             sourceId: modelSourceId,
             allowRepositoryAccess: true,
@@ -6197,7 +6194,7 @@ for (const scenario of actionsAdmissionCases) {
           .some((m) => GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host)),
         false,
       );
-      const compiledBox = compileStockRoutes(boxPublicRev.credentialDeployment!);
+      const compiledBox = compileStockRoutes(boxPublicRev);
       assert.equal(
         compiledBox.routes.some((r) =>
           r.policy.includes(".contains(context.input.host) && context.input.port == 443"),
@@ -6217,7 +6214,6 @@ for (const scenario of actionsAdmissionCases) {
       // the already-persisted boxPublicRev through Worker reconciliation & stock validation,
       // while a new revision deployed for the same Agent honors the opt-out (0 download hosts).
       const boxOptOutForSameAgent = await makeBoxRuntime({
-        profile: "openai-responses",
         agentId: boxPublicRev.agentId,
         sourceId: modelSourceId,
         allowRepositoryAccess: true,

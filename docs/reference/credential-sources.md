@@ -30,7 +30,7 @@ for implementation details.
 
 | Path                    | Support and limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Managed model Source    | Dedicated OpenClaw and Codex support static OpenAI Responses credentials. On OpenShell, OCC derives exact requests for every process in the Sandbox, and the Installation ceiling does not gate them. Dedicated Codex also accepts a built-in device-login Source or a static Codex PAT. [Native model requests](credential-sources/managed-static.md#native-model-requests)                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Managed model Source    | Dedicated OpenClaw and Codex support static OpenAI Responses credentials. Dedicated Codex also accepts device login. OpenShell supports static Codex PATs. See the [account request limits](#codex-account-model-requests) for each Proxy. [Native model requests](credential-sources/managed-static.md#native-model-requests)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Console and Agent API   | Credentials creates static or Template OAuth Sources and starts Codex login. Agents can reuse or switch compatible ready model Sources. [Create Agent](console/create-and-deploy.md#create-an-agent) can queue deployment when a Dedicated Preset specifies the model Source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Native Git              | Dedicated Codex and Dedicated OpenClaw (service mode) can share a GitHub installation token. Each Agent keeps its own repository policy. Register the GitHub App Client in the Agent's Namespace. OCC custody also accepts an Installation Client. [Repository credentials](repository-credentials.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Plugin Sources          | OCC freezes the Template policy for OAuth and static MCP selections. PluginDriver filters tools for deployment. Live checks cover [Gmail](../testing/plugins.md#verify-google-workspace-delivery) and [Slack OAuth](https://github.com/openclaw/openclaw-enterprise/pull/4673). Static Slack MCP remains unverified.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -42,27 +42,24 @@ OpenShell may inject a credential into a matching plaintext HTTP request on
 port 443 or a [custom Codex model port](credential-sources/managed-static.md#custom-openai-compatible-endpoints).
 Executable rules include descendant processes. The Provider restricts substitution to
 `Authorization` but cannot enforce an exact Bearer prefix. Sandbox attach, detach, and activation address the
-Sandbox by name. The [Strands Box preview](drivers/strands-box.md#use-a-managed-openai-source)
-also supports one dedicated Codex Agent with one static OpenAI Source (stop before rotation).
-See [Credential Proxy](drivers/credential-proxy.md) for admission
-and enforcement limits.
+Sandbox by name. See [Credential Proxy](drivers/credential-proxy.md) for enforcement limits.
 
-Live verification at `a009380c` covered Dedicated Codex OAuth and Git rotation in one
-Agent, plus Git read, push, withdrawal and direct TCP denial. A fresh combined
-deployment on the merged code and a genuine Codex PAT turn remain unverified. [Cutover verification](https://github.com/openclaw/openclaw-enterprise/pull/7224)
+Live verification on **OpenShell** at `a009380c` covered Dedicated Codex OAuth and Git
+rotation in one Agent, plus Git read, push, withdrawal and direct TCP denial. A fresh combined
+deployment on the merged code and a genuine Codex PAT turn remain unverified.
+[Cutover verification](https://github.com/openclaw/openclaw-enterprise/pull/7224)
 
 ### Codex account model requests
 
-For the built-in Codex device login, OCC grants every Sandbox process these
-base requests on `chatgpt.com:443`. The Installation ceiling does not restrict them.
+Built-in Codex device login lets every Sandbox process use these three requests
+on `chatgpt.com:443`. OCC refuses alternate workspace origins.
 
 - `POST /backend-api/codex/responses`
 - `GET /backend-api/wham/accounts/check`
 - `GET /backend-api/wham/config/bundle`
 
-Enabled hosted plugins add [selected requests](drivers/codex-plugin.md#hosted-plugin-requests)
-on the same origin. OCC refuses alternate workspace origins. The OpenShell
-HTTPS substitution limit above applies to all these requests.
+- **OpenShell.** OCC adds the base requests without a saved network rule or Installation ceiling entry. Enabled hosted plugins add [selected requests](drivers/codex-plugin.md#hosted-plugin-requests) on the same origin. The OpenShell transport limits above apply to all these requests.
+- **[Stock Strands Box](drivers/strands-box.md#use-a-managed-model-source).** Explicitly approve the saved Agent and Source. Box requires HTTPS and permits only the three base requests for device login. The same grant mechanism supports static model Sources on their own approved routes. Box cannot enforce executable restrictions and does not support Codex PATs.
 
 ## Register a source
 

@@ -17185,10 +17185,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       openaiBaseUrl = modelProviderBaseUrl(provider);
     }
-    const standaloneWebSearch =
-      revision.harness.id === "codex" &&
-      revision.harness.mode === "dedicated" &&
-      provider?.supportsStandaloneWebSearch === true;
     if (openaiBaseUrl !== undefined) {
       const normalized = normalizeOpenAiBaseUrl(openaiBaseUrl);
       if (normalized === undefined || openAiBaseUrlRewritesIpv4(openaiBaseUrl)) {
@@ -17206,20 +17202,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       runtime = pluginRuntimeSpecForRevision(
         revision,
         repositoryBrokerNetworkPolicy,
-        openaiBaseUrl,
+        openaiBaseUrl === undefined ? undefined : { ...provider, baseUrl: openaiBaseUrl },
         this.publicGithubReadForRevision(revision),
       );
-      if (
-        standaloneWebSearch &&
-        runtime?.kind === "codex" &&
-        runtime.modelEndpoint !== undefined &&
-        runtime.providerTools !== "none"
-      ) {
-        runtime = {
-          ...runtime,
-          modelEndpoint: { ...runtime.modelEndpoint, supportsStandaloneWebSearch: true },
-        };
-      }
     } catch (error) {
       throw new ConfigurationFailure(
         error instanceof Error

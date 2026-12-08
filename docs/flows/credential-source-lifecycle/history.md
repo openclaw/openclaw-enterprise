@@ -12,6 +12,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 - 2026-12-04 18:20: Document `preparedSourceIds`, locked staged handoff rechecks, pre- vs. post-preparation withdrawals, and refusal auditing.
 
+- 2026-12-04 15:19: Trace pending withdrawal and the next Worker claim. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - da176bf05ba63d9675c515d9a0de0456d30587d4)
+- 2026-12-04 15:15: Reconcile the staged handoff checks with current OpenShell enrollment and model access. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - 30f9db8f151eb15bcab682c414e7dcd707abb132)
 - 2026-12-04 12:26: Clarify when Worker checks authority and releases locks. (authoring-run/e70a416c-91a7-4c7e-a56c-efd1f6fb024d - e5a2254cdd6749d2072cfc9ebb8503c713c121c5)
 
 - 2026-12-04 03:21: Trace Plugin HEAD denials and withdrawal of older rules. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)

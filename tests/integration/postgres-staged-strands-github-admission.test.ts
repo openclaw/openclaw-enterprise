@@ -471,7 +471,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const boxOptions = boxSelection(k8sNamespace, "amd64");
     const makeBoxRuntime = async (
       agentGrant: {
-        profile: "openai-responses";
         agentId: string;
         sourceId: string;
         allowRepositoryAccess?: boolean;
@@ -587,7 +586,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
 
     // Bootstrap with a placeholder grant first so we can enroll Sources & save the Agent.
     const bootstrap = await makeBoxRuntime({
-      profile: "openai-responses",
       agentId: randomUUID(),
       sourceId: randomUUID(),
       allowRepositoryAccess: true,
@@ -661,7 +659,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
 
     // Now compose with the real Agent + model Source grant enabling repository access.
     const agentGrant = {
-      profile: "openai-responses",
       agentId,
       sourceId: modelSourceId,
       allowRepositoryAccess: true,
@@ -2383,7 +2380,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             assert.deepEqual(toml.match(egressField), [
               "[egress.model]",
               'destinations = ["api.openai.com:443/v1/responses"]',
-              'secret.ref = "env://OPENAI_API_KEY"',
+              'secret.ref = "credsd://model"',
               "[egress.github_git]",
               `destinations = ${JSON.stringify(destinations)}`,
               'secret.ref = "credsd://github_git"',

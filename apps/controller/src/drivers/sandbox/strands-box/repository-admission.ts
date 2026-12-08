@@ -11,7 +11,7 @@ export function strandsBoxRepositoryRequestScope(
   sandbox: StrandsBoxSandboxDriver,
   enforceAdmissionOptOut = true,
 ): GitHubRepositoryRequestScope | undefined {
-  const grant = sandbox.agentResponsesGrant;
+  const grant = sandbox.agentModelGrant;
   if (!grant?.allowRepositoryAccess) {
     return undefined;
   }

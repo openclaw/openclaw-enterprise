@@ -99,7 +99,6 @@ export interface StrandsBoxOptions {
     readonly stockLauncher?: {
       readonly namespace: string;
       readonly agentGrants?: readonly {
-        readonly profile: "openai-responses";
         readonly agentId: string;
         readonly sourceId: string;
         readonly allowRepositoryAccess?: boolean;
@@ -143,10 +142,9 @@ export const configurationSchema = Object.freeze({
               maxItems: 1,
               items: {
                 type: "object",
-                required: ["profile", "agentId", "sourceId"],
+                required: ["agentId", "sourceId"],
                 additionalProperties: false,
                 properties: {
-                  profile: { type: "string", enum: ["openai-responses"] },
                   agentId: { type: "string", minLength: 1 },
                   sourceId: { type: "string", minLength: 1 },
                   allowRepositoryAccess: { type: "boolean" },
@@ -540,7 +538,10 @@ type MaterialObserver = (
   context: CredentialDeploymentContext,
   expected: CredentialDeploymentConfiguration,
   target: Awaited<ReturnType<StrandsBoxSandboxDriver["stagedTarget"]>>,
-) => Promise<{ current: boolean; requireOwner: () => undefined } | undefined>;
+) => Promise<
+  | { current: boolean; account: CredentialProjection["account"]; requireOwner: () => undefined }
+  | undefined
+>;
 
 export class StrandsBoxSandboxDriver implements SandboxDriver {
   private observeMaterial?: MaterialObserver;
@@ -586,7 +587,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     return effectiveStrandsBoxNetworkEgressMode(this.options);
   }
 
-  get agentResponsesGrant() {
+  get agentModelGrant() {
     const launcher = this.options.kubernetes.stockLauncher;
     const grant = launcher?.agentGrants?.[0];
     return (
@@ -622,7 +623,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.dns = immutableCopy(selection.dns);
     this.id = selection.id;
     this.authentication = immutableCopy(selection.authentication);
-    if (this.agentResponsesGrant) {
+    if (this.agentModelGrant) {
       this.networkPolicy = Object.freeze({ wildcards: false, portRanges: false, live: false });
       this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
         const deploymentGrants = scope?.deploymentGrants ?? [];
@@ -657,7 +658,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           ...(deploymentGrants.length && { deploymentGrants }),
         });
       };
-      if (this.agentResponsesGrant.allowRepositoryAccess) {
+      if (this.agentModelGrant.allowRepositoryAccess) {
         this.admitRepositoryNetworkPolicy = (
           policy: RepositoryNetworkPolicy,
           network: SandboxPolicySnapshot,
@@ -962,7 +963,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async provisionHarness(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
-    if (context.revision.credentialDeployment || this.agentResponsesGrant) {
+    if (context.revision.credentialDeployment || this.agentModelGrant) {
       throw new Error("Staged Box requires a held deployment.");
     }
     return this.provision(context);
@@ -977,7 +978,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   requireStaged(context: CredentialDeploymentContext) {
-    const grant = this.agentResponsesGrant;
+    const grant = this.agentModelGrant;
     const { revision, namespace } = context;
     this.harnessResource(context);
     const staged = validateStockRevision(revision, this.options);
@@ -1057,11 +1058,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       metadata: { name: ref.resourceName, namespace: ref.namespaceName },
     });
     const data = asRecord(asRecord(config)?.data);
-    const policy = compileStockPolicy(
-      context.revision.credentialDeployment!,
-      undefined,
-      context.revision.credentialSources,
-    );
+    const policy = compileStockPolicy(context.revision);
     if (
       !config ||
       config.metadata?.deletionTimestamp ||
@@ -1141,12 +1138,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (!target.status) {
       awaitingLauncher();
     }
-    const resource = executionRelease(target, target.status);
-    const existing = await read(context, resource);
-    if (existing) {
-      owned(existing, context.namespace.id, this.id);
-      verifyExecutionRelease(existing, resource);
-    } else if (target.status.released) {
+    const existing = await read(context, {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: { name: target.name + "-release", namespace: target.namespace },
+    });
+    if (!existing && target.status.released) {
       throw new Error("Strands Box is missing its execution release.");
     }
     // Re-read both the projection and its owner after inspecting the release,
@@ -1161,7 +1158,18 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (!observed.current) {
       throw new Error("The projected Box credential version changed.");
     }
-    return { target, resource, existing, requireOwner: observed.requireOwner };
+    const resource = executionRelease(target, target.status, observed.account);
+    if (existing) {
+      owned(existing, context.namespace.id, this.id);
+      verifyExecutionRelease(existing, resource);
+    }
+    return {
+      target,
+      resource,
+      existing,
+      account: observed.account,
+      requireOwner: observed.requireOwner,
+    };
   }
 
   /** Maintenance may refresh DNS on the owned policy. It cannot create resources or release a held launcher. */
@@ -1206,13 +1214,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     projections: readonly CredentialProjection[],
   ): Promise<void> {
     this.requireStaged(context);
-    const expected = context.revision.credentialDeployment!.bindings.map((binding) =>
-      stockCredentialProjection(binding),
-    );
+    const { account } = await this.preparedRelease(context);
+    const expected = context.revision.credentialDeployment!.bindings.map((binding) => ({
+      ...stockCredentialProjection(binding),
+      ...(account && binding.consumer.kind === "model" ? { account } : {}),
+    }));
     if (!isDeepStrictEqual(projections, expected)) {
       throw new Error("Box requires its own credential placeholder.");
     }
-    await this.preparedRelease(context);
   }
 
   async activateStagedHarness(context: ExecutionContext): Promise<void> {

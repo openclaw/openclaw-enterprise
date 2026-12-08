@@ -33,9 +33,9 @@ Secrets for the execution. The [Sandbox](../sandbox/strands-box/driver.ts)
 checks the bindings against the Proxy's `stockCredentialProjection` before
 [release](../sandbox/strands-box/release.ts).
 
-Check the model-only path when changing delivery. Today
-[`validateStockRevision`](../sandbox/strands-box/model.ts) omits `sources`
-for that case. The [renderer](../sandbox/strands-box/resources.ts) then uses
-the fixed Responses route and the [launcher](../../../../../deploy/runtime/strands-box/stock-stage.mjs)
-assumes a static model key. With additional bindings, both receive explicit
-Source descriptions.
+Check deployments with only a model Source as well as those with other
+bindings. In both cases, [revision validation](../sandbox/strands-box/model.ts)
+uses admitted requests. The [renderer](../sandbox/strands-box/resources.ts)
+passes the Source descriptions to the
+[launcher](../../../../../deploy/runtime/strands-box/stock-stage.mjs).
+A renewable model can be the only binding. Startup cannot assume a static key.

@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: freeqaz-openai
 ---
 
@@ -12,6 +12,13 @@ author: freeqaz-openai
 - **RFC PR:** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
 - **Implementation plan:** [Strands Box protected execution](../plans/20261118-strands-box.md)
 - **Related:** [Credential Design 1.0](20261124-credential-design-1-0/index.md) · [Stock launcher](20261125-stock-box-launch.md) · [Implementation #7382](https://github.com/openclaw/openclaw-enterprise/pull/7382)
+
+[#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382) implemented
+the static grant path. The example below records the original grant format. The
+[model delivery amendment](20261118-strands-box/index.md#proposed-amendment-for-dedicated-model-credentials)
+replaces the fixed `profile`. Follow the
+[current operator setup](../../docs/reference/drivers/strands-box.md#use-a-managed-model-source)
+for new installations.
 
 <a id="problem-and-decision"></a>
 

@@ -57,15 +57,15 @@ Both listeners allow five seconds from TCP acceptance for the TLS handshake. On 
 
 ## Stock launcher
 
-The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses unmodified Box v0.3.3. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
-Kubernetes supplies the model key to the trusted launcher, which passes it to Box.
-The Agent and its children run inside Box in the same container. They must be
-unable to read the key from either process. The workspace node connects to the
-Gateway. The Agent has no Gateway tunnel and reaches OpenAI through Box.
+The [stock preview](../reference/drivers/strands-box.md#stock-launcher-preview)
+uses unmodified Box 0.3.3 on Linux. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
+Kubernetes supplies credentials to the trusted launcher. Box uses them for
+approved requests. The Agent and its tools share the container with the launcher.
+They receive placeholders and must be unable to read credentials from either
+process. The workspace node connects to the Gateway. The Agent has no tunnel.
 
-Verify the [Linux archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
-and extracted binaries before building.
+Before building, verify the [release archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+and extracted files against these digests.
 
 | Architecture | Artifact                         | SHA-256                                                            |
 | ------------ | -------------------------------- | ------------------------------------------------------------------ |
@@ -116,47 +116,58 @@ Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
 
-Box uses private Linux namespaces. The launcher masks sensitive procfs entries
-with empty mounts. Startup checks masks and profile enforcement. No application
-sandbox is required. The model key stays fixed after startup.
+Box uses private Linux namespaces. Startup verifies the profiles and empty
+mounts over sensitive procfs entries. Dedicated keys stay fixed.
 
-The [supervisor](../../deploy/runtime/strands-box/outer.mjs) registers `SIGTERM`
-and `SIGINT` handlers before [waiting for the launcher](../../deploy/runtime/strands-box/stock-launch-transport.mjs).
-It allows 180 seconds for the pinned certificate receipt. A mismatch blocks
-launch. The launcher then has 60 seconds to connect to the private Harness socket.
+The [supervisor](../../deploy/runtime/strands-box/outer.mjs) handles `SIGTERM`
+and `SIGINT` before [either wait](../../deploy/runtime/strands-box/stock-launch-transport.mjs).
+It allows 180 seconds for a matching certificate receipt and 60 seconds for
+the private socket connection. A mismatch blocks launch. Either signal cancels
+the wait, clears timers, closes sockets and exits successfully without a Harness.
 
-During either wait, these signals cancel receipt polling or
-close the listener and clear its timer. The supervisor closes any accepted
-socket and exits with status 0 without starting the Harness.
-
-On either signal, the [launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
-stops the version probe and awaits its exit, or cancels its connection attempt.
-In either case it skips Box startup. After launch it forwards shutdown to Box.
-Loss of supervision ends the workload.
+The [launcher](../../deploy/runtime/strands-box/stock-launch.mjs) stops and awaits
+the version probe or cancels the connection on either signal. It skips startup
+or forwards shutdown if Box already runs. Loss of supervision ends the workload.
 
 ### Managed Source startup
 
-In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
-only the trusted launcher mounts credentials. Over pinned TLS it reports Source
-versions, policy and config hashes, and a challenge. The Worker verifies the
-challenge and model key by HMAC with a fresh Secret key. Neither the proof nor
-the key enters the release ConfigMap. Verify procfs masks separately.
+[Select the Proxy](../reference/drivers/strands-box.md#use-a-managed-model-source)
+with the configured Sandbox ID. [OCC](../../apps/controller/src/composition/installation-config.ts)
+assigns the managed pair a separate Driver ID. Renewal checks the registration saved on the revision.
+
+The operator approves the Agent, Source and destination. The
+[Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
+applies network policy to connections. Only matching injection rules allow
+Box to replace a placeholder.
+
+Only the trusted launcher mounts credentials. Over pinned TLS it reports
+Source versions and policy and configuration hashes. The Worker checks
+an HMAC over its challenge and every initial delivery, including expiry when
+present. Neither the proof nor the credentials enter the release ConfigMap.
 
 For new material or first release, the [Worker](../../apps/controller/src/worker.ts)
 waits for the handoff to commit, then commits a separate authority check before
 SDK discovery. A rollback blocks the write. After authentication, the Worker
-checks authority again as the Driver starts the POST. The Driver checks
+rechecks its claim, revision, both principals and Source approvals as the Driver
+starts the POST. Refusal blocks that write. The Driver checks
 ownership and the verified expiry without rereading Source values. Expiry yields
 `CREDENTIAL_ACTIVATION_PENDING`. Static credentials have no deadline. Convergence
 normally times out in 15 minutes.
 
-Credential Proxy verifies stored material after a lost reply. Sandbox can adopt a
+After creation or a lost reply, TokenService verifies the stored values, versions
+and expiry through Credential Proxy. Sandbox can adopt a
 matching release after expiry. Replacement launchers reject it. After a POST starts,
 [Stop or withdrawal](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send)
 can still race with material delivery or Box startup. Stop and redeploy to
 replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
-### Git renewal after release
+For Codex OAuth, the Worker releases the account ID, plan and FedRAMP setting
+from the Source. Codex forms its account headers and sends the placeholder
+over HTTPS. Verify procfs masks separately.
+
+<a id="git-renewal-after-release"></a>
+
+### Token renewal after release
 
 TokenService saves replacements before the Proxy updates the refresh Secret.
 Worker custody checks bracket the read and compare version, value and expiry.
@@ -171,13 +182,12 @@ revision-wide pending credential or finite repository withdrawals. Live IAM
 `credential_source:operate` is checked only for the pushed Source, so losing `operate`
 on an unrelated Source does not block another Source's renewal without a pending withdrawal.
 
-After launcher release, an unexpired OAuth token awaiting delivery is `pending`.
-A refresh entry matching custody can still report `ready`, while the daemon checks
-expiry on use. The Proxy rereads the Secret once only when the observed token has
-expired and custody reports a different version. Only a different, unexpired entry
-for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`; it stays `pending`
-until a later pass verifies the replacement against custody before reporting `ready`.
-An absent first Secret can be pending; an existing Secret without `tokens.json` fails.
+For OAuth, a matching entry can report `ready`. The daemon still checks expiry
+on use. If the versions differ, an unexpired entry stays `pending`. For an expired
+entry, the Proxy reads the Secret once more. A different, unexpired entry for
+that Source stays `pending` until the next check verifies it against custody.
+Otherwise the Proxy reports `CREDENTIAL_SOURCE_VERSION_CHANGED`. An absent first
+Secret can be pending. An existing Secret without `tokens.json` fails.
 
 [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) closes the socket if
 buffered bytes plus the incoming chunk exceed 64 KiB. It checks before splitting
@@ -214,9 +224,10 @@ Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/dri
 
 Both Services require `ClusterIP`, the revision selector and one TCP port matching its expected number and target. Only the diagnostic Service publishes unready Pods. Discovery rechecks each route.
 
-The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and compares selector, policy types, ingress and static egress against the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Receiver default `pinned-endpoints` mode (also the stock hardening opt-out) checks IPv4 `/32` or IPv6 `/128` rules on approved TCP ports and replaces stale endpoints using the UID and `resourceVersion`; stock default `public-https-443` mode verifies static IPv4/IPv6 `ipBlock.except` TCP `443` rules without DNS refresh. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts). It compares the selector, policy types, ingress and static egress with the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). The [adoption checks](../../tests/conformance/strands-box-adoption.test.ts) depend on the egress mode.
 
-The Driver normalizes the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and matches selector, policy types, ingress and static egress to the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. It updates stale endpoint rules using UID and `resourceVersion` and verifies the full returned spec. See [adoption tests](../../tests/conformance/strands-box-adoption.test.ts).
+- `pinned-endpoints` is the receiver default and an option for the stock launcher. Each endpoint must use an IPv4 `/32` or IPv6 `/128` address and an approved TCP port. The Driver replaces stale endpoints using the UID and `resourceVersion`, then verifies the full policy that Kubernetes returns.
+- `public-https-443` is the stock launcher default. The Driver checks the static IPv4 and IPv6 rules for TCP port 443, including the excluded address ranges. It does not refresh addresses from DNS.
 
 With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
 
@@ -276,8 +287,6 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 ## Changelog
 
 - 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
-
-- 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
-- 2026-12-06 10:49: Document EKS stock Box installation and unbind after API-only bind. (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)
+- 2026-12-07 18:14: Trace model authorization at both startup writes. (authoring-run/00571ba7-a146-49f6-9ed7-aab69d03f137 - d93d138cfae8d86e4d3bec615181b4e6f5ccc54b)
 
 [Earlier entries](strands-box-companion/history.md).

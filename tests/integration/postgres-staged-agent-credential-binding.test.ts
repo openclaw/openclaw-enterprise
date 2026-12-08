@@ -70,7 +70,6 @@ import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
-import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 import {
@@ -3952,7 +3951,7 @@ test(
         const admissionApp = createApp(admissionController);
 
         const wholeAgentController = buildStagedController({
-          agentModelGrant: () => STOCK_RESPONSES_MATCH,
+          agentModelGrant: () => "agent",
           supportsCredentialDeployment: () => true,
         });
         assert.equal(

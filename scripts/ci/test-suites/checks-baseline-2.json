@@ -204,7 +204,7 @@
         "stock bootstrap refuses missing or overridden placeholders without logging credentials",
         "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
         "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads",
-        "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms"
+        "stock staging routes direct static and rotating Sources to credsd, binds all initial deliveries, and inner.mjs enforces phantoms"
       ]
     },
     {

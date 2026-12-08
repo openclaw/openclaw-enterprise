@@ -46,8 +46,9 @@ Each staged [request match](../../../packages/contracts/src/deployment-request-m
 
 For `subject: "agent"`, both Sandbox and Credential Proxy must declare
 [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts).
-The [Strands Box preview](strands-box.md#use-a-managed-openai-source) uses this
-subject because it cannot distinguish executables on a request.
+The [Strands Box preview](strands-box.md#use-a-managed-model-source) uses this
+subject because it cannot distinguish executables on a request. Approve the
+model Source for the whole Agent. GitHub access needs separate approval.
 
 OpenShell uses `binary`. For new model, direct API and repository Git routes,
 `binary: "/**"` matches every process in the Sandbox. In both runtimes the
@@ -198,7 +199,7 @@ Agents bound to the Source. Check each result even when the API returns HTTP 200
 
 - [OpenShell](openshell-sandbox.md) attaches Providers for admitted HTTP and
   managed MCP requests. See the [Source lifecycle](../../flows/credential-source-lifecycle.md).
-- [Stock Strands Box](strands-box.md#use-a-managed-openai-source) uses OCC
+- [Stock Strands Box](strands-box.md#use-a-managed-model-source) uses OCC
   TokenService and whole-Agent grants. See [launcher startup and renewal](../../flows/strands-box-companion.md#managed-source-startup).
 
 ## Related

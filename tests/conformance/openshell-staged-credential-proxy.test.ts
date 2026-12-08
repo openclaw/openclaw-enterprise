@@ -7315,7 +7315,6 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
                 namespace: tenant,
                 agentGrants: [
                   {
-                    profile: "openai-responses",
                     agentId: "agent-fixture",
                     sourceId: "model-fixture",
                     allowRepositoryAccess: repositoryAccess,

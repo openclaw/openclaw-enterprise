@@ -35,7 +35,6 @@ import type {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
   boxConfigFiles,
-  compileStockRoutes,
   gitRoute,
   httpDestinations,
   responsesRoute,
@@ -46,13 +45,10 @@ import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drive
 import {
   supportsStockPolicy,
   validStockConfiguration,
-} from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
-import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
-import {
-  STOCK_RESPONSES_MATCH,
   stockModelDelivery,
   validateStockRevision,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
+import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import {
   STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
   STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT,
@@ -723,12 +719,25 @@ test("a held stock revision projects material only on its launcher and refuses m
   const { staged, stagedOptions, context, route, allowed, deployment, sourceId, configurationId } =
     await stagedStockFixture();
   const { pod, workload, data } = render(staged, stagedOptions);
-  assert.deepEqual(workload.stockStaged, { sourceId, configurationId });
+  assert.deepEqual(workload.stockStaged, {
+    sourceId,
+    configurationId,
+    sources: [
+      {
+        sourceId,
+        bindingRef: "model",
+        environment: "OPENAI_API_KEY",
+        presentation: "bearer",
+        rotating: false,
+        credsd: ["model"],
+      },
+    ],
+  });
   assert.deepEqual(workload.secretEnvironment, {});
   assert.doesNotMatch(data["box.toml"]!, /strands-material|strands-release/u);
   const legacy = render(context);
   assert.equal(data["policy.dw"], legacy.data["policy.dw"]);
-  assert.equal(data["box.toml"], legacy.data["box.toml"]);
+  assert.ok(data["box.toml"]!.includes('secret.ref = "credsd://model"'));
   assert.ok(!pod.containers.some((c) => c.env?.some((e) => e.valueFrom?.secretKeyRef)));
   for (const suffix of ["material", "release"]) {
     const volume = pod.volumes!.find(
@@ -1209,6 +1218,7 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         environment: "OPENAI_API_KEY",
         presentation: "bearer",
         rotating: false,
+        credsd: ["model"],
       },
       {
         sourceId: repoSourceId,
@@ -2809,6 +2819,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
         environment: "OPENAI_API_KEY",
         presentation: "bearer",
         rotating: false,
+        credsd: ["model"],
       },
       {
         sourceId: staticDirectId,
@@ -3274,7 +3285,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         namespace: "oce-tenant",
         agentGrants: [
           {
-            profile: "openai-responses" as const,
             agentId: "agent-1",
             sourceId: "source-1",
             allowRepositoryAccess: true,
@@ -3316,7 +3326,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   assert.deepEqual(validateConfiguration(defaultStockWithRepo), []);
   const defaultStockDriver = new StrandsBoxSandboxDriver(defaultStockWithRepo, driverSelection);
   assert.equal(defaultStockDriver.networkEgressMode, "public-https-443");
-  assert.equal(defaultStockDriver.agentResponsesGrant?.allowActionsDownloads, true);
+  assert.equal(defaultStockDriver.agentModelGrant?.allowActionsDownloads, true);
 
   // Explicit egressMode: "public-https-443" also accepts omitted excludedCidrs (built-in ranges still apply).
   const explicitPublicNoCidrs = {
@@ -3347,7 +3357,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   assert.deepEqual(validateConfiguration(pinnedOptOut), []);
   const pinnedOptOutDriver = new StrandsBoxSandboxDriver(pinnedOptOut, driverSelection);
   assert.equal(pinnedOptOutDriver.networkEgressMode, "pinned-endpoints");
-  assert.equal(pinnedOptOutDriver.agentResponsesGrant?.allowActionsDownloads, false);
+  assert.equal(pinnedOptOutDriver.agentModelGrant?.allowActionsDownloads, false);
 
   // Receiver mode (no stockLauncher) still defaults to pinned-endpoints and accepts non-443 ports.
   const receiverDefault = {
@@ -3471,7 +3481,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
           namespace: "oce-tenant",
           agentGrants: [
             {
-              profile: "openai-responses",
               agentId: "agent-1",
               sourceId: "source-1",
               allowRepositoryAccess: true,
@@ -3520,6 +3529,14 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   ]);
 
+  const {
+    staged,
+    deployment: stagedDeployment,
+    stagedOptions,
+    route,
+    sourceId,
+  } = await stagedStockFixture();
+  const modelMatch = { ...route, subject: "agent" as const };
   const actionsMatches = sandboxDeploymentNetworkRequests(githubActionsDownloadGrants("agent"));
   const gitReadMatch = {
     subject: "agent" as const,
@@ -3527,41 +3544,39 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET", path: "/acme/app.git/info/refs" },
   };
-  const policy = {
-    networkAccessPolicy: {
-      allowed: [STOCK_RESPONSES_MATCH, gitReadMatch, ...actionsMatches],
-    },
+  const savedNamespaceId = staged.revision.namespaceId;
+  const repoSourceId = "src-github-app-recovery";
+  const savedPolicy = {
+    ...stagedDeployment,
     bindings: [
-      {
-        bindingRef: "model",
-        sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "source-1" },
-        consumer: { kind: "model" as const, providerId: "openai" },
-        projection: { environment: "OPENAI_API_KEY" },
-      },
+      stagedDeployment.bindings[0]!,
       {
         bindingRef: "repository",
-        sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "repo-1" },
+        sourceRef: {
+          kind: "credential_source" as const,
+          namespaceId: savedNamespaceId,
+          id: repoSourceId,
+        },
         consumer: { kind: "repository" as const },
-        projection: { environment: "GITHUB_TOKEN" },
+        projection: {
+          environment: "GITHUB_TOKEN",
+        },
       },
     ],
     injectionPolicies: [
-      {
-        bindingRef: "model",
-        allowedRequests: [
-          { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" as const } },
-        ],
-      },
+      stagedDeployment.injectionPolicies[0]!,
       {
         bindingRef: "repository",
         allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
       },
     ],
+    networkAccessPolicy: {
+      allowed: [modelMatch, gitReadMatch, ...actionsMatches],
+    },
   };
-
   // Admitted by default (egressMode omitted or public-https-443), refused under pinned-endpoints or explicit opt-out.
   assert.equal(
-    supportsStockPolicy(policy, {
+    supportsStockPolicy(savedPolicy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
@@ -3569,7 +3584,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     true,
   );
   assert.equal(
-    supportsStockPolicy(policy, {
+    supportsStockPolicy(savedPolicy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
@@ -3578,7 +3593,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     true,
   );
   assert.equal(
-    supportsStockPolicy(policy, {
+    supportsStockPolicy(savedPolicy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
@@ -3587,7 +3602,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     false,
   );
   assert.equal(
-    supportsStockPolicy(policy, {
+    supportsStockPolicy(savedPolicy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
@@ -3600,10 +3615,10 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   assert.equal(
     supportsStockPolicy(
       {
-        ...policy,
+        ...savedPolicy,
         networkAccessPolicy: {
           allowed: [
-            STOCK_RESPONSES_MATCH,
+            modelMatch,
             gitReadMatch,
             {
               subject: "agent",
@@ -3624,42 +3639,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     false,
   );
 
-  // Cedar groups all 141 uncredentialed Actions download hosts into ONE compact .contains() GET-only rule with ZERO [egress.*] blocks!
-  const compiled = compileStockRoutes(policy);
-  const files = boxConfigFiles({
-    name: "actions-agent",
-    state: "/run/strands-box/state",
-    policyFile: "/etc/strands-box/policy.dw",
-    command: ["/opt/agent/entrypoint"],
-    workspace: "/home/node/workspace",
-    read: ["/home/node/workspace"],
-    write: ["/home/node/workspace"],
-    exec: ["/opt/agent/entrypoint", "/usr/bin/git", "/usr/local/bin/gh"],
-    network: { routes: compiled.routes },
-  });
-  const cedar = files["policy.dw"];
-  const toml = files["box.toml"];
-  assert.ok(cedar.includes(".contains(context.input.host) && context.input.port == 443"));
-  assert.ok(
-    cedar.includes(
-      'context.input.intercepted && context.input.method == "GET" && context.input.path like "/*"',
-    ),
-  );
-  assert.equal(
-    [...cedar.matchAll(/@id\("request_\d+_443"\)/gu)].length,
-    3,
-    "expected exactly 3 http:request rules (model, github.com, and 1 grouped Actions download rule)",
-  );
-  assert.doesNotMatch(toml, /results-receiver|blob\.core\.windows\.net/u);
-
   // Saved-revision recovery preserves frozen Actions downloads when allowActionsDownloads is toggled to false.
-  const {
-    staged,
-    deployment: stagedDeployment,
-    stagedOptions,
-    route,
-    sourceId,
-  } = await stagedStockFixture();
   const stagedGrant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const optedOutOptions = {
     ...stagedOptions,
@@ -3688,36 +3668,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   };
   assert.deepEqual(validateConfiguration(optedOutOptions), []);
-  const savedNamespaceId = staged.revision.namespaceId;
-  const repoSourceId = "src-github-app-recovery";
-  const savedPolicy = {
-    ...stagedDeployment,
-    bindings: [
-      stagedDeployment.bindings[0]!,
-      {
-        bindingRef: "repository",
-        sourceRef: {
-          kind: "credential_source" as const,
-          namespaceId: savedNamespaceId,
-          id: repoSourceId,
-        },
-        consumer: { kind: "repository" as const },
-        projection: {
-          environment: "GITHUB_TOKEN",
-        },
-      },
-    ],
-    injectionPolicies: [
-      stagedDeployment.injectionPolicies[0]!,
-      {
-        bindingRef: "repository",
-        allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
-      },
-    ],
-    networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, gitReadMatch, ...actionsMatches],
-    },
-  };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
   const savedContext: Context = {
@@ -3759,15 +3709,21 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   assert.equal(recoveredStaged.sourceId, sourceId);
   assert.ok(stockModelDelivery(savedContext, optedOutOptions));
   const renderedRecovered = render(savedContext, optedOutOptions);
+  // The saved revision keeps a single GET rule for anonymous downloads and no credential routes for those hosts.
+  const cedar = renderedRecovered.data["policy.dw"]!;
+  const toml = renderedRecovered.data["box.toml"]!;
+  assert.ok(cedar.includes(".contains(context.input.host) && context.input.port == 443"));
   assert.ok(
-    renderedRecovered.data["policy.dw"]!.includes(
-      ".contains(context.input.host) && context.input.port == 443",
+    cedar.includes(
+      'context.input.intercepted && context.input.method == "GET" && context.input.path like "/*"',
     ),
   );
-  assert.doesNotMatch(
-    renderedRecovered.data["box.toml"]!,
-    /results-receiver|blob\.core\.windows\.net/u,
+  assert.equal(
+    [...cedar.matchAll(/@id\("request_\d+_443"\)/gu)].length,
+    3,
+    "expected exactly 3 http:request rules (model, github.com, and 1 grouped Actions download rule)",
   );
+  assert.doesNotMatch(toml, /results-receiver|blob\.core\.windows\.net/u);
 
   // Fresh admission honors allowActionsDownloads: false; Worker recovery preserves the saved revision.
   const optedOutDriver = new StrandsBoxSandboxDriver(optedOutOptions, {

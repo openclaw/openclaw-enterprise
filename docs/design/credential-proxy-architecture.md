@@ -43,23 +43,16 @@ To change delivery, [trace a binding from admission to the launcher](../contribu
 
 ## Which limits belong to the runtime?
 
-The [managed stock Strands Box preview](../reference/drivers/strands-box.md#use-a-managed-openai-source)
-requires a static OpenAI model Source and one Responses route. Check the
-[model-only startup path](../../apps/controller/src/drivers/credential-proxy/README.md#strands-box)
-as well as deployments with other bindings. They pass different inputs to
-the launcher. The shared policy can describe other routes. For example,
-[OpenShell supports custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints)
-subject to Source approval and transport limits.
+The [managed stock Strands Box preview](../reference/drivers/strands-box.md#use-a-managed-model-source)
+uses the admitted requests for a static model Source or renewable Codex
+device login. A custom Responses endpoint needs a matching Template.
+[OpenShell also supports custom endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints)
+within its transport limits.
 
 Box applies request rules to every process in the Agent. If a grant names one
 executable, another process could use the same placeholder on the same route.
 Box must reject that grant even if the host and operation match. Allowing the
 whole Agent requires separate, explicit authority.
-
-The [proposed Strands model changes](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-would support custom Responses endpoints and renewable Codex device login.
-The proposal requires an explicit grant for device login. An executable grant
-would still be insufficient.
 
 <a id="from-the-user-to-github"></a>
 <a id="how-does-openshell-authorize-a-git-request"></a>

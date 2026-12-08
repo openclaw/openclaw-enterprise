@@ -4461,13 +4461,12 @@ function codexReadinessFailure(url, token) {
 }
 `;
 
-function nativeHttpsProviderArguments(loginMode: "codex_pat" | "chatgptAuthTokens"): string {
-  const comment =
-    loginMode === "codex_pat"
-      ? "// Box's HTTP egress proxy strips Upgrade. An OpenAI provider with native HTTPS\n// retains the account-selected backend URL and PAT authentication."
-      : "// The account provider uses native HTTPS with the account-selected backend URL.";
+function nativeHttpsProviderArguments(box: boolean): string {
+  const comment = box
+    ? "// Box's HTTP egress proxy strips Upgrade. Use native HTTPS for account authentication."
+    : "// The account provider uses native HTTPS with the account-selected backend URL.";
   return String.raw`${comment}
-const httpsProviderArguments = loginMode === ${JSON.stringify(loginMode)} && pluginRuntime?.manifest.modelEndpoint === undefined ? [
+const httpsProviderArguments = ${box ? '(loginMode === "codex_pat" || loginMode === "chatgptAuthTokens")' : 'loginMode === "chatgptAuthTokens"'} && pluginRuntime?.manifest.modelEndpoint === undefined ? [
   "-c", 'model_provider="oce-openai-https"',
   "-c", 'model_providers.oce-openai-https.name="OpenAI"',
   "-c", 'model_providers.oce-openai-https.wire_api="responses"',
@@ -4550,9 +4549,9 @@ function agentRuntimeEntrypoint({
   const processFailed = patRecovery ? "!cleanExit" : "result.status !== 0 || result.error";
   let httpsArguments = "";
   if (boxHttps) {
-    httpsArguments = nativeHttpsProviderArguments("codex_pat");
+    httpsArguments = nativeHttpsProviderArguments(true);
   } else if (accountHttps) {
-    httpsArguments = nativeHttpsProviderArguments("chatgptAuthTokens");
+    httpsArguments = nativeHttpsProviderArguments(false);
   }
   // Provider-owned Sandbox commands and saved repository comparison inputs retain their bytes.
   const allocateDirectory = String.raw`mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-")`;

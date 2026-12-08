@@ -12,12 +12,14 @@ In Create Agent, **Model credential** lists ready static model Sources with a ma
 
 ### OpenAI API key
 
+For [stock Strands Box](../drivers/strands-box.md#use-a-managed-model-source), approve the model Source for the whole Agent. Box requires HTTPS.
+
 On OpenShell, a Dedicated Agent uses the preset’s exact requests with no saved
 network grant and no Installation ceiling entry. OCC renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
 a custom OpenClaw runtime needs no extra step. A saved exact rule for the host
 loses that port; a saved wildcard rule covering it blocks deployment.
 
-For the static OpenAI API-key preset, the temporary transport exception covers
+For the static OpenAI API-key preset, the temporary OpenShell transport exception covers
 `POST api.openai.com:443/v1/responses`. Dedicated Codex with standalone web
 search also permits `POST api.openai.com:443/v1/alpha/search`.
 A matching plaintext request can receive the API key until native substitution

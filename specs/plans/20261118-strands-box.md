@@ -29,9 +29,20 @@ separately authorized replacement. Test expiry without renewal independently.
 - **Managed model, merged.** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
   and [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382) let an operator grant a
   dedicated Codex Agent one static OpenAI Source through TokenService.
+- **Managed stock launcher.** [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+  uses the approved model requests for static Sources and Codex device login.
+  Verify startup, substitution, denial, renewal and retirement on a fresh
+  Installation with a confined Box. Decide separately whether to retain
+  dedicated-key mode.
+- **Development receiver, pending.** Keep the ARM64 test endpoint and masked
+  procfs. Implement the [static Source exception](../rfcs/20261118-strands-box/index.md#development-exception-for-the-default-receiver)
+  in [#8235](https://github.com/openclaw/openclaw-enterprise/pull/8235).
+  Verify that admission requires an explicit choice for each deployment and
+  that retries match the saved revision. Check exact Source access, delivery
+  to Codex, rotation and cleanup with the matched build.
 - **GitHub repository access, merged.** [#7744](https://github.com/openclaw/openclaw-enterprise/pull/7744)
   adds opt-in Git and pull request creation. OCE can rotate the GitHub App token without
-  restarting Box. See the [managed Source and repository setup](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source).
+  restarting Box. See the [managed Source and repository setup](../../docs/reference/drivers/strands-box.md#use-a-managed-model-source).
 - **Direct API credentials, proposed separately.** [#7766](https://github.com/openclaw/openclaw-enterprise/pull/7766)
   covers direct bindings to static and OAuth Sources. It is not a prerequisite for the model
   and GitHub routes above.
