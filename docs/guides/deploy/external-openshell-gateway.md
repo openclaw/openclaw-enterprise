@@ -19,23 +19,23 @@ export OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE=/secure/openshell-clien
 ```
 
 The endpoint must be an `https` origin without a path; the token URL must be
-`https` (or `http` to a numeric loopback address), and the client-secret file
-must exist and be nonempty. The four variables select the external gateway
-together or not at all. When the gateway or the issuer uses a private
-certificate authority, also export `OCC_DEVELOPMENT_OPENSHELL_CA_FILE` with an
-absolute path to its PEM bundle; the launcher mounts it into the API and worker
-so both the gateway connection and the token request trust it. Without it the
-controllers' system trust store applies. The [protected profile](local-openshell-images.md#select-the-protected-profile)
-cannot select an external gateway; the launcher refuses that combination.
+the issuer's full token endpoint over `https` (or `http` to a numeric loopback
+address), and the client-secret file must exist and be nonempty. The four
+variables select the external gateway together or not at all. When the gateway
+or the issuer uses a private certificate authority, also export
+`OCC_DEVELOPMENT_OPENSHELL_CA_FILE` with an absolute path to its PEM bundle;
+the launcher mounts it into the API and worker so both the gateway connection
+and the token request trust it. Without it the controllers' system trust store
+applies. The [protected profile](local-openshell-images.md#select-the-protected-profile)
+cannot select an external gateway, and the external gateway requires the
+Kubernetes-only control plane; the launcher refuses both combinations.
 
 ## What the launcher changes
 
 The launcher still installs the Agent Sandbox controller, RuntimeClass, and
 workspace chart in its k3d cluster, and still imports the supervisor and static
 sandbox launcher images its workspaces need, but skips the in-cluster gateway,
-its image, and its JWT assets. The Compose control plane serves the Console on
-the API origin; the native-administration browser domain requires the
-in-cluster gateway, so `OCC_DEVELOPMENT_BROWSER_PORT` must be unset. The Installation's `openshell` Backend
+its image, and its JWT assets. The Installation's `openshell` Backend
 authenticates with an OIDC client-credentials grant (see the
 [OpenShell Backend](../../reference/backends.md#openshell-gateway) reference),
 and the profile's NetworkPolicies admit the API, worker, and Agent Gateway
@@ -48,14 +48,26 @@ network policies come from that gateway, not from this profile.
 
 The external gateway must reconcile Workspaces in the launcher's cluster:
 
-1. configure its Kubernetes driver for `workspaceMode: operator` with the
-   `openshell.ai/openclaw-workspace` namespace selector the profile applies;
-2. give it access to the launcher's cluster; and
-3. expect the audience you request in its OIDC validation (OpenShell's default
-   is `openshell-cli`, which is the gateway's expected audience, not the client
-   ID).
+1. configure its Kubernetes driver for `workspaceMode: managed`, the same mode
+   the [bundled integration](../../reference/drivers/kubernetes-openshell-compute.md)
+   requires, with `allowed_pod_labels` covering `openclaw.dev/*`,
+   `app.kubernetes.io/name`, and `app.kubernetes.io/managed-by`;
+2. set the driver's `grpc_endpoint` to the gateway address the launcher's Pods
+   can reach, because Supervisor Pods dial it;
+3. point the driver's static `namespace` at an existing namespace in the
+   launcher's cluster, and put the gateway's CA bundle in a Secret in that
+   namespace named by `client_tls_secret_name`, so Supervisor Pods trust the
+   gateway's TLS;
+4. give the gateway's Kubernetes identity access to the launcher's cluster
+   (namespace, Sandbox, Pod, Secret, Service, and NetworkPolicy management in
+   managed mode); and
+5. configure its OIDC validation with the audience you request, and give the
+   OCC client's token the gateway's admin role (default `openshell-admin`) or
+   membership in every Workspace it reconcils. Tokens without that authority
+   are refused on Workspace operations.
 
-The credentialed OpenShell proofs in the
+The gateway's workspace namespaces are named `openshell-{gateway id}-{workspace}`;
+OCE never creates or labels them. The credentialed OpenShell proofs in the
 [testing guide](../../testing/openshell.md) run against the profile's own
 gateway; run them on a profile without this selection.
 
