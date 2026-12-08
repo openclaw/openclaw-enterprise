@@ -4396,9 +4396,16 @@ for (const viewport of consoleViewports) {
       await tab("Basics").click();
       // Moving on from the editor before the reply must leave focus on the chosen tab.
       await page.keyboard.press("ArrowRight");
+      // The Settings | JSON switch comes before the editor.
+      for (const stop of ["Settings", "JSON"]) {
+        await page.keyboard.press("Tab");
+        assert.equal(await hasFocus(page.getByRole("button", { name: stop, exact: true })), true);
+      }
       await page.keyboard.press("Tab");
       assert.equal(await hasFocus(page.getByLabel("Configuration JSON", { exact: true })), true);
-      await page.keyboard.press("Shift+Tab");
+      for (let stop = 0; stop < 3; stop += 1) {
+        await page.keyboard.press("Shift+Tab");
+      }
       // The last tab starts outside the visible strip on a phone.
       await page.keyboard.press("End");
       assert.equal(await hasFocus(workspace), true);
