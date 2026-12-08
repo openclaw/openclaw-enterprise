@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ControllerApp } from "../../apps/controller/src/index.ts";
 import type {
-  Configuration,
-  ConfigurationDriver,
   OpenClawConfigurationDocument,
+  PresetDraftTemplate,
 } from "../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
+  catalogRowNoModel,
   catalogRowUnselected,
   codexRuntimeOffProvider,
   keepRuntime,
@@ -17,36 +17,18 @@ import {
   runtimePoliciesConflict,
   selectableModelOffProvider,
 } from "../helpers/refusal-text.mjs";
-
-interface HttpResponse {
-  status: number;
-  body: unknown;
-}
-
-interface ConfigurationStore extends Pick<ConfigurationDriver, "update"> {
-  storedConfigurations(): Configuration[];
-}
-
-interface ModelPolicyContext {
-  app: ControllerApp;
-  collection: string;
-  configurationDriver: ConfigurationStore;
-}
-
-interface ModelPolicyAgent {
-  configurationDriver: ConfigurationStore;
-  configurationId: string;
-  created: HttpResponse;
-  item: string;
-  agentPath: string;
-  valid: OpenClawConfigurationDocument;
-}
+import type {
+  DeployRefusal,
+  HttpResponse,
+  SharedStoredConfigurationFixtures,
+  StoredConfigurationAgent,
+  StoredConfigurationContext,
+} from "./configuration-stored-fixtures.ts";
 
 type RuntimeDefaults = {
   model: string;
   models: Record<string, { agentRuntime: { id: string } }>;
 };
-type DeployRefusal = { message: string };
 type ModelPolicyRefusal = [
   name: string,
   values: OpenClawConfigurationDocument,
@@ -55,41 +37,26 @@ type ModelPolicyRefusal = [
 ];
 type IncompleteDraft = [name: string, values: OpenClawConfigurationDocument, deployMessage: string];
 
-interface ModelPolicyFixtures {
+interface ModelPolicyFixtures extends SharedStoredConfigurationFixtures {
   runtimeDefaults: RuntimeDefaults;
-  runtimeSelected: OpenClawConfigurationDocument;
-  kubernetesRuleFixture(computeId: string, ...rules: string[]): Promise<ModelPolicyContext>;
+  kubernetesRuleFixture(computeId: string, ...rules: string[]): Promise<StoredConfigurationContext>;
   storedRowAgent(
-    context: ModelPolicyContext,
+    context: StoredConfigurationContext,
     values: OpenClawConfigurationDocument,
     options: { name: string; secretName: string; executionMode?: "dedicated" },
-  ): Promise<ModelPolicyAgent>;
+  ): Promise<StoredConfigurationAgent>;
   setting(path: string, requirement: string): string;
-  refusedAtSaveAndDeploy(
-    context: ModelPolicyContext,
-    agent: ModelPolicyAgent,
-    values: OpenClawConfigurationDocument,
-    message: string,
-    deploy?: DeployRefusal,
-  ): Promise<void>;
   createAgentConfiguration(
-    context: ModelPolicyContext,
+    context: StoredConfigurationContext,
     values: OpenClawConfigurationDocument,
     label?: string,
   ): Promise<HttpResponse>;
-  updateSaved(
-    context: ModelPolicyContext,
-    item: string,
-    values: OpenClawConfigurationDocument,
-    label?: string,
+  savePreset(
+    context: StoredConfigurationContext,
+    template: PresetDraftTemplate,
+    name: string,
   ): Promise<HttpResponse>;
   request(app: ControllerApp, method: string, pathname: string): Promise<HttpResponse>;
-  assertRefused(response: HttpResponse, message: string, options?: { label?: string }): void;
-  writePastOcc(
-    store: ConfigurationStore,
-    configurationId: string,
-    values: OpenClawConfigurationDocument,
-  ): Promise<void>;
 }
 
 export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtures): void {
@@ -102,10 +69,72 @@ export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtu
     refusedAtSaveAndDeploy,
     createAgentConfiguration,
     updateSaved,
+    savePreset,
     request,
     assertRefused,
     writePastOcc,
   } = fixtures;
+
+  test("Configuration save refuses a provider catalog row that no model selection names, with deployment's text", async () => {
+    // Finding 3019. Save and deployment must agree even for rows stored by older releases.
+    const context = await kubernetesRuleFixture(
+      "compute-catalog-integration",
+      "validateHarnessAuth",
+    );
+    const withCatalog = (
+      ids: readonly string[],
+      agents: OpenClawConfigurationDocument = { defaults: runtimeDefaults },
+    ): OpenClawConfigurationDocument => ({
+      agents,
+      models: { providers: { openai: { models: ids.map((id) => ({ id })) } } },
+    });
+    const selected = withCatalog(["gpt-4.1"]);
+    const agent = await storedRowAgent(context, selected, {
+      name: "Catalog consumer",
+      secretName: "catalog-key",
+    });
+    const provider = "models.providers.openai";
+    await refusedAtSaveAndDeploy(
+      context,
+      agent,
+      withCatalog(["gpt-4.1", "gpt-unselected"]),
+      catalogRowUnselected(provider),
+    );
+    await refusedAtSaveAndDeploy(
+      context,
+      agent,
+      withCatalog(["gpt-4.1"], {}),
+      catalogRowNoModel(provider),
+    );
+
+    const fallback = { primary: "openai/gpt-4.1", fallbacks: ["openai/gpt-4.1-mini"] };
+    for (const values of [
+      withCatalog(["openai/gpt-4.1"]),
+      withCatalog(["gpt-4.1", "gpt-4.1-mini"], {
+        defaults: { ...runtimeDefaults, model: fallback },
+      }),
+      withCatalog(["gpt-4.1"], { entries: { main: { model: "openai/gpt-4.1" } } }),
+    ]) {
+      await updateSaved(context, agent.item, values, JSON.stringify(values));
+    }
+
+    // Presets defer the check until launch supplies the model and catalog row.
+    for (const [index, model] of ["openai/{{ vars.model }}", "{{ vars.model }}"].entries()) {
+      const waiting = await savePreset(
+        context,
+        {
+          variables: { model: { type: "string" }, row: { type: "string" } },
+          configuration: {
+            values: withCatalog(["{{ vars.row }}"], {
+              defaults: { model, models: { [model]: { agentRuntime: { id: "openclaw" } } } },
+            }),
+          },
+        },
+        `Catalog-deferred-${index}`,
+      );
+      assert.equal(waiting.status, 201, `${model}: ${JSON.stringify(waiting.body)}`);
+    }
+  });
 
   test("Configuration admits an exact selectable Codex catalog row without a fallback", async () => {
     const context = await kubernetesRuleFixture(
