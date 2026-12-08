@@ -33,15 +33,32 @@ Keep ordinary Slack user and channel IDs in Configuration.
 [ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
 [#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
 
+## Development mode
+
+[#8235](https://github.com/openclaw/openclaw-enterprise/pull/8235) implements
+[per-deployment consent](../rfcs/20261205-development-mode.md). The
+[deployment reference](../../docs/reference/agents/deployment.md#development-mode)
+lists the three conditions. Plain Kubernetes Codex and the default Strands
+receiver can now use a static Source with consent. A separate Gateway never
+receives that Harness binding.
+
+- **Admission.** The SSH deployment test refuses a credential-free Embedded
+  Agent until the deployer opts in. The Console test does the same for Codex
+  without a Sandbox. PostgreSQL cases cover a shared webhook, the copyable Git
+  broker token and an isolated Gateway that needs no opt-in.
+- **Retries and changes.** First deployment and guided creation reject a changed
+  choice on replay. The Worker refuses a queued interceptor revision if the
+  Installation switches to the direct receiver. The original owner can finish
+  cleanup. Revoking Source access also blocks launch. Opting in cannot authorize
+  a renewable credential for direct delivery.
+- **Limits.** The Worker cases use real PostgreSQL and controlled runtime
+  services. Verify isolation in a confined Box before relying on the stock
+  interceptor. A failed Proxy request must never select direct delivery.
+
 ## Remaining work
 
-Retire the public resource after the last caller moves.
-
-- [ ] **Dedicated models.** Require a Credential Proxy. Plain Kubernetes
-      Codex still uses a direct key. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-      covers managed stock Strands Box. Its default receiver still needs a
-      replacement. Verify startup, denial and renewal. Refuse unsupported placements
-      before deployment.
+- [ ] Verify native startup, denial and renewal for
+      [managed stock Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8191).
 - [ ] **Retirement.** Once no caller needs a public Secret, settle affected
       revisions and remove obsolete values through their original Driver. Confirm
       deletion before dropping ownership records. Retain enough state to retry if
