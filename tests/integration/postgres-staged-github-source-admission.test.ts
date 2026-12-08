@@ -53,6 +53,7 @@ import {
   type AgentRevision,
   type ComputeRevisionContext,
   type CredentialSource,
+  type DeploymentRequestMatch,
 } from "../../packages/contracts/src/index.ts";
 import type {
   AgentWire,
@@ -5488,13 +5489,43 @@ test(
     };
     await driver.create(boundStorage, JSON.stringify(boundReceipt));
     const boundRevisionId = `rev_${randomUUID()}`;
+    const historicalRevision: AgentRevision = JSON.parse(
+      JSON.stringify(revisions[0])
+        .replaceAll(revisions[0]!.id, boundRevisionId)
+        .replaceAll(replacementSourceId, boundSourceId),
+    );
+    assert.ok(historicalRevision.credentialDeployment && historicalRevision.sandboxPolicy);
+    // This Source predates Actions admission and has no Actions permission. The
+    // modern revision copied above must not lend its later API or storage grants
+    // to this historical fixture; retain its Git/PR scope and renewal assertions.
+    const withoutActions = ({ host, requestPolicy }: DeploymentRequestMatch) =>
+      !GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(host) &&
+      !(
+        host === "api.github.com" &&
+        requestPolicy?.path.startsWith(`/repos/${fixtureRepository}/actions/`)
+      );
+    const historicalDeployment = historicalRevision.credentialDeployment;
+    const { deploymentGrants, ...historicalSandbox } = historicalRevision.sandboxPolicy;
+    const retainedGrants = deploymentGrants?.filter(
+      ({ host }) => !GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(host),
+    );
     const boundRevision = await state.transact((unit) =>
       unit.revisions.createRevision({
-        ...JSON.parse(
-          JSON.stringify(revisions[0])
-            .replaceAll(revisions[0]!.id, boundRevisionId)
-            .replaceAll(replacementSourceId, boundSourceId),
-        ),
+        ...historicalRevision,
+        sandboxPolicy: {
+          ...historicalSandbox,
+          ...(retainedGrants?.length ? { deploymentGrants: retainedGrants } : {}),
+        },
+        credentialDeployment: {
+          ...historicalDeployment,
+          networkAccessPolicy: {
+            allowed: historicalDeployment.networkAccessPolicy.allowed.filter(withoutActions),
+          },
+          injectionPolicies: historicalDeployment.injectionPolicies.map((policy) => ({
+            ...policy,
+            allowedRequests: policy.allowedRequests.filter(withoutActions),
+          })),
+        },
         revision: revisions[0]!.revision + 1,
       }),
     );
