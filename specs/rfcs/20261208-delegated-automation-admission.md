@@ -13,6 +13,9 @@ author: sallyom
 
 ## Summary
 
+The current OpenClaw Gateway Control UI lacks support for saving and running
+unattended automations under an OCC-delegated human identity.
+
 OpenClaw Control Plane (OCC) should verify the original human requester's current `agent:administer` access on the same Agent before each unattended automation start. The OpenClaw Gateway owns the job and schedule. OCC owns the decision to let the job start using that person's delegated authority. The decision survives neither a failed verification nor the next scheduled occurrence.
 
 ## Motivation
