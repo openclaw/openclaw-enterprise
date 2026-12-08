@@ -10,8 +10,8 @@ import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { registerManagedMcpAudit } from "./managed-mcp.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink } from "./sink.mjs";
-import { observeChannelHook, observeModelHook } from "./hook-observations.mjs";
-import { createTranscriptCapture } from "./transcript-observations.mjs";
+import { observeChannelHook, observeModelHook } from "./hook-observations.ts";
+import { createTranscriptCapture } from "./transcript-observations.ts";
 import {
   createToolAudit,
   registerCodexGuardianSubscription,

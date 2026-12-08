@@ -1907,10 +1907,7 @@ test(
       [126, "preAgentRevisionDevelopment"],
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
-      [129, "preAsyncAuditWorkProgress"],
-      [130, "preProtectedAuditContent"],
-      [131, "preDeletedAgentAudit"],
-      [132, "preAuditPurgeLifecycle"],
+      [129, "preAuditMilestone4"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3871,10 +3868,7 @@ test(
       [126, "preAgentRevisionDevelopment"],
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
-      [129, "preAsyncAuditWorkProgress"],
-      [130, "preProtectedAuditContent"],
-      [131, "preDeletedAgentAudit"],
-      [132, "preAuditPurgeLifecycle"],
+      [129, "preAuditMilestone4"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6779,10 +6773,7 @@ test(
       [126, "preAgentRevisionDevelopment"],
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
-      [129, "preAsyncAuditWorkProgress"],
-      [130, "preProtectedAuditContent"],
-      [131, "preDeletedAgentAudit"],
-      [132, "preAuditPurgeLifecycle"],
+      [129, "preAuditMilestone4"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6957,10 +6948,7 @@ test(
       [126, "preAgentRevisionDevelopment"],
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
-      [129, "preAsyncAuditWorkProgress"],
-      [130, "preProtectedAuditContent"],
-      [131, "preDeletedAgentAudit"],
-      [132, "preAuditPurgeLifecycle"],
+      [129, "preAuditMilestone4"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7694,10 +7682,7 @@ test(
       [126, "preAgentRevisionDevelopment"],
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
-      [129, "preAsyncAuditWorkProgress"],
-      [130, "preProtectedAuditContent"],
-      [131, "preDeletedAgentAudit"],
-      [132, "preAuditPurgeLifecycle"],
+      [129, "preAuditMilestone4"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7742,8 +7727,6 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [132, "CREATE FUNCTION"],
-                [130, "GRANT"],
                 [129, "GRANT"],
                 [128, "DROP TABLE"],
                 [126, "ALTER TABLE"],
@@ -7832,17 +7815,9 @@ test(
               AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
               AND cmd.command_tag = 'CREATE FUNCTION'
           ) THEN RETURN; END IF;`;
-        } else if (history === "preAuditPurgeLifecycle") {
-          failAt =
-            "IF to_regprocedure('occ.hold_deleted_agent_audit(text,text,text)') IS NULL THEN RETURN; END IF;";
-        } else if (history === "preDeletedAgentAudit") {
+        } else if (history === "preAuditMilestone4") {
           failAt =
             "IF to_regprocedure('occ.purge_agent_audit_batch(integer)') IS NULL THEN RETURN; END IF;";
-        } else if (history === "preProtectedAuditContent") {
-          failAt =
-            "IF to_regprocedure('occ.expire_audit_content(integer)') IS NULL THEN RETURN; END IF;";
-        } else if (history === "preAsyncAuditWorkProgress") {
-          failAt = "IF to_regclass('occ.deleted_agents') IS NULL THEN RETURN; END IF;";
         } else if (
           history === "preEmbeddedModelCredentialSources" ||
           history === "preHarnessCredentialSources"
@@ -8707,7 +8682,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 130 });
+    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 129 });
     const namespace = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -8758,7 +8733,7 @@ test(
       (await db.app.query("SELECT 1 FROM occ.agent_revisions WHERE id=$1", [revision])).rowCount,
       0,
     );
-    await installCanonicalPrefix(db, 133, { from: 130 });
+    await installCanonicalPrefix(db, 130, { from: 129 });
     assert.equal(
       (
         await db.app.query(
@@ -8794,7 +8769,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "protected_content", { prefix: 131 });
+    const db = await historyDatabase(context, fixture, "protected_content", { prefix: 130 });
     const namespace = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -9023,7 +8998,7 @@ test(
       await state?.close();
     });
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "protected_writer", { prefix: 131 });
+    const db = await historyDatabase(context, fixture, "protected_writer", { prefix: 130 });
     const namespaceId = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,

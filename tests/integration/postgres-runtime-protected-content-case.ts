@@ -262,9 +262,11 @@ export async function checkRuntimeProtectedContent(
       toolName: "read",
       observedBy: "gateway_hook",
     };
+    const captureStatus = sink.captureStatus();
+    assert.ok(captureStatus);
     const envelope = {
       event,
-      policyVersion: sink.captureStatus().version,
+      policyVersion: captureStatus.version,
       items: [{ kind: "tool_arguments", value: { path: "/tmp/replay" } }],
     };
     const health = fixture.state.auditDelivery.health();
@@ -405,12 +407,14 @@ export async function checkRuntimeProtectedContent(
         .id;
       const makeObservation = () => {
         const id = `aud_${randomUUID()}`;
+        const pressureCaptureStatus = sink.captureStatus();
+        assert.ok(pressureCaptureStatus);
         const item = auditContentCipher("pressure-fixture-secret-32-byte-minimum").protect(
           { installationId, namespaceId: namespace.id, agentId: agent.id, eventId: id },
           "model_request",
           "x".repeat(2048),
           {
-            version: sink.captureStatus().version,
+            version: pressureCaptureStatus.version,
             enabled: true,
             contentRetentionDays: 1,
             maxItemBytes: 4096,

@@ -231,7 +231,7 @@ export function registerDeploymentAuthorizationEvidenceCase(
           const receipt = checkedInjectedBody(response, 202, FirstDeploymentReceiptResponse).data;
           const recovered = await occ.recoverAgentFirstDeployment(
             fixture.principal.id,
-            { namespaceId: namespace.id, agentId: targetAgent.id },
+            { namespaceId: namespace.id, agentId: targetAgent.id, development: true },
             intent,
           );
           assert.equal(recovered?.revisionId, receipt.revisionId);

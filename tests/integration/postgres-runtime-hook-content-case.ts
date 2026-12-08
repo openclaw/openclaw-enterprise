@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import {
   observeChannelHook,
   observeModelHook,
-} from "../../deploy/runtime/managed-runtime-audit/hook-observations.mjs";
+} from "../../deploy/runtime/managed-runtime-audit/hook-observations.ts";
 import type { createAuditDelivery } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
-import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.mjs";
+import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 

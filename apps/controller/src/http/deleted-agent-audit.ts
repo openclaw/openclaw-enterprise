@@ -48,8 +48,10 @@ export function createDeletedAgentReader(secret: string) {
         value.limit < 1 ||
         value.limit > 100 ||
         (limit !== undefined && limit !== value.limit) ||
-        !/^agt_[0-9a-f-]{36}$/.test(value.position?.agentId) ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value.position?.deletedAt)
+        typeof value.position?.agentId !== "string" ||
+        typeof value.position?.deletedAt !== "string" ||
+        !/^agt_[0-9a-f-]{36}$/.test(value.position.agentId) ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value.position.deletedAt)
       ) {
         throw new Error();
       }

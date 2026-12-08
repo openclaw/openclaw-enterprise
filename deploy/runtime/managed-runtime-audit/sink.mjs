@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import { createRuntimeAuditReplaySigner, runtimeAuditReplayVerifier } from "./runtime-replay.ts";
-import { createRuntimeCaptureDelivery } from "./capture-delivery.mjs";
+import { createRuntimeCaptureDelivery } from "./capture-delivery.ts";
 
 const auditPath = "/internal/runtime-audit";
 const defaultPaths = {
@@ -549,18 +549,14 @@ export function createAuditDelivery(destination, ca, token, directory) {
         capture.reportDrop();
       }
     },
-    deferCapture,
     prepareCapture(items, owned = false) {
       return capture.prepareHeld(items, owned);
     },
-    discardCapture(prepared) {
-      capture.abandonHeld(prepared);
-    },
-    submitCapture(event, prepared) {
-      try {
-        capture.submitHeld(JSON.parse(encode(event)), prepared);
-      } catch {
-        process.emitWarning("Protected runtime audit content could not be observed.");
+    discardCapture(prepared, report = false) {
+      if (report) {
+        capture.discardHeld(prepared);
+      } else {
+        capture.abandonHeld(prepared);
       }
     },
     emitPrepared(event, prepared) {

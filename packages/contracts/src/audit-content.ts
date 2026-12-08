@@ -94,6 +94,3 @@ export const AGENT_AUDIT_ACTIONS = [
   "agent.deletion.completed",
 ] as const;
 export type AgentAuditAction = (typeof AGENT_AUDIT_ACTIONS)[number];
-
-/** A turn observation must never be interpreted as a physical model request or retry. */
-export type ModelObservationUnit = "logical_call" | "physical_request" | "turn";

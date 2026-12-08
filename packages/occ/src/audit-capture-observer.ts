@@ -46,7 +46,7 @@ export class AuditCaptureObserver {
   private closed = false;
   private generation = 0;
   private completeOverrides = false;
-  private prewarming = false;
+  private prewarmPromise: Promise<void> | undefined;
   private owners = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private readonly options: {
@@ -85,35 +85,43 @@ export class AuditCaptureObserver {
       this.timer = undefined;
     }
   }
-  private async prewarm(installationId: string): Promise<void> {
-    if (this.closed || this.prewarming) {
-      return;
+  private prewarm(installationId: string): Promise<void> {
+    if (this.closed) {
+      return Promise.resolve();
     }
-    this.prewarming = true;
+    if (this.prewarmPromise !== undefined) {
+      return this.prewarmPromise;
+    }
     const generation = this.generation;
-    try {
-      const loaded = await this.options.startup(installationId, AbortSignal.timeout(250), [
-        ...this.recentlyUsed.keys(),
-      ]);
-      if (this.closed || generation !== this.generation) {
-        return;
-      }
-      this.rememberInstallation(loaded.installation);
-      this.snapshots.clear();
-      for (const namespace of loaded.namespaces.slice(0, 1024)) {
-        this.snapshots.set(namespace.id, { policy: namespace.policy, refreshedAt: Date.now() });
-      }
-      for (const namespace of loaded.recentNamespaces ?? []) {
-        if (this.recentlyUsed.has(namespace.id)) {
-          this.recent.set(namespace.id, { policy: namespace.policy, refreshedAt: Date.now() });
+    const run = (async () => {
+      try {
+        const loaded = await this.options.startup(installationId, AbortSignal.timeout(250), [
+          ...this.recentlyUsed.keys(),
+        ]);
+        if (this.closed || generation !== this.generation) {
+          return;
         }
+        this.rememberInstallation(loaded.installation);
+        this.snapshots.clear();
+        for (const namespace of loaded.namespaces.slice(0, 1024)) {
+          this.snapshots.set(namespace.id, { policy: namespace.policy, refreshedAt: Date.now() });
+        }
+        for (const namespace of loaded.recentNamespaces ?? []) {
+          if (this.recentlyUsed.has(namespace.id)) {
+            this.recent.set(namespace.id, { policy: namespace.policy, refreshedAt: Date.now() });
+          }
+        }
+        this.completeOverrides = loaded.completeOverrides;
+      } catch {
+        this.options.failure("AUDIT_POLICY_LOOKUP_UNAVAILABLE");
       }
-      this.completeOverrides = loaded.completeOverrides;
-    } catch {
-      this.options.failure("AUDIT_POLICY_LOOKUP_UNAVAILABLE");
-    } finally {
-      this.prewarming = false;
-    }
+    })().finally(() => {
+      if (this.prewarmPromise === run) {
+        this.prewarmPromise = undefined;
+      }
+    });
+    this.prewarmPromise = run;
+    return run;
   }
   rememberInstallation(record: VersionedPolicy<InstallationAuditCapturePolicy>): void {
     if (this.installation?.version !== record.version) {
@@ -198,6 +206,7 @@ export class AuditCaptureObserver {
   close(): void {
     this.closed = true;
     clearInterval(this.timer);
+    this.timer = undefined;
     for (const abort of this.refreshing.values()) {
       abort.abort();
     }
@@ -232,6 +241,7 @@ export class AuditCaptureObserver {
       return;
     }
     const content: SealedAuditContent[] = [];
+    const cipher = policy ? auditContentCipher(secret) : undefined;
     const descriptors = items.map(({ kind, value, available, partial, redacted }, ordinal) => {
       if (!policy) {
         if (!stableRuntime) {
@@ -245,7 +255,7 @@ export class AuditCaptureObserver {
         }
         return { kind, status: "unavailable" as const, capturePolicyVersion: policy.version };
       }
-      const item = auditContentCipher(secret).protect(
+      const item = cipher!.protect(
         {
           installationId: event.installationId,
           namespaceId,

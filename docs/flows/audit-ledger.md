@@ -184,14 +184,14 @@ its 204 confirms evidence persistence. Gateway and OpenShell capacity tiers
 still return retryable failures to their evidence producers. OpenShell network
 policy enforcement remains independent of this receiver.
 
-`hook-observations.mjs:observeChannelHook` reports only channel facts supplied by
+`hook-observations.ts:observeChannelHook` reports only channel facts supplied by
 the public hooks. Telegram `edited_message` and `edited_channel_post` updates
 produce an edit observation; an explicit `success: false` produces a failed
 send observation. Neither outcome establishes downstream delivery. Protected
 content uses the effective capture policy and separate encrypted delivery.
-`capture-delivery.mjs:createRuntimeCaptureDelivery` retries each content-loss report with an immutable revision-scoped batch ID. `PostgresPlatformState.reportGatewayRuntimeCaptureGap` commits one idempotent gap row before updating independent delivery health; retries cannot count the same batch twice. Partial or unavailable runtime content counts as a loss only on the first committed descriptor, including when queue pressure substitutes an unavailable sidecar. A downgraded runtime replay keeps the original opaque reference so a previously committed capture remains authoritative. Local discards are known losses; an in-flight or retried HTTPS write without an acknowledgement is unconfirmed, even if its receiver may have saved it. Shutdown drains protected and metadata delivery concurrently within a deadline, then reports discarded content without placing text in the gap report.
+`capture-delivery.ts:createRuntimeCaptureDelivery` retries each content-loss report with an immutable revision-scoped batch ID. `PostgresPlatformState.reportGatewayRuntimeCaptureGap` commits one idempotent gap row before updating independent delivery health; retries cannot count the same batch twice. Partial or unavailable runtime content counts as a loss only on the first committed descriptor, including when queue pressure substitutes an unavailable sidecar. A downgraded runtime replay keeps the original opaque reference so a previously committed capture remains authoritative. Local discards are known losses; an in-flight or retried HTTPS write without an acknowledgement is unconfirmed, even if its receiver may have saved it. Shutdown drains protected and metadata delivery concurrently within a deadline, then reports discarded content without placing text in the gap report.
 
-`transcript-observations.mjs:createTranscriptCapture` observes linked committed
+`transcript-observations.ts:createTranscriptCapture` observes linked committed
 user rows only with conversation access. It projects visible text blocks and
 approved attachment details, excluding reasoning and unknown fields. It seals
 input and reply candidates in a bounded volatile buffer. The active owner keeps

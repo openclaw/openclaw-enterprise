@@ -225,10 +225,12 @@ export function createAgentAuditReader({
       },
       observation,
     ).then((record) => {
-      try {
-        auditState?.rememberInstallation(record);
-      } catch {
-        /* Cache failure cannot undo the saved policy. */
+      if (policy !== undefined) {
+        try {
+          auditState?.rememberInstallation(record);
+        } catch {
+          /* Cache failure cannot undo the saved policy. */
+        }
       }
       return record;
     });
@@ -268,10 +270,12 @@ export function createAgentAuditReader({
       },
       observation,
     ).then((view) => {
-      try {
-        auditState?.rememberNamespace(namespaceId, view.effective);
-      } catch {
-        /* Cache failure cannot undo the saved policy. */
+      if (policy !== undefined) {
+        try {
+          auditState?.rememberNamespace(namespaceId, view.effective);
+        } catch {
+          /* Cache failure cannot undo the saved policy. */
+        }
       }
       return view;
     });
@@ -286,6 +290,7 @@ export function createAgentAuditReader({
       state: AgentAuditState<PlatformUnitOfWork>,
       unit: PlatformUnitOfWork,
       decision: AuthorizationSnapshot,
+      historyCoverage?: "complete" | "legacy_incomplete",
     ) => Promise<{ result: T; disclosure?: AuditEvent }>,
   ) {
     const state = auditState;
@@ -336,18 +341,21 @@ export function createAgentAuditReader({
         ))
       ) {
         throw new ScopeViolationError(
-          "The active Agent does not belong to the exact ready Namespace.",
+          access === "metadata" || access === "message"
+            ? "The Agent does not belong to the exact ready Namespace."
+            : "The deleted Agent does not belong to the exact ready Namespace.",
         );
       }
-      if (
-        (access === "metadata" || access === "message") &&
-        (await state.historyCoverage(unit, namespaceId, agentId)) === "legacy_incomplete"
-      ) {
+      const coverage =
+        access === "metadata" || access === "message"
+          ? await state.historyCoverage(unit, namespaceId, agentId)
+          : undefined;
+      if (coverage === "legacy_incomplete") {
         throw new ScopeViolationError(
           "Retained evidence is unavailable because its prior audit restrictions are unknown.",
         );
       }
-      const { result, disclosure } = await read(state, unit, await check());
+      const { result, disclosure } = await read(state, unit, await check(), coverage);
       if (disclosure !== undefined) {
         await state.recordDisclosure(unit, disclosure);
       }
@@ -518,13 +526,10 @@ export function createAgentAuditReader({
       agentId,
       holdSession,
       "metadata",
-      async (state, unit, decision) => {
+      async (state, unit, decision, coverage) => {
         const entries = await state.list(unit, namespaceId, agentId, selection);
         const events = entries.slice(0, selection.limit);
-        const historyCoverage =
-          selection.projectionVersion === 6
-            ? await state.historyCoverage(unit, namespaceId, agentId)
-            : undefined;
+        const historyCoverage = selection.projectionVersion === 6 ? coverage : undefined;
         return {
           result: {
             events,

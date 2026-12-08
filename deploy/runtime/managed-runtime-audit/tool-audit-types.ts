@@ -47,9 +47,7 @@ export type ToolAuditSink = {
   capture?(row: RuntimeToolRow, items: readonly RuntimeCaptureItem[]): void;
   emitWithContent?(row: RuntimeToolRow, items: readonly RuntimeCaptureItem[]): void;
   prepareCapture?(items: readonly RuntimeCaptureItem[]): PreparedRuntimeCapture | undefined;
-  submitCapture?(row: RuntimeToolRow, prepared: PreparedRuntimeCapture): void;
-  discardCapture?(prepared: PreparedRuntimeCapture): void;
-  deferCapture?(work: () => void): boolean;
+  discardCapture?(prepared: PreparedRuntimeCapture, report?: boolean): void;
 };
 
 export type RuntimeCaptureItem = {

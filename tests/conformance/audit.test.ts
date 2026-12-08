@@ -62,7 +62,7 @@ import {
   type GuardianEvent,
 } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
-import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.mjs";
+import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
@@ -1251,8 +1251,12 @@ test("transcript capture fences reopened runs and excludes ambiguous linked inpu
       held.set(id, items);
       return { id };
     },
-    discardCapture(handle: { id: string }) {
+    discardCapture(handle: { id: string }, report = false) {
+      const items = held.get(handle.id);
       held.delete(handle.id);
+      if (report) {
+        drops += Array.isArray(items) ? items.length : 1;
+      }
     },
     emitPrepared(event: Record<string, unknown>, handle: { id: string }) {
       emitted.push({ event, items: held.get(handle.id) });

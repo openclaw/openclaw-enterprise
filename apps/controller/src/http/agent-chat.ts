@@ -275,7 +275,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
                 ? observedOutput
                 : { available: false, value: undefined }),
             };
-      if (item && options.observeContent?.(event, [item])) {
+      if (options.observeContent?.(event, [item])) {
         return;
       }
       await options.auditSink.append(event);

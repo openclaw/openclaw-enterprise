@@ -266,16 +266,7 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespaceSecretRetirement";
   }
   if (count === 129 && completedCount > 129) {
-    return "preAsyncAuditWorkProgress";
-  }
-  if (count === 130 && completedCount > 130) {
-    return "preProtectedAuditContent";
-  }
-  if (count === 131 && completedCount > 131) {
-    return "preDeletedAgentAudit";
-  }
-  if (count === 132 && completedCount > 132) {
-    return "preAuditPurgeLifecycle";
+    return "preAuditMilestone4";
   }
   if (count === completedCount) {
     return "completed";

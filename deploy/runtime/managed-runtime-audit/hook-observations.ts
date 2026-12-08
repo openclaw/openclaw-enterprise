@@ -1,14 +1,78 @@
 // Public, permission-checked OpenClaw hooks expose logical turn and channel facts.
 // They do not attest physical model requests, retry attempts, or downstream delivery.
-export function observeModelHook(sink, phase, event) {
+
+export type HookCaptureItem = {
+  kind:
+    | "model_request"
+    | "model_response"
+    | "message_input"
+    | "message_output"
+    | "channel_message_edit"
+    | "attachment_details";
+  value?: unknown;
+  available?: boolean;
+  partial?: boolean;
+};
+
+export type HookObservationSink = {
+  emitWithContent?(event: Record<string, unknown>, items: readonly HookCaptureItem[]): void;
+  reportCaptureDrop?(count?: number): void;
+};
+
+export type ModelHookEvent = {
+  sessionId?: string;
+  runId?: string;
+  provider?: string;
+  model?: string;
+  prompt?: unknown;
+  systemPrompt?: unknown;
+  historyMessages?: unknown;
+  tools?: unknown;
+  imagesCount?: unknown;
+  assistantTexts?: unknown;
+  lastAssistant?: unknown;
+};
+
+export type ChannelHookMediaItem = {
+  contentType?: unknown;
+  kind?: unknown;
+  [key: string]: unknown;
+};
+
+export type ChannelHookEvent = {
+  runId?: unknown;
+  messageId?: unknown;
+  sessionKey?: unknown;
+  content?: unknown;
+  success?: unknown;
+  providerUpdate?: { kind?: unknown; [key: string]: unknown } | null;
+  media?: readonly ChannelHookMediaItem[];
+  originalMedia?: readonly ChannelHookMediaItem[];
+  [key: string]: unknown;
+};
+
+export type ChannelHookContext = {
+  channelId?: unknown;
+  runId?: unknown;
+  messageId?: unknown;
+  sessionKey?: unknown;
+  [key: string]: unknown;
+};
+
+export function observeModelHook(
+  sink: HookObservationSink | null | undefined,
+  phase: "input" | "output",
+  event: ModelHookEvent | null | undefined,
+): void {
   if (
     !sink?.emitWithContent ||
     !event?.sessionId ||
     !event.runId ||
     !event.provider ||
     !event.model
-  )
+  ) {
     return;
+  }
   const input = phase === "input";
   const row = {
     action: input ? "agent.model_input.observed" : "agent.model_response.observed",
@@ -43,9 +107,15 @@ export function observeModelHook(sink, phase, event) {
   ]);
 }
 
-export function observeChannelHook(sink, phase, event, context) {
-  if (!sink?.emitWithContent || typeof context?.channelId !== "string" || !context.channelId)
+export function observeChannelHook(
+  sink: HookObservationSink | null | undefined,
+  phase: "received" | "sent",
+  event: ChannelHookEvent | null | undefined,
+  context: ChannelHookContext | null | undefined,
+): void {
+  if (!sink?.emitWithContent || typeof context?.channelId !== "string" || !context.channelId) {
     return;
+  }
   const incoming = phase === "received";
   if (!incoming && typeof event?.success !== "boolean") {
     sink.reportCaptureDrop?.();
@@ -56,8 +126,7 @@ export function observeChannelHook(sink, phase, event, context) {
   const rawMessageId = event?.messageId ?? context.messageId;
   const messageId = typeof rawMessageId === "string" && rawMessageId ? rawMessageId : undefined;
   const rawSessionKey = event?.sessionKey ?? context.sessionKey;
-  const sessionKey =
-    typeof rawSessionKey === "string" && rawSessionKey ? rawSessionKey : undefined;
+  const sessionKey = typeof rawSessionKey === "string" && rawSessionKey ? rawSessionKey : undefined;
   const providerUpdateKind =
     typeof event?.providerUpdate?.kind === "string" && event.providerUpdate.kind
       ? event.providerUpdate.kind
@@ -65,8 +134,8 @@ export function observeChannelHook(sink, phase, event, context) {
   const edited =
     incoming &&
     context.channelId === "telegram" &&
-    ["edited_message", "edited_channel_post"].includes(providerUpdateKind);
-  const failed = !incoming && event.success === false;
+    (providerUpdateKind === "edited_message" || providerUpdateKind === "edited_channel_post");
+  const failed = !incoming && event?.success === false;
   const row = {
     action: edited
       ? "agent.channel_message.edited"
@@ -80,12 +149,12 @@ export function observeChannelHook(sink, phase, event, context) {
     ...(runId ? { turnId: runId } : {}),
     ...(messageId ? { messageId } : {}),
     ...(incoming && providerUpdateKind ? { providerUpdateKind } : {}),
-    ...(!incoming ? { sendSuccess: event.success } : {}),
+    ...(!incoming ? { sendSuccess: event?.success } : {}),
     ...(failed ? { outcome: "failed" } : {}),
     provenance: incoming ? "message_received_hook" : "message_sent_hook",
     coverage: "partial",
   };
-  const items = [
+  const items: HookCaptureItem[] = [
     {
       kind: edited ? "channel_message_edit" : incoming ? "message_input" : "message_output",
       value: event?.content,
@@ -99,7 +168,7 @@ export function observeChannelHook(sink, phase, event, context) {
         ? event.originalMedia
         : undefined;
     if (media?.length) {
-      const details = [];
+      const details: Array<{ mimeType?: string; type?: string }> = [];
       for (let i = 0; i < Math.min(media.length, 256); i++) {
         const item = media[i];
         details.push({

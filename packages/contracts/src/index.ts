@@ -1781,7 +1781,6 @@ export type {
   AuditContentKind,
   InstallationAuditCapturePolicy,
   NamespaceAuditCapturePolicy,
-  ModelObservationUnit,
 } from "./audit-content.ts";
 
 export {
