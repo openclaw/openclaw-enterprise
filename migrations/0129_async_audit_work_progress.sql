@@ -20,7 +20,7 @@ FROM occ.audit_events event JOIN occ.controller_work work
  AND event.resource_kind = 'agent_revision' AND event.resource_id = work.revision_id
  AND event.kind = 'mutation' AND event.action = 'reconcile'
  AND event.details->>'workId' = work.idempotency_key AND event.occurred_at >= work.created_at
-WHERE event.details->>'reasonCode' IS NOT NULL;
+WHERE event.details->>'reasonCode' IS NOT NULL AND event.outcome IN ('success', 'failure');
 --> statement-breakpoint
 GRANT SELECT, INSERT, DELETE ON occ.controller_work_progress TO occ_app;
 --> statement-breakpoint

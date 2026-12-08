@@ -115,13 +115,13 @@ const attachmentDetailKey =
 const credentialHeader =
   /(\b(?:cookie|set-cookie|authorization|proxy-authorization)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu;
 const credentialField = new RegExp(
-  String.raw`\b${credentialKey.source}(?:\\*["'])?\s*[:=]\s*`,
+  String.raw`${credentialKey.source}[A-Za-z0-9_-]{0,64}(?:\\*["'])?\s*[:=]\s*`,
   "giu",
 );
 const privateKey =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu;
 const signedParameter = new RegExp(
-  `[?&](?:x-amz-|(?:signature|sig|key|se|sp|${credentialKey.source})=)`,
+  `[?&](?:x-amz-|(?:signature|sig|key|se|sp)=|[^&#=]{0,128}${credentialKey.source}[^&#=]{0,128}=)`,
   "iu",
 );
 const attachmentContainer = /^(?:attachments?|files?|media|images?|audio|video|documents?)$/iu;

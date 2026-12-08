@@ -800,8 +800,7 @@ export class PostgresWorkQueue {
   private readonly controlPlaneAuditEnabled: boolean;
   private readonly observeAudit: PostgresWorkQueueOptions["observeAudit"];
   private readonly stagedRetirementDriver:
-    | Readonly<{ readonly id: string; readonly implementation: string }>
-    | undefined;
+    Readonly<{ readonly id: string; readonly implementation: string }> | undefined;
 
   constructor(client: PostgresQueryClient, options: PostgresWorkQueueOptions = {}) {
     this.client = client;

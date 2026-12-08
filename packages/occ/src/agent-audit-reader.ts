@@ -444,6 +444,7 @@ export function createAgentAuditReader({
       job: import("./ports/agent-audit.ts").AgentAuditDeletionJob,
     ) => AuditEvent,
   ) {
+    let failedObservation = false;
     const result = await withAgentAuditAuthority(
       principalId,
       namespaceId,
@@ -477,10 +478,23 @@ export function createAgentAuditReader({
           try {
             await unit.audit.append(observation(decision, job));
           } catch {
-            state.reportPolicyObservationFailure("lost");
+            failedObservation = true;
           }
         }
         return { result: job };
+      },
+    ).then(
+      (job) => {
+        if (failedObservation) {
+          auditState?.reportPolicyObservationFailure("lost");
+        }
+        return job;
+      },
+      (error: unknown) => {
+        if (failedObservation && error instanceof PostgresCommitOutcomeUnknownError) {
+          auditState?.reportPolicyObservationFailure("unconfirmed");
+        }
+        throw error;
       },
     );
     if (request) {

@@ -118,7 +118,8 @@ BEGIN
   INTO v_namespace, v_agent, v_expiry, v_status, v_descriptor_version
   FROM occ.audit_content_descriptors descriptor JOIN occ.audit_events event ON event.id = descriptor.event_id
   WHERE descriptor.ref = NEW.ref AND descriptor.removed_at IS NULL
-    AND event.namespace_id = descriptor.namespace_id AND event.resource_kind = 'agent' AND event.resource_id = descriptor.agent_id;
+    AND event.namespace_id = descriptor.namespace_id AND event.resource_kind = 'agent' AND event.resource_id = descriptor.agent_id
+  FOR SHARE OF descriptor;
   IF v_namespace IS NOT NULL THEN
     PERFORM pg_advisory_xact_lock_shared(hashtextextended('occ.audit-content-policy:' || NEW.installation_id || ':' || v_namespace, 0));
     IF v_allow_override THEN
@@ -128,7 +129,7 @@ BEGIN
     END IF;
   END IF;
   IF v_namespace IS NULL OR v_status NOT IN ('captured','truncated','redacted') OR v_expiry <= clock_timestamp()
-    OR v_expiry > clock_timestamp() + make_interval(days => v_days) OR octet_length(NEW.sealed) > v_max_item + 28
+    OR v_expiry > clock_timestamp() + make_interval(secs => v_days::double precision * 86400 + 60) OR octet_length(NEW.sealed) > v_max_item + 28
     OR v_override_enabled IS FALSE OR v_descriptor_version IS DISTINCT FROM v_version THEN
     RAISE EXCEPTION 'audit content policy or scope mismatch' USING ERRCODE = 'P0001';
   END IF;
@@ -215,6 +216,16 @@ DROP TRIGGER audit_runtime_and_chat_append_limits ON occ.audit_events;
 CREATE TRIGGER audit_all_append_limits BEFORE INSERT ON occ.audit_events FOR EACH ROW
   EXECUTE FUNCTION occ.guard_control_plane_audit_append();
 --> statement-breakpoint
+DROP TRIGGER gateway_runtime_audit_headroom ON occ.audit_events;
+--> statement-breakpoint
+CREATE TRIGGER gateway_runtime_audit_headroom
+BEFORE INSERT ON occ.audit_events FOR EACH ROW
+WHEN (NEW.kind = 'runtime_activity' AND (
+  NEW.details->>'runtimeSource' IN ('openclaw', 'codex')
+  OR NEW.details->'__occAuditMetadata'->>'source' IN ('openclaw', 'codex')
+))
+EXECUTE FUNCTION occ.guard_audit_append_headroom('90', 'gateway_runtime_audit_capacity');
+--> statement-breakpoint
 CREATE TRIGGER audit_content_descriptor_headroom BEFORE INSERT ON occ.audit_content_descriptors FOR EACH ROW
   EXECUTE FUNCTION occ.guard_audit_append_headroom('90', 'audit_content_descriptor_capacity');
 --> statement-breakpoint
@@ -239,13 +250,23 @@ BEGIN
   IF v_days IS NULL THEN RETURN 0; END IF;
   SELECT array_agg(id) INTO v_ids FROM (
     SELECT event.id FROM occ.audit_events event
-    WHERE event.occurred_at < statement_timestamp() - make_interval(days => v_days)
+    WHERE event.occurred_at < clock_timestamp() - make_interval(days => v_days)
       AND NOT EXISTS (SELECT 1 FROM occ.audit_content_descriptors descriptor
         WHERE descriptor.event_id = event.id AND descriptor.ref IS NOT NULL AND descriptor.removed_at IS NULL
-          AND descriptor.expires_at > statement_timestamp())
+          AND descriptor.expires_at > clock_timestamp())
     ORDER BY event.occurred_at, event.id LIMIT p_limit FOR UPDATE OF event SKIP LOCKED
   ) due;
   IF v_ids IS NULL THEN RETURN 0; END IF;
+  -- Re-check after holding FOR UPDATE locks on audit_events so a concurrent
+  -- content attachment that committed before the lock is never deleted.
+  SELECT array_agg(id) INTO v_ids FROM unnest(v_ids) AS id
+  WHERE NOT EXISTS (SELECT 1 FROM occ.audit_content_descriptors descriptor
+    WHERE descriptor.event_id = id AND descriptor.ref IS NOT NULL AND descriptor.removed_at IS NULL
+      AND descriptor.expires_at > clock_timestamp());
+  IF v_ids IS NULL THEN RETURN 0; END IF;
+  -- Lock descriptors before payloads to match expire_audit_content lock order.
+  PERFORM 1 FROM occ.audit_content_descriptors
+    WHERE event_id = ANY(v_ids) ORDER BY event_id, ordinal FOR UPDATE;
   DELETE FROM occ.audit_content_payloads payload USING occ.audit_content_descriptors descriptor
     WHERE payload.ref = descriptor.ref AND descriptor.event_id = ANY(v_ids);
   DELETE FROM occ.audit_content_descriptors WHERE event_id = ANY(v_ids);
@@ -259,6 +280,17 @@ END $$;
 REVOKE ALL ON FUNCTION occ.expire_audit_metadata(integer) FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION occ.expire_audit_metadata(integer) TO occ_app;
+--> statement-breakpoint
+CREATE FUNCTION occ.hold_audit_event(p_id text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, occ, pg_temp AS $$
+BEGIN
+  PERFORM 1 FROM occ.audit_events WHERE id = p_id FOR KEY SHARE;
+  RETURN FOUND;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.hold_audit_event(text) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION occ.hold_audit_event(text) TO occ_app;
 --> statement-breakpoint
 CREATE FUNCTION occ.guard_audit_event_mutation() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$

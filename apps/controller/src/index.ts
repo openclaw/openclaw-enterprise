@@ -2446,6 +2446,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 );
           },
         );
+        reply.header("cache-control", "no-store");
         reply.send({ data, meta: { requestId: request.id } });
       } catch (error) {
         if (error instanceof RangeError) {
@@ -2893,6 +2894,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               : undefined,
           ),
         );
+        reply.header("cache-control", "no-store");
         return reply.status(isRequest ? 202 : 200).send({ data, meta: { requestId: request.id } });
       }
       const auditRead = {

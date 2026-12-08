@@ -1508,6 +1508,9 @@ async function appendAuditRow(
       : new AuditAppendUnavailableError();
   }
   if (inserted.rowCount === 0) {
+    // Hold a KEY SHARE lock on the existing event via SECURITY DEFINER so
+    // concurrent metadata expiry cannot delete and allow ID reuse before content attaches.
+    await client.query("SELECT occ.hold_audit_event($1)", [event.id]);
     // Runtime producers with deterministic eventIds can re-emit identical evidence with
     // a new wall-clock occurredAt after a restart. Keep the original occurred_at immutable
     // and accept only when every non-timestamp evidence field matches exactly.
@@ -2217,7 +2220,8 @@ export class PostgresPlatformState implements PlatformStateStore {
             throw new ScopeViolationError("The audit event scope does not match.");
           }
           const evidence = event;
-          const retained = await appendAuditRow(client, evidence);
+          const matchOccurredAt = evidence.source !== "openclaw" && evidence.source !== "codex";
+          const retained = await appendAuditRow(client, evidence, matchOccurredAt);
           if (content?.length || evidence.content?.length) {
             // A quota wait must yield its shared capture-policy locks well before
             // an administrator's policy transaction deadline. Retry only evidence.

@@ -270,8 +270,9 @@ $$;
 CREATE FUNCTION occ.guard_deleted_agent_binding() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, occ, pg_temp AS $$
 BEGIN
-  IF NEW.resource_kind='agent' AND EXISTS (SELECT 1 FROM occ.deleted_agents WHERE namespace_id=NEW.namespace_id AND agent_id=NEW.resource_id) THEN
-    IF NEW.group_subject_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM occ.iam_identities WHERE id=NEW.identity_subject_id AND kind='principal' AND namespace_id IS NULL)
+  IF NEW.resource_kind='agent' AND EXISTS (SELECT 1 FROM occ.deleted_agents WHERE agent_id=NEW.resource_id AND (NEW.namespace_id IS NULL OR namespace_id=NEW.namespace_id)) THEN
+    PERFORM 1 FROM occ.iam_roles r WHERE r.id=NEW.role_id FOR SHARE;
+    IF NEW.namespace_id IS NULL OR NEW.group_subject_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM occ.iam_identities WHERE id=NEW.identity_subject_id AND kind='principal' AND namespace_id IS NULL)
       OR NOT EXISTS (SELECT 1 FROM occ.iam_roles r WHERE r.id=NEW.role_id AND r.namespace_id=NEW.namespace_id AND jsonb_array_length(r.permissions)>0
         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r.permissions) permission WHERE permission->>'resourceKind' IS DISTINCT FROM 'agent' OR coalesce(permission->>'action','') NOT IN ('read_audit','read_audit_content','delete_audit'))) THEN
       RAISE EXCEPTION 'deleted Agent bindings require a human and only direct audit permissions' USING ERRCODE='23514';
@@ -285,7 +286,7 @@ CREATE TRIGGER deleted_agent_binding_guard BEFORE INSERT OR UPDATE ON occ.iam_ac
 CREATE FUNCTION occ.guard_deleted_agent_role() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, occ, pg_temp AS $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM occ.iam_access_bindings b JOIN occ.deleted_agents d ON d.namespace_id=b.namespace_id AND d.agent_id=b.resource_id WHERE b.role_id=OLD.id AND b.resource_kind='agent')
+  IF EXISTS (SELECT 1 FROM occ.iam_access_bindings b JOIN occ.deleted_agents d ON d.agent_id=b.resource_id AND (b.namespace_id IS NULL OR d.namespace_id=b.namespace_id) WHERE b.role_id=OLD.id AND b.resource_kind='agent')
     AND (jsonb_array_length(NEW.permissions)=0 OR EXISTS (SELECT 1 FROM jsonb_array_elements(NEW.permissions) permission WHERE permission->>'resourceKind' IS DISTINCT FROM 'agent' OR coalesce(permission->>'action','') NOT IN ('read_audit','read_audit_content','delete_audit'))) THEN
     RAISE EXCEPTION 'a deleted Agent role may contain only audit permissions' USING ERRCODE='23514';
   END IF;

@@ -64,6 +64,7 @@ interface PendingEvent {
   readonly content?: readonly SealedAuditContent[];
   readonly replayRefs?: readonly (string | null)[];
   readonly fallbackContentCount?: number;
+  readonly fallbackContentCode?: string;
   attempts: number;
   uncertain: boolean;
   readonly gap?: Incident;
@@ -122,6 +123,7 @@ export class BackgroundAuditDelivery {
     content?: readonly SealedAuditContent[],
     replayRefs?: readonly (string | null)[],
     fallbackContentCount = 0,
+    fallbackContentCode?: string,
   ): boolean {
     if (
       replayRefs &&
@@ -221,7 +223,12 @@ export class BackgroundAuditDelivery {
       bytes,
       ...(sealed ? { content: sealed } : {}),
       ...(replayRefs ? { replayRefs: [...replayRefs] } : {}),
-      ...(fallbackContentCount ? { fallbackContentCount } : {}),
+      ...(fallbackContentCount
+        ? {
+            fallbackContentCount,
+            ...(fallbackContentCode ? { fallbackContentCode } : {}),
+          }
+        : {}),
       attempts: 0,
       uncertain: false,
     });
@@ -257,6 +264,7 @@ export class BackgroundAuditDelivery {
       undefined,
       replayRefs,
       runtime ? count : 0,
+      runtime ? code : undefined,
     );
     if (!runtime || !accepted) {
       this.recordContentLoss(code, count);
@@ -348,7 +356,7 @@ export class BackgroundAuditDelivery {
 
   private failure(
     code: string,
-    disposition: "failed" | "lost" | "unconfirmed" | "contentLost",
+    disposition: "failed" | "lost" | "unconfirmed" | "contentLost" | "contentUnconfirmed",
     count = 1,
     eventId?: string,
   ): void {
@@ -390,6 +398,10 @@ export class BackgroundAuditDelivery {
     }
     if (disposition === "contentLost") {
       this.lostContentItems += count;
+      this.incident.contentLost += count;
+    }
+    if (disposition === "contentUnconfirmed") {
+      this.unconfirmedContentItems += count;
       this.incident.contentLost += count;
     }
     this.reportHealth(reason);
@@ -460,10 +472,15 @@ export class BackgroundAuditDelivery {
         this.scheduleGapRetry();
       } else if (item.attempts >= this.maxAttempts) {
         this.remove(item);
-        if (item.fallbackContentCount) {
-          this.recordContentLoss("AUDIT_CONTENT_QUEUE_FULL", item.fallbackContentCount);
-        }
         const outcome = item.uncertain ? "unconfirmed" : "lost";
+        const contentCount = item.content?.length || item.fallbackContentCount || 0;
+        if (contentCount > 0) {
+          this.failure(
+            item.fallbackContentCode ?? code,
+            outcome === "unconfirmed" ? "contentUnconfirmed" : "contentLost",
+            contentCount,
+          );
+        }
         this.failure(code, outcome, 1, item.event.id);
         this.disposition(item.event, outcome);
       } else {
@@ -610,10 +627,15 @@ export class BackgroundAuditDelivery {
       if (item.gap) {
         this.mergeIncident(item.gap);
       } else {
-        if (item.fallbackContentCount) {
-          this.recordContentLoss("AUDIT_CONTENT_QUEUE_FULL", item.fallbackContentCount);
-        }
         const outcome = item === head || item.uncertain ? "unconfirmed" : "lost";
+        const contentCount = item.content?.length || item.fallbackContentCount || 0;
+        if (contentCount > 0) {
+          this.failure(
+            item.fallbackContentCode ?? "AUDIT_SHUTDOWN_TIMEOUT",
+            outcome === "unconfirmed" ? "contentUnconfirmed" : "contentLost",
+            contentCount,
+          );
+        }
         this.failure("AUDIT_SHUTDOWN_TIMEOUT", outcome, 1, item.event.id);
         this.disposition(item.event, outcome);
       }

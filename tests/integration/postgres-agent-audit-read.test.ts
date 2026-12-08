@@ -14,7 +14,7 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { disclosureChecks } from "./postgres-agent-audit-disclosure-case.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
@@ -701,22 +701,34 @@ test(
     assert.ok(Check(RequestId, accepted.meta.requestId));
     assert.notEqual(accepted.meta.requestId, requestId);
 
-    const read = await inject("GET", `${path}/audit-events?limit=100`);
-    assert.equal(read.statusCode, 200, read.body);
-    const page: AgentAuditPage = read.json().data;
-    assert.equal(page.nextCursor, null);
-    const deployments = page.events
-      .filter((event) => event.event === "agent_lifecycle")
-      .filter(
-        (event) =>
-          event.action === "openclaw.agents.deploy" &&
-          event.actorId === principal.id &&
-          event.outcome === "success",
-      );
+    // Under asynchronous Control Plane audit, the lost COMMIT reply cannot
+    // enqueue openclaw.agents.deploy without risking a false record on rollback.
+    // Recovery identifies the admitted revision through /revisions, records the
+    // unconfirmed audit delivery gap, and records subsequent confirmed deploys.
+    assert.ok(fixture.state.auditDelivery.health().unconfirmedEvents >= 1);
+    const read = await waitFor("subsequent confirmed deploy audit record", async () => {
+      const response = await inject("GET", `${path}/audit-events?limit=100`);
+      assert.equal(response.statusCode, 200, response.body);
+      const page: AgentAuditPage = response.json().data;
+      const deployments = page.events
+        .filter((event) => event.event === "agent_lifecycle")
+        .filter(
+          (event) =>
+            event.action === "openclaw.agents.deploy" &&
+            event.actorId === principal.id &&
+            event.outcome === "success",
+        );
+      return deployments.some((event) => event.requestId === accepted.meta.requestId)
+        ? { response, page, deployments }
+        : undefined;
+    });
+    assert.equal(read.page.nextCursor, null);
     const matches = (id: string) =>
-      deployments.filter((event) => event.requestId === id).map((event) => event.agentRevisionId);
-    assert.deepEqual(matches(requestId), [admitted.id]);
+      read.deployments
+        .filter((event) => event.requestId === id)
+        .map((event) => event.agentRevisionId);
+    assert.deepEqual(matches(requestId), []);
     assert.deepEqual(matches(accepted.meta.requestId), [accepted.data.id]);
-    assert.deepEqual(matches(read.json().meta.requestId), []);
+    assert.deepEqual(matches(read.response.json().meta.requestId), []);
   },
 );

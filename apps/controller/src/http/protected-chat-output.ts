@@ -71,6 +71,8 @@ export class ProtectedChatOutput {
         if (!Array.isArray(body.choices) || body.choices.length > 32) {
           return unavailable();
         }
+        const hasValue = (value: unknown) =>
+          Array.isArray(value) ? value.length > 0 : Boolean(value);
         for (const [position, choice] of body.choices.entries()) {
           const message = choice.message;
           if (
@@ -78,7 +80,7 @@ export class ProtectedChatOutput {
               choice.index ?? position,
               message?.content,
               !!(
-                message?.tool_calls ||
+                hasValue(message?.tool_calls) ||
                 message?.function_call ||
                 message?.refusal ||
                 (choice.finish_reason != null && choice.finish_reason !== "stop")
@@ -123,7 +125,9 @@ export class ProtectedChatOutput {
                 choice.index ?? position,
                 delta?.content,
                 !!(
-                  delta?.tool_calls ||
+                  (Array.isArray(delta?.tool_calls)
+                    ? delta.tool_calls.length > 0
+                    : Boolean(delta?.tool_calls)) ||
                   delta?.function_call ||
                   delta?.refusal ||
                   (choice.finish_reason != null && choice.finish_reason !== "stop")

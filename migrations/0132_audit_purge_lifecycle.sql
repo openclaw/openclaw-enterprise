@@ -22,6 +22,8 @@ FROM occ.deleted_agents d WHERE d.agent_id=j.agent_id AND d.namespace_id=j.names
 --> statement-breakpoint
 CREATE INDEX agent_audit_deletion_jobs_due_idx ON occ.agent_audit_deletion_jobs(next_attempt_at,requested_at,agent_id) WHERE completed_at IS NULL AND blocked_reason IS NULL;
 --> statement-breakpoint
+CREATE INDEX audit_events_agent_purge_idx ON occ.audit_events(namespace_id,resource_kind,resource_id,occurred_at,id) WHERE resource_kind IN ('agent','agent_revision');
+--> statement-breakpoint
 CREATE FUNCTION occ.hold_deleted_agent_audit(p_namespace_id text,p_agent_id text,p_mode text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
 BEGIN
@@ -70,6 +72,8 @@ BEGIN
         coalesce((SELECT r.agent_id FROM occ.deleted_agent_revisions r WHERE r.namespace_id=job.namespace_id AND r.revision_id=e.resource_id),e.details->>'agentId')=job.agent_id))
       ORDER BY e.occurred_at,e.id LIMIT p_limit FOR UPDATE OF e SKIP LOCKED) due;
     IF ids IS NOT NULL THEN
+      -- Lock descriptors before payloads to match expire_audit_content lock order.
+      PERFORM 1 FROM occ.audit_content_descriptors WHERE event_id=ANY(ids) ORDER BY event_id,ordinal FOR UPDATE;
       DELETE FROM occ.audit_content_payloads p USING occ.audit_content_descriptors d WHERE d.event_id=ANY(ids) AND p.ref=d.ref;
       DELETE FROM occ.audit_content_descriptors WHERE event_id=ANY(ids);
       PERFORM set_config('occ.audit_retention_delete','on',true);

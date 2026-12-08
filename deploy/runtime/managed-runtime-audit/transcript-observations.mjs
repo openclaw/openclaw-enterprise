@@ -77,7 +77,7 @@ export function createTranscriptCapture(sink) {
   function discard(item, report = false) {
     if (!item) return;
     sink.discardCapture(item.prepared);
-    if (report) sink.reportCaptureDrop?.();
+    if (report) sink.reportCaptureDrop?.(Math.max(1, item.prepared?.length ?? 1));
   }
   function clear(key, report = false) {
     const entry = candidates.get(key);

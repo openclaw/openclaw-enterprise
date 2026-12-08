@@ -3191,6 +3191,19 @@ test("nested attachments expose details only across message, model, and tool con
   assert.equal(quoted.descriptor.status, "captured");
   assert.ok(quoted.payload);
   assert.equal(cipher.open(scope, quoted.payload), '"hello"');
+  for (const [sample, secret] of [
+    ["DB_PASSWORD=supersecret123", "supersecret123"],
+    ["AWS_SECRET_ACCESS_KEY=example-secret-key-val", "example-secret-key-val"],
+    ['export OPENAI_API_KEY="my_custom_key_123456"', "my_custom_key_123456"],
+    ["GITHUB_TOKEN=custom_token_value", "custom_token_value"],
+    ["dbPassword=hunter2", "hunter2"],
+    ["https://example.test/api?my_api_key=secret123&page=2", "secret123"],
+  ] as const) {
+    const filtered = cipher.protect(scope, "tool_result", sample, policy);
+    assert.equal(filtered.descriptor.status, "redacted", sample);
+    assert.ok(filtered.payload);
+    assert.equal(cipher.open(scope, filtered.payload).includes(secret), false, sample);
+  }
   const oversized = cipher.protect(
     scope,
     "tool_arguments",

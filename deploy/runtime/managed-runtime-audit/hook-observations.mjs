@@ -51,12 +51,21 @@ export function observeChannelHook(sink, phase, event, context) {
     sink.reportCaptureDrop?.();
     return;
   }
-  const runId = event?.runId ?? context.runId;
-  const messageId = event?.messageId ?? context.messageId;
+  const rawRunId = event?.runId ?? context.runId;
+  const runId = typeof rawRunId === "string" && rawRunId ? rawRunId : undefined;
+  const rawMessageId = event?.messageId ?? context.messageId;
+  const messageId = typeof rawMessageId === "string" && rawMessageId ? rawMessageId : undefined;
+  const rawSessionKey = event?.sessionKey ?? context.sessionKey;
+  const sessionKey =
+    typeof rawSessionKey === "string" && rawSessionKey ? rawSessionKey : undefined;
+  const providerUpdateKind =
+    typeof event?.providerUpdate?.kind === "string" && event.providerUpdate.kind
+      ? event.providerUpdate.kind
+      : undefined;
   const edited =
     incoming &&
     context.channelId === "telegram" &&
-    ["edited_message", "edited_channel_post"].includes(event?.providerUpdate?.kind);
+    ["edited_message", "edited_channel_post"].includes(providerUpdateKind);
   const failed = !incoming && event.success === false;
   const row = {
     action: edited
@@ -67,14 +76,10 @@ export function observeChannelHook(sink, phase, event, context) {
           ? "agent.channel_message.failed"
           : "agent.message.sent",
     channelId: context.channelId,
-    ...((event?.sessionKey ?? context.sessionKey)
-      ? { sessionKey: event?.sessionKey ?? context.sessionKey }
-      : {}),
+    ...(sessionKey ? { sessionKey } : {}),
     ...(runId ? { turnId: runId } : {}),
     ...(messageId ? { messageId } : {}),
-    ...(incoming && event?.providerUpdate?.kind
-      ? { providerUpdateKind: event.providerUpdate.kind }
-      : {}),
+    ...(incoming && providerUpdateKind ? { providerUpdateKind } : {}),
     ...(!incoming ? { sendSuccess: event.success } : {}),
     ...(failed ? { outcome: "failed" } : {}),
     provenance: incoming ? "message_received_hook" : "message_sent_hook",

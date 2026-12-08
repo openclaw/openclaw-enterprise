@@ -135,18 +135,16 @@ Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
 Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
 before enablement. Rejected requests can fill the ledger.
 
-To require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events),
-use Helm `--set controlPlaneAudit.requireDisclosureReceipt=true` or set
-`OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on every API replica.
-The default is `false`, including on upgrade. Use explicit booleans.
-Before upgrading, plan the [separate settings change](../../guides/deploy/one-off-upgrades.md#required-audit-receipts).
-If receipts are mandatory, stop reads until every replica enforces them.
+Require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events)
+via `controlPlaneAudit.requireDisclosureReceipt=true` or
+`OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on all API replicas
+(default `false`, including upgrades; explicit booleans).
+Plan [mandatory receipt upgrades](../../guides/deploy/one-off-upgrades.md#required-audit-receipts)
+and pause reads until every replica enforces them.
 
-With Helm-managed routing and Control Plane audit enabled, Helm sets
-`OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
-audit listener's service identity and ports. Not an operator input.
-Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
-or redeployed. See
+With Helm routing and audit enabled, Helm sets `OCC_CHART_RUNTIME_AUDIT`
+with the private listener's service identity and ports (not an operator input).
+`controlPlaneAudit.enabled` changes apply on Agent deploy or redeploy. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
 Gateway runtime audit uses the Agent state volume for its delivery queue. See
 [local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).

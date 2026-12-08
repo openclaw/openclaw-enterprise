@@ -1313,6 +1313,7 @@ async function assertCompletedHistory(
       ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.hold_audit_event(text)", true],
       ["occ.hold_deleted_agent(text,text)", true],
       ["occ.hold_deleted_agent_audit(text,text,text)", true],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
@@ -8549,7 +8550,7 @@ test(
       (await db.app.query("SELECT 1 FROM occ.agent_revisions WHERE id=$1", [revision])).rowCount,
       0,
     );
-    await installCanonicalPrefix(db, 127, { from: 124 });
+    await installCanonicalPrefix(db, 130, { from: 127 });
     assert.equal(
       (
         await db.app.query(
