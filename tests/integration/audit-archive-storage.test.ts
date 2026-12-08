@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, chmod, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, chmod, mkdir, rename, rm, symlink, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
 import test from "node:test";
 
@@ -245,6 +246,15 @@ test("archive chart upgrades opt in and selected or existing claims preserve own
   }
 });
 
+test("legacy upgrade reused values may omit the archive map", async () => {
+  const resources = await chart({ auditArchive: "null" }, true);
+  assert.equal(named(resources, "Deployment", "openclaw-enterprise-audit-archive"), undefined);
+  assert.equal(
+    named(resources, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"),
+    undefined,
+  );
+});
+
 test("archive storage persists immutable bounded files and refuses unsafe keys and symlinks", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "oce-archive-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -283,6 +293,71 @@ test("archive storage persists immutable bounded files and refuses unsafe keys a
   );
   await assert.rejects(reader.read("unknown", "file", 100), /Unknown/);
 });
+
+test(
+  "an interrupted archive write leaves the final key reusable and readers never see partial bytes",
+  { timeout: 15_000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "oce-archive-interrupt-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const moduleUrl = new URL(
+      "../../packages/occ/src/state/audit-archive-storage.ts",
+      import.meta.url,
+    ).href;
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { createArchiveWriter } from ${JSON.stringify(moduleUrl)}; await createArchiveWriter({primary:process.argv[1]}).writeImmutable("primary","batch.parquet",Buffer.alloc(128*1024*1024,7));`,
+        directory,
+      ],
+      { stdio: "ignore" },
+    );
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    });
+    const exited = once(child, "exit");
+    while (true) {
+      if ((await readdir(directory)).some((name) => name.startsWith(".oce-archive-write-"))) {
+        child.kill("SIGKILL");
+        break;
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error("Writer exited before interruption.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    await exited;
+    const reader = createArchiveReader({ primary: directory });
+    await assert.rejects(reader.read("primary", "batch.parquet", 1024), { code: "ENOENT" });
+    assert.ok((await readdir(directory)).some((name) => name.startsWith(".oce-archive-write-")));
+    const writer = createArchiveWriter({ primary: directory });
+    const contents = Buffer.alloc(16 * 1024 * 1024, 9);
+    let settled = false;
+    const writing = writer.writeImmutable("primary", "batch.parquet", contents).finally(() => {
+      settled = true;
+    });
+    while (!settled) {
+      try {
+        const observed = await reader.read("primary", "batch.parquet", contents.length);
+        assert.deepEqual(observed, contents);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+          throw error;
+        }
+      }
+    }
+    await writing;
+    assert.deepEqual(await reader.read("primary", "batch.parquet", contents.length), contents);
+    await assert.rejects(
+      writer.writeImmutable("primary", "batch.parquet", Buffer.from("replacement")),
+      { code: "EEXIST" },
+    );
+  },
+);
 
 test("archive runtime reports missing and read-only storage without a startup dependency", async (t) => {
   const parent = await mkdtemp(join(tmpdir(), "oce-archive-service-"));

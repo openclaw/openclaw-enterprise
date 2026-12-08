@@ -4021,6 +4021,12 @@ Example response
 ```json
 {
   "data": {
+    "archive": {
+      "availableBytes": 8589934592,
+      "locationId": "primary",
+      "state": "available",
+      "totalBytes": 10737418240
+    },
     "metadata": {
       "auditEventsRelationBytes": 1048576,
       "descriptorsRelationBytes": 65536,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, statfs, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, statfs, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
 export type ArchiveLocations = Readonly<Record<string, string>>;
@@ -197,21 +197,27 @@ export function createArchiveWriter(locations: ArchiveLocations) {
     availability: (id: string) => backend.availability(id, true),
     async writeImmutable(id: string, key: string, bytes: Uint8Array): Promise<void> {
       const path = await backend.pathFor(id, key, true);
+      const parent = dirname(path);
+      const temporary = join(parent, `.oce-archive-write-${randomUUID()}`);
       const file = await open(
-        path,
+        temporary,
         constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
         0o600,
       );
       try {
-        await file.writeFile(bytes);
-        await file.sync();
-      } catch (error) {
-        await unlink(path);
-        throw error;
+        try {
+          await file.writeFile(bytes);
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+        // A hard link publishes the fully synced inode atomically and refuses an existing key.
+        await link(temporary, path);
+        await syncDirectory(parent);
       } finally {
-        await file.close();
+        await unlink(temporary);
+        await syncDirectory(parent);
       }
-      await syncDirectory(dirname(path));
     },
   });
 }

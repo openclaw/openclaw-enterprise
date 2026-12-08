@@ -674,6 +674,12 @@ export const responseExamples = {
   },
   getInstallationAuditStorageStatus: {
     scope: "installation_database",
+    archive: {
+      state: "available",
+      locationId: "primary",
+      availableBytes: 8589934592,
+      totalBytes: 10737418240,
+    },
     metadata: {
       auditEventsRelationBytes: 1048576,
       descriptorsRelationBytes: 65536,

@@ -10,8 +10,9 @@
 {{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.enabled" -}}
-{{- if eq (toString .Values.auditArchive.enabled) "true" -}}true
-{{- else if eq (toString .Values.auditArchive.enabled) "auto" -}}
+{{- $archive := .Values.auditArchive | default dict -}}
+{{- if eq (toString $archive.enabled) "true" -}}true
+{{- else if eq (toString $archive.enabled) "auto" -}}
 {{- if or .Release.IsInstall (include "openclaw.auditArchive.existing" .) -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
@@ -210,7 +211,9 @@ true
 {{- end -}}
 {{- define "openclaw.validate" -}}
 {{- $archive := .Values.auditArchive -}}
-{{- if or (not (kindIs "map" $archive)) (not (or (kindIs "bool" $archive.enabled) (and (kindIs "string" $archive.enabled) (eq $archive.enabled "auto")))) -}}
+{{- if and .Release.IsUpgrade (not (hasKey .Values "auditArchive")) -}}
+{{- /* Legacy --reuse-values does not contain the new chart default. Remain disabled. */ -}}
+{{- else if or (not (kindIs "map" $archive)) (not (or (kindIs "bool" $archive.enabled) (and (kindIs "string" $archive.enabled) (eq $archive.enabled "auto")))) -}}
 {{- fail "auditArchive.enabled must be auto or a boolean" -}}
 {{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . -}}
