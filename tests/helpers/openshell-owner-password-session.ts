@@ -21,6 +21,7 @@ import {
   InstallationSchema,
   WorkspaceFileResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { managedHarnessPodSelector } from "./openshell-kubernetes-real.mjs";
 import { runOwnerFirstAgent } from "./openshell-owner-first-agent.ts";
 import { launchTrustingBrowser, preflightTrustingBrowser } from "./trusted-chromium.ts";
 
@@ -374,7 +375,7 @@ export async function verifyOpenShellOwnerPasswordSession({
       "pod",
       "-A",
       "-l",
-      `openclaw.dev/agent=${agent.id},openclaw.dev/revision=${revisionId}`,
+      managedHarnessPodSelector(namespaceId, agent.id),
       "-o",
       "json",
     ],

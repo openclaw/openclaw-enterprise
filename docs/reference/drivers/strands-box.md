@@ -281,9 +281,11 @@ are proposed.
   TCP 443, excluding private, reserved and metadata ranges. Add canonical
   `policy.network.excludedCidrs` for uncovered cluster ranges. Cedar enforces hosts
   and methods. `pinned-endpoints` (receiver default) forbids `excludedCidrs`
-  and disables downloads. [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress)
-  require an eligible repository grant. Set `policy.deploymentNetworkGrants: false`
-  to omit downloads from new revisions. Saved revisions keep their rules.
+  and disables downloads. If DNS returns a new IP, Kubernetes blocks it until
+  OCC updates the NetworkPolicy.
+  [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress)
+  require an eligible repository grant. `policy.deploymentNetworkGrants: false`
+  disables downloads for new revisions. Saved revisions keep their rules.
 
 #### Rotation and retirement limits
 
