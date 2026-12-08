@@ -1,8 +1,15 @@
 import { AuditWriteFailure } from "@openclaw-enterprise/audit";
-import { DependencyUnavailableError, PersistedStateInvalidError } from "../errors.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
-export type PostgresRow = Record<string, unknown>;
+export {
+  decodeQueryRows,
+  decodeRows,
+  jsonObject,
+  optionalText,
+  text,
+  timestamp,
+  type PostgresRow,
+} from "./postgres-row-helpers.ts";
 
 export interface PostgresClient extends PostgresQueryClient {
   release(discard?: boolean): void;
@@ -33,52 +40,6 @@ export const AUDIT_RECEIPT_TIMEOUTS = [
   ["lock_timeout", 1000],
   ["statement_timeout", 3000],
 ] as const;
-
-export function decodeRows(value: unknown[]): PostgresRow[] {
-  return value.map((row) => {
-    if (row === null || typeof row !== "object" || Array.isArray(row)) {
-      throw new DependencyUnavailableError("The persistence repository returned invalid data.");
-    }
-    return row as PostgresRow;
-  });
-}
-
-export function decodeQueryRows(result: { readonly rows: unknown[] }): PostgresRow[] {
-  return decodeRows(result.rows);
-}
-
-export function text(row: PostgresRow, key: string): string {
-  const value = row[key];
-  if (typeof value !== "string" || value.length === 0) {
-    throw new PersistedStateInvalidError("Persisted platform state is invalid or incomplete.");
-  }
-  return value;
-}
-
-export function optionalText(row: PostgresRow, key: string): string | undefined {
-  const value = row[key];
-  if (value === null || value === undefined) {
-    return undefined;
-  }
-  return text(row, key);
-}
-
-export function timestamp(row: PostgresRow, key: string): string {
-  const value = row[key];
-  const date = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
-  if (date === null || Number.isNaN(date.getTime())) {
-    throw new PersistedStateInvalidError("Persisted platform state has an invalid timestamp.");
-  }
-  return date.toISOString();
-}
-
-export function jsonObject(value: unknown): Record<string, unknown> {
-  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new PersistedStateInvalidError("Persisted platform state contains invalid JSON.");
-  }
-  return parsed as Record<string, unknown>;
-}
 
 /** Cancel a queued checkout without ever abandoning a later checked-out connection. */
 export function checkoutAuditClient(
