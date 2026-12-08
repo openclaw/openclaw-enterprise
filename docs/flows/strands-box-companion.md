@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49"
+last_updated_session: "authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022"
 ---
 
 # Run the Strands Box companion
@@ -93,7 +93,7 @@ Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting
    [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.
-2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
+2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
    for the exact image, ReplicaSet controller ServiceAccount and
    `request.namespace`. Use the same namespace in the
    [stock launcher configuration](../reference/drivers/strands-box.md#stock-launcher-preview)
@@ -104,7 +104,7 @@ Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting
    workload templates, configuration, Secrets, exec and attach to trusted operators
    and OCE. Exclude untrusted mutating webhooks. The creator check identifies
    the controller only. Restrict who can write its Deployment.
-3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
+3. Check [admission](../../deploy/runtime/strands-box/admission/check.ts)
    against the generated Deployment. The lab uses the
    `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path
    access in the Agent and child against a same-node Restricted container.
@@ -214,6 +214,8 @@ Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/dri
 
 Both Services require `ClusterIP`, the revision selector and one TCP port matching its expected number and target. Only the diagnostic Service publishes unready Pods. Discovery rechecks each route.
 
+The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and compares selector, policy types, ingress and static egress against the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Receiver default `pinned-endpoints` mode (also the stock hardening opt-out) checks IPv4 `/32` or IPv6 `/128` rules on approved TCP ports and replaces stale endpoints using the UID and `resourceVersion`; stock default `public-https-443` mode verifies static IPv4/IPv6 `ipBlock.except` TCP `443` rules without DNS refresh. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+
 The Driver normalizes the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and matches selector, policy types, ingress and static egress to the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. It updates stale endpoint rules using UID and `resourceVersion` and verifies the full returned spec. See [adoption tests](../../tests/conformance/strands-box-adoption.test.ts).
 
 With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
@@ -272,6 +274,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
 
 - 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
 - 2026-12-06 10:49: Document EKS stock Box installation and unbind after API-only bind. (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)

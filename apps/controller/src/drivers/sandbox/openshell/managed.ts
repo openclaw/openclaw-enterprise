@@ -12,6 +12,7 @@ import type {
   SandboxResourceRef,
 } from "@openclaw-enterprise/contracts";
 import {
+  SandboxNamespacePendingError,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
 } from "@openclaw-enterprise/occ";
@@ -21,11 +22,7 @@ import {
   canonicalSandboxSpec,
   sandboxCommand,
   runtimeProviderSetupUpdate,
-  verifyActiveWorkspace,
   verifyRuntimeProvider,
-  verifyWorkspaceOwnership,
-  workspaceLabels,
-  workspaceName,
   type OpenShellSandboxDriverOptions,
   type OpenShellSandboxDriverSelection,
   type WorkspaceNodeBinding,
@@ -33,12 +30,17 @@ import {
 import {
   OpenShellSandboxAlreadyExistsError,
   OpenShellProviderAlreadyExistsError,
-  OpenShellWorkspaceAlreadyExistsError,
   type OpenShellGatewayClient,
   type OpenShellSandboxCreateRequest,
   type OpenShellSandboxResponse,
   type OpenShellPolicyRequest,
 } from "../../../backends/openshell/gateway-client.ts";
+import { openShellWorkspaceName as workspaceName } from "../../../backends/openshell/backend.ts";
+import {
+  removeOpenShellWorkspace,
+  verifyActiveWorkspace,
+  workspaceLabels,
+} from "../../../backends/openshell/workspace.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
@@ -100,31 +102,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   protected override workspaceInitializationPath(_context: SandboxHarnessContext): string {
     // The image bootstrap owns this retained directory; managed storage has no PVC mounts.
     return `${DATA}/workspace`;
-  }
-
-  override async ensureNamespace(context: SandboxNamespaceContext): Promise<void> {
-    const client = this.gatewayClientForNamespace(context.namespace.name);
-    await client.health(context.signal);
-    const name = workspaceName(context.namespace);
-    let workspace = await client.getWorkspace(name, context.signal);
-    if (workspace === undefined) {
-      try {
-        workspace = await client.createWorkspace(
-          name,
-          workspaceLabels(context.namespace),
-          context.signal,
-        );
-      } catch (error) {
-        if (!(error instanceof OpenShellWorkspaceAlreadyExistsError)) {
-          throw error;
-        }
-        workspace = await client.getWorkspace(name, context.signal);
-      }
-    }
-    if (workspace === undefined) {
-      throw new Error("Managed Workspace disappeared during creation.");
-    }
-    verifyActiveWorkspace(workspace, context.namespace);
   }
 
   protected override sandboxRef(
@@ -804,19 +781,20 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     context: SandboxNamespaceContext & { readonly revision?: Readonly<AgentRevision> },
   ): Promise<void> {
     const client = this.gatewayClientForNamespace(context.namespace.name);
-    const workspace = workspaceName(context.namespace);
     if (context.revision === undefined) {
-      const current = await client.getWorkspace(workspace, context.signal);
-      if (current === undefined) {
-        return;
+      const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
+        beforeDelete: async (name) => {
+          for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
+            await this.deleteRuntimeProfileIfUnused(client, name, profile, context.signal);
+          }
+        },
+      });
+      if (!removed) {
+        throw new SandboxNamespacePendingError();
       }
-      verifyWorkspaceOwnership(current, context.namespace);
-      for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
-        await this.deleteRuntimeProfileIfUnused(client, workspace, profile, context.signal);
-      }
-      await client.deleteWorkspace(workspace, context.signal);
       return;
     }
+    const workspace = workspaceName(context.namespace);
     const revision = context.revision;
     if (revision.namespaceId !== context.namespace.id || revision.sandboxDriverId !== this.id) {
       throw new Error("Refusing managed cleanup outside its Namespace and Sandbox Driver.");

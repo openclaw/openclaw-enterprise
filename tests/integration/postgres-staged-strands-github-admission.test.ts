@@ -228,6 +228,14 @@ const boxGitCases = [
     { kind: "expiry", firstRelease: "at", expectedCreates: 0 },
   ],
   [
+    "Strands Box refuses first release once custody shortens the held Git token",
+    { kind: "expiry", firstRelease: "shortened", expectedCreates: 0 },
+  ],
+  [
+    "Strands Box refuses first release once custody closes the held Git token",
+    { kind: "expiry", firstRelease: "closed", expectedCreates: 0 },
+  ],
+  [
     "Strands Box keeps a released revision active when Git rotation overlaps maintenance",
     { kind: "rotation", during: "maintenance", reason: "REVISION_INCOMPLETE" },
   ],
@@ -2628,6 +2636,53 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(harness.hasObject("ConfigMap", releaseName), false);
         assert.equal(harness.releaseCreates(), 0);
         const issued = github.issuesOfTokens.length;
+        if (scenario.firstRelease === "shortened" || scenario.firstRelease === "closed") {
+          // While the launcher is held, GitHub returns the seed's own bearer to a forced
+          // rotation: with an earlier expiry (custody shortens it) or for another
+          // repository (custody closes it). Either decision stores a new version.
+          const closed = scenario.firstRelease === "closed";
+          repeatedToken = receipt.credential;
+          wrongRepository = closed;
+          tokenLifetimeMs = 600_000;
+          try {
+            await active.request("POST", `${base}/credential-sources/${sourceId}/rotate`);
+          } finally {
+            repeatedToken = undefined;
+            wrongRepository = false;
+            tokenLifetimeMs = 3_600_000;
+          }
+          const decided = await readReceipt();
+          assert.ok(decided.credential === receipt.credential);
+          assert.notEqual(decided.version, receipt.version);
+          const custodyDeadline = Date.parse(decided.expiresAt);
+          assert.ok(closed ? custodyDeadline === 0 : custodyDeadline < deadline);
+          // The immutable seed still carries the old version and the original expiry.
+          assertSeed();
+          const at = Math.max(custodyDeadline, clock.wallNow());
+          await clock.advance(at - clock.wallNow());
+          t.mock.timers.enable({ apis: ["Date"], now: at });
+          try {
+            assert.ok(Date.now() < deadline);
+            const result = activate(context);
+            const [outcome] = await Promise.allSettled([result]);
+            // The same refusal as any changed version before held renewals were released.
+            assert.ok(
+              outcome.status === "rejected" &&
+                outcome.reason instanceof Error &&
+                outcome.reason.message === "The projected Box credential version changed.",
+            );
+            assert.equal(
+              harness.releaseCreates(),
+              0,
+              "Released a token custody shortened or closed",
+            );
+            assert.equal(harness.hasObject("ConfigMap", releaseName), false);
+            assert.equal(materialUid(), uid);
+            return { result };
+          } finally {
+            t.mock.timers.reset();
+          }
+        }
         await clock.advance(deadline - 1 - clock.wallNow());
         t.mock.timers.enable({ apis: ["Date"], now: deadline - 1 });
         try {

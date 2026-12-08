@@ -159,7 +159,8 @@
     "tests/conformance/kubernetes-prepared-repository.test.ts",
     "tests/integration/refusal-answers.test.ts",
     "tests/integration/namespace-deletion-console-api.test.ts",
-    "tests/integration/github-selected-repositories.test.ts"
+    "tests/integration/github-selected-repositories.test.ts",
+    "tests/integration/sandbox-policy-capacity.test.mjs"
   ],
   "files": [
     {
@@ -416,6 +417,9 @@
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
+        "stock Box keeps one workspace claim per Agent across revisions",
+        "stock workspace checks reject a visible peer",
+        "stock workspace receipt refuses a replaced audit path",
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes",
         "gitRoute validates canonical repository grants and permits only none apiLimits",
@@ -440,7 +444,8 @@
         "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps",
         "strands-box-model rejects duplicate sourceId entries in revision.credentialSources",
         "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties",
-        "the Box credential deployment hook returns false for a refusal it names"
+        "the Box credential deployment hook returns false for a refusal it names",
+        "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks"
       ]
     },
     {
@@ -1013,6 +1018,9 @@
       "expectedTests": [
         "controller topology keeps API-only fixture inputs separate from the worker"
       ]
+    },
+    {
+      "path": "tests/integration/sandbox-policy-capacity.test.mjs"
     },
     {
       "path": "tests/integration/agent-http-chat.test.ts"

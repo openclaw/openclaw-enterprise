@@ -30,12 +30,13 @@ export async function preparedHarness(): Promise<Context> {
 export async function preparedHarnessFixture(
   configuration?: OpenClawConfigurationDocument,
   configureWith?: StrandsBoxSandboxDriver,
+  identity?: Pick<Context["revision"], "id" | "agentId" | "revision" | "servicePrincipalId">,
 ) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const fixture = providerEndpointFixture({
     servicePrincipalCredentials: { mode: "disabled" },
-    ...(configuration !== undefined && { revisionOverrides: { configuration } }),
+    revisionOverrides: { ...identity, ...(configuration !== undefined && { configuration }) },
   });
   if (configuration !== undefined && configureWith !== undefined) {
     // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.

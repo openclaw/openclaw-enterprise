@@ -121,11 +121,16 @@ export const namespaces = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     participantsRan: boolean("participants_ran").notNull().default(false),
+    cleanupOwner: text("cleanup_owner"),
   },
   (table) => [
     uniqueIndex("namespaces_existing_namespace_unique")
       .on(table.existingNamespace)
       .where(sql`${table.existingNamespace} IS NOT NULL AND ${table.deletedAt} IS NULL`),
+    check(
+      "namespaces_cleanup_owner_valid",
+      sql`${table.cleanupOwner} IS NULL OR (${table.participantsRan} AND ${table.cleanupOwner} ~ '^[0-9a-f]{64}$')`,
+    ),
     check("namespaces_id_format", sql`${table.id} ~ ${identifierPatterns.namespace}`),
     check(
       "namespaces_status_valid",

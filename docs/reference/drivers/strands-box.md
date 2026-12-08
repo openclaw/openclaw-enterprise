@@ -26,7 +26,7 @@ providerHarness:
 Before deployment, check `/opt/oce/runtime/provenance.json` in the Gateway
 image. Verify that `source` is `https://github.com/openclaw/openclaw` and
 `commit` matches the controller checkout’s `deploy/runtime/openclaw-source.json`.
-Check the image directly. Gateway readiness alone does not verify its provenance.
+Gateway readiness does not verify image provenance.
 Pin the image by digest and use it as the base for the companion image.
 
 The first Gateway issues workspace-node setup. The trusted file node reports
@@ -229,7 +229,7 @@ Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key o
 
 ### Use a managed OpenAI Source
 
-Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
+Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
 
 Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
 with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
@@ -242,20 +242,31 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App repository access
+    allowActionsDownloads: true # default under stock public-https-443; set false to opt out
 ```
 
-Only the named Agent uses this Source under `v8` `standalone` admission. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins and executable-specific rules remain unavailable.
+Under `v8` `standalone` admission, this Source grant covers every process
+in the named Agent. Leave `sandboxNetworkPolicyCeiling` empty. Managed plugins
+remain unavailable. [Additional model routes and renewal](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
+are proposed.
 
 #### Repository access and direct API Sources
 
 - **Git.** Set `allowRepositoryAccess: true`. Add `github.com:443` to `policy.network.endpoints`. [Configure the GitHub Backend](../backends.md#github-repository-credentials), approve repositories and set the stopped Agent's `repositoryAccess`. Never attach Installation Sources directly.
 - **GitHub API.** Omit `api.github.com:443` for Git alone. With it, `GET /repos/{owner}/{repo}` reads metadata without credentials. Opening pull requests (`POST /repos/{owner}/{repo}/pulls`) requires Source and Namespace `write`.
 - **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
-- **Issue creation.** With that endpoint and [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService, any process in the revision can use `POST /repos/{owner}/{repo}/issues`. The reviewed selection must permit it. Require Issues write on the App and Source and Write on every token repository.
-- **Deploy without Git.** [Complete Stop and save `repositories: []`](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent). You can keep the Console-managed Client, account and Installation settings. OCC checks the model Source and adds no Git binding. Direct API Sources keep their rules.
-- **Install without Git.** Omit `allowRepositoryAccess`, the GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`.
-- **Direct API Sources.** In `agent.credentialSources`, give `static` or configured `manual` OAuth Sources safe placeholder names. Allow each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards). Per host, including `github.com` and `api.github.com`, no binding’s path prefix may cover another binding’s path or a public route. Prefer Repository Access for GitHub. `/v1/reports/**` and `/v1/reports-archive/**` can coexist. Only direct or repository bindings admit `/usr/bin/curl`. Box uses `credsd://api_<N>` (`secret-sources = true`) outside the launcher environment. Static keys omit `expires_at` and `-refresh` (verified by `materialProof`). OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh until redeployment.
+- **Issue creation.** With that endpoint and [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService, any process in the revision can use `POST /repos/{owner}/{repo}/issues`. The reviewed selection must permit it; require Issues write on App and Source and Write on every token repo.
+- **Deploy without Git.** [Stop and save `repositories: []`](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent). Keep the Console-managed Client, account and Installation; OCC checks the model Source without adding a Git binding. Direct API rules still apply.
+- **Install without Git.** Omit `allowRepositoryAccess`, GitHub Backend, `repository` and `repositoryNetworkPolicyCeiling`.
+- **Direct API Sources.** Bind `static` or `manual` OAuth Sources in `agent.credentialSources` with safe placeholders and exact port-443 DNS endpoints; reject overlapping binding or public paths (including GitHub). Sibling prefixes (`/v1/reports/**`, `/v1/reports-archive/**`) stay disjoint. Box permits `/usr/bin/curl` with direct/repository bindings and serves `credsd://api_<N>` (`secret-sources = true`) outside launcher env. Static keys omit expiry/refresh; OAuth hot-reloads via `-refresh`. New endpoints pause refresh until redeploy.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
+- **Network mode.** Stock uses `policy.network.egressMode: public-https-443`:
+  TCP 443, excluding private, reserved and metadata ranges. Add canonical
+  `policy.network.excludedCidrs` for uncovered cluster ranges. Cedar enforces hosts
+  and methods. `pinned-endpoints` (receiver default) forbids `excludedCidrs`
+  and disables downloads. [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress)
+  require `allowRepositoryAccess: true`; `allowActionsDownloads: false` disables
+  new admission.
 
 #### Rotation and retirement limits
 
