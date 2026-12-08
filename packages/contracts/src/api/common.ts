@@ -82,6 +82,13 @@ export const RevisionHarnessSchema = Type.Object(
 export const SandboxPolicyVersion = Type.Integer({ minimum: 1, maximum: 2147483647 });
 export const AgentDeploymentBody = Type.Object(
   {
+    development: Type.Optional(
+      Type.Boolean({
+        default: false,
+        description:
+          "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
+      }),
+    ),
     harnessOverrides: Type.Optional(HarnessSettings),
     expectedRepositoryPolicyVersion: Type.Optional(
       Type.Union([SandboxPolicyVersion, Type.Null()], {
@@ -98,6 +105,7 @@ export const AgentStopQuery = Type.Object(
 );
 export const FirstDeploymentIntent = Type.Object(
   {
+    development: AgentDeploymentBody.properties.development,
     key: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" }),
     expectedConfigurationId: ConfigurationId,
     expectedGeneration: ConfigurationGeneration,
@@ -389,19 +397,12 @@ export const SecretReference = Type.Object(
 export const HarnessAuthBindingSchema = Type.Union([
   Type.Object({ method: Type.Literal("runtime") }, { additionalProperties: false }),
   Type.Object(
-    { method: Type.Literal("api_key"), source: SecretReference },
-    { additionalProperties: false },
-  ),
-  Type.Object(
     {
       method: Type.Literal("codex_pat"),
-      source: Type.Union([
-        SecretReference,
-        Type.Object(
-          { kind: Type.Literal("service_account"), namespaceId: NamespaceId, id: ServiceAccountId },
-          { additionalProperties: false },
-        ),
-      ]),
+      source: Type.Object(
+        { kind: Type.Literal("service_account"), namespaceId: NamespaceId, id: ServiceAccountId },
+        { additionalProperties: false },
+      ),
     },
     { additionalProperties: false },
   ),
@@ -853,6 +854,7 @@ export const ProvisionAgentConfigurationBody = Type.Object(
 
 export const ProvisionAgentBody = Type.Object(
   {
+    development: AgentDeploymentBody.properties.development,
     requestId: RequestId,
     nativeAdmin: Type.Optional(
       Type.Boolean({
@@ -869,7 +871,7 @@ export const ProvisionAgentBody = Type.Object(
     harnessAuth: Type.Optional(
       Type.Union([HarnessAuthBindingSchema, Type.Null()], {
         description:
-          "Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. TokenService Sources require direct Agent creation; guided provisioning returns 409.",
+          "Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400.",
       }),
     ),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
@@ -884,6 +886,12 @@ export const ProvisionAgentBody = Type.Object(
 
 export const ValidateAgentCreateBody = Type.Object(
   {
+    development: Type.Optional(
+      Type.Boolean({
+        description:
+          "Omit to validate a stopped draft. Send true or false to check the proposed deployment choice as well. Validation does not save the choice.",
+      }),
+    ),
     modelProviderId: Type.Optional(ModelProviderId),
     name: Type.Optional(
       Type.String({
@@ -924,7 +932,7 @@ export const ValidateAgentCreateBody = Type.Object(
         ],
         {
           description:
-            "The Harness authentication Agent create will name, so Agent save's check of it against the execution mode and Compute settings runs here too. For a Secret the caller saves next, send only its `method`. The Secret and credential source are not read; omitted or null skips this check.",
+            "Send the selected binding or just its planned login method before creating a Credential Source. Omit it or send null to skip the authentication check.",
         },
       ),
     ),
@@ -1345,20 +1353,14 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 export type ErrorDetailCode = (typeof ERROR_DETAIL_CODES)[number];
 
 // One object shape, so a bad field gets one error at its own path rather than one per
-// variable kind. Preset admission checks that a default matches `type` and that password
-// variables have none, and names the variable when they do not.
+// variable kind. Preset admission checks that a default matches its declared type.
 export const PresetVariableSchema = Type.Object(
   {
-    type: Type.Union([
-      Type.Literal("string"),
-      Type.Literal("number"),
-      Type.Literal("boolean"),
-      Type.Literal("password"),
-    ]),
+    type: Type.Union([Type.Literal("string"), Type.Literal("number"), Type.Literal("boolean")]),
     description: Type.Optional(Type.String()),
     default: Type.Optional(
       Type.Union([Type.String(), Type.Number(), Type.Boolean()], {
-        description: "A value of the declared type. Password variables take no default.",
+        description: "A value of the declared type.",
       }),
     ),
   },

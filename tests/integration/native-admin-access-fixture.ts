@@ -100,7 +100,7 @@ export function createNativeAdminSetup({
     );
     const revision = await fixture.controller.deployAgent(
       adminPrincipal(fixture).id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedHarness,
     );
     await fixture.activateRevision(namespace.id, agent.id, revision.id, undefined);

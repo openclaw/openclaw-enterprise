@@ -1,6 +1,6 @@
+import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
 import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
 import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
-import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -43,6 +43,7 @@ import {
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
@@ -263,6 +264,7 @@ async function fixture(
     },
   });
   const secretDriver = createTestSecretDriver();
+  const storeIdentity = randomUUID();
   const backends = repositories
     ? [
         {
@@ -280,6 +282,8 @@ async function fixture(
    */
   async function compose(registry, Driver) {
     const options = {
+      gatewayStartupSourceDelivery: (selected, tokens) =>
+        selected === compute && tokens.implementation === "occ/token-service",
       state,
       backends,
       ...controllerOptions,
@@ -297,6 +301,7 @@ async function fixture(
       controller.registerDriver(driver);
       controller.selectDriver(driver.capability, driver.id);
     }
+    await ensureStaticTokenService(controller, state, storeIdentity);
     if (repository !== undefined && repositoryAdmission !== "built-in") {
       controller.registerDriver(repository);
       controller.selectDriver(repository.capability, repository.id);
@@ -363,11 +368,17 @@ async function fixture(
     if (agent.harnessAuth?.method === "runtime") {
       return;
     }
-    const secret = await composed.request("POST", `/namespaces/${namespace.id}/secrets`, {
-      name: `model-${agent.id}`,
-      value: "synthetic-admission-model-key",
-    });
-    assert.equal(secret.status, 201, JSON.stringify(secret));
+    const source = await composed.request(
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      {
+        name: `model-${agent.id}`,
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: "synthetic-admission-model-key",
+      },
+    );
+    assert.equal(source.status, 201, JSON.stringify(source));
     const internal = await composed.controller.getAgent(
       auth.seed.principal.id,
       namespace.id,
@@ -382,12 +393,13 @@ async function fixture(
     grantRole(iamState, internal.servicePrincipalId, {
       id: roleId,
       namespaceId: namespace.id,
-      permissions: { secret: ["operate"] },
-      resource: { kind: "secret", id: secret.data.id },
+      permissions: { credential_source: ["operate"] },
+      resource: { kind: "credential_source", id: source.data.id },
     });
     const updated = await composed.request("PATCH", `${collection}/${agent.id}`, {
       configurationId: configuration.id,
-      harnessAuth: { method: "api_key", source: secret.data.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.data.id },
+      credentialSources: [{ sourceId: source.data.id }],
     });
     assert.equal(updated.status, 200, JSON.stringify(updated));
   }
@@ -700,7 +712,7 @@ test("Repository admission refuses retired Installation-wide access at save and 
     ),
   );
   assert.deepEqual(repositoryAccessSelections(stored.repositoryAccess), [installation]);
-  const deployed = await f.request("POST", `${path}/deploy`);
+  const deployed = await f.request("POST", `${path}/deploy`, { development: true });
   assert.equal(deployed.status, 409, JSON.stringify(deployed));
   assert.equal(deployed.error.message, retired);
   assert.deepEqual((await f.request("GET", `${path}/revisions`)).data, []);
@@ -812,17 +824,19 @@ test("Provisioning refuses repository bindings on a topology Agent create refuse
   await f.state.transact((unit) =>
     unit.namespaces.transitionNamespaceStatus(f.namespace.id, "provisioning", "ready"),
   );
-  const secret = await f.request("POST", `/namespaces/${f.namespace.id}/secrets`, {
+  const source = await f.request("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
     name: "Provisioning model",
-    value: "synthetic-model-key",
+    type: "static",
+    secret: "synthetic-model-key",
   });
-  assert.equal(secret.status, 201);
+  assert.equal(source.status, 201);
   const plan = (name) => ({
     requestId: `req_${randomUUID()}`,
+    development: true,
     name,
     executionMode: "dedicated",
     configuration: { kind: "agent", values: f.configuration.values },
-    harnessAuth: { method: "api_key", source: secret.data.ref },
+    harnessAuth: { method: "credential_source", sourceId: source.data.id },
     repositoryAccess: { defaultProfile: "git-write", repositories: selection },
   });
   // Without a Sandbox the plan passes admission and reaches the provisioning queue, which
@@ -882,24 +896,19 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
     environment: { OCC_CONFIG_PATH: path },
   });
   assert.ok(loaded);
+  const model = await modelAdmission(t);
   const f = await fixture(t, {
     harness: "codex",
     repositoryAdmission: "selected",
     extraRepositories: ["manual"],
+    compute: kubernetesCompute(KubernetesComputeDriver, model.selection),
     controllerOptions: {
       ...installationControllerOptions(loaded),
-      driverConfigurations: [sandboxRegistration("repository-admission-openshell")],
+      ...model.options,
     },
   });
-  const sandbox = repositorySandbox();
-  Object.assign(sandbox, {
-    namespaceLifecycleHooks: sandboxNamespaceLifecycleBinding(
-      f.controller.selectedDriver("compute"),
-      sandbox,
-    ).hooks,
-  });
-  f.controller.registerDriver(sandbox);
-  f.controller.selectDriver("sandbox", sandbox.id);
+  const sandbox = model.selection.sandboxDriver;
+  model.install(f.controller);
   const agent = await f.createAgent({ executionMode: "dedicated" });
   const policyPath = `${f.collection}/${agent.id}/sandbox-policy/networking`;
   await f.prepareDeployment(agent);
@@ -1022,7 +1031,9 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
           (await f.request("PATCH", `${policyPath}/editing`, { enabled: true })).status,
           200,
         );
-        const deployed = await f.request("POST", `${f.collection}/${agent.id}/deploy`);
+        const deployed = await f.request("POST", `${f.collection}/${agent.id}/deploy`, {
+          development: true,
+        });
         assert.equal(deployed.status, 202, JSON.stringify(deployed));
         const revisionId = deployed.data.id;
         assert.ok(
@@ -1110,16 +1121,16 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
         } finally {
           legacyRevision.mock.restore();
         }
-        const applied = await f.request("POST", applyPath, apply);
-        assert.equal(applied.status, 202, JSON.stringify(applied));
-        const current = await readPolicy();
-        assert.equal(current?.version, before.version + (input.additions === undefined ? 0 : 1));
-        assert.equal(current?.application?.revisionId, revisionId);
-        assert.equal(current?.application?.state, "pending");
-        assert.equal(applied.data.application.id, current?.application?.id);
-        const workAfter = await readWork();
-        assert.equal(workAfter.length, workBefore.length + 1);
-        assert.ok(workAfter.some((work) => work.operationId === current?.application?.id));
+        // With the historical discrepancy removed, the staged model still requires
+        // a deployment. A live apply cannot replace its admitted injection policy.
+        const staged = await f.request("POST", applyPath, apply);
+        assert.equal(staged.status, 409, JSON.stringify(staged));
+        assert.match(
+          staged.error.message,
+          /Live policy application is unavailable for this revision/,
+        );
+        assert.deepEqual(await readPolicy(), before);
+        assert.deepEqual(await readWork(), workBefore);
       },
     );
   }

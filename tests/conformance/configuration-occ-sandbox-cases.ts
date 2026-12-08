@@ -119,7 +119,7 @@ export function registerSandboxCapabilityCases(): void {
     const deploy = () =>
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedProductionHarness,
       );
     await assert.rejects(deploy(), dedicatedSandboxRefusal);
@@ -187,7 +187,7 @@ export function registerSandboxCapabilityCases(): void {
     const deploy = (agentId: string) =>
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId },
+        { development: true, namespaceId: namespace.id, agentId },
         resolveApprovedProductionHarness,
       );
     const use = (agentId: string, runtime: keyof typeof configurations) =>
@@ -281,7 +281,7 @@ export function registerSandboxCapabilityCases(): void {
     const deploy = (resolveHarness: HarnessResolver = resolveApprovedProductionHarness) =>
       controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveHarness,
       );
     // Agent save without the deploy route's resolver keeps a pair deploy refuses, as one stored
@@ -487,7 +487,7 @@ export function registerSandboxCapabilityCases(): void {
           });
           return controller.deployAgent(
             administrator,
-            { namespaceId: namespace.id, agentId: agent.id },
+            { development: true, namespaceId: namespace.id, agentId: agent.id },
             resolveApprovedProductionHarness,
           );
         };

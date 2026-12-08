@@ -8,7 +8,7 @@ import {
   type FirstDeploymentIntent,
 } from "../../packages/contracts/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   bindHarnessKey,
@@ -44,12 +44,10 @@ export async function prepareFixture({
     }
     assert.fail("Guarded admission must never contact Slack");
   });
-  const secretDriver = createTestSecretDriver();
   const fixture = await createInjectedControllerFixture(
     {
       recordOperations: true,
       channelDrivers: [{ provider: "slack", driver: channelDriver }],
-      secretDriver,
       gatewayStartupSourceDelivery: (compute, owner) =>
         compute.id === "compute-integration" && owner instanceof OCCTokenServiceDriver,
     },
@@ -75,16 +73,23 @@ export async function prepareFixture({
   if (ready) {
     await bindHarnessKey(fixture, namespace.id, agent);
   }
-  secretDriver.calls.length = 0;
   const platformState = fixture.platformState;
   const occ = fixture.controller;
   const auditSink = fixture.auditSink;
   assert(platformState instanceof InMemoryPlatformState, "bootstrap must create in-memory state");
   assert(occ, "bootstrap must create the controller");
   assert(auditSink instanceof InMemoryAuditSink, "the fixture must use in-memory audit evidence");
+  const owner = await ensureStaticTokenService(occ, platformState);
+  let sourceReads = 0;
+  const resolve = owner.resolveCredential.bind(owner);
+  owner.resolveCredential = (...args) => {
+    sourceReads++;
+    return resolve(...args);
+  };
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const intent: FirstDeploymentIntent = {
     key: "review-1",
+    development: true,
     expectedConfigurationId: agent.configurationId,
     expectedGeneration: 1,
   };
@@ -94,7 +99,7 @@ export async function prepareFixture({
     agent,
     path,
     intent,
-    secretDriver,
+    sourceReads: () => sourceReads,
     channelDriver,
     providerCalls: () => providerCalls,
   };
@@ -109,7 +114,7 @@ export async function firstDeploymentFixture(options: FirstDeploymentFixtureOpti
   ) =>
     controller.request(
       "GET",
-      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}`,
+      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}?development=${body.development === true}`,
       requestOptions,
     );
   const listRevisions = () =>
@@ -143,18 +148,12 @@ export async function slackFirstDeploymentFixture(
   });
   const { controller, namespace, agent } = fixture;
   const { owner, source: bot } = await enrollStaticSource(
-    controller,
+    controller.fixture,
     namespace.id,
     "slack-bot",
     "xoxb-synthetic-bot",
   );
   grantAgentSourceOperate(controller.fixture, namespace.id, agent, bot.id);
-  let sourceReads = 0;
-  const resolve = owner.resolveCredential.bind(owner);
-  owner.resolveCredential = (...args) => {
-    sourceReads++;
-    return resolve(...args);
-  };
   const updated = checkedInjectedBody(
     await controller.request(
       "PATCH",
@@ -172,12 +171,10 @@ export async function slackFirstDeploymentFixture(
     200,
     ConfigurationResponse,
   ).data;
-  fixture.secretDriver.calls.length = 0;
   return {
     ...fixture,
     bot,
     sourceOwner: owner,
-    sourceReads: () => sourceReads,
     intent: { ...fixture.intent, expectedGeneration: updated.generation },
   };
 }

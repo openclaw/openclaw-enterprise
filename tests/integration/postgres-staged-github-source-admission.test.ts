@@ -1761,20 +1761,6 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.equal(core.reads, readsBeforeCrossNamespaceAgent);
     assert.equal(github.trace.length, issuerCallsBeforeCrossNamespaceAgent);
-    Reflect.set(core, "secretUid", randomUUID());
-    const directKey = await request("POST", `${base}/secrets`, {
-      name: "Direct key cannot replace selected Source custody",
-      value: "synthetic-model-key",
-    });
-    assert.equal(directKey.statusCode, 201, directKey.body);
-    const directKeyDraft = await request("POST", `${base}/agents`, {
-      name: `Direct key ${randomUUID()}`,
-      configurationId: config.json().data.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: directKey.json().data.ref },
-    });
-    assert.equal(directKeyDraft.statusCode, 400, directKeyDraft.body);
-    assert.match(directKeyDraft.json().error.message, /enroll.*as a TokenService Source/i);
     const issueCountBeforeSave = github.issuesOfTokens.length;
     const selected = (access: "read" | "write", first: "read" | "write" = "read") => ({
       githubAppClientId: clientId,

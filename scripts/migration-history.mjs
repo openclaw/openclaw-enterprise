@@ -257,9 +257,15 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespaceCleanupOwner";
   }
   if (count === 126 && completedCount > 126) {
-    return "preSandboxWildcardGrants";
+    return "preAgentRevisionDevelopment";
   }
   if (count === 127 && completedCount > 127) {
+    return "preHarnessCredentialSources";
+  }
+  if (count === 128 && completedCount > 128) {
+    return "preSandboxWildcardGrants";
+  }
+  if (count === 129 && completedCount > 129) {
     return "preGitHubActionsRepositoryReads";
   }
   if (count === completedCount) {
@@ -775,6 +781,24 @@ export async function migrateWithHistory(
             "Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. " +
             "Back up any data you need. Delete an Agent only if a retained revision contains an old binding. " +
             "Deletion permanently removes its workspace and version history.",
+        });
+      }
+      const models = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_harness_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= models) {
+        const guard = migrations[models]?.sql[1];
+        if (!guard) {
+          refuse("the pending Harness binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_HARNESS_BINDINGS",
+          message:
+            "On the installed release, remove Namespace Secret references from Agent drafts and Presets. " +
+            "Retry failed provisioning and let pending work finish. " +
+            "If you abandon a failed request, delete its model Secret only after retiring its other uses. " +
+            "Back up affected workspaces before deleting Agents with old revisions. " +
+            "Deleting an Agent permanently removes its workspace and version history.",
         });
       }
     }

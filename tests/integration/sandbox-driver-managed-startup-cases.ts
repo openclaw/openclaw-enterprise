@@ -1,3 +1,4 @@
+import { stagedManagedRelease } from "../conformance/kubernetes-managed-release-cases.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -90,7 +91,7 @@ function managedSandboxInstallation() {
 
 export function registerManagedOpenShellStartupCases(): void {
   test("managed preparation admits workspace nodes through Envoy without Sandbox network peers", async (t) => {
-    for (const harnessId of ["codex", "openclaw"]) {
+    for (const harnessId of ["codex", "openclaw"] as const) {
       await t.test(harnessId, async () => {
         const configuration = managedSandboxInstallation().drivers.sandbox.configuration;
         const client = workspaceGatewayClient();
@@ -98,12 +99,15 @@ export function registerManagedOpenShellStartupCases(): void {
           id: "openshell-sandbox",
           backend: backendFor(client),
         });
+        const staged = stagedManagedRelease(sandbox, { harnessId });
         const fixture = providerEndpointFixture({
+          credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
           sandboxDriver: sandbox,
           servicePrincipalCredentials: { mode: "disabled" },
           revisionOverrides:
             harnessId === "openclaw"
               ? {
+                  ...staged.revision,
                   harness: {
                     id: "openclaw",
                     version: "1.0.0",
@@ -112,7 +116,7 @@ export function registerManagedOpenShellStartupCases(): void {
                     configuration: {},
                   },
                 }
-              : {},
+              : staged.revision,
         });
         if (harnessId === "openclaw") {
           const native = createHarnessConfiguration("openclaw", "gpt-5");
@@ -127,7 +131,7 @@ export function registerManagedOpenShellStartupCases(): void {
         }
         // Exercise real Compute preparation and the managed Sandbox collaborator.
         // Transport fixtures prove the rendered boundary, not live packet delivery.
-        const result = await fixture.prepare();
+        const result = await fixture.prepare(fixture.revision, staged.context);
         assert.equal(result.ready, false, "the Gateway must become ready before enrollment");
         const objects: Iterable<unknown> = fixture.objects.values();
         const policies = [...objects]

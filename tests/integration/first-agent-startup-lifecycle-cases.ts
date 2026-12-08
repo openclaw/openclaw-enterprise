@@ -11,6 +11,11 @@ import test, { type TestContext } from "node:test";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
 
+export const directModelCapabilities = {
+  dedicatedModelDelivery: "direct",
+  openclaw: { executionModes: ["embedded"], embeddedModelSources: true },
+};
+
 type Fixture = {
   directory: string;
   engineLog: string;
@@ -43,24 +48,37 @@ export function registerFirstAgentDeploymentCases({
   runFirstAgentAsync,
 }: LifecycleDependencies): void {
   test("first-Agent follows the saved deployment outcome", async (t) => {
-    for (const { code, waitCode, pendingReads } of [
-      { code: undefined, waitCode: undefined, pendingReads: 0 },
+    for (const { label, code, waitCode, pendingReads, sandboxDriver } of [
+      {
+        label: "embedded first-Agent retries Deploy with the replaced Source after a lost reply",
+        code: undefined,
+        waitCode: undefined,
+        pendingReads: 0,
+        sandboxDriver: "none",
+      },
       {
         code: "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE",
+        sandboxDriver: "openshell",
         waitCode: "REVISION_IMAGE_PULL_FAILED",
         pendingReads: 1,
       },
       {
+        label: "plain Codex first-Agent enrolls a Source only after a complete lookup",
         code: "RUNTIME_AUTHENTICATION_FAILED",
+        sandboxDriver: "none",
         waitCode: "WORKSPACE_NODE_PENDING",
         pendingReads: 2,
       },
-      { code: "RUNTIME_STARTUP_FAILED", waitCode: "NAMESPACE_POD_QUOTA_EXCEEDED", pendingReads: 1 },
+      {
+        code: "RUNTIME_STARTUP_FAILED",
+        sandboxDriver: "openshell",
+        waitCode: "NAMESPACE_POD_QUOTA_EXCEEDED",
+        pendingReads: 1,
+      },
     ]) {
       const embedded = code === undefined;
-      const caseName =
-        code ?? "embedded first-Agent retries Deploy with the replaced Source after a lost reply";
-      await t.test(caseName, async (t) => {
+      const proxied = sandboxDriver === "openshell";
+      await t.test(label ?? code, async (t) => {
         const suffix = "00000000-0000-4000-8000-000000000001";
         const installationId = `ins_${suffix}`;
         const namespaceId = `ns_${suffix}`;
@@ -74,9 +92,8 @@ export function registerFirstAgentDeploymentCases({
         const sourceName = "saved-model-source";
         const harness = embedded ? "openclaw" : "codex";
         const mode = embedded ? "embedded" : "dedicated";
-        const sandboxDriver = embedded ? "none" : "openshell";
-        const providerPreset = embedded ? "openai" : "codex-pat";
-        const credential = embedded ? "synthetic-model-key" : "at-synthetic-source-enrollment";
+        const providerPreset = proxied ? "codex-pat" : "openai";
+        const credential = proxied ? "at-synthetic-source-enrollment" : "synthetic-model-key";
         const sourceAuth = { method: "credential_source", sourceId };
         const resume = code === "RUNTIME_STARTUP_FAILED";
         let configuration: Record<string, unknown> | undefined;
@@ -96,6 +113,11 @@ export function registerFirstAgentDeploymentCases({
         let transportConfigured = false;
         let interruptBeforeTransport = resume;
         let replaced = false;
+        const expectedCapabilities = proxied
+          ? { dedicatedModelDelivery: "proxy", openclaw: { executionModes: ["dedicated"] } }
+          : directModelCapabilities;
+        let capabilities: Record<string, unknown> = expectedCapabilities;
+        let incompleteLookup = false;
         const networkPath = `${agentPath}/sandbox-policy/networking`;
         const modelGrants = ["auth.openai.com", "chatgpt.com"].map((host) => ({
           id: `fixture-${host.replaceAll(".", "-")}`,
@@ -110,7 +132,7 @@ export function registerFirstAgentDeploymentCases({
         // Run the real helper and HTTP client against supported API envelopes. The
         // fixture supplies deployment evidence, not policy or credential decisions;
         // this does not exercise a controller, database, cluster, or model provider.
-        const { directory, engineLog, env } = await k3dFixture(
+        const { directory, engineLog, env, requests } = await k3dFixture(
           t,
           sandboxDriver,
           async (request, response) => {
@@ -130,7 +152,7 @@ export function registerFirstAgentDeploymentCases({
             };
             switch (`${request.method} ${request.url}`) {
               case "GET /installation":
-                data = { id: installationId };
+                data = { id: installationId, capabilities };
                 break;
               case "GET /namespaces":
                 data = [{ id: namespaceId, name: "default" }];
@@ -142,7 +164,8 @@ export function registerFirstAgentDeploymentCases({
                 data = agent ? [agent] : [];
                 break;
               case `GET ${base}/credential-sources`:
-                data = source ? [source] : [];
+                // A partial reply cannot establish that enrollment or replacement is safe.
+                data = [...(source ? [source] : []), ...(incompleteLookup ? [{}] : [])];
                 break;
               case `GET ${base}/iam/roles`:
                 data = role ? [role] : [];
@@ -154,7 +177,7 @@ export function registerFirstAgentDeploymentCases({
                 assert.ok(body);
                 assert.equal(source, undefined, "a retry must reuse the enrolled Source");
                 assert.deepEqual(body, {
-                  name: embedded ? body.name : sourceName,
+                  name: proxied ? sourceName : body.name,
                   type: "static",
                   config: { provider_preset: providerPreset },
                   secret: credential,
@@ -257,6 +280,7 @@ export function registerFirstAgentDeploymentCases({
                 data = { version: 2, additions: savedGrants };
                 break;
               case `POST ${agentPath}/deploy`: {
+                assert.deepEqual(body, { development: !proxied });
                 if (replaced) {
                   response.writeHead(503, { "content-type": "application/json" });
                   response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
@@ -273,7 +297,7 @@ export function registerFirstAgentDeploymentCases({
                   name,
                 );
                 const values = record(withGatewaySecurityDefaults(record(servedConfiguration)));
-                if (!embedded) {
+                if (proxied) {
                   assert.deepEqual(savedGrants, modelGrants);
                   record(record(values.agents).defaults).workspace = "/sandbox/enterprise";
                   const appServer = record(
@@ -284,6 +308,7 @@ export function registerFirstAgentDeploymentCases({
                 }
                 revision = {
                   id: revisionId,
+                  development: !proxied,
                   agentId: agent.id,
                   namespaceId: namespaceId,
                   configurationId: configuration.id,
@@ -296,6 +321,7 @@ export function registerFirstAgentDeploymentCases({
                   },
                   harness: { id: harness, mode },
                   harnessAuth: agent.harnessAuth,
+                  credentialSources: agent.credentialSources,
                   backendId: null,
                 };
                 if (embedded) {
@@ -361,7 +387,7 @@ export function registerFirstAgentDeploymentCases({
           directory,
           `first-agent-${createHash("sha256").update(name).digest("hex").slice(0, 32)}.json`,
         );
-        if (!embedded) {
+        if (proxied) {
           await writeFile(
             recordPath,
             JSON.stringify({
@@ -388,17 +414,36 @@ export function registerFirstAgentDeploymentCases({
         ]) {
           delete env[key];
         }
+        if (proxied && !resume) {
+          // The controller changed placement since Local Setup. Stop before asking for a token.
+          capabilities = directModelCapabilities;
+          assert.match(
+            await runFirstAgentAsync(env, "--harness", "codex"),
+            /requires proxy delivery/,
+          );
+          assert.deepEqual(requests, ["GET /installation"]);
+          capabilities = expectedCapabilities;
+        }
         // The operator credential can reach enrollment, while child processes such as kubectl
         // must not inherit it. Resuming does not need the credential file to exist.
         const credentialFile = join(directory, "local-model-token");
-        env[embedded ? "OPENAI_API_KEY_FILE" : "CODEX_ACCESS_TOKEN_FILE"] = credentialFile;
+        env[proxied ? "CODEX_ACCESS_TOKEN_FILE" : "OPENAI_API_KEY_FILE"] = credentialFile;
         if (!resume) {
           await writeFile(credentialFile, credential, {
             mode: 0o600,
           });
         }
+        if (!embedded && !proxied) {
+          incompleteLookup = true;
+          const refused = await runFirstAgentAsync(env, "--harness", "codex");
+          assert.match(refused, /incomplete Credential Source list/);
+          assert.equal(source, undefined);
+          incompleteLookup = false;
+        }
         if (embedded) {
-          const enrolled = await runFirstAgentAsync(env);
+          assert.match(await runFirstAgentAsync(env), /rerun with --development/);
+          assert.equal(source, undefined);
+          const enrolled = await runFirstAgentAsync(env, "--development");
           assert.match(enrolled, /did not answer POST .*\/deploy/);
           assert.ok(binding);
           assert.equal(binding.subjectId, "sp_agent");
@@ -411,15 +456,37 @@ export function registerFirstAgentDeploymentCases({
           // The concurrent revision can still use the old key. Retry its replacement
           // after Deploy refuses, without asking for or saving the credential again.
           await writeFile(credentialFile, "replacement-model-key");
+          capabilities = { openclaw: { executionModes: ["embedded"] } };
+          assert.match(
+            await runFirstAgentAsync(env, "--replace-key"),
+            /Embedded OpenClaw model Sources/,
+          );
+          assert.equal(replaced, false);
+          capabilities = expectedCapabilities;
+          assert.match(await runFirstAgentAsync(env, "--replace-key"), /rerun with --development/);
+          assert.equal(replaced, false);
+          incompleteLookup = true;
+          assert.match(
+            await runFirstAgentAsync(env, "--replace-key", "--development"),
+            /incomplete Credential Source list/,
+          );
+          assert.equal(replaced, false);
+          incompleteLookup = false;
           const refused = /rejected POST .*\/deploy \(HTTP 503 DEPENDENCY_UNAVAILABLE/;
-          const replacement = await runFirstAgentAsync(env, "--replace-key");
+          const replacement = await runFirstAgentAsync(env, "--replace-key", "--development");
           assert.match(replacement, refused);
           assert.doesNotMatch(
             enrolled + replacement + (await readFile(recordPath, "utf8")),
             /synthetic-model-key|replacement-model-key/,
           );
           await unlink(credentialFile);
-          assert.match(await runFirstAgentAsync(env), refused);
+          // Retrying this replacement needs a fresh deployment. Refuse before
+          // restoring a grant the operator has since removed.
+          binding = undefined;
+          assert.match(await runFirstAgentAsync(env), /rerun with --development/);
+          assert.equal(binding, undefined);
+          assert.match(await runFirstAgentAsync(env, "--development"), refused);
+          assert.ok(binding);
           assert.deepEqual(unexpected, []);
           return;
         }
@@ -444,11 +511,16 @@ export function registerFirstAgentDeploymentCases({
             "refused draft retry must not create credentials",
           );
         }
-        const output = await runFirstAgentAsync(env, "--harness", "codex");
+        const output = await runFirstAgentAsync(
+          env,
+          "--harness",
+          "codex",
+          ...(proxied ? [] : ["--development"]),
+        );
         assert.match(output, new RegExp(`The Agent deployment failed \\(${code}\\)`));
         assert.doesNotMatch(
           output,
-          /private-provider-message|private-progress-message|WORKSPACE_NODE_PENDING|REVISION_IMAGE_PULL_FAILED|NAMESPACE_POD_QUOTA_EXCEEDED/,
+          /synthetic-model-key|private-provider-message|private-progress-message|WORKSPACE_NODE_PENDING|REVISION_IMAGE_PULL_FAILED|NAMESPACE_POD_QUOTA_EXCEEDED/,
         );
         if (code === "RUNTIME_AUTHENTICATION_FAILED") {
           assert.match(output, /Check the model key.*--replace-key/);
@@ -523,7 +595,7 @@ export function registerFirstAgentLockAndRecordCases({
         return;
       }
       const responses: Record<string, unknown> = {
-        "/installation": { id: "ins_test" },
+        "/installation": { id: "ins_test", capabilities: directModelCapabilities },
         "/namespaces": [{ id: "ns_test", name: "default" }],
         "/namespaces/ns_test": { id: "ns_test", status: "ready" },
         "/namespaces/ns_test/agents": [],
@@ -677,7 +749,7 @@ export function registerFirstAgentLockAndRecordCases({
   test("first-Agent explains an invalid saved credential reference without changing the run", async (t) => {
     const requests: string[] = [];
     const reads: Record<string, unknown> = {
-      "/installation": { id: "ins_test" },
+      "/installation": { id: "ins_test", capabilities: directModelCapabilities },
       "/namespaces": [{ id: "ns_test", name: "default" }],
       "/namespaces/ns_test": { id: "ns_test", status: "ready" },
     };
@@ -702,7 +774,6 @@ export function registerFirstAgentLockAndRecordCases({
       ["codex", "placeholder/../fixture-private-marker"],
       ["openclaw", "", "--replace-key"],
     ] as const) {
-      const source = harness === "openclaw";
       const saved = `${JSON.stringify({
         version: 3,
         authMethod: "api_key",
@@ -712,24 +783,15 @@ export function registerFirstAgentLockAndRecordCases({
         harness,
         sandboxDriver: "none",
         controlUi: false,
-        ...(source
-          ? { credentialSourceName: "fixture-secret-name", credentialSourceId: id }
-          : { secretName: "fixture-secret-name", secretId: id }),
+        credentialSourceName: "fixture-secret-name",
+        credentialSourceId: id,
       })}\n`;
       await writeFile(recordPath, saved, { mode: 0o600 });
 
       const output = await runFirstAgentAsync(env, "--harness", harness, ...args);
-      assert.match(
-        output,
-        source ? /invalid saved Credential Source reference/ : /invalid saved Secret reference/,
-      );
+      assert.match(output, /invalid saved Credential Source reference/);
       assert.match(output, /Keep the record.*occ namespace list/);
-      assert.match(
-        output,
-        source
-          ? /occ --namespace <namespace-id> credential-source list/
-          : /occ --namespace <namespace-id> secret list/,
-      );
+      assert.match(output, /occ --namespace <namespace-id> credential-source list/);
       assert.doesNotMatch(output, /sec_abcd|fixture-private-marker|fixture-secret-name/);
       assert.deepEqual(requests.splice(0), [
         "GET /installation",

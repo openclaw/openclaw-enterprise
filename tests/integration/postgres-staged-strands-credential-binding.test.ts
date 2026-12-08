@@ -18,7 +18,10 @@ import {
   installationControllerOptions,
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import {
+  gatewayStartupSourceDelivery,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
@@ -48,7 +51,6 @@ import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.t
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { selection as boxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
@@ -186,6 +188,7 @@ test(
         ...installationControllerOptions(drivers),
         ...(oauthIssuer && { oauthIssuer }),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+        gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(withCustody(drivers)),
         namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
         backends: drivers.installation.backend,
         recordOperations: true,
@@ -363,8 +366,110 @@ test(
       return refused.json().error;
     };
 
-    // Start the dedicated-key Worker before the staged cases. Even a stopped staged
-    // revision requires its selected Credential Proxy to remain installed.
+    // Start without a Proxy. After the first staged deployment below, even a stopped
+    // revision requires this Installation to keep the recorded Proxy selected.
+    for (const stockLauncher of [false, true]) {
+      const recipient = stockLauncher ? "stock interceptor" : "ARM64 receiver";
+      const scenario = stockLauncher
+        ? "the stock interceptor receives the selected model with development off"
+        : "the ARM64 receiver delivers the selected model only with development enabled";
+      await t.test(scenario, async (subtest) => {
+        const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
+        const box = await mountStockBox(subtest, config);
+        const secret = randomUUID();
+        const model = await createStaticSource(`${recipient} model`, { secret }, box.app);
+        const target = await createDedicatedAgent(
+          `${recipient} Codex`,
+          { configurationId: codexConfiguration.id, sourceId: model.id },
+          box.app,
+        );
+        if (!stockLauncher) {
+          const refusal = await assertRefusedBoxDeploy(target, box.app, model.id);
+          assert.match(refusal.message, /development/);
+        }
+        const path = `${base}/agents/${target.id}`;
+        const deployed = await request(
+          "POST",
+          `${path}/deploy`,
+          stockLauncher ? {} : { development: true },
+          202,
+          box.app,
+        );
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, target.id, deployed.id),
+        );
+        assert.ok(revision);
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: target.id,
+          revision,
+          core,
+        });
+        await withWorker(box.drivers, async () => {
+          const deployment = await waitFor("the Box Deployment", () =>
+            harness.getObject<V1Deployment>("Deployment", harness.harnessName),
+          );
+          const pod = deployment.spec?.template.spec;
+          let copyName: string | undefined;
+          let key = "OPENAI_API_KEY";
+          if (stockLauncher) {
+            const projection = pod?.containers
+              .find(({ name }) => name === "box-workload")
+              ?.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")?.valueFrom?.secretKeyRef;
+            assert.ok(projection);
+            copyName = projection.name;
+            key = projection.key;
+          } else {
+            copyName = pod?.volumes?.find(({ secret }) =>
+              secret?.items?.some((item) => item.key === key),
+            )?.secret?.secretName;
+          }
+          assert.ok(copyName);
+          const copy = harness.getObject<V1Secret>("Secret", copyName);
+          assert.ok(
+            copy?.data?.[key] === Buffer.from(secret).toString("base64"),
+            `the ${recipient} must get the selected Source value`,
+          );
+          await request("POST", `${path}/stop`, undefined, 202, box.app);
+          const stopped = await waitForStopWork(target.id);
+          assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+          assert.equal(harness.hasObject("Secret", copyName), false);
+        });
+
+        if (stockLauncher) {
+          // The operator changes placement after admission. A queued interceptor
+          // revision cannot give its key to the receiver without a new deployment.
+          const queued = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const receiver = await mountStockBox(
+            subtest,
+            stockBoxInstallation({ stockLauncher: false, providerHarness: "pod-spec" }),
+          );
+          const creates = core.calls.createNamespacedSecret;
+          const queue = new PostgresWorkQueue(pool);
+          const workId = `agent_revision:${queued.id}:reconcile`;
+          await withWorker(receiver.drivers, async () => {
+            const attempt = await waitFor("the queued deployment refusal", () =>
+              queue.findWorkAttempt(workId),
+            );
+            assert.equal(attempt.refusal, "DEVELOPMENT_MODE_REQUIRED");
+            assert.equal(core.calls.createNamespacedSecret, creates);
+          });
+          // Only the original owner can confirm cleanup and settle the refusal.
+          await withWorker(box.drivers, async () => {
+            const failed = await waitFor("the original owner to finish cleanup", async () => {
+              const work = await queue.findWork(workId);
+              return work?.state === "failed_permanent" ? work : undefined;
+            });
+            assert.equal(failed.reasonCode, "DEVELOPMENT_MODE_REQUIRED");
+          });
+        }
+      });
+    }
+
     for (const change of ["none", "uid", "audit-version"] as const) {
       await t.test(
         `stock Box Worker checks the commissioned tenant at placement (drift: ${change})`,
@@ -392,7 +497,6 @@ test(
           const commissioned = structuredClone(tenant);
           core.namespaces.set(kubernetesNamespace, tenant);
           subtest.after(() => {
-            core.secretUid = undefined;
             core.namespaces.set(kubernetesNamespace, namespaceObject);
           });
           const config = stockBoxInstallation({ providerHarness: "pod-spec" });
@@ -412,39 +516,61 @@ test(
           );
           box.controller.installPluginDrivers([new OCCPluginDriver()]);
           const value = randomUUID();
-          material.push(value);
-          core.secretUid = randomUUID();
-          const secret = await request(
-            "POST",
-            `${base}/secrets`,
-            { name: `Box key ${change}`, value },
-            201,
+          const model = await createStaticSource(`Box key ${change}`, { secret: value }, box.app);
+          const agent = await createDedicatedAgent(
+            `Box placement ${change}`,
+            { configurationId: codexConfiguration.id, sourceId: model.id },
             box.app,
           );
-          core.secretUid = undefined;
-          const agent = await request(
-            "POST",
-            `${base}/agents`,
-            {
-              name: `Box placement ${change}`,
-              configurationId: codexConfiguration.id,
-              executionMode: "dedicated",
-              harnessAuth: { method: "api_key", source: secret.ref },
-            },
-            201,
-            box.app,
-          );
-          await grantAgentSecretOperate(pool, agent, secret.ref.id);
           const path = `${base}/agents/${agent.id}`;
-          const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const intent = {
+            key: "stock",
+            expectedConfigurationId: codexConfiguration.id,
+            expectedGeneration: 1,
+          };
+          const first = await request("POST", `${path}/deploy-first`, intent, 202, box.app);
           const revision = await state.read((view) =>
-            view.revisions.findRevision(namespaceId, agent.id, deployed.id),
+            view.revisions.findRevision(namespaceId, agent.id, first.revisionId),
           );
           assert.ok(revision);
           assert.equal(
-            revision.sandboxDriverId,
+            revision.development,
+            false,
+            "the isolated stock interceptor needs no opt-in",
+          );
+          if (change === "none") {
+            // Only the effective choice identifies a retry. An explicit false is the default.
+            const replay = await request(
+              "POST",
+              `${path}/deploy-first`,
+              { ...intent, development: false },
+              202,
+              box.app,
+            );
+            assert.equal(replay.revisionId, first.revisionId);
+            await request(
+              "POST",
+              `${path}/deploy-first`,
+              { ...intent, development: true },
+              409,
+              box.app,
+            );
+          }
+          const published = await request(
+            "GET",
+            `${path}/revisions/${first.revisionId}`,
+            undefined,
+            200,
+            box.app,
+          );
+          assert.equal(
+            published.sandboxDriverId,
             "strands-box-sandbox-stock-model-credential-preview-v1",
           );
+          assert.deepEqual(published.harnessAuth, {
+            method: "credential_source",
+            sourceId: model.id,
+          });
           assert.equal(revision.executionAdmission.mode, "unprotected");
 
           const observations: (typeof namespaceObject.metadata)[] = [];
@@ -480,12 +606,17 @@ test(
           await withWorker(
             box.drivers,
             async () => {
-              const work = await waitFor("the exact placement claim to settle", async () => {
-                const current = await queue.findWork(workId);
-                return current?.state === "succeeded" || current?.state === "failed_permanent"
-                  ? current
-                  : undefined;
-              });
+              // An exhausted startup can leave a credential copy. Keep the refusal
+              // pending until Compute can inspect the original tenant for cleanup.
+              if (change !== "none") {
+                await waitFor("ownership refusal waiting for cleanup", () =>
+                  queue.findWorkAttempt(workId, "REFUSED_CANDIDATE_STOP_PENDING"),
+                );
+              } else {
+                await waitFor("the exact placement claim to succeed", async () =>
+                  (await queue.findWork(workId))?.state === "succeeded" ? true : undefined,
+                );
+              }
               assert.deepEqual(preflight, commissioned.metadata);
               assert.deepEqual(observations[0], tenant.metadata);
               const saved = await state.read((view) =>
@@ -493,8 +624,9 @@ test(
               );
               assert.ok(saved);
               if (change !== "none") {
-                assert.equal(work.state, "failed_permanent");
-                assert.equal(work.attemptCount, 1);
+                assert.deepEqual(harness.writes, []);
+                assert.equal(harness.deployments.length, 0);
+                assert.equal(secretWrites(), before);
                 assert.equal(saved.activeRevisionId, undefined);
                 assert.equal(failures.length, 1);
                 assert.partialDeepStrictEqual(failures[0], {
@@ -507,9 +639,16 @@ test(
                   message:
                     "Stock tenant identity, lifecycle, Gateway membership or Pod Security does not match the Installation.",
                 });
+                if (change === "audit-version") {
+                  tenant.metadata.labels[`${psa}/audit-version`] = "v1.36";
+                  const failed = await waitFor("cleanup after restoring the policy", async () => {
+                    const work = await queue.findWork(workId);
+                    return work?.state === "failed_permanent" ? work : undefined;
+                  });
+                  assert.equal(failed.attemptCount, 1);
+                }
                 return;
               }
-              assert.equal(work.state, "succeeded", JSON.stringify(failures));
               assert.equal(saved.activeRevisionId, revision.id);
               assert.deepEqual(tenant, commissioned);
               assert.equal(harness.deployments.length, 1);
@@ -559,10 +698,10 @@ test(
             },
           );
           assert.deepEqual(harness.misplacedSecretWrites, []);
-          if (change !== "none") {
-            assert.deepEqual(harness.writes, []);
-            assert.equal(harness.deployments.length, 0);
-            assert.equal(secretWrites(), before);
+          if (change === "uid") {
+            // A replacement Namespace cannot recover the original UID. Leave this
+            // claim pending and keep it out of the later independent Worker cases.
+            await deferReconcileWork(revision);
           }
         },
       );
@@ -599,10 +738,7 @@ test(
         const other = await draft();
         await assertStopped();
         const missing = await assertRefusedBoxDeploy(approved, bootstrap.app, model.id);
-        assert.equal(
-          missing.message,
-          "The selected Sandbox and Credential Proxy have no qualified staged credential enforcement.",
-        );
+        assert.match(missing.message, /stock launcher requires a plain static API key Source/);
         await assertStopped();
 
         // The real namespace and Agent alone are insufficient if the grant names another Source.

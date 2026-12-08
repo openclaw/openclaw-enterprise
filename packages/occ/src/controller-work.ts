@@ -95,6 +95,8 @@ export interface DeploymentStatusResult {
 export interface ControllerWorkAttempt {
   /** The deployment's first claim ended in admission, before runtime dispatch. */
   readonly candidateNotStarted?: true;
+  /** The Worker stopped and retired the candidate, with no earlier lost claim. */
+  readonly candidateStopped?: true;
   readonly at: Date;
   readonly code: string;
   /** The refusal a `REFUSED_CANDIDATE_STOP_PENDING` deferral waits to publish. */

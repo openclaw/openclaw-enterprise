@@ -1,10 +1,8 @@
 # Check focus rings and disabled controls
 
-Every control shows the same focus ring: `--focus-ring` at `--focus-offset`.
-Rows and panes that sit against an edge use the inset offset, and so do items
-inside a scrolling list or tab strip, which would clip an outer ring. Wrappers
-draw the ring for a borderless child. Use the keyboard, not the mouse: the ring
-follows `:focus-visible`. No part of any ring may be cut off.
+Use the keyboard to trigger `:focus-visible`. Each control must show the full
+`--focus-ring` at `--focus-offset`. Check inset rings at edges and inside
+scrolling lists or tabs. For borderless controls, check the wrapper.
 
 At 1440 × 900, open **Pages / Agent detail / New Version**. Tab to
 **Edit Configuration** and press Enter. Press Space, Tab to **Save
@@ -102,7 +100,7 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    outcome keeps its fields and confirmation in the Tab order, described by
    its alert, while focus moves to Cancel or Close (finding 2935): **Pages /
    Namespaces / Create permission denied** and **Create outcome unknown**,
-   **Pages / Credentials / Secrets / Create denied** and **Concurrent reference conflict**,
+   **Pages / Credentials / Secrets / Create denied** and **Deletion could not be confirmed**,
    and the Stop and Delete confirmations when a refusal arrives while they are
    open (**Pages / Agents / Stop from the list, permission arrives while
    confirmation is open**, **Components / Stop Agent / Permission arrives while
