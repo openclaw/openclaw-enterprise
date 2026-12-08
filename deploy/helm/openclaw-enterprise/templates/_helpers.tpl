@@ -197,6 +197,7 @@ true
 {{- end -}}
 {{- if not .Values.installation.secretName -}}{{- fail "installation.secretName must name the operator-created installation startup Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "installation.key" "value" .Values.installation.key) -}}
+{{- if not (kindIs "bool" .Values.installation.provisionSecretStore) -}}{{- fail "installation.provisionSecretStore must be a boolean" -}}{{- end -}}
 {{- if not .Values.database.secretName -}}{{- fail "database.secretName must name the operator-created database URL Secret" -}}{{- end -}}
 {{- if or (not .Values.auth.secretName) (not .Values.auth.secretKey) -}}{{- fail "auth must reference an operator-created Better Auth signing Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "auth.secretKey" "value" .Values.auth.secretKey) -}}
@@ -872,6 +873,10 @@ capabilities:
 {{/* API and worker startup and the Installation check use the same chart listener
      settings when they compose the selected Drivers. */}}
 {{- define "openclaw.listenerEnv" -}}
+{{- if not .Values.installation.provisionSecretStore }}
+- name: OCC_CHART_SECRET_STORE
+  value: "false"
+{{- end }}
 - name: OCC_CHART_OPENSHELL_OPERATOR_DIR
   value: {{ if .Values.backend.openshell.operatorSecretName }}{{ include "openclaw.openShellOperatorDir" . | quote }}{{ else }}""{{ end }}
 - name: OCC_CHART_STRANDS_BOX_WORKER_READINESS

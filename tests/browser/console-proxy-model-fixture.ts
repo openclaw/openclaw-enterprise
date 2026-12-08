@@ -50,6 +50,7 @@ export async function createProxyModelFixture(
     core,
     gatewayClient,
   });
+  assert.ok(runtime.secretDriver);
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
   const computeDriver = computeDriverFactory?.(runtime) ?? appOptions.computeDriver;

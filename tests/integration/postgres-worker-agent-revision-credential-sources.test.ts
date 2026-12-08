@@ -3975,6 +3975,7 @@ cases.revisionTest(
       installSelectedSandboxDrivers(controller, runtime);
       controller.registerDriver(secretDriver);
       controller.selectDriver("secret", secretDriver.id);
+      assert.ok(runtime.installation.drivers.secret);
       await installTokenServiceDriver(
         controller,
         {

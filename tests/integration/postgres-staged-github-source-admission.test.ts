@@ -6111,17 +6111,7 @@ for (const scenario of actionsAdmissionCases) {
         const workerPool = new pg.Pool({ connectionString: caseDatabaseUrl });
         const worker = createControllerWorker({
           pool: workerPool,
-          drivers: {
-            ...workerRuntime,
-            installation: {
-              ...workerRuntime.installation,
-              drivers: {
-                ...workerRuntime.installation.drivers,
-                secret: { ...workerRuntime.installation.drivers.secret, id: driver.id },
-              },
-            },
-            secretDriver: driver,
-          },
+          drivers: withInstallationSecret(workerRuntime, driver),
           githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
           pollIntervalMs: 15,
           maxAttempts: 1,

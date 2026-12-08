@@ -16,7 +16,7 @@ import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { openShellSourceBackend } from "../helpers/openshell-token-service.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
@@ -96,6 +96,7 @@ export async function sourceWorkerInstallation(
   const owner = options.tokenService ?? "occ";
   const usesOpenShell = paired !== undefined || owner === "openshell";
   if (owner === "openshell") {
+    Reflect.deleteProperty(installation.drivers, "secret");
     const backend = openShellSourceBackend(
       paired?.drivers.sandbox.id,
       options.operatorTls === true,
@@ -135,12 +136,15 @@ export async function sourceWorkerInstallation(
         ...(options.channelRuntime === undefined ? {} : { channelRuntime: options.channelRuntime }),
         privateStatus: true,
       }));
-  const { core, driver: secretDriver } = useInstallationSecretDriver(fixture.controller);
+  // Compute still stages revision Secrets even when OpenShell owns all Source values.
+  const core = new FakeSecretCoreV1Api();
+  if (loaded.secretDriver) {
+    Reflect.set(loaded.secretDriver, "client", Promise.resolve(core));
+  }
   core.secretUid = randomUUID();
   const runtime = {
     ...loaded,
     computeDriver: compute,
-    secretDriver,
     installation: {
       ...loaded.installation,
       ...(paired && {
@@ -153,10 +157,6 @@ export async function sourceWorkerInstallation(
           }),
         ),
       }),
-      drivers: {
-        ...loaded.installation.drivers,
-        secret: { ...loaded.installation.drivers.secret, id: secretDriver.id },
-      },
     },
   };
   const controller = new OpenClawController(fixture.installation, {
@@ -175,9 +175,11 @@ export async function sourceWorkerInstallation(
     controller.registerDriver(driver);
     controller.selectDriver(capability, driver.id);
   }
-  for (const driver of [compute, secretDriver]) {
-    controller.registerDriver(driver);
-    controller.selectDriver(driver.capability, driver.id);
+  controller.registerDriver(compute);
+  controller.selectDriver("compute", compute.id);
+  if (runtime.secretDriver) {
+    controller.registerDriver(runtime.secretDriver);
+    controller.selectDriver("secret", runtime.secretDriver.id);
   }
   installSelectedSandboxDrivers(controller, runtime);
   await installTokenServiceDriver(controller, runtime, fixture.state);

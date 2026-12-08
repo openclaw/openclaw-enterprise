@@ -1885,15 +1885,16 @@ revisionTest(
       );
     }
     assert.equal(prepare.mock.callCount(), 0);
-    const denied = await fixture.observerPool.query(
-      `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-       FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-      [namespaceId],
-    );
-    assert.deepEqual(
-      new Set(denied.rows.map(({ authorization }) => authorization)),
-      new Set(expected),
-    );
+    // The Worker commits the failed claims before it queues their audit events.
+    const denied = await waitFor("the revision authorization denials", async () => {
+      const { rows } = await fixture.observerPool.query(
+        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+         FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+        [namespaceId],
+      );
+      return rows.length >= expected.length ? rows : undefined;
+    });
+    assert.deepEqual(new Set(denied.map(({ authorization }) => authorization)), new Set(expected));
   },
 );
 

@@ -259,8 +259,10 @@ export async function composeProduction(
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
-    controller.registerDriver(secretDriver);
-    controller.selectDriver("secret", secretDriver.id);
+    if (secretDriver) {
+      controller.registerDriver(secretDriver);
+      controller.selectDriver("secret", secretDriver.id);
+    }
     controller.installChannelDrivers(
       config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );
@@ -374,7 +376,7 @@ export async function composeProduction(
       iamDriver,
       computeDriver,
       configurationDriver,
-      secretDriver,
+      ...(secretDriver && { secretDriver }),
       publicOrigin: config.authBaseURL,
       ...(config.nativeAdmin === undefined ? {} : { nativeAdmin: config.nativeAdmin }),
       agentRuntimeLogs: {

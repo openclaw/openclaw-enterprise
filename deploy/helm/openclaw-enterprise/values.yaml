@@ -48,6 +48,9 @@ installation:
   name: openclaw-enterprise
   secretName: occ-installation-startup
   key: installation.yaml
+  # Set to false when OpenShell owns the credentials and installation.yaml omits drivers.secret.
+  # This setting controls only the private storage Namespace and its access grants.
+  provisionSecretStore: true
 
 auth:
   baseUrl: ""

@@ -10,6 +10,7 @@ kind: reference/driver
   - [`id`](#property-id)
   - [`implementation`](#property-implementation)
   - [`capability`](#property-capability)
+  - [`requiresRuntimeRetirementForWithdrawal`](#property-requires-runtime-retirement-for-withdrawal)
 - [Methods](#methods)
   - [`deployProxy`](#method-deployproxy)
   - [`configureDeployment`](#method-configuredeployment)
