@@ -776,6 +776,16 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     workflows: "write",
   });
 
+  // Actions storage admission is explicit and requests read even from a write ceiling.
+  const actionsScope = admitGitHubAppSourceScope(
+    config(registry),
+    "namespace-a",
+    ["writable"],
+    false,
+    true,
+  );
+  assert.deepEqual(actionsScope.permissions, { ...writableScope.permissions, actions: "read" });
+
   // When every selected repository withholds PR creation, pull_requests is omitted while approved workflows: write stays with Git write.
   const limitedOnlyScope = admitGitHubAppSourceScope(config(registry), "namespace-a", [
     "pr-limited",

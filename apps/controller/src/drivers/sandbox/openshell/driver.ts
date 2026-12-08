@@ -1,3 +1,4 @@
+import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
   bindingUsesHeader,
@@ -266,6 +267,7 @@ export interface OpenShellSandboxDriverOptions {
     };
     readonly networkPolicies: readonly OpenShellNetworkPolicyRule[];
     readonly codexArtifactRuleNames?: readonly string[];
+    readonly deploymentNetworkGrants?: boolean;
   };
   readonly sandboxNamePrefix?: string;
   readonly startupDelayMs?: number;
@@ -2825,6 +2827,7 @@ export const configurationSchema = Object.freeze({
           type: "array",
           items: { type: "string", minLength: 1 },
         },
+        deploymentNetworkGrants: { type: "boolean" },
         filesystem: {
           type: "object",
           additionalProperties: false,
@@ -3189,6 +3192,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
 
   private get nativeSourceOwner(): boolean {
     return this.backend.drivers.token_service !== undefined;
+  }
+
+  get deploymentNetworkGrantsEnabled(): boolean {
+    return this.options.policy.deploymentNetworkGrants !== false;
   }
 
   static validateConfiguration(
@@ -4761,6 +4768,11 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     defaults?: SandboxPolicySnapshot["defaults"],
     scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot {
+    const deploymentGrants = scope?.deploymentGrants ?? [];
+    validateSandboxDeploymentNetworkGrants(deploymentGrants);
+    if (deploymentGrants.some((grant) => grant.subject !== undefined)) {
+      throw new Error("OpenShell deployment grants require an executable subject.");
+    }
     const rules =
       defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer);
     requireConfiguration(SandboxNetworkPolicyConfiguration, { additions });
@@ -4784,6 +4796,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       version,
       defaults: rules as OpenClawConfigurationDocument,
       additions,
+      ...(deploymentGrants.length && { deploymentGrants }),
     });
   }
 
@@ -4862,13 +4875,13 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       context.signal,
       "withdraw",
     );
-    const admitted = stagedCredentialPolicies(
+    const { admitted, deploymentRuleBindings } = stagedCredentialPolicies(
       baseline,
       context.revision,
       snapshot,
       undefined,
       this.nativeSourceOwner,
-    ).admitted;
+    );
     const current = await client.getPolicyStatus(request, context.signal);
     if (current.state !== "POLICY_STATUS_LOADED" || current.activeVersion !== current.version) {
       throw new DependencyUnavailableError("The current staged Sandbox policy is not loaded.");
@@ -4878,6 +4891,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       current.policy,
       routes,
       bindingRef,
+      deploymentRuleBindings,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!sandbox.resourceVersion) {
