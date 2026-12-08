@@ -96,6 +96,16 @@ The case uses Microsoft OAuth during deployment. It does not change a Teams
 endpoint or send a Teams message. The [managed egress suite](kubernetes.md)
 covers denied addresses and listener isolation.
 
+## QA matrix scenario
+
+The [QA matrix](ci/qa-advisory.md) runs the `teams` scenario on Kubernetes with
+the Codex Preset. `tests/helpers/qa-teams.ts` saves a Teams draft with a random
+app ID and a random password in a static Credential Source, and then deploys.
+Microsoft OAuth refuses the credential through managed Envoy egress, and the
+deployment returns `400 CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED`. The Agent's
+`activeRevisionId` and its Gateway Pod do not change. The scenario does not
+send a Teams message.
+
 ## Live tenant procedure
 
 Use a disposable Teams bot and tenant with the
