@@ -254,6 +254,27 @@ First Agent Smoke passed in upstream CI at this commit. The Helm packaging and
 docs length checks failed there and are fixed at `2f4149ce66`, which
 regenerates the packaged OCC listener for `slack-files.com`.
 
+**2026-12-08, outgoing channel document at `de9887df9bc0aecf7ba176234006eeb7bdb62c5f`.**
+The Helm chart came from this commit and the images from `e36aa9dafc`; the
+commits between them change only documentation and the packaged OCC listener.
+The app had `Sites.Selected`, and `ChannelSettings.Read.Group` consent in the
+one disposable Team. The Agent sent a 56-byte text document into a standard
+channel.
+
+- With no `write` grant and no site ID, Graph returned `403` and the bot
+  reported the failed upload in the thread.
+- With `write` on the Team's site, the upload succeeded with no site ID and
+  with that site's ID. The file was in `OpenClawShared` in the default
+  document library, with the same bytes, and the bot attached it in the thread.
+- With the ID of a site that had no grant, Graph returned `403` and the bot
+  posted no file.
+- The Gateway had the proxy variables, reached Graph with verified TLS through
+  its Envoy listener, and its direct connection to Graph was denied.
+- Not run: group chats, private or shared channels, other file types and the
+  sharing scope of the link.
+
+After the grant was removed, Graph returned `403`.
+
 ## Change record
 
 - 2026-10-06: Created from the verified source baseline.
@@ -265,3 +286,4 @@ regenerates the packaged OCC listener for `slack-files.com`.
 - 2026-12-01: Recorded the live Teams, directory, Helm channel-egress and Storybook evidence at `5d79eef19`.
 - 2026-12-01: Recorded the SharePoint channel file download and narrowed the file hold to OneDrive chat files.
 - 2026-12-08: Recorded the live Teams, Slack file, Helm channel-egress and Storybook rerun at `e36aa9dafc`.
+- 2026-12-08: Recorded the outgoing channel document sends at `de9887df9b` and the optional site ID.

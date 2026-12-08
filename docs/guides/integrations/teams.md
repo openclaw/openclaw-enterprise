@@ -88,20 +88,32 @@ flatten multiple Teams or wildcard access rules; see
 
 ## Configure outgoing channel files
 
-To let the Agent send documents into channels or group chats, enter the optional
-**SharePoint site ID** under **Files sent by the Agent**. Use the canonical Graph
-ID, such as `example.sharepoint.com,site-collection-UUID,site-UUID`, not a Team ID
-or a site URL. OCE saves this as native `channels.msteams.sharePointSiteId`;
-the Configuration API and `occ configuration update` use the same setting.
-Clearing the field removes it. Existing advanced settings remain intact.
+In a standard channel, the Agent can send documents with no setting here. The
+native plugin reads the channel type, finds the Team's SharePoint site and
+uploads to `OpenClawShared` in that site's default document library. The app
+needs:
 
-The native plugin uploads to `OpenClawShared` in that site's default
-document library, independently of the selected Team/channel. The app needs
-Microsoft Graph permission and a write grant for the destination; prefer
-`Sites.Selected` with a grant to the intended site rather than tenant-wide access.
-Group-chat sharing also needs a supported chat-member read grant.
-OCE does not grant these permissions, discover a destination automatically, or
-open network destinations when this field is saved.
+- Team owner consent to `ChannelSettings.Read.Group` in that Team.
+- Microsoft Graph `Sites.Selected`, and a
+  [`write` site permission](https://learn.microsoft.com/en-us/graph/api/site-post-permissions?view=graph-rest-1.0)
+  for the Team's site from a SharePoint or Global Administrator.
+
+Without the `write` permission, the bot reports the failed upload in the thread
+and text messages still work.
+
+The plugin does not find a site for group chats or for private or shared
+channels. To send documents there, or to store the files from every Team in one
+site, enter the optional **SharePoint site ID** under **Files sent by the
+Agent**. Use the canonical Graph ID, such as
+`example.sharepoint.com,site-collection-UUID,site-UUID`, not a Team ID or a site
+URL. The plugin then uploads to that site only and does not fall back to the
+Team's site, so the app needs the `write` permission there. Group-chat sharing
+also needs a supported chat-member read grant.
+
+OCE saves the field as native `channels.msteams.sharePointSiteId`; the
+Configuration API and `occ configuration update` use the same setting. Clearing
+the field removes it. Existing advanced settings remain intact. OCE does not
+grant these permissions or open network destinations when this field is saved.
 
 For channel files, the native plugin creates organization-scoped view links:
 people signed into the organization who obtain the link can access the file,
@@ -110,9 +122,8 @@ members; existing site/library permissions still apply. These are native
 [upload and sharing semantics](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/extensions/msteams/src/graph-upload.ts),
 not additional restrictions enforced by the editor.
 
-Leave the destination empty when channel/group document sending is unnecessary.
-Text messaging and personal-chat file consent do not require it; channel/group
-images can use the native inline path when no site is configured.
+Text messaging and personal-chat file consent do not use a SharePoint site.
+Channel and group-chat images use the native inline path when no site ID is set.
 
 ## Prepare attachment downloads
 

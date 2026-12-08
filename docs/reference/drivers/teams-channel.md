@@ -163,8 +163,10 @@ Directory lookup has these limits:
   posting.
 
 Channel file downloads from the Team's SharePoint site are qualified with a
-site-scoped `Sites.Selected` read grant. OneDrive chat attachments, outgoing
-channel files, SSO and Teams approval workflows are not qualified.
+site-scoped `Sites.Selected` read grant. Document sends into a standard channel
+are qualified with a site-scoped `Sites.Selected` write grant. OneDrive chat
+attachments, document sends into group chats and private or shared channels,
+SSO and Teams approval workflows are not qualified.
 [Teams verification](../../testing/teams.md) lists the live checks.
 
 ## Troubleshooting

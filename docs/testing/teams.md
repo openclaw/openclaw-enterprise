@@ -131,10 +131,12 @@ Microsoft request for successful delivery.
     storage and redirect hosts, and an unapproved host is refused. Check an
     inline image, a channel file with a `Sites.Selected` read grant on the Team's
     site, and a OneDrive file from a personal or group chat.
-11. For outgoing documents, grant a disposable SharePoint site, save its ID and
-    deploy. Send a document into a permitted channel and check its bytes,
-    destination folder and organization-scoped sharing. A missing destination
-    gives an actionable error while text still works. A group-chat send without
+11. For outgoing documents, grant the app `write` on the disposable Team's
+    SharePoint site and leave the site ID empty. Send a document into a
+    permitted standard channel and check its bytes, destination folder and
+    organization-scoped sharing. Save that site's ID, deploy and repeat. Without
+    the grant, or with the ID of a site the app cannot write to, the bot reports
+    the failed upload and text still works. A group-chat send without
     chat-member access fails instead of broadening sharing. A read-only
     destination check does not prove upload or sharing.
 

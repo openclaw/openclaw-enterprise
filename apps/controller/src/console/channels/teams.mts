@@ -361,12 +361,12 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     field(
       "SharePoint site ID",
       input("msteams-sharepoint-site-id", config.sharePointSiteId ?? ""),
-      "Optional. Required when the Agent sends documents into channels or group chats. Use the Graph site ID: hostname,site-collection-UUID,site-UUID. Personal-message file consent does not need this setting.",
+      "Optional. Leave empty to send documents into standard channels through the Team's own site. Required for group chats and for private or shared channels. Use the Graph site ID: hostname,site-collection-UUID,site-UUID. Personal-message file consent does not need this setting.",
     ),
     element(
       "p",
       { className: "hint" },
-      "Files are stored in OpenClawShared in this site's default document library. The Microsoft app needs write access to the site. Channel uploads create view links usable by people in your organization who obtain the link, including people outside the Team. Selecting a site does not grant permissions or configure network access.",
+      "Files are stored in OpenClawShared in the default document library of this site, or of the Team's site when the field is empty. The Microsoft app needs write access to that site. Channel uploads create view links usable by people in your organization who obtain the link, including people outside the Team. Selecting a site does not grant permissions or configure network access.",
     ),
     element("h2", {}, "Personal messages"),
     field("Personal-message policy", dmPolicy),
