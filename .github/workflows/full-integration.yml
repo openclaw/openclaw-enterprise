@@ -59,7 +59,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          # Only the execution workflow needs the full suite and release history.
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /scripts/ci/full-integration-preflight.ts
+            /scripts/ci/full-integration-admission.ts
+            /scripts/ci/full-integration-schedule-history.ts
           persist-credentials: false
       - name: Set up preflight runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
