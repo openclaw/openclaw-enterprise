@@ -5129,7 +5129,9 @@ export function registerGatewayToolPolicyTest() {
           agentPath,
           revisionId: redeployed.data.id,
           workerEvents: topology.workerEvents,
-          checkDeploymentBeforeActivation: true,
+          // Enrollment can replace a ready Gateway after the active revision is published.
+          // Connect only after reconciliation finishes, before sending the single cron.run.
+          requireDeploymentSuccess: true,
           reportDeploymentStatusOnTimeout: true,
         });
       } catch (error) {
