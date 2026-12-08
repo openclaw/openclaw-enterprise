@@ -6,6 +6,7 @@ import type { Locator } from "playwright";
 
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { directModelOptions } from "./console-agents-test-support.ts";
 import {
   AGENT_CREATE_ACCESS_CHECK,
   AGENT_DEPLOY_NOT_INCLUDED,
@@ -419,9 +420,11 @@ test("Create Agent names the default Preset and offers Use Preset once it is cho
 // 2945). A pending Create disables every field natively, this select too: it must not be turned
 // into the reachable Codex lock, which a keyboard could still open while the request runs.
 test("a pending Codex Create keeps Execution mode natively disabled", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Pending Codex mode", {
-    dedicatedModelDelivery: () => "direct" as const,
-  });
+  const { fixture, namespace } = await createReadyConsoleNamespace(
+    t,
+    "Pending Codex mode",
+    directModelOptions,
+  );
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();

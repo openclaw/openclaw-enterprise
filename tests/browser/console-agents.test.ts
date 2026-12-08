@@ -1983,20 +1983,12 @@ test("Agent creation withholds Dedicated OpenClaw unless the Installation report
 });
 
 test("Agent creation preserves unrelated edited JSON across model changes and resets to the selected template", async (t) => {
-  const fixture = await createConsoleAppFixture(t, {
-    nativeWorkerSupport: "custom-image",
-    sandboxDriver: nativeSandboxDriver(),
-  });
+  // Without a Sandbox the same Installation offers Dedicated Codex and Embedded OpenClaw.
+  const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Template edits", { ready: true });
-  const { page, artifacts } = await newPage(t, fixture);
-  // This Installation admits only Dedicated OpenClaw (#2670). A server that reports native worker
-  // support but not the OpenClaw execution modes leaves both modes selectable, which is how this
-  // test reaches both templates.
-  await routeInstallationWithoutProvisioning(page, fixture, {
-    nativeWorkers: { support: "custom-image" },
-  });
-
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
   await useDefaultPreset(page);
@@ -2018,32 +2010,9 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
   ]);
   assert.ok(dedicatedTemplate.plugins.entries.codex);
 
-  // Switching to OpenClaw defaults to Embedded; Dedicated is an explicit opt-in.
   await harness.selectOption("openclaw");
   assert.equal(await mode.inputValue(), "embedded");
-  const nativeHarnessWarning = page.getByText(
-    "Experimental: Dedicated OpenClaw requires a runtime build with native worker-inference support. Released OpenClaw images may not include it yet.",
-    { exact: true },
-  );
-  assert.equal(await nativeHarnessWarning.isHidden(), true);
-  await page.locator(".launch-runtime:not([open]) > summary").click();
-  await mode.selectOption("dedicated");
   assert.equal(await harness.inputValue(), "openclaw");
-  assert.equal(await nativeHarnessWarning.isVisible(), true);
-
-  const nativeDedicatedTemplate = JSON.parse(await configuration.inputValue());
-  assert.equal(nativeDedicatedTemplate.agents.defaults.model, "openai/gpt-5.1");
-  assert.equal(nativeDedicatedTemplate.plugins?.entries?.codex, undefined);
-  assert.equal(nativeDedicatedTemplate.models.providers.openai.models[0].cost.input, 0);
-  await page.screenshot({
-    path: join(artifacts, "agent-create-native-harness.png"),
-    fullPage: true,
-  });
-
-  await mode.selectOption("embedded");
-  assert.equal(await harness.inputValue(), "openclaw");
-  assert.equal(await nativeHarnessWarning.isHidden(), true);
-
   const embeddedTemplate = JSON.parse(await configuration.inputValue());
   assert.equal(embeddedTemplate.agents.defaults.model, "openai/gpt-5.1");
   assert.equal(embeddedTemplate.models.providers.openai.models[0].id, "gpt-5.1");
@@ -2258,7 +2227,7 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
     fixture: embeddedFixture,
     namespace: await embeddedFixture.createNamespace("Embedded starter model", { ready: true }),
   };
-  const dedicatedPage = (await newPage(t, dedicated.fixture)).page;
+  const { page: dedicatedPage, artifacts } = await newPage(t, dedicated.fixture);
   const embeddedPage = (await newPage(t, embedded.fixture)).page;
   for (const { fixture, namespace, page } of [
     { ...dedicated, page: dedicatedPage },
@@ -2284,6 +2253,20 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
       await page.getByLabel("Execution mode").selectOption(mode);
     }
     await page.getByLabel("Model", { exact: true }).selectOption(selectedModel);
+    const nativeHarnessWarning = page.getByText(
+      "Experimental: Dedicated OpenClaw requires a runtime build with native worker-inference support. Released OpenClaw images may not include it yet.",
+      { exact: true },
+    );
+    assert.equal(
+      await nativeHarnessWarning.isVisible(),
+      harness === "openclaw" && mode === "dedicated",
+    );
+    if (harness === "openclaw" && mode === "dedicated") {
+      await page.screenshot({
+        path: join(artifacts, "agent-create-native-harness.png"),
+        fullPage: true,
+      });
+    }
     await page.getByLabel("Agent name").fill(`${mode}-${selectedModel}`);
     await enterModelCredential(page, `test-${mode}-${selectedModel}-key`);
     const agent = await createAgentThroughForm(page, fixture, namespace.id);
@@ -2321,6 +2304,9 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
     assert.equal(configuration.data.values.models.providers[provider].models.length, 1);
     assert.equal(savedModel.id, selectedModel);
     assert.equal(savedModel.name, selectedModel);
+    if (harness === "openclaw" && mode === "dedicated") {
+      assert.equal(savedModel.cost.input, 0);
+    }
   }
 });
 

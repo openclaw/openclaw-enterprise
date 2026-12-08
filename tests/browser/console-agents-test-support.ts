@@ -12,6 +12,7 @@ import type {
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import defaultCodexPreset from "../../deploy/presets/default-codex.json" with { type: "json" };
 
+import { dedicatedModelDelivery } from "../../apps/controller/src/composition/installation-config.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { createConsoleAppFixture, backendFixtures } from "../helpers/console-app.mjs";
@@ -23,14 +24,15 @@ import type { GitHubRepositoryRegistration } from "../../apps/controller/src/dri
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 
+export const directModelOptions = { modelSources: true, dedicatedModelDelivery };
+
 export function createModelConsoleAppFixture(
   t: TestContext,
   options: Record<string, unknown> = {},
 ) {
   return createConsoleAppFixture(t, {
     defaultPresets: [defaultCodexPreset],
-    modelSources: true,
-    ...(options.sandboxDriver === undefined && { dedicatedModelDelivery: () => "direct" }),
+    ...(options.sandboxDriver === undefined ? directModelOptions : { modelSources: true }),
     ...options,
   });
 }

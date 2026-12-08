@@ -26,6 +26,7 @@ import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { directModelOptions } from "./console-agents-test-support.ts";
 
 // Create Agent open on a provisioning Namespace rechecks it every 10 s while a Dedicated plan
 // waits for it (finding 2012). These cases pin when that recheck runs and stops: a failed read
@@ -208,7 +209,10 @@ async function setHidden(page: Page, hidden: boolean) {
 // One console for every case; each case's page reads the Namespace as provisioning until it
 // changes the status.
 test("the open Create Agent form's Namespace recheck", async (t) => {
-  const team = await createReadyConsoleNamespace(t, "team", { agentProvisioning: true });
+  const team = await createReadyConsoleNamespace(t, "team", {
+    agentProvisioning: true,
+    ...directModelOptions,
+  });
 
   await t.test("a failed read keeps the recheck going at its 10 s cadence", async (t) => {
     const { view, create, name, namespaces, poll } = await openGatedForm(t, team);
