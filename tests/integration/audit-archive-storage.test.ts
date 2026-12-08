@@ -366,6 +366,19 @@ test("reinstall restores a recognized retained claim and rejects identity confli
     upgradeWithLookup(undefined, retained, { "auditArchive.locationId": "other" }, false),
     /cannot change.*location/,
   );
+  await assert.rejects(
+    upgradeWithLookup(undefined, retained, { "auditArchive._provisionClaim": false }, false),
+    /reserved for coordinated upgrades/,
+  );
+  await assert.rejects(
+    upgradeWithLookup(
+      undefined,
+      retained,
+      { "auditArchive.existingClaim": retained.metadata.name },
+      false,
+    ),
+    /conflicts with the reserved managed archive claim/,
+  );
   for (const mutate of [
     (claim: Resource) => {
       claim.metadata.labels!["app.kubernetes.io/instance"] = "other";

@@ -200,9 +200,11 @@ true
 {{- fail "auditArchive.enabled must be auto or a boolean" -}}
 {{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . -}}
+{{- if and .Release.IsInstall (hasKey $archive "_provisionClaim") -}}{{- fail "auditArchive._provisionClaim is reserved for coordinated upgrades and cannot be used on install" -}}{{- end -}}
 {{- if or (not (kindIs "string" $archive.locationId)) (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $archive.locationId)) -}}{{- fail "auditArchive.locationId must be a stable archive location ID" -}}{{- end -}}
 {{- if not (kindIs "string" $archive.existingClaim) -}}{{- fail "auditArchive.existingClaim must be a string" -}}{{- end -}}
 {{- if $archive.existingClaim -}}
+{{- if and .Release.IsInstall (eq $archive.existingClaim "openclaw-enterprise-audit-archive") -}}{{- fail "auditArchive.existingClaim conflicts with the reserved managed archive claim; omit it to validate and restore the retained claim" -}}{{- end -}}
 {{- include "openclaw.validateResourceName" (dict "label" "auditArchive.existingClaim" "value" $archive.existingClaim) -}}
 {{- else -}}
 {{- include "openclaw.nonNegativeQuantity" (dict "name" "auditArchive.size" "value" $archive.size) -}}

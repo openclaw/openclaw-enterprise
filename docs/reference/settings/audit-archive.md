@@ -33,6 +33,7 @@ claim on reinstall or re-enablement. Managed claims record their location ID in
 `openclaw.dev/archive-location-id`; Helm verifies release ownership, restores that ID,
 size and class, and rejects conflicts. The no-class value `-` matches an empty Kubernetes
 StorageClass name. For an operator-owned claim, preserve its original location ID.
+The managed claim name is reserved on install; omit `existingClaim` to restore it.
 The coordinated upgrader freezes the
 resolved identity and provisioning choice in its candidate values before both renders.
 Legacy `--reuse-values` releases without an archive map remain disabled. The API
