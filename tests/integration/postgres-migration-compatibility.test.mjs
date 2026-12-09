@@ -51,7 +51,9 @@ import {
 import { migrateWithHistory } from "../../scripts/migration-history.mjs";
 import { createPostgresPool } from "../../packages/occ/src/state/postgres-pool.ts";
 import {
+  createArchiveReader,
   createArchiveWriter,
+  readArchiveEvidence,
   PostgresAuditArchiveWorker,
   PostgresWorkQueue,
 } from "../../packages/occ/src/index.ts";
@@ -1318,17 +1320,22 @@ async function assertCompletedHistory(
       ["occ.expire_audit_metadata(integer)", true],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
+      ["occ.guard_audit_review_withholding()", false],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.hold_audit_archive_members(text[])", true],
       ["occ.hold_audit_event(text)", true],
       ["occ.hold_deleted_agent(text,text)", true],
       ["occ.hold_deleted_agent_audit(text,text,text)", true],
+      ["occ.index_audit_archive_member()", false],
       ["occ.mark_audit_archive_segment_dirty()", false],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
       ["occ.provision_audit_archive_writer()", false],
       ["occ.purge_agent_audit_batch(integer)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
+      ["occ.refresh_audit_review_withholding(text,text,jsonb)", false],
+      ["occ.release_audit_review_withholding()", false],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
       ["occ.request_agent_audit_deletion(text,text,text)", true],
       ["occ.retry_failed_agent_deletion(text,text,text,text)", true],
@@ -1852,6 +1859,69 @@ test(
 );
 
 test(
+  "Audit review upgrade groups a dense Agent history and indexes concurrent inserts",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "review_dense", { prefix: 133 });
+    const namespace = `ns_${randomUUID()}`;
+    const agent = `agt_${randomUUID()}`;
+    const revision = `rev_${randomUUID()}`;
+    const details = {
+      agentRevisionId: revision,
+      runtimeSource: "openclaw",
+      sessionId: randomUUID(),
+      turnId: randomUUID(),
+      toolCallId: randomUUID(),
+      toolName: "exec",
+      observedBy: "runtime",
+      reviewerType: "auto",
+      decision: "allow-once",
+    };
+    await db.app.query(
+      `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+    SELECT 'aud_'||gen_random_uuid(),now(),'runtime_activity','upgrade-test','openclaw.runtime.approval.resolved',$1,'agent',$2,'success',$3::jsonb||jsonb_build_object('approvalId',n::text) FROM generate_series(1,20000) n`,
+      [namespace, agent, JSON.stringify(details)],
+    );
+    const insert = (approval, decision) =>
+      db.app.query(
+        `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) VALUES('aud_'||gen_random_uuid(),now(),'runtime_activity','upgrade-test','openclaw.runtime.approval.resolved',$1,'agent',$2,'success',$3::jsonb)`,
+        [namespace, agent, JSON.stringify({ ...details, approvalId: approval, decision })],
+      );
+    await insert("1", "deny");
+    const started = performance.now();
+    const migration = runHistoryMigration(db, "production");
+    const concurrent = insert("concurrent", "allow-once");
+    const [result] = await Promise.all([migration, concurrent]);
+    const elapsed = performance.now() - started;
+    assert.equal(result.ok, true);
+    assert.ok(elapsed < 30000, `Dense upgrade took ${elapsed.toFixed(0)}ms`);
+    context.diagnostic(
+      `20,000 distinct approvals upgraded in ${elapsed.toFixed(0)}ms while an insert completed`,
+    );
+    await insert("concurrent", "deny");
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT count(*)::int n FROM occ.audit_review_withholding WHERE namespace_id=$1 AND agent_id=$2",
+          [namespace, agent],
+        )
+      ).rows[0].n,
+      2,
+    );
+    await db.migrator.query("SET enable_seqscan=off");
+    const plan = await db.migrator.query(
+      `EXPLAIN SELECT id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND resource_kind='agent' AND kind='runtime_activity' AND action IN ('openclaw.runtime.approval.resolved','openclaw.runtime.tool_content.linked') AND occ.audit_review_identity(details)=occ.audit_review_identity($3::jsonb)`,
+      [namespace, agent, JSON.stringify({ ...details, approvalId: "1" })],
+    );
+    assert.match(
+      plan.rows.map((row) => row["QUERY PLAN"]).join("\n"),
+      /audit_events_review_identity_idx/,
+    );
+  },
+);
+
+test(
   "Canonical migration preserves pending SandboxPolicy custody across the published 0076 and 0077 predecessors",
   concurrentHistoryPostgres,
   async (context) => {
@@ -1918,6 +1988,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3882,6 +3953,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6790,6 +6862,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6946,10 +7019,10 @@ test(
     const refused = { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" };
     const writerPool = (db) =>
       new pg.Pool({ connectionString: roleUrl(db, "occ_archive_writer"), max: 1 });
-    const pass = async (pool) => {
+    const pass = async (pool, output = writer) => {
       const worker = new PostgresAuditArchiveWorker({
         pool,
-        writer,
+        writer: output,
         locationId: "primary",
         minimumAgeSeconds: 604800,
         pressurePercent: 85,
@@ -6958,6 +7031,77 @@ test(
       return worker.progress().reasonCode;
     };
 
+    // Publication can already be enabled when an Installation upgrades from 0135.
+    const predecessor = await historyDatabase(context, fixture, "archive_upgrade", { prefix: 133 });
+    await predecessor.migrator.query("SELECT occ.provision_audit_archive_writer()");
+    const directory = await temporaryDirectory(context, "oce-archive-upgrade-");
+    const installationId = `ins_${randomUUID()}`;
+    const namespaceId = `ns_${randomUUID()}`;
+    const agentId = `agt_${randomUUID()}`;
+    const eventId = `aud_${randomUUID()}`;
+    const turnId = randomUUID();
+    await predecessor.migrator.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Upgrade fixture',now())",
+      [installationId],
+    );
+    await predecessor.app.query(
+      `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+       VALUES($1,now()-interval '8 days','runtime_activity','fixture','openclaw.runtime.turn.completed',$2,'agent',$3,'success',$4)`,
+      [eventId, namespaceId, agentId, { turnId }],
+    );
+    const upgrading = writerPool(predecessor);
+    try {
+      assert.equal(await pass(upgrading, createArchiveWriter({ primary: directory })), null);
+    } finally {
+      await upgrading.end();
+    }
+    const before = { ok: true, history: "preAuditReviewWithholding" };
+    assert.deepEqual(await runHistoryCommand(predecessor, "production", "--check"), before);
+    assert.deepEqual(await runHistoryCommand(predecessor, "production"), before);
+    assert.deepEqual(await runHistoryCommand(predecessor, "production", "--check"), ready);
+    // No republishing. The index for the existing file must now support a cross-window turn lookup.
+    const relation =
+      "t:" +
+      createHash("sha256")
+        .update("audit-chat-completion-v1:" + turnId)
+        .digest("hex");
+    const indexed = await predecessor.app.query(
+      `SELECT event_id AS id,segment_id::text AS "segmentId",ordinal,sha256,bytes,row_count AS "rowCount",action,
+        to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt"
+        FROM occ.audit_archive_read_members WHERE namespace_id=$1 AND agent_id=$2 AND relation=$3`,
+      [namespaceId, agentId, relation],
+    );
+    assert.deepEqual(
+      indexed.rows.map((row) => row.id),
+      [eventId],
+    );
+    const volume = (
+      await predecessor.app.query(
+        'SELECT installation_id AS "installationId",location_id AS "locationId",volume_id AS "volumeId" FROM occ.audit_archive_read_volume WHERE volume_verified',
+      )
+    ).rows[0];
+    const evidence = await readArchiveEvidence(
+      createArchiveReader({ primary: directory }),
+      "primary",
+      {
+        volume,
+        scope: { namespaceId, agentId },
+        members: indexed.rows,
+      },
+    );
+    assert.deepEqual(
+      evidence.records.map((row) => [row.id, JSON.parse(row.details).turnId]),
+      [[eventId, turnId]],
+    );
+    assert.deepEqual(
+      (
+        await predecessor.migrator.query(`SELECT
+          has_table_privilege('occ_archive_writer','occ.audit_archive_state','UPDATE') AS writer,
+          has_table_privilege('occ_app','occ.audit_archive_state','UPDATE') AS api,
+          has_any_column_privilege('occ_archive_writer','occ.audit_content_payloads','SELECT') AS payload`)
+      ).rows[0],
+      { writer: true, api: false, payload: false },
+    );
     await source.migrator.query(
       "GRANT SELECT(sealed) ON occ.audit_content_payloads TO occ_archive_writer",
     );
@@ -7374,6 +7518,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -8111,6 +8256,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });

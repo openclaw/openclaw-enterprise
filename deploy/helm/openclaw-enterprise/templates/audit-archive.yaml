@@ -1,6 +1,7 @@
 {{- define "openclaw.auditArchive.podSpec" -}}
 {{- $root := .root -}}
 {{- $publication := $root.Values.auditArchive.publication.enabled -}}
+{{- $credential := and (ne .role "writer") (include "openclaw.auditArchive.readCredential" $root) -}}
 {{- $roles := list "writer" "reader" -}}
 {{- if .role -}}{{- $roles = list .role -}}{{- end -}}
 automountServiceAccountToken: false
@@ -44,6 +45,10 @@ containers:
         value: {{ printf "%s/%s/%s" $root.Release.Namespace $root.Release.Name (include "openclaw.auditArchive.claim" $root) | quote }}
       - name: OCC_AUDIT_ARCHIVE_DIRECTORY
         value: /var/lib/openclaw/audit-archive
+      {{- if and $credential (eq $role "reader") }}
+      - name: OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE
+        value: /etc/openclaw/audit-archive/credential
+      {{- end }}
       {{- if and $publication (eq $role "writer") }}
       - name: OCC_AUDIT_ARCHIVE_PUBLISH
         value: "true"
@@ -62,6 +67,11 @@ containers:
       - name: archive
         mountPath: /var/lib/openclaw/audit-archive
         readOnly: {{ eq $role "reader" }}
+      {{- if and $credential (eq $role "reader") }}
+      - name: audit-archive-credential
+        mountPath: /etc/openclaw/audit-archive
+        readOnly: true
+      {{- end }}
       {{- if and $publication (eq $role "writer") $root.Values.database.caSecretName }}
       - name: database-ca
         mountPath: {{ $root.Values.database.caMountPath | quote }}
@@ -79,12 +89,20 @@ containers:
   {{- end }}
 {{- $mountClaim := or $root.Values.auditArchive.existingClaim (eq .role "reader") }}
 {{- $useCA := and $publication (eq .role "writer") $root.Values.database.caSecretName }}
-{{- if or $mountClaim $useCA }}
+{{- if or $mountClaim $useCA $credential }}
 volumes:
   {{- if $mountClaim }}
   - name: archive
     persistentVolumeClaim:
       claimName: {{ include "openclaw.auditArchive.claim" $root | quote }}
+  {{- end }}
+  {{- if $credential }}
+  - name: audit-archive-credential
+    secret:
+      secretName: openclaw-enterprise-audit-archive-read
+      optional: true
+      defaultMode: 288
+      items: [{key: credential, path: credential}]
   {{- end }}
   {{- if $useCA }}
   - name: database-ca

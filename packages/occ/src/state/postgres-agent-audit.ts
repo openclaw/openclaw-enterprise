@@ -32,9 +32,13 @@ const lifecyclePredicate = `kind = 'mutation' AND (
       AND action IN (${revisionLifecycleActionSql}))
   )`;
 
+// Apply the verified scan boundary and final identity recheck to every page source
+// before LIMIT. Supporting turns and approvals can still fall outside this range.
 const pageWindow = `namespace_id = $1
     AND occurred_at >= $3::timestamptz AND occurred_at <= $4::timestamptz
-    AND ($5::timestamptz IS NULL OR (occurred_at, id) < ($5::timestamptz, $6::text))`;
+    AND ($5::timestamptz IS NULL OR (occurred_at, id) < ($5::timestamptz, $6::text))
+    AND ($9::timestamptz IS NULL OR (occurred_at, id) >= ($9::timestamptz, $10::text))
+    AND ($11::text[] IS NULL OR id = ANY($11::text[]))`;
 const pageOrder = "ORDER BY occurred_at DESC, id DESC LIMIT $7";
 const evidenceColumns =
   "id, occurred_at, kind, action, outcome, actor_id, details, resource_kind, resource_id";
@@ -49,7 +53,11 @@ const publicColumns = `id, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T
 const eligibleReasonLink = `(
     candidate.action <> 'openclaw.runtime.tool_content.linked'
     OR candidate.details->>'contentKind' = 'arguments'
-    OR (candidate.details->>'contentKind' = 'classifierReason' AND (
+    OR (candidate.details->>'contentKind' = 'classifierReason' AND NOT EXISTS (
+      SELECT 1 FROM occ.audit_review_withholding hidden
+      WHERE hidden.namespace_id=candidate.namespace_id AND hidden.agent_id=candidate.resource_id
+        AND hidden.identity_sha256=occ.audit_review_identity(candidate.details)
+    ) AND (
       SELECT count(*) = 1 AND bool_and(
         verdict.occurred_at <= statement_timestamp()
         AND candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'
@@ -59,7 +67,7 @@ const eligibleReasonLink = `(
           WHEN 'cancelled' THEN 'aborted'
         END
       )
-      FROM occ.audit_events AS verdict
+      FROM audit_source AS verdict
       WHERE verdict.namespace_id = candidate.namespace_id
         AND verdict.resource_kind = 'agent' AND verdict.resource_id = candidate.resource_id
         AND verdict.kind = 'runtime_activity'
@@ -74,7 +82,7 @@ const eligibleReasonLink = `(
         AND verdict.details->>'toolCallId' = candidate.details->>'toolCallId'
         AND verdict.details->>'toolName' = candidate.details->>'toolName'
     ) AND NOT EXISTS (
-      SELECT 1 FROM occ.audit_events AS other
+      SELECT 1 FROM audit_source AS other
       WHERE other.namespace_id = candidate.namespace_id
         AND other.resource_kind = 'agent' AND other.resource_id = candidate.resource_id
         AND other.kind = 'runtime_activity'
@@ -95,7 +103,7 @@ const eligibleReasonLink = `(
 // The reader checks the active revision after it verifies both Agent audit grants.
 export const SELECT_LINKED_AUDIT_MESSAGE = `
   SELECT ${publicColumns}, details AS "runtimeDetails"
-  FROM occ.audit_events AS candidate
+  FROM audit_source AS candidate
   WHERE namespace_id = $1 AND resource_kind = 'agent' AND resource_id = $2 AND id = $3
     AND ${eligibleReasonLink}
     AND kind = 'runtime_activity'
@@ -136,7 +144,7 @@ export const SELECT_AGENT_AUDIT = `
            AND pg_input_is_valid(details->>'finishedAt', 'timestamp with time zone') THEN (
            SELECT CASE WHEN count(DISTINCT ROW(turn.details->>'sessionId', turn.details->>'turnId')) = 1
              THEN min(turn.details->>'turnId') END
-           FROM occ.audit_events AS turn
+           FROM audit_source AS turn
            WHERE turn.namespace_id = $1 AND turn.resource_kind = 'agent' AND turn.resource_id = $2
              AND turn.kind = 'runtime_activity'
              AND turn.action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
@@ -153,8 +161,7 @@ export const SELECT_AGENT_AUDIT = `
          CASE WHEN agent_lifecycle AND resource_kind = 'agent_revision' THEN resource_id
            WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
                                                'openclaw.agents.provision.failure') THEN (
-             SELECT revision.id FROM (SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2
-               UNION ALL SELECT revision_id AS id FROM occ.deleted_agent_revisions WHERE namespace_id=$1 AND agent_id=$2) revision
+             SELECT revision.id FROM audit_revisions revision
              WHERE revision.id = page.details->>'revisionId'
            ) END AS "agentRevisionId",
          CASE WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
@@ -162,7 +169,7 @@ export const SELECT_AGENT_AUDIT = `
            THEN details->>'phase' END AS "provisioningPhase"
   FROM (
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
-      FROM occ.audit_events
+      FROM audit_source
       WHERE ${pageWindow}
         AND (CASE WHEN resource_kind = 'agent' THEN resource_id ELSE details->>'agentId' END) = $2
         AND ((resource_kind = 'agent' AND kind = 'api_request'
@@ -175,7 +182,7 @@ export const SELECT_AGENT_AUDIT = `
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
-      FROM occ.audit_events AS candidate
+      FROM audit_source AS candidate
       WHERE ${pageWindow}
         AND resource_kind = 'agent' AND kind = 'runtime_activity' AND resource_id = $2
         AND action IN (${runtimeActionSql})
@@ -186,7 +193,7 @@ export const SELECT_AGENT_AUDIT = `
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
-      FROM occ.audit_events
+      FROM audit_source
       WHERE $8::integer=6 AND ${pageWindow} AND resource_kind='agent' AND resource_id=$2
         AND kind IN ('runtime_activity','mutation') AND action IN (${genericActionSql})
         AND details->'__occAuditMetadata'->>'schemaVersion'='2'
@@ -194,23 +201,22 @@ export const SELECT_AGENT_AUDIT = `
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
-      FROM occ.audit_events
+      FROM audit_source
       WHERE ${pageWindow} AND resource_kind = 'agent' AND resource_id = $2
         AND kind = 'mutation' AND action IN (${httpChatActionSql})
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, true AS agent_lifecycle
-      FROM occ.audit_events
+      FROM audit_source
       WHERE ${pageWindow} AND resource_kind = 'agent' AND resource_id = $2
         AND ${lifecyclePredicate}
       ${pageOrder})
     UNION ALL
     (SELECT lifecycle.*
-      FROM (SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2
-            UNION ALL SELECT revision_id AS id FROM occ.deleted_agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revision
+      FROM audit_revisions AS revision
       CROSS JOIN LATERAL (
         SELECT ${evidenceColumns}, true AS agent_lifecycle
-        FROM occ.audit_events
+        FROM audit_source
         WHERE ${pageWindow} AND resource_kind = 'agent_revision' AND resource_id = revision.id
           AND ${lifecyclePredicate}
         ${pageOrder}

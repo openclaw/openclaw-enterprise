@@ -249,24 +249,23 @@ not correlate separate attempts.
 
 ## Read an Agent’s audit events
 
-Sign in with a human account. Ask an Installation administrator to
+Use a human account. Ask an Installation administrator to
 [bind a Namespace Role](../../reference/authorization.md#manage-namespace-policy)
-with `read_audit` directly to your Principal and the Agent. OCC checks the grant
-on every page.
+that grants your Principal `read_audit` directly on the Agent. OCC checks the grant on every page.
 
-Send `GET /namespaces/{namespaceId}/agents/{agentId}/audit-events`. The response
-returns Agent lifecycle, HTTP chat, runtime, API read, and worker records for a
-24-hour window, newest first, ending now by default. For older records, pass
-`end` as a past UTC timestamp (for example, `?end=2026-11-20T00:00:00.000Z`) on
-the first page only. Lifecycle records include the verified revision ID; work IDs
-connect job records. For `http_chat`, `requestId` connects admission and result,
-`messageCount` counts submitted entries, and `turnId` appears once a matching
-runtime turn is saved.
+Send `GET /namespaces/{namespaceId}/agents/{agentId}/audit-events` for 24 hours of
+Agent lifecycle, HTTP chat, runtime, API read, and worker records, newest first.
+The window ends now unless the first request specifies a past UTC `end`
+such as `?end=2026-11-20T00:00:00.000Z`. OCC deduplicates archive and SQL events.
+Missing or corrupt required archive evidence returns `503`.
 
-Set `limit` from 1 to 100 (default 50). Pass `nextCursor` as `cursor` within
-15 minutes using the same session and Agent; OCC keeps the original time window.
-While Control Plane audit is off, the list returns `501`. Both recording modes
-require current authority and a confirmed read transaction.
+Lifecycle records include the verified revision ID. Work IDs link job records.
+For `http_chat`, `requestId` links admission and result, `messageCount` counts
+submitted entries, and `turnId` appears when OCC saves a matching runtime turn.
+
+Set `limit` to 1–100 (default 50). Within 15 minutes, pass `nextCursor` as
+`cursor` for the same session, Agent and window. The list returns `501` when
+Control Plane audit is off. Both modes require current authority and a confirmed commit.
 
 By default, OCC queues access records for pages (even empty ones), linked
 messages and captured content. A record can arrive late or be lost.
@@ -348,7 +347,7 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 | `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
-| `503`  | Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                                  |
+| `503`  | Archive evidence, Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                |
 
 ## Access and limitations
 

@@ -25,25 +25,31 @@ export async function checkMixedAuditHistory(
   // Isolate the page window from deployment and disclosure records. Interleave v6-only
   // rows before, between and after the records understood by the original v5 client.
   const end = Date.now() - 3_600_000;
-  let occurredAt = end;
+  // Tie visible and filtered events across cursor boundaries. Keep their descending
+  // event IDs in insertion order within each timestamp.
+  const idPrefix = randomUUID().slice(0, -12);
+  let position = 0;
   const make = (
     action: string,
     kind: AuditEvent["kind"],
     details: Record<string, unknown>,
     schemaVersion?: 2,
-  ): AuditEvent => ({
-    id: `aud_${randomUUID()}`,
-    installationId: controller.installation.id,
-    namespaceId: namespace.id,
-    occurredAt: new Date(occurredAt--).toISOString(),
-    actorId: principal.id,
-    resource: { kind: "agent", id: agent.id, namespaceId: namespace.id },
-    action,
-    kind,
-    outcome: "success",
-    details,
-    ...(schemaVersion ? { schemaVersion, source: "openclaw" as const } : {}),
-  });
+  ): AuditEvent => {
+    const index = position++;
+    return {
+      id: `aud_${idPrefix}${String(999_999_999_999 - index)}`,
+      installationId: controller.installation.id,
+      namespaceId: namespace.id,
+      occurredAt: new Date(end - Math.floor(index / 4)).toISOString(),
+      actorId: principal.id,
+      resource: { kind: "agent", id: agent.id, namespaceId: namespace.id },
+      action,
+      kind,
+      outcome: "success",
+      details,
+      ...(schemaVersion ? { schemaVersion, source: "openclaw" as const } : {}),
+    };
+  };
   const common = {
     agentRevisionId: revision.id,
     sessionId: "mixed-session",

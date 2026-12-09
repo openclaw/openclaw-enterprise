@@ -60,12 +60,16 @@ function close(server: Server): Promise<void> {
     server.closeAllConnections();
   });
 }
-type Volume = { name: string; persistentVolumeClaim?: { claimName: string } };
+type Volume = {
+  name: string;
+  persistentVolumeClaim?: { claimName: string };
+  secret?: { secretName: string; optional?: boolean };
+};
 type Container = {
   name: string;
   command?: string[];
   args?: string[];
-  volumeMounts: { readOnly: boolean }[];
+  volumeMounts: { name: string; readOnly: boolean }[];
   env: { name: string; value?: string; valueFrom?: unknown }[];
 };
 type Resource = {
@@ -111,6 +115,60 @@ async function chart(values = {}, isUpgrade = false): Promise<Resource[]> {
     await parseProductionChart((await renderProductionChart(values, { isUpgrade })).stdout)
   ).filter(Boolean) as Resource[];
 }
+test("archive credential provisioning renders identically before installation and contains no credential", async () => {
+  const off = await chart({ "auditArchive.enabled": false });
+  assert.ok(!named(off, "Secret", "openclaw-enterprise-audit-archive-read"));
+  const offApi = named(off, "Deployment", "openclaw-enterprise-api")!.spec.template.spec;
+  assert.ok(!offApi.volumes.some((v) => v.name === "audit-archive-credential"));
+  assert.ok(
+    !offApi.containers[0]!.env.some((e) => e.name.startsWith("OCC_AUDIT_ARCHIVE_READ_CREDENTIAL")),
+  );
+  const first = await chart({ "auditArchive.enabled": true });
+  const second = await chart({ "auditArchive.enabled": true }, true);
+  const credentialResources = (resources: Resource[]) =>
+    resources.filter(
+      (resource) => resource.metadata.name === "openclaw-enterprise-audit-archive-credential",
+    );
+  assert.deepEqual(credentialResources(first), credentialResources(second));
+  const role = named(first, "Role", "openclaw-enterprise-audit-archive-credential") as Resource & {
+    rules: unknown[];
+  };
+  assert.deepEqual(role.rules, [
+    {
+      apiGroups: [""],
+      resources: ["secrets"],
+      resourceNames: ["openclaw-enterprise-audit-archive-read"],
+      verbs: ["get", "patch"],
+    },
+  ]);
+  assert.equal(named(first, "Job", "openclaw-enterprise-audit-archive-credential"), undefined);
+  assert.ok(named(first, "CronJob", "openclaw-enterprise-audit-archive-credential"));
+  const secret = named(first, "Secret", "openclaw-enterprise-audit-archive-read");
+  assert.ok(secret && !("data" in secret) && !("stringData" in secret));
+  const api = named(first, "Deployment", "openclaw-enterprise-api")!;
+  const apiCredential = api.spec.template.spec.volumes.find(
+    (volume) => volume.name === "audit-archive-credential",
+  );
+  assert.equal(apiCredential?.secret?.optional, true);
+  assert.equal(
+    api.spec.template.spec.containers[0]!.env.some(
+      (entry) => entry.name === "OCC_AUDIT_ARCHIVE_READ_CREDENTIAL",
+    ),
+    false,
+  );
+  const deployment = named(first, "StatefulSet", archiveName);
+  assert.ok(
+    deployment?.spec.template.spec.containers
+      .find((container) => container.name === "reader")
+      ?.env.some((entry) => entry.name === "OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE" && entry.value),
+  );
+  assert.equal(
+    deployment?.spec.template.spec.volumes.find(
+      (volume) => volume.name === "audit-archive-credential",
+    )?.secret?.optional,
+    true,
+  );
+});
 function named(resources: Resource[], kind: string, name: string): Resource | undefined {
   return resources.find((resource) => resource.kind === kind && resource.metadata.name === name);
 }
@@ -257,7 +315,10 @@ test("archive chart isolates the retained claim and separates writer and reader 
   assert.equal(archive.metadata.annotations?.["helm.sh/hook"], undefined);
   const containers = archive.spec.template.spec.containers;
   assert.deepEqual(
-    containers.map((container: Container) => [container.name, container.volumeMounts[0]!.readOnly]),
+    containers.map((container: Container) => [
+      container.name,
+      container.volumeMounts.find((mount) => mount.name === "archive")!.readOnly,
+    ]),
     [
       ["writer", false],
       ["reader", true],
@@ -577,6 +638,19 @@ test("archive publication isolates database access and coordinates reader status
   });
   const writerSet = named(published, "StatefulSet", archiveName)!;
   const readerWorkload = named(published, "Deployment", `${archiveName}-reader`)!;
+  assert.equal(
+    readerWorkload.spec.template.spec.volumes.find((v) => v.name === "audit-archive-credential")
+      ?.secret?.optional,
+    true,
+  );
+  assert.ok(
+    !writerSet.spec.template.spec.volumes?.some((v) => v.name === "audit-archive-credential"),
+  );
+  assert.ok(
+    !writerSet.spec.template.spec.containers[0]!.env.some(
+      (e) => e.name === "OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE",
+    ),
+  );
   assert.deepEqual(writerSet.spec.selector, storage.spec.selector);
   assert.deepEqual(writerSet.spec.volumeClaimTemplates, storage.spec.volumeClaimTemplates);
   assert.equal(writerSet.metadata.annotations?.["openclaw.dev/archive-publication"], "true");
@@ -1273,6 +1347,7 @@ test(
     // An owned, networkless tmpfs fixture reaches ENOSPC without filling the host disk.
     const source = join(process.cwd(), "packages/occ/src/state/audit-archive-storage.ts");
     const service = join(process.cwd(), "apps/controller/src/audit-archive/service.ts");
+    const evidence = join(process.cwd(), "apps/controller/src/audit-archive/evidence.ts");
     const script = `import { writeFileSync, statfsSync, mkdirSync, unlinkSync, readdirSync, symlinkSync } from "node:fs";
     import assert from "node:assert/strict";
     import { createArchiveReader, createArchiveWriter } from "/storage.ts";
@@ -1333,12 +1408,19 @@ test(
         status.totalBytes !== Number(fs.blocks * fs.bsize)) throw Error(JSON.stringify(status));
     mkdirSync("/work/node_modules/@openclaw-enterprise/occ", { recursive: true });
     writeFileSync("/work/node_modules/@openclaw-enterprise/occ/package.json", JSON.stringify({ type: "module", exports: "./index.mjs" }));
-    writeFileSync("/work/node_modules/@openclaw-enterprise/occ/index.mjs", 'export * from "/storage.ts";');
+    // This status-only fixture has no evidence credential or PostgreSQL catalog.
+    writeFileSync("/work/node_modules/@openclaw-enterprise/occ/index.mjs", [
+      'export * from "/storage.ts";',
+      'export function readArchiveEvidence() { throw Error("Unexpected evidence read"); }',
+      'export function archiveUnavailable() { throw Error("Unexpected evidence request"); }',
+    ].join("\\n"));
     const { startArchiveService, fetchArchiveStatus } = await import("/work/service.ts");
     const progress = { scope: "archive_worker_process", pendingEvents: 2, oldestPendingAt: "2026-01-01T00:00:00.000Z", completedEvents: 3, lastFailureAt: "2026-01-02T00:00:00.000Z", reasonCode: "AUDIT_ARCHIVE_FULL" };
     const writer = await startArchiveService({ role: "writer", directory: "/archive", locationId: "primary", host: "127.0.0.1", port: 0, progress: () => progress });
     const writerUrl = "http://127.0.0.1:" + writer.address().port + "/internal/audit-archive/status";
     const reader = await startArchiveService({ role: "reader", directory: "/archive", locationId: "primary", host: "127.0.0.1", port: 0, writerStatusUrl: writerUrl });
+    const denied = await fetch("http://127.0.0.1:" + reader.address().port + "/internal/audit-archive/evidence", { method: "POST" });
+    assert.equal(denied.status, 404);
     const observed = await fetchArchiveStatus("http://127.0.0.1:" + reader.address().port + "/internal/audit-archive/status", "primary");
     if (observed.state !== "full" || JSON.stringify(observed.progress) !== JSON.stringify(progress)) throw Error(JSON.stringify(observed));
     reader.closeAllConnections(); writer.closeAllConnections(); reader.close(); writer.close();`;
@@ -1357,6 +1439,8 @@ test(
         `type=bind,src=${source},dst=/storage.ts,readonly`,
         "--mount",
         `type=bind,src=${service},dst=/work/service.ts,readonly`,
+        "--mount",
+        `type=bind,src=${evidence},dst=/work/evidence.ts,readonly`,
         process.env.NODE_BASE_IMAGE ?? "node:24-bookworm-slim",
         "node",
         "--input-type=module",

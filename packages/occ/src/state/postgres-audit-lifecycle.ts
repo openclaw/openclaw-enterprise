@@ -28,6 +28,7 @@ import {
   type PostgresPool,
   type PostgresRow,
 } from "./postgres-audit-client.ts";
+import type { ArchiveRecord } from "./audit-archive-segment.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 export type AuditQuery = PostgresQueryClient["query"];
@@ -325,14 +326,61 @@ async function projectAuditSelection(
   return projectAgentAuditRows(scope, rows, postgresRuntimeEvidenceStore(scope, rows));
 }
 
+export type AuditProjection =
+  AuditQuery | { readonly query: AuditQuery; readonly records: readonly ArchiveRecord[] };
+
+const sourceColumns =
+  "id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details";
+export const archiveInput = (parameter: string) => `archive_input AS MATERIALIZED (
+  SELECT x.id,x."occurredAt"::timestamptz AS occurred_at,x.kind,x."actorId" AS actor_id,x.action,
+    nullif(x."namespaceId",'') AS namespace_id,x."resourceKind" AS resource_kind,x."resourceId" AS resource_id,x.outcome,
+    x.details::jsonb AS details,x."agentId" AS agent_id
+  FROM jsonb_to_recordset(${parameter}::jsonb) AS x(id text,"occurredAt" text,kind text,"actorId" text,action text,"namespaceId" text,"resourceKind" text,"resourceId" text,outcome text,details text,"agentId" text)
+)`;
+
+// All three selectors, including their correlated subqueries, read the same
+// event and revision sources. Even a partial batch excludes every indexed copy.
+function projectEvidence(
+  source: AuditProjection,
+  statement: string,
+  parameters: readonly unknown[],
+) {
+  const revisions = `SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2
+    UNION ALL SELECT revision_id AS id FROM occ.deleted_agent_revisions WHERE namespace_id=$1 AND agent_id=$2`;
+  if (typeof source === "function") {
+    return source(
+      `WITH audit_source AS NOT MATERIALIZED (SELECT * FROM occ.audit_events),
+      audit_revisions AS NOT MATERIALIZED (${revisions}) ${statement}`,
+      parameters,
+    );
+  }
+  const input = archiveInput(`$${parameters.length + 1}`);
+  return source.query(
+    `WITH ${input}, audit_source AS NOT MATERIALIZED (
+      SELECT ${sourceColumns} FROM occ.audit_events e WHERE NOT EXISTS (
+        SELECT 1 FROM occ.audit_archive_read_members m WHERE m.event_id=e.id)
+      UNION ALL SELECT ${sourceColumns} FROM archive_input
+    ), audit_revisions AS NOT MATERIALIZED (
+      ${revisions}
+      UNION SELECT resource_id AS id FROM archive_input
+       WHERE resource_kind='agent_revision' AND namespace_id=$1 AND agent_id=$2
+    ) ${statement}`,
+    [...parameters, JSON.stringify(source.records)],
+  );
+}
+
 export async function listAgentAuditInTransaction(
-  query: AuditQuery,
+  source: AuditProjection,
   getInstallationId: () => Promise<string>,
   namespaceId: string,
   agentId: string,
   selection: AgentAuditSelection,
+  subset?:
+    | { readonly boundary: NonNullable<AgentAuditSelection["after"]> }
+    | { readonly eventIds: readonly string[] },
 ): Promise<AgentAuditEntry[]> {
-  const result = await query(SELECT_AGENT_AUDIT, [
+  const boundary = subset && "boundary" in subset ? subset.boundary : undefined;
+  const result = await projectEvidence(source, SELECT_AGENT_AUDIT, [
     namespaceId,
     agentId,
     selection.start,
@@ -341,20 +389,24 @@ export async function listAgentAuditInTransaction(
     selection.after?.id ?? null,
     selection.limit + 1,
     selection.projectionVersion ?? 5,
+    boundary?.occurredAt ?? null,
+    boundary?.id ?? null,
+    subset && "eventIds" in subset ? subset.eventIds : null,
   ]);
   return projectAuditSelection(getInstallationId, namespaceId, agentId, decodeQueryRows(result));
 }
 
 export async function findAgentAuditContent(
-  query: AuditQuery,
+  source: AuditProjection,
   namespaceId: string,
   agentId: string,
   auditEventId: string,
   ref: string,
 ): Promise<SealedAuditContent | undefined> {
-  const result = await query(
+  const result = await projectEvidence(
+    source,
     `SELECT d.kind,d.original_status,d.policy_version,d.ref,d.expires_at,p.key_id,p.media_type,p.sealed
-    FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id
+    FROM occ.audit_content_descriptors d JOIN audit_source e ON e.id=d.event_id
     JOIN occ.audit_content_payloads p ON p.ref=d.ref
     WHERE d.namespace_id=$1 AND d.agent_id=$2 AND d.event_id=$3 AND d.ref=$4::uuid
       AND e.namespace_id=$1 AND e.resource_kind='agent' AND e.resource_id=$2
@@ -392,13 +444,17 @@ export async function findAgentAuditContent(
 }
 
 export async function findAgentAuditMessageLink(
-  query: AuditQuery,
+  source: AuditProjection,
   getInstallationId: () => Promise<string>,
   namespaceId: string,
   agentId: string,
   auditEventId: string,
 ): Promise<AgentAuditMessageLink | undefined> {
-  const result = await query(SELECT_LINKED_AUDIT_MESSAGE, [namespaceId, agentId, auditEventId]);
+  const result = await projectEvidence(source, SELECT_LINKED_AUDIT_MESSAGE, [
+    namespaceId,
+    agentId,
+    auditEventId,
+  ]);
   const [event] = await projectAuditSelection(
     getInstallationId,
     namespaceId,

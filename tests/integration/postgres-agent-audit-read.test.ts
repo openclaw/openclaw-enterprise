@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import test from "node:test";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import test, { type TestContext } from "node:test";
+import { mkdtemp, rename, rm, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
@@ -9,6 +9,7 @@ import {
   fetchArchiveStatus,
   startArchiveService,
 } from "../../apps/controller/src/audit-archive/service.ts";
+import { createArchiveEvidenceClient } from "../../apps/controller/src/audit-archive/evidence.ts";
 import pg from "pg";
 import { Check } from "typebox/value";
 import type { TSchema } from "typebox";
@@ -17,12 +18,21 @@ import {
   InstallationAuditDeliveryHealthResponse,
   InstallationAuditStorageStatusResponse,
 } from "../../packages/contracts/src/api/audit-policy.ts";
-import { type ArchiveProgress } from "../../packages/occ/src/index.ts";
+import {
+  archiveSegmentKey,
+  createArchiveWriter,
+  DependencyUnavailableError,
+  PostgresAuditArchiveWorker,
+  type ArchiveProgress,
+  type ArchiveEvidenceRequest,
+} from "../../packages/occ/src/index.ts";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
+import { AgentAuditResponse } from "../../packages/contracts/src/api/agent-audit.ts";
 import { RequestId, RevisionId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
+import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -72,7 +82,7 @@ test(
   "Agent audit reads require exact grants and honor the Installation disclosure policy",
   {
     skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 180_000,
+    timeout: 300_000,
   },
   async (t) => {
     // This test rejects audit writes and interrupts COMMIT on its own disposable database.
@@ -114,6 +124,9 @@ test(
       },
     });
     const archiveDirectory = await mkdtemp(join(tmpdir(), "oce-agent-archive-"));
+    const archiveCredential = randomBytes(48).toString("base64url");
+    let availableCredential: string | undefined;
+    const credentialSource = async () => availableCredential;
     let measuredArchiveProgress: ArchiveProgress | null = null;
     const archiveWriter = await startArchiveService({
       role: "writer",
@@ -129,6 +142,7 @@ test(
       return address.port;
     };
     const archiveReader = await startArchiveService({
+      readCredential: credentialSource,
       role: "reader",
       directory: archiveDirectory,
       locationId: "primary",
@@ -148,7 +162,29 @@ test(
       await rm(`${archiveDirectory}-detached`, { recursive: true, force: true });
     });
     let holdArchiveStatus: (() => Promise<void>) | undefined;
+    const evidenceClient = createArchiveEvidenceClient(
+      `http://127.0.0.1:${serverPort(archiveReader)}/internal/audit-archive/evidence`,
+      credentialSource,
+    );
+    const absentEvidence = await fetch(new URL("/internal/audit-archive/evidence", archiveUrl), {
+      method: "POST",
+      body: new Uint8Array(),
+    });
+    assert.equal(absentEvidence.status, 503);
+    assert.equal(
+      (await fetch(archiveUrl)).status,
+      200,
+      "status stays available without the read credential",
+    );
+    let holdEvidence: (() => Promise<void>) | undefined;
     const fixture = await createPostgresAgentApp(t, {
+      archiveEvidenceClient: {
+        async read(request: Parameters<typeof evidenceClient.read>[0]) {
+          const records = await evidenceClient.read(request);
+          await holdEvidence?.();
+          return records;
+        },
+      },
       label: "agent-audit",
       authSecret,
       requestAudit: true,
@@ -347,6 +383,7 @@ test(
     const readOne = await inject("GET", agentPath);
     assert.equal(readOne.statusCode, 200, readOne.body);
     const readOther = await inject("GET", otherPath);
+    availableCredential = archiveCredential;
     assert.equal(readOther.statusCode, 200, readOther.body);
     const readTwo = await inject("GET", agentPath);
     assert.equal(readTwo.statusCode, 200, readTwo.body);
@@ -887,7 +924,7 @@ test(
         await checkPurgeFairness(fixture, verifiedMigrationUrl);
       },
     );
-    await t.test("the archive writer publishes, removes and recovers segments", async (child) => {
+    const checkWriter = async (child: TestContext) => {
       state.stopAuditLifecycle();
       try {
         await checkAuditArchive(child, {
@@ -910,7 +947,801 @@ test(
       assert.equal(status.statusCode, 200, status.body);
       assert.equal(status.json().data.archive.progress.scope, "archive_worker_process");
       assert.equal((await inject("GET", agentPath)).statusCode, 200);
-    });
+    };
+    await t.test(
+      "unified Agent pages use indexed segments without SQL bodies and reauthorize after private archive I/O",
+      async (child) => {
+        const target = other;
+        const base = `${otherPath}/audit-events`;
+        await grantAuditRead(fixture, `/namespaces/${target.namespace.id}/iam`, target.agent.id);
+        const end = new Date(Date.now() - 30 * 60_000).toISOString();
+        const sessionId = randomUUID();
+        const turnId = randomUUID();
+        const messageId = randomUUID();
+        const transcript = await startAuditTranscriptPeer(child, {
+          gatewayKey: auditGatewayKey,
+          sessionId,
+        });
+        transcript.messages.set(messageId, {
+          role: "user",
+          content: "archived input",
+          __openclaw: { id: messageId, runId: turnId },
+        });
+        const serving = fixture.computeDriver;
+        const previousEndpoint = serving.getGatewayEndpoint;
+        serving.getGatewayEndpoint = () => transcript.endpoint;
+        child.after(() => {
+          if (previousEndpoint) {
+            serving.getGatewayEndpoint = previousEndpoint;
+          } else {
+            delete serving.getGatewayEndpoint;
+          }
+        });
+        fixture.controller.selectDriver("compute", serving.id);
+        const turnEventId = `aud_${randomUUID()}`;
+        const chatEventId = `aud_${randomUUID()}`;
+        const at = new Date(end).getTime();
+        const completionIdHash = createHash("sha256")
+          .update(`audit-chat-completion-v1:${turnId}`)
+          .digest("hex");
+        await pool.query(
+          `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) VALUES
+          ($1,$2,'runtime_activity',$3,'openclaw.runtime.turn.started',$4,'agent',$5,'success',$6::jsonb),
+          ($7,$8,'mutation',$3,'openclaw.agents.chat.completed',$4,'agent',$5,'success',$9::jsonb)`,
+          [
+            turnEventId,
+            new Date(at + 1).toISOString(),
+            fixture.principal.id,
+            target.namespace.id,
+            target.agent.id,
+            JSON.stringify({
+              agentRevisionId: target.revision.id,
+              runtimeSource: "openclaw",
+              sessionId,
+              turnId,
+              messageId,
+              messageLink: "linked",
+            }),
+            chatEventId,
+            new Date(at - 1).toISOString(),
+            JSON.stringify({
+              revisionId: target.revision.id,
+              messageCount: 1,
+              completionIdHash,
+              startedAt: new Date(at - 1).toISOString(),
+              finishedAt: new Date(at - 1).toISOString(),
+            }),
+          ],
+        );
+        const approvalId = randomUUID();
+        const toolCallId = randomUUID();
+        const reasonMessageId = randomUUID();
+        const hiddenLinkId = `aud_${randomUUID()}`;
+        const verdictId = `aud_${randomUUID()}`;
+        const conflictingVerdictId = `aud_${randomUUID()}`;
+        const review = {
+          agentRevisionId: target.revision.id,
+          runtimeSource: "openclaw",
+          sessionId,
+          turnId,
+          toolCallId,
+          toolName: "exec",
+          approvalId,
+          observedBy: "runtime",
+        };
+        await pool.query(
+          `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) VALUES
+          ($1,$2,'runtime_activity',$3,'openclaw.runtime.approval.resolved',$4,'agent',$5,'success',$6::jsonb),
+          ($7,$8,'runtime_activity',$3,'openclaw.runtime.approval.resolved',$4,'agent',$5,'success',$9::jsonb),
+          ($10,$11,'runtime_activity',$3,'openclaw.runtime.tool_content.linked',$4,'agent',$5,'success',$12::jsonb)`,
+          [
+            verdictId,
+            new Date(at + 2).toISOString(),
+            fixture.principal.id,
+            target.namespace.id,
+            target.agent.id,
+            JSON.stringify({
+              ...review,
+              reviewerType: "auto",
+              decision: "allow-once",
+              reviewTrigger: "unavailable",
+            }),
+            conflictingVerdictId,
+            new Date(at + 3).toISOString(),
+            JSON.stringify({
+              ...review,
+              reviewerType: "auto",
+              decision: "deny",
+              reviewTrigger: "unavailable",
+            }),
+            hiddenLinkId,
+            new Date(at - 5).toISOString(),
+            JSON.stringify({
+              ...review,
+              contentKind: "classifierReason",
+              transcriptMessageId: reasonMessageId,
+              reviewStatus: "approved",
+            }),
+          ],
+        );
+        const continuations: { path: string; page: AgentAuditPage }[] = [];
+        const readPage = async (path: string) => {
+          const reply = await inject("GET", path);
+          assert.equal(reply.statusCode, 200, reply.body);
+          const body: unknown = reply.json();
+          assert.ok(Check(AgentAuditResponse, body));
+          return body.data;
+        };
+        const pages = async (version: 5 | 6, capture = false) => {
+          const events: AgentAuditPage["events"] = [];
+          let query = `end=${encodeURIComponent(end)}&limit=2&projectionVersion=${version}`;
+          for (let i = 0; i < 100; i++) {
+            const path = `${base}?${query}`;
+            const page = await readPage(path);
+            if (capture && i > 0) {
+              continuations.push({ path, page });
+            }
+            events.push(...page.events);
+            if (!page.nextCursor) {
+              return events;
+            }
+            query = `cursor=${encodeURIComponent(page.nextCursor)}&projectionVersion=${version}`;
+          }
+          throw new Error("The Agent page did not terminate.");
+        };
+        // Capture SQL-only continuations before the first real publication.
+        assert.equal((await pool.query("SELECT 1 FROM occ.audit_archive_read_volume")).rowCount, 0);
+        const before5 = await pages(5, true);
+        const before6 = await pages(6, true);
+        const verifySqlCursors = async () => {
+          for (const version of [5, 6]) {
+            assert.ok(continuations.some(({ page }) => page.projectionVersion === version));
+          }
+          for (const { path, page } of continuations) {
+            const actual = await readPage(path);
+            // Tokens are randomized. Compare the window, evidence and exact page boundary.
+            assert.deepEqual(
+              { ...actual, nextCursor: actual.nextCursor !== null },
+              { ...page, nextCursor: page.nextCursor !== null },
+            );
+          }
+        };
+        assert.ok(before5.length >= 3 && before6.length > before5.length);
+        assert.equal(before6.find((event) => event.id === chatEventId)?.event, "http_chat");
+        const chat = before6.find((event) => event.id === chatEventId);
+        assert.ok(chat?.event === "http_chat" && chat.turnId === turnId);
+        assert.ok(
+          !before6.some((event) => event.id === turnEventId),
+          "the supporting turn is outside this window",
+        );
+        assert.ok(!before6.some((event) => event.id === hiddenLinkId));
+        const ids = [
+          ...before6.map((event) => event.id),
+          turnEventId,
+          verdictId,
+          conflictingVerdictId,
+          hiddenLinkId,
+        ];
+        const retryRuntime = before5.find((event) => event.event === "runtime_activity")!;
+        assert.ok(retryRuntime);
+        const protectedEvent = before6.find(
+          (event) =>
+            event.event === "agent_activity" &&
+            event.content.some((item) => "ref" in item && item.ref),
+        );
+        assert.ok(protectedEvent?.event === "agent_activity");
+        const descriptor = protectedEvent.content.find((item) => "ref" in item && item.ref)!;
+        assert.ok("ref" in descriptor && descriptor.ref);
+        const iam = `/namespaces/${target.namespace.id}/iam`;
+        const role = await inject("POST", `${iam}/roles`, {
+          permissions: [{ action: "read_audit_content", resourceKind: "agent" }],
+        });
+        assert.equal(role.statusCode, 201, role.body);
+        const binding = await inject("POST", `${iam}/access-bindings`, {
+          subjectKind: "identity",
+          subjectId: fixture.principal.id,
+          roleId: role.json().data.id,
+          resourceKind: "agent",
+          resourceId: target.agent.id,
+        });
+        assert.equal(binding.statusCode, 201, binding.body);
+        const contentPath = `${base}/${protectedEvent.id}/content/${descriptor.ref}`;
+        const contentBefore = await inject("GET", contentPath);
+        assert.equal(contentBefore.statusCode, 200, contentBefore.body);
+        const messagePath = `${base}/${turnEventId}/message`;
+        const messageBefore = await inject("GET", messagePath);
+        assert.equal(messageBefore.statusCode, 200, messageBefore.body);
+        const hiddenPath = `${base}/${hiddenLinkId}/message`;
+        const hiddenBefore = await inject("GET", hiddenPath);
+        assert.equal(hiddenBefore.statusCode, 404, hiddenBefore.body);
+        assert.equal(hiddenBefore.json().error.reason, undefined);
+        // The preceding lifecycle cases purge their own tombstones. Give this
+        // retained Agent an independent revision and exact grant.
+        const deleted = { namespace_id: target.namespace.id, agent_id: `agt_${randomUUID()}` };
+        const deletedRevisionId = `rev_${randomUUID()}`;
+        const deletedEventId = `aud_${randomUUID()}`;
+        await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+          await migrator.query(
+            "INSERT INTO occ.deleted_agents(namespace_id,agent_id,name,deleted_by_actor_id,deleted_at) VALUES($1,$2,'Archived Agent',$3,clock_timestamp())",
+            [deleted.namespace_id, deleted.agent_id, fixture.principal.id],
+          );
+          await migrator.query(
+            "INSERT INTO occ.deleted_agent_revisions(namespace_id,agent_id,revision_id) VALUES($1,$2,$3)",
+            [deleted.namespace_id, deleted.agent_id, deletedRevisionId],
+          );
+        });
+        await grantAuditRead(fixture, iam, deleted.agent_id);
+        await pool.query(
+          "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) VALUES($1,$2,'mutation',$3,'openclaw.agents.deploy',$4,'agent_revision',$5,'success','{}')",
+          [
+            deletedEventId,
+            new Date(at - 100).toISOString(),
+            fixture.principal.id,
+            deleted.namespace_id,
+            deletedRevisionId,
+          ],
+        );
+        const gapId = `aud_${randomUUID()}`;
+        const gapScope = {
+          installationId: fixture.controller.installation.id,
+          namespaceId: null,
+          agentId: null,
+        };
+        await pool.query(
+          "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome,details) VALUES($1,$2,'mutation',$3,'audit.collection_gap.observed','installation',$4,'failure',$5::jsonb)",
+          [
+            gapId,
+            new Date(at - 200).toISOString(),
+            fixture.principal.id,
+            fixture.controller.installation.id,
+            JSON.stringify({
+              affectedSource: "occ",
+              lostEventCount: 1,
+              unconfirmedEventCount: 1,
+              reasonCode: "AUDIT_DELIVERY_UNCONFIRMED",
+            }),
+          ],
+        );
+        const deletedScope = {
+          installationId: fixture.controller.installation.id,
+          namespaceId: deleted.namespace_id,
+          agentId: deleted.agent_id,
+        };
+        const deletedPath = `/namespaces/${deleted.namespace_id}/agents/${deleted.agent_id}/audit-events?end=${encodeURIComponent(end)}&projectionVersion=6`;
+        const deletedBefore = await inject("GET", deletedPath);
+        assert.equal(deletedBefore.statusCode, 200, deletedBefore.body);
+        assert.ok(
+          deletedBefore
+            .json()
+            .data.events.some((event: { id: string }) => event.id === deletedEventId),
+        );
+        // Separate the turn and its chat by more than a segment in ledger order.
+        // These requests belong to another Agent and must never enter the page.
+        await pool.query(
+          `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome)
+          SELECT 'aud_'||gen_random_uuid(),$1,'api_request',$2,'openclaw.api.request.result',$3,'agent',$4,'success'
+          FROM generate_series(1,1024)`,
+          [end, principal.id, namespace.id, agent.id],
+        );
+        await child.test(
+          "the archive writer publishes, removes and recovers segments",
+          checkWriter,
+        );
+        state.stopAuditLifecycle();
+        child.after(() => state.startAuditLifecycle());
+        const archivePool = new pg.Pool({
+          connectionString: writerUrl.href,
+          max: 1,
+          options: "-c occ.control_plane_audit_max_bytes=1",
+        });
+        const worker = new PostgresAuditArchiveWorker({
+          pool: archivePool,
+          writer: createArchiveWriter({ primary: archiveDirectory }),
+          locationId: "primary",
+          minimumAgeSeconds: 604800,
+          pressurePercent: 85,
+        });
+        try {
+          const scope = {
+            installationId: fixture.controller.installation.id,
+            namespaceId: target.namespace.id,
+            agentId: target.agent.id,
+          };
+          const volume = (
+            await pool.query(
+              'SELECT installation_id AS "installationId",location_id AS "locationId",volume_id AS "volumeId" FROM occ.audit_archive_read_volume',
+            )
+          ).rows[0];
+          const member = async (eventId: string) => {
+            const result = await pool.query<ArchiveEvidenceRequest["members"][number]>(
+              `SELECT event_id AS id,segment_id::text AS "segmentId",ordinal,sha256,bytes,row_count AS "rowCount",
+                      action,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt"
+                 FROM occ.audit_archive_read_members WHERE event_id=$1`,
+              [eventId],
+            );
+            assert.equal(result.rowCount, 1, eventId);
+            return result.rows[0]!;
+          };
+          const readRecord = async (eventId: string) => {
+            const result = await evidenceClient.read({
+              volume,
+              scope,
+              members: [await member(eventId)],
+            });
+            return result.records[0]!;
+          };
+          const removeEvents = (eventIds: string[]) =>
+            withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+              const c = await migrator.connect();
+              try {
+                await c.query("BEGIN");
+                await c.query("SET LOCAL occ.audit_retention_delete='on'");
+                await c.query("DELETE FROM occ.audit_events WHERE id=ANY($1::text[])", [eventIds]);
+                await c.query("COMMIT");
+              } catch (error) {
+                await c.query("ROLLBACK");
+                throw error;
+              } finally {
+                c.release();
+              }
+            });
+          const turnMember = await member(turnEventId);
+          const chatMember = await member(chatEventId);
+          assert.notEqual(turnMember.segmentId, chatMember.segmentId);
+          const turnSegment = join(archiveDirectory, archiveSegmentKey(turnMember.segmentId));
+          const original = await readFile(turnSegment);
+          const changed = Buffer.from(original);
+          changed[changed.length - 1] = changed[changed.length - 1]! ^ 1;
+          await writeFile(turnSegment, changed);
+          try {
+            const corrupt = await inject(
+              "GET",
+              `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+            );
+            assert.equal(corrupt.statusCode, 503, corrupt.body);
+          } finally {
+            await writeFile(turnSegment, original);
+          }
+          await rename(turnSegment, `${turnSegment}.detached`);
+          try {
+            const corrupt = await inject(
+              "GET",
+              `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+            );
+            assert.equal(corrupt.statusCode, 503, corrupt.body);
+          } finally {
+            await rename(`${turnSegment}.detached`, turnSegment);
+          }
+          availableCredential = undefined;
+          const unavailableCredential = await inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+          );
+          assert.equal(unavailableCredential.statusCode, 503, unavailableCredential.body);
+          assert.equal((await inject("GET", otherPath)).statusCode, 200);
+          availableCredential = archiveCredential;
+          assert.deepEqual(await pages(5), before5);
+          assert.deepEqual(await pages(6), before6);
+          await verifySqlCursors();
+          await pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+            SELECT 'aud_'||gen_random_uuid(),$1::timestamptz,'runtime_activity',$2,'agent.tool_attempt.authorized',$3,'agent',$4,'success',jsonb_build_object('runtimeSource','openclaw') FROM generate_series(1,16384)`,
+            [end, fixture.principal.id, target.namespace.id, target.agent.id],
+          );
+          const filteredFirst = await inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&limit=2&projectionVersion=5`,
+          );
+          assert.equal(filteredFirst.statusCode, 200, filteredFirst.body);
+          assert.deepEqual(filteredFirst.json().data.events, before5.slice(0, 2));
+          assert.ok(filteredFirst.json().data.nextCursor);
+          const filteredNext = await inject(
+            "GET",
+            `${base}?cursor=${encodeURIComponent(filteredFirst.json().data.nextCursor)}&projectionVersion=5`,
+          );
+          assert.equal(filteredNext.statusCode, 200, filteredNext.body);
+          assert.deepEqual(filteredNext.json().data.events, before5.slice(2, 4));
+          await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+            const c = await migrator.connect();
+            try {
+              await c.query("BEGIN");
+              await c.query("SET LOCAL occ.audit_retention_delete='on'");
+              await c.query(
+                "DELETE FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='agent.tool_attempt.authorized' AND occurred_at=$3::timestamptz",
+                [target.namespace.id, target.agent.id, end],
+              );
+              await c.query("COMMIT");
+            } finally {
+              c.release();
+            }
+          });
+          const overlapIndex = join(archiveDirectory, archiveSegmentKey(chatMember.segmentId));
+          await rename(overlapIndex, `${overlapIndex}.detached`);
+          try {
+            const unavailable = await inject(
+              "GET",
+              `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+            );
+            assert.equal(unavailable.statusCode, 503, unavailable.body);
+          } finally {
+            await rename(`${overlapIndex}.detached`, overlapIndex);
+          }
+          // The membership FK makes physical deletion an expiry or purge. Hide
+          // all archived source rows from the API role in this disposable database.
+          // Keep the writer, real segment membership and deletion cascade intact.
+          await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+            await migrator.query(`CREATE POLICY archive_reader_only_hot ON occ.audit_events
+              FOR SELECT TO occ_app USING (NOT EXISTS (SELECT 1 FROM occ.audit_archive_read_members m WHERE m.event_id=id));
+              CREATE POLICY archive_reader_inserts ON occ.audit_events FOR INSERT TO occ_app WITH CHECK(true);
+              CREATE POLICY archive_writer_reads ON occ.audit_events FOR SELECT TO occ_archive_writer USING(true);
+              ALTER TABLE occ.audit_events ENABLE ROW LEVEL SECURITY`);
+          });
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int n FROM occ.audit_events WHERE id=ANY($1::text[])",
+                [ids],
+              )
+            ).rows[0].n,
+            0,
+          );
+          assert.deepEqual(await pages(5), before5);
+          assert.deepEqual(await pages(6), before6);
+          await verifySqlCursors();
+          const gapMember = await member(gapId);
+          const gapEvidence = await evidenceClient.read({
+            volume,
+            scope: gapScope,
+            members: [gapMember],
+          });
+          await assert.rejects(
+            evidenceClient.read({ volume, scope, members: [gapMember] }),
+            DependencyUnavailableError,
+          );
+          await assert.rejects(
+            evidenceClient.read({ volume, scope: deletedScope, members: [chatMember] }),
+            DependencyUnavailableError,
+          );
+          assert.equal(gapEvidence.records[0]?.action, "audit.collection_gap.observed");
+          assert.equal(
+            (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [gapId])).rowCount,
+            0,
+          );
+          const deletedAfter = await inject("GET", deletedPath);
+          assert.equal(deletedAfter.statusCode, 200, deletedAfter.body);
+          assert.deepEqual(deletedAfter.json().data.events, deletedBefore.json().data.events);
+          const contentAfter = await inject("GET", contentPath);
+          assert.equal(contentAfter.statusCode, 200, contentAfter.body);
+          assert.deepEqual(contentAfter.json().data, contentBefore.json().data);
+          const messageAfter = await inject("GET", messagePath);
+          assert.equal(messageAfter.statusCode, 200, messageAfter.body);
+          assert.deepEqual(messageAfter.json().data, messageBefore.json().data);
+          const hiddenAfter = await inject("GET", hiddenPath);
+          assert.equal(hiddenAfter.statusCode, 404, hiddenAfter.body);
+          assert.equal(hiddenAfter.json().error.reason, undefined);
+          assert.ok(!transcript.fetched.includes(reasonMessageId));
+          const withheld = await pool.query(
+            "SELECT identity_sha256 FROM occ.audit_review_withholding WHERE namespace_id=$1 AND agent_id=$2 AND identity_sha256=occ.audit_review_identity($3::jsonb)",
+            [target.namespace.id, target.agent.id, JSON.stringify(review)],
+          );
+          assert.match(withheld.rows[0].identity_sha256, /^[a-f0-9]{64}$/u);
+          const strict = await createPostgresAgentApp(child, {
+            label: "agent-audit",
+            authSecret,
+            requestAudit: true,
+            requireDisclosureReceipt: true,
+            archiveEvidenceClient: evidenceClient,
+            appOptions: { agentAuditCursorSecret: authSecret },
+          });
+          child.after(() => strict.state.auditDelivery.close());
+          const strictPath = `${base}?end=${encodeURIComponent(end)}&limit=2&projectionVersion=6`;
+          const strictRead = () => fixture.inject("GET", strictPath, undefined, strict.app);
+          const confirmed = await strictRead();
+          assert.equal(confirmed.statusCode, 200, confirmed.body);
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int n FROM occ.audit_events WHERE action='openclaw.audit.agent.read' AND details->'__occAuditMetadata'->>'requestId'=$1",
+                [confirmed.json().meta.requestId],
+              )
+            ).rows[0].n,
+            1,
+          );
+          await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+            await migrator.query(
+              "ALTER TABLE occ.audit_events ADD CONSTRAINT reject_archive_disclosure CHECK (action<>'openclaw.audit.agent.read') NOT VALID",
+            );
+            try {
+              const refused = await strictRead();
+              assert.equal(refused.statusCode, 503, refused.body);
+              assert.equal(refused.json().data, undefined);
+              assert.equal((await inject("GET", otherPath)).statusCode, 200);
+            } finally {
+              await migrator.query(
+                "ALTER TABLE occ.audit_events DROP CONSTRAINT reject_archive_disclosure",
+              );
+            }
+          });
+          // A delivery retry retains the original event's global identity, scope and position.
+          const retry = await readRecord(retryRuntime.id);
+          await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
+            for (const [action, owner] of [
+              [retry.action, retry.resourceId],
+              ["openclaw.runtime.turn.completed", retry.resourceId],
+              [retry.action, deleted.agent_id],
+            ]) {
+              const attempt = await migrator.query(
+                `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+                VALUES($1,$2::timestamptz+interval '1 second',$3,$4,$5,$6,$7,$8,$9,$10::jsonb) ON CONFLICT (id) DO NOTHING`,
+                [
+                  retry.id,
+                  retry.occurredAt,
+                  retry.kind,
+                  retry.actorId,
+                  action,
+                  retry.namespaceId,
+                  retry.resourceKind,
+                  owner,
+                  retry.outcome,
+                  retry.details,
+                ],
+              );
+              assert.equal(attempt.rowCount, 0);
+            }
+          });
+          assert.deepEqual(await pages(5), before5);
+          assert.deepEqual(
+            (await inject("GET", deletedPath)).json().data.events,
+            deletedBefore.json().data.events,
+          );
+          const index = join(
+            archiveDirectory,
+            archiveSegmentKey((await member(ids[0]!)).segmentId),
+          );
+          await rename(index, `${index}.detached`);
+          try {
+            const missing = await inject(
+              "GET",
+              `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+            );
+            assert.equal(missing.statusCode, 503, missing.body);
+          } finally {
+            await rename(`${index}.detached`, index);
+          }
+          const entered = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          holdEvidence = async () => {
+            entered.resolve();
+            await release.promise;
+          };
+          const pending = inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+          );
+          await entered.promise;
+          const deny = `rst_${randomUUID()}`;
+          try {
+            await pool.query(
+              "INSERT INTO occ.iam_restrictions(id,action,resource_kind,resource_id,effect) VALUES($1,'read_audit','agent',$2,'deny')",
+              [deny, target.agent.id],
+            );
+            release.resolve();
+            assert.equal((await pending).statusCode, 403);
+          } finally {
+            release.resolve();
+            holdEvidence = undefined;
+            await withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
+              migrator.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [deny]),
+            );
+          }
+          const publishing = await archivePool.connect();
+          try {
+            await publishing.query("BEGIN");
+            await publishing.query(
+              "SELECT 1 FROM occ.audit_archive_members WHERE event_id=$1 FOR UPDATE",
+              [chatEventId],
+            );
+            const duringPublication = await inject(
+              "GET",
+              `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+            );
+            assert.equal(duringPublication.statusCode, 503, duringPublication.body);
+          } finally {
+            await publishing.query("ROLLBACK");
+            publishing.release();
+          }
+          assert.deepEqual(await pages(5), before5);
+          const generationEntered = Promise.withResolvers<void>();
+          const generationRelease = Promise.withResolvers<void>();
+          holdEvidence = async () => {
+            generationEntered.resolve();
+            await generationRelease.promise;
+          };
+          const generationRead = inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+          );
+          await generationEntered.promise;
+          try {
+            // A real deletion removes a cross-window verdict and the writer
+            // replaces its segment while the API has already read the old bytes.
+            await removeEvents([conflictingVerdictId]);
+            await worker.runOnce();
+            assert.equal(worker.progress().reasonCode, null);
+            assert.equal(
+              (
+                await pool.query("SELECT 1 FROM occ.audit_archive_read_members WHERE event_id=$1", [
+                  conflictingVerdictId,
+                ])
+              ).rowCount,
+              0,
+            );
+            generationRelease.resolve();
+            assert.equal((await generationRead).statusCode, 503);
+          } finally {
+            generationRelease.resolve();
+            holdEvidence = undefined;
+          }
+          assert.equal((await inject("GET", hiddenPath)).statusCode, 404);
+          const identityEntered = Promise.withResolvers<void>();
+          const identityRelease = Promise.withResolvers<void>();
+          holdEvidence = async () => {
+            identityEntered.resolve();
+            await identityRelease.promise;
+          };
+          const identityRead = inject(
+            "GET",
+            `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
+          );
+          await identityEntered.promise;
+          try {
+            await archivePool.query(
+              "UPDATE occ.audit_archive_state SET volume_id=$2 WHERE installation_id=$1",
+              [scope.installationId, randomUUID()],
+            );
+            identityRelease.resolve();
+            assert.equal((await identityRead).statusCode, 503);
+          } finally {
+            identityRelease.resolve();
+            holdEvidence = undefined;
+            await archivePool.query(
+              "UPDATE occ.audit_archive_state SET volume_id=$2 WHERE installation_id=$1",
+              [scope.installationId, volume.volumeId],
+            );
+          }
+          // Over a thousand indexed records with tied timestamps, plus newer SQL-only events.
+          const template = retry;
+          const seed = async (count: number, offset: number) =>
+            pool.query<{ id: string; at: string }>(
+              `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+           SELECT 'aud_'||gen_random_uuid()::text,$1::timestamptz-(n*2-$2)*interval '1 millisecond',$3,$4,$5,$6,$7,$8,$9,$10::jsonb FROM generate_series(1,$11) n
+           RETURNING id,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`,
+              [
+                end,
+                offset,
+                template.kind,
+                template.actorId,
+                template.action,
+                template.namespaceId,
+                template.resourceKind,
+                template.resourceId,
+                template.outcome,
+                template.details,
+                count,
+              ],
+            );
+          const archived = (await seed(1105, 0)).rows;
+          // Put a full batch of tied v6-only events between the linked turn and
+          // the next v5 row. A full v5 page still needs to scan for its lookahead.
+          const authorization = before6.find(
+            (event) =>
+              event.event === "runtime_activity" &&
+              event.action === "agent.tool_attempt.authorized",
+          );
+          assert.ok(authorization);
+          const authorizationRecord = await readRecord(authorization.id);
+          const prefix = await pool.query<{ id: string }>(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+             SELECT 'aud_'||gen_random_uuid(),$1,'runtime_activity',$2,$3,$4,'agent',$5,'success',
+               $6::jsonb || jsonb_build_object('attemptId',gen_random_uuid()::text)
+             FROM generate_series(1,129) RETURNING id`,
+            [
+              end,
+              template.actorId,
+              authorizationRecord.action,
+              scope.namespaceId,
+              scope.agentId,
+              authorizationRecord.details,
+            ],
+          );
+          const prefixIds = prefix.rows.map((row) => row.id).sort();
+          const lastId = prefixIds.at(-1)!;
+          await worker.runOnce();
+          assert.equal(worker.progress().reasonCode, null);
+          await member(lastId);
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int n FROM occ.audit_archive_read_members WHERE event_id=ANY($1::text[])",
+                [archived.map((row) => row.id)],
+              )
+            ).rows[0].n,
+            1105,
+          );
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int n FROM occ.audit_events WHERE id=ANY($1::text[])",
+                [archived.map((row) => row.id)],
+              )
+            ).rows[0].n,
+            0,
+          );
+          const hot = (await seed(60, 1)).rows;
+          const expected = [
+            ...archived,
+            ...hot,
+            ...before5.map((event) => ({ id: event.id, at: event.occurredAt })),
+          ]
+            .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
+            .slice(0, 100)
+            .map((row) => row.id);
+          const throughTurn = encodeURIComponent(new Date(at + 1).toISOString());
+          const turnPage = await inject(
+            "GET",
+            `${base}?end=${throughTurn}&limit=1&projectionVersion=5`,
+          );
+          assert.equal(turnPage.statusCode, 200, turnPage.body);
+          const turnData: AgentAuditPage = turnPage.json().data;
+          assert.deepEqual(
+            turnData.events.map((event) => event.id),
+            [turnEventId],
+          );
+          assert.ok(turnData.nextCursor);
+          const lookahead = await inject(
+            "GET",
+            `${base}?cursor=${encodeURIComponent(turnData.nextCursor)}`,
+          );
+          assert.equal(lookahead.statusCode, 200, lookahead.body);
+          assert.equal(lookahead.json().data.events[0].id, expected[0]);
+          const first = await inject("GET", `${base}?end=${encodeURIComponent(end)}&limit=50`);
+          assert.equal(first.statusCode, 200, first.body);
+          assert.ok(first.json().data.nextCursor);
+          const second = await inject(
+            "GET",
+            `${base}?cursor=${encodeURIComponent(first.json().data.nextCursor)}`,
+          );
+          assert.equal(second.statusCode, 200, second.body);
+          assert.deepEqual(
+            [...first.json().data.events, ...second.json().data.events].map(
+              (event: { id: string }) => event.id,
+            ),
+            expected,
+          );
+          // The last two review events release the withholding digest on deletion.
+          await removeEvents([verdictId, hiddenLinkId]);
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int n FROM occ.audit_review_withholding WHERE namespace_id=$1 AND agent_id=$2 AND identity_sha256=occ.audit_review_identity($3::jsonb)",
+                [target.namespace.id, target.agent.id, JSON.stringify(review)],
+              )
+            ).rows[0].n,
+            0,
+          );
+        } finally {
+          await worker.stop();
+          await archivePool.end();
+          await withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
+            migrator.query(`
+            ALTER TABLE occ.audit_events DISABLE ROW LEVEL SECURITY;
+            DROP POLICY IF EXISTS archive_reader_only_hot ON occ.audit_events;
+            DROP POLICY IF EXISTS archive_reader_inserts ON occ.audit_events;
+            DROP POLICY IF EXISTS archive_writer_reads ON occ.audit_events;`),
+          );
+        }
+      },
+    );
   },
 );
 

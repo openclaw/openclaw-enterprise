@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27"
+last_updated_session: "authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0"
 ---
 
 # Audit ledger flow
@@ -132,25 +132,23 @@ Earlier Namespace observations keep their original scope.
 
 `packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct
 `read_audit` on the Agent under State/IAM authority. Content also requires
-direct `read_audit_content`. OCC releases locks for Gateway I/O, then reauthorizes.
-Retention can free IDs. If the selected event or revision changed, OCC withholds
+direct `read_audit_content`. OCC releases locks for archive or Gateway I/O, then reauthorizes.
+Retention can free IDs. If the selected event, revision or storage generation changed, OCC withholds
 the message without recording disclosure.
 
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
 By default the final transaction stages one access observation, including for
 an empty page. When a receipt is required, it inserts that same metadata
-directly with `appendAuditReceipt` and skips the queue. A failed insert withholds
-the response. In both modes OCC checks the session again and waits for confirmed
-commit before returning data. Cursors remain encrypted and scoped to session,
+directly with `appendAuditReceipt` and skips the queue. A failed insert withholds data. Both modes recheck the session and confirm commit. Cursors remain encrypted and scoped to session,
 Agent and window.
 
-For both the timeline and a linked message, PostgreSQL selects eligible events
-in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
-reads the selected runtime details from those same rows by Agent scope and event ID.
-`projectAgentAuditRows` checks that each result matches the selected ID and action
-in order, including the extra row used for pagination, then projects the public fields.
-A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+`packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` merges verified
+archive and SQL events before projection. It checks identity and the extra row for pagination.
+After archive I/O, the API rechecks grants, volume identity and the selected segment
+positions under short shared locks. Busy locks, missing evidence or a changed selection
+withhold the result, including for
+message and content reads. See the [archive flow](audit-archive.md).
 
 ### 6. Runtime producers deliver observations in the background
 
@@ -258,6 +256,8 @@ validates capacity and timestamps, preserving progress across local faults.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 20:54: Trace post-read authorization and the exact archive membership check. (authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0 - 6dad409a34f55f2a14471ec22ed9f6adf8abad56)
 
 - 2026-12-08 20:35: Trace isolated publication. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
 

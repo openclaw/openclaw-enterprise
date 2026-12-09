@@ -1476,6 +1476,11 @@ export const auditEvents = occSchema.table(
     index("audit_events_agent_runtime_page_idx")
       .on(table.namespaceId, table.resourceId, table.occurredAt.desc(), table.id.desc())
       .where(sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity'`),
+    index("audit_events_review_identity_idx")
+      .on(table.namespaceId, table.resourceId, sql`occ.audit_review_identity(${table.details})`)
+      .where(
+        sql`${table.resourceKind} = 'agent' AND ${table.kind} = 'runtime_activity' AND ${table.action} IN ('openclaw.runtime.approval.resolved','openclaw.runtime.tool_content.linked')`,
+      ),
     index("audit_events_auto_review_idx")
       .on(
         table.namespaceId,
@@ -1721,11 +1726,38 @@ export const auditArchiveMembers = occSchema.table(
     segmentId: bigint("segment_id", { mode: "number" })
       .notNull()
       .references(() => auditArchiveSegments.id),
+    namespaceId: text("namespace_id"),
+    agentId: text("agent_id"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    action: text("action").notNull(),
+    relation: text("relation"),
     ordinal: integer("ordinal").notNull(),
   },
   (t) => [
+    index("audit_archive_member_page_idx")
+      .on(t.namespaceId, t.agentId, t.occurredAt, t.eventId)
+      .where(sql`${t.agentId} IS NOT NULL`),
+    index("audit_archive_member_relation_idx")
+      .on(t.namespaceId, t.agentId, t.relation)
+      .where(sql`${t.relation} IS NOT NULL`),
     unique("audit_archive_members_segment_id_ordinal_key").on(t.segmentId, t.ordinal),
     check("audit_archive_members_ordinal_check", sql`${t.ordinal} >= 0`),
+  ],
+);
+
+export const auditReviewWithholding = occSchema.table(
+  "audit_review_withholding",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    identitySha256: text("identity_sha256").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.agentId, t.identitySha256] }),
+    check(
+      "audit_review_withholding_identity_sha256_check",
+      sql`${t.identitySha256} ~ '^[a-f0-9]{64}$'`,
+    ),
   ],
 );
 

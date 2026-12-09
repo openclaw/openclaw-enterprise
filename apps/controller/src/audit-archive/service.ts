@@ -6,6 +6,11 @@ import {
   type ArchiveAvailability,
   type ArchiveProgress,
 } from "@openclaw-enterprise/occ";
+import {
+  archiveEvidencePath,
+  createArchiveEvidenceHandler,
+  type ArchiveCredentialSource,
+} from "./evidence.ts";
 
 const statusPath = "/internal/audit-archive/status";
 
@@ -16,6 +21,7 @@ export interface ArchiveServiceOptions {
   readonly host: string;
   readonly port: number;
   readonly writerStatusUrl?: string;
+  readonly readCredential?: ArchiveCredentialSource;
   /** A bounded, already measured State job snapshot; never perform I/O in this callback. */
   readonly progress?: () => ArchiveProgress | null;
 }
@@ -143,7 +149,19 @@ export function startArchiveService(options: ArchiveServiceOptions): Promise<Ser
   const locations = { [options.locationId]: options.directory };
   const backend =
     options.role === "writer" ? createArchiveWriter(locations) : createArchiveReader(locations);
+  const evidence =
+    options.role === "reader" && options.readCredential
+      ? createArchiveEvidenceHandler(
+          createArchiveReader(locations),
+          options.locationId,
+          options.readCredential,
+        )
+      : undefined;
   const server = createServer(async (request, reply) => {
+    if (request.url === archiveEvidencePath && evidence) {
+      await evidence(request, reply);
+      return;
+    }
     if (request.method !== "GET" || request.url !== statusPath) {
       reply.writeHead(404).end();
       return;

@@ -4,6 +4,7 @@ import {
   PostgresAuditArchiveWorker,
 } from "@openclaw-enterprise/occ";
 import { prepareArchiveVolume } from "./audit-archive/volume.ts";
+import { archiveCredentialFile } from "./audit-archive/evidence.ts";
 import { startArchiveService } from "./audit-archive/service.ts";
 import { createOccLogger, emitOccLogEvent } from "./logging.ts";
 
@@ -58,6 +59,9 @@ const server = await startArchiveService({
           process.env.OCC_AUDIT_ARCHIVE_REMOTE_WRITER === "true"
             ? "http://openclaw-enterprise-audit-archive-writer:8081/internal/audit-archive/status"
             : "http://127.0.0.1:8081/internal/audit-archive/status",
+        readCredential: process.env.OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE
+          ? archiveCredentialFile(process.env.OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE)
+          : undefined,
       }
     : {}),
   ...(worker ? { progress: () => worker.progress() } : {}),

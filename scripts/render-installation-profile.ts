@@ -741,7 +741,18 @@ function validateDatabaseCaMount(values: SecretValues, diagnostics: Errors) {
     reserved.add("/etc/openclaw/chatgpt");
   }
   const destination = runtimeMountDestination(values.database.caMountPath!);
-  if ([...reserved].some((path) => runtimeMountDestination(path) === destination)) {
+  if (
+    [...reserved].some((path) => {
+      const mount = runtimeMountDestination(path);
+      return (
+        destination === mount ||
+        destination === "/" ||
+        mount === "/" ||
+        destination.startsWith(`${mount}/`) ||
+        mount.startsWith(`${destination}/`)
+      );
+    })
+  ) {
     diagnostics.errors.push(
       "controlPlane.databaseCa.mountPath must be distinct from other active mounts in the production database clients.",
     );

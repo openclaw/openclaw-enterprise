@@ -81,7 +81,7 @@ The API, console, durable worker, PostgreSQL persistence, and Kubernetes packagi
 are implemented. The Helm chart can prepare [private archive storage](reference/settings/audit-archive.md)
 separately from Agent services. An opt-in State worker publishes audit metadata
 to Parquet segments, indexed in PostgreSQL, and retains the PostgreSQL originals.
-The API still reads PostgreSQL. Restoring from the archive remains unimplemented. Without OpenShell, single-cluster Kubernetes execution places Gateway and
+The API verifies indexed Agent audit events through a private read-only service. Restoring from the archive remains unimplemented. Without OpenShell, single-cluster Kubernetes execution places Gateway and
 Harness in one tenant namespace with separate Pods, identities and storage. With the bundled
 OpenShell Sandbox Driver, OCE manages the Gateway and OpenShell alone manages the Harness
 namespace and storage, with a stable Sandbox per Agent. See the experimental

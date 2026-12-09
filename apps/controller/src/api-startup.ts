@@ -69,6 +69,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly controlPlaneAuditEnabled: boolean;
   readonly requireDisclosureReceipt: boolean;
   readonly auditArchive?: ArchiveStatusConfiguration;
+  readonly auditArchiveReadCredentialFile?: string;
 };
 
 type ApiSettings = SharedApiSettings &
@@ -353,6 +354,9 @@ function configuration(env: ApiEnvironment): ApiSettings {
     agentRuntimeLogsEnabled,
     ...audit,
     ...(auditArchive === undefined ? {} : { auditArchive }),
+    ...(env.OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE === undefined
+      ? {}
+      : { auditArchiveReadCredentialFile: env.OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE }),
   };
   if (listener.mode === "production") {
     return Object.freeze({

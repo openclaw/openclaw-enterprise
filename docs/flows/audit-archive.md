@@ -1,14 +1,14 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27"
+last_updated_session: "authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0"
 ---
 
-# Audit archive publication flow
+# Audit archive publication and retrieval flow
 
 ## Overview
 
-The opt-in archive writer copies committed audit metadata from PostgreSQL to Parquet segment files on the private archive volume. PostgreSQL records which segment holds which event and keeps every original row. The API and the Agent worker still read PostgreSQL and do not mount the volume. The StatefulSet runs the writer. A separate Deployment runs the read-only status reader on the same node without database access.
+The opt-in archive writer copies committed audit metadata from PostgreSQL to Parquet segment files on the private archive volume. PostgreSQL records which segment holds which event and keeps every original row. The API uses the index to request exact events from a read-only service. Neither the API nor the Agent worker mounts the volume. During publication a StatefulSet runs the writer and a separate Deployment runs the reader on the same node without database access.
 
 When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer removes that event's bytes from the volume. A purge completes only after that removal.
 
@@ -19,6 +19,8 @@ When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer
 - Source: `packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker`
 - Source: `packages/occ/src/state/audit-archive-segment.ts:encodeArchiveSegment`
 - Source: `migrations/0135_audit_archive.sql`
+- Source: `migrations/0136_audit_review_withholding.sql`
+- Source: `packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit`
 - Assumptions: the operator has provisioned the `occ_archive_writer` role and its Secret, and the migrator has run `occ.provision_audit_archive_writer()`. See [archive settings](../reference/settings/audit-archive.md).
 
 ## Flow
@@ -40,6 +42,12 @@ graph TD
   Room -->|No| Publish["Publish the next segment of eligible events"]
   Publish -->|More work and time left| Retired
   Publish -->|Done or 15 s spent| Wait
+  Read["Authorized Agent request"] --> Select["Select events and related evidence"]
+  Select -->|Archived members| Verify["Verify volume, segment and exact rows"]
+  Verify --> Recheck["Recheck grants and member positions"]
+  Recheck -->|Unchanged| Project["Project events and enforce receipt policy"]
+  Verify -->|Missing or corrupt| Unavailable["Withhold result"]
+  Recheck -->|Changed or busy| Unavailable
 ```
 
 ## Execution Trace
@@ -80,11 +88,22 @@ Each archived event has a row in `occ.audit_archive_members` that references the
 
 On restart, `packages/occ/src/state/postgres-audit-archive.ts:discard` removes an interrupted job's file only if no segment owns it. The removal pass retries retired files. The locked writer also removes leftover temporary names without unlinking published segment names. Restoring from the volume and recovering after a lost or replaced volume are not supported in this release.
 
+### 6. An authorized request reads published evidence
+
+`migrations/0136_audit_review_withholding.sql` indexes the historical Agent owner, event time, action and relation on every member, including segments published before the upgrade. The index follows membership through replacement and deletion. It contains no transcript or protected content.
+
+`packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` combines unpublished events with indexed members by time and exact event ID. It filters by projection before paging and looks up turn and approval evidence outside the page window. A member excludes its PostgreSQL copy from the projection. The continuation cursor uses the last returned event when an extra visible event exists.
+
+The API releases its database locks for private I/O. `apps/controller/src/audit-archive/evidence.ts:createArchiveEvidenceHandler` authenticates the encrypted request and limits its size, age and concurrency. `packages/occ/src/state/audit-archive-evidence.ts:readArchiveEvidence` checks the volume before and after reading. It derives each file name from the segment ID and verifies the length, digest, row count, ordinal, event identity and scope. Only requested current members of a dirty segment qualify.
+
+After I/O the API rechecks the session and exact grant. It takes short, nonblocking shared locks on the selected members, segments and volume, repeats the selection and checks retention. A busy writer, missing evidence or changed selection withholds the result. Message and content reads use the same boundary and retain their own disclosure checks. See the [audit ledger flow](audit-ledger.md).
+
 ## Debugging and Verification
 
 - Inspect `archive.progress` on the authorized storage status response, and `audit.archive_health` WARN logs. The Collector exports only the worker scope and the [reason code](../reference/settings/audit-archive.md#reason-codes).
 - `occ.audit_archive_segments` shows each segment's state. Rows that stay `dirty` or `retired` mean the writer is not running or cannot write; purges wait for them.
-- Run `tests/integration/postgres-agent-audit-read.test.ts` with its PostgreSQL fixture for publication, deletion and crash recovery against real files.
+- Run `tests/integration/postgres-agent-audit-read.test.ts` with its PostgreSQL fixture for mixed pages, revocation during reads, deletion and recovery against real files.
+- Run `tests/integration/postgres-migration-compatibility.test.mjs` to check that an earlier segment is searchable without republishing it.
 - Run `tests/integration/audit-archive-storage.test.ts` for Helm rendering, file writes and removal, the capacity reserve and the segment format. These checks do not prove a deployed volume.
 
 ## Related docs
@@ -98,6 +117,8 @@ On restart, `packages/occ/src/state/postgres-audit-archive.ts:discard` removes a
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 20:54: Trace indexed Agent reads, private evidence checks and concurrent deletion. (authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0 - 6dad409a34f55f2a14471ec22ed9f6adf8abad56)
 
 - 2026-12-08 20:35: Trace the writer lock and isolated reader on the retained claim. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
 

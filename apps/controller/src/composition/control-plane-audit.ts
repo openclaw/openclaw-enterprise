@@ -3,6 +3,7 @@ import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import type { Pool } from "pg";
 import {
   AgentAuditDisclosureUnavailableError,
+  postgresUnifiedAudit,
   type AgentAuditState,
   type PlatformUnitOfWork,
   type PostgresPlatformState,
@@ -61,8 +62,10 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
 export function postgresAgentAuditState(
   state: PostgresPlatformState,
   requireDisclosureReceipt = false,
+  archiveClient?: import("@openclaw-enterprise/occ").ArchiveEvidenceClient,
 ): AgentAuditState<PlatformUnitOfWork> {
   return {
+    ...postgresUnifiedAudit(state, archiveClient),
     async recordDisclosure(unit, event) {
       if (!requireDisclosureReceipt) {
         return unit.audit.append(event);

@@ -64,7 +64,7 @@ on-demand checks.
 
 Keep `auditArchive.enabled: true` and set `auditArchive.publication.enabled: true`
 after provisioning the writer role. The StatefulSet keeps the same claim and runs
-the writer under its exclusive lock. The read-only status service moves to a
+the writer under its exclusive lock. The read-only status and evidence service moves to a
 separate Deployment on the writer's node. Only the writer receives database
 credentials and database network access. The reader can reach DNS and the
 writer's status port. Argo CD supports storage alone because offline renders
@@ -167,10 +167,26 @@ If storage is unavailable, inspect the claim binding, StorageClass, Pod events,
 filesystem permissions, and free space. The API and worker still start without
 the claim.
 
+## Read archived evidence
+
+Use the [Agent audit endpoints](../../guides/topics/audit-log.md) for recent and archived events.
+OCE selects published events from the PostgreSQL index and verifies the corresponding
+Parquet rows. If a required segment is missing, corrupt or changing during a read,
+the request returns `503`. Restore access to the original volume before retrying.
+The API never substitutes an indexed event's PostgreSQL copy.
+
+With archive storage enabled, Helm reserves `openclaw-enterprise-audit-archive-read`
+for the private reader. A CronJob provisions the key and retries if provisioning fails.
+Only the API and reader mount the optional key file. Keep database CA mounts separate
+from `/etc/openclaw/audit-archive` and, during publication, the writer's
+`/var/lib/openclaw/audit-archive` mount. The API starts without the key and picks it up
+when Kubernetes projects it. Reads that need archived evidence fail until then.
+Argo CD supports storage checks only and omits the read credential.
+
 ## Publication limits
 
 Publication writes audit metadata, never protected content, to Parquet segment files and
-keeps the PostgreSQL originals. The API still reads PostgreSQL. A segment holds at most
+keeps the PostgreSQL originals. A segment holds at most
 1,024 events and 2 MiB of source rows. A writer pass runs every 30 seconds and publishes
 several segments until no work remains or 15 seconds have passed. Each pass also re-examines
 up to 50,000 events behind its cursor for events that were committed late.

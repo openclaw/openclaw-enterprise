@@ -28,6 +28,8 @@ import {
 } from "./errors.ts";
 import type {
   AgentAuditSelection,
+  AgentAuditReadPlan,
+  AgentAuditReadStep,
   AgentAuditState,
   DeletedAgentPosition,
 } from "./ports/agent-audit.ts";
@@ -36,7 +38,11 @@ import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
 export interface AgentAuditMessageDisclosure {
-  readonly expected: { readonly event: AgentAuditMessageLink; readonly revision: AgentRevision };
+  readonly expected: {
+    readonly event: AgentAuditMessageLink;
+    readonly revision: AgentRevision;
+    readonly storageIdentity: string | null;
+  };
   readonly record: (decision: AuthorizationSnapshot) => AuditEvent;
 }
 
@@ -517,6 +523,64 @@ export function createAgentAuditReader({
     return result;
   }
 
+  async function withEvidenceRead<T, R>(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+    access: "metadata" | "message",
+    prepare: (
+      state: AgentAuditState<PlatformUnitOfWork>,
+      unit: PlatformUnitOfWork,
+    ) => Promise<AgentAuditReadPlan<PlatformUnitOfWork, T> | undefined>,
+    fallback: (state: AgentAuditState<PlatformUnitOfWork>, unit: PlatformUnitOfWork) => Promise<T>,
+    project: (
+      value: T,
+      unit: PlatformUnitOfWork,
+      decision: AuthorizationSnapshot,
+      coverage?: "complete" | "legacy_incomplete",
+    ) => Promise<{ result: R; disclosure?: AuditEvent }>,
+  ): Promise<R> {
+    type Selection =
+      | { kind: "load"; plan: AgentAuditReadPlan<PlatformUnitOfWork, T> }
+      | { kind: "ready"; value: R };
+    const select = (
+      loaded?: (unit: PlatformUnitOfWork) => Promise<AgentAuditReadStep<PlatformUnitOfWork, T>>,
+    ) =>
+      withAgentAuditAuthority<Selection>(
+        principalId,
+        namespaceId,
+        agentId,
+        holdSession,
+        access,
+        async (state, unit, decision, coverage) => {
+          if (!loaded) {
+            const plan = await prepare(state, unit);
+            if (plan) {
+              return { result: { kind: "load", plan } };
+            }
+          }
+          const step = loaded
+            ? await loaded(unit)
+            : { kind: "ready" as const, value: await fallback(state, unit) };
+          if (step.kind === "load") {
+            return { result: step };
+          }
+          const value = step.value;
+          const selected = await project(value, unit, decision, coverage);
+          return {
+            result: { kind: "ready", value: selected.result },
+            ...(selected.disclosure ? { disclosure: selected.disclosure } : {}),
+          };
+        },
+      );
+    let current = await select();
+    while (current.kind === "load") {
+      current = await select(await current.plan.load());
+    }
+    return current.value;
+  }
+
   async function listAgentAuditEvents(
     principalId: string,
     namespaceId: string,
@@ -525,14 +589,15 @@ export function createAgentAuditReader({
     holdSession: AuthorityFence,
     disclosure: (count: number, decision: AuthorizationSnapshot) => AuditEvent,
   ) {
-    return withAgentAuditAuthority(
+    return withEvidenceRead(
       principalId,
       namespaceId,
       agentId,
       holdSession,
       "metadata",
-      async (state, unit, decision, coverage) => {
-        const entries = await state.list(unit, namespaceId, agentId, selection);
+      (state, unit) => state.prepareList(unit, namespaceId, agentId, selection),
+      (state, unit) => state.list(unit, namespaceId, agentId, selection),
+      async (entries, _unit, decision, coverage) => {
         const events = entries.slice(0, selection.limit);
         const historyCoverage = selection.projectionVersion === 6 ? coverage : undefined;
         return {
@@ -555,14 +620,15 @@ export function createAgentAuditReader({
     holdSession: AuthorityFence,
     disclosure?: AgentAuditMessageDisclosure,
   ) {
-    return withAgentAuditAuthority(
+    return withEvidenceRead(
       principalId,
       namespaceId,
       agentId,
       holdSession,
       "message",
-      async (state, unit, decision) => {
-        const event = await state.findMessageLink(unit, namespaceId, agentId, auditEventId);
+      (state, unit) => state.prepareMessage(unit, namespaceId, agentId, auditEventId),
+      (state, unit) => state.findMessageLink(unit, namespaceId, agentId, auditEventId),
+      async (event, unit, decision) => {
         if (event === undefined) {
           throw new ScopeViolationError("The Agent has no current message link for this event.");
         }
@@ -581,11 +647,14 @@ export function createAgentAuditReader({
         if (revision === undefined) {
           throw new AgentAuditRevisionUnavailableError();
         }
-        const result = { event, revision };
+        const result = {
+          event,
+          revision,
+          storageIdentity: await auditState!.storageIdentity(unit, auditEventId),
+        };
         if (!disclosure) {
           return { result };
         }
-        // Retention can free a producer's event ID while the Gateway reads the message.
         if (!isDeepStrictEqual(result, disclosure.expected)) {
           throw new ScopeViolationError("The Agent has no current message link for this event.");
         }
@@ -604,21 +673,21 @@ export function createAgentAuditReader({
     open: (payload: SealedAuditContent) => T,
     disclosure: (decision: AuthorizationSnapshot) => AuditEvent,
   ) {
-    return withAgentAuditAuthority(
+    return withEvidenceRead(
       principalId,
       namespaceId,
       agentId,
       holdSession,
       "message",
-      async (state, unit, decision) => {
-        const payload = await state.findContent(unit, namespaceId, agentId, auditEventId, ref);
+      (state, unit) => state.prepareContent(unit, namespaceId, agentId, auditEventId, ref),
+      (state, unit) => state.findContent(unit, namespaceId, agentId, auditEventId, ref),
+      async (payload, _unit, decision) => {
         if (!payload) {
           throw new ScopeViolationError(
             "Protected audit content is unavailable in the requested scope.",
           );
         }
-        const result = open(payload);
-        return { result, disclosure: disclosure(decision) };
+        return { result: open(payload), disclosure: disclosure(decision) };
       },
     );
   }

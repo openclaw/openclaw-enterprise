@@ -69,6 +69,14 @@ export interface DeletedAgentPosition {
   readonly agentId: string;
 }
 
+/** File or service I/O runs after the authority transaction has released its locks. */
+export interface AgentAuditReadPlan<Unit, Result> {
+  load(): Promise<(unit: Unit) => Promise<AgentAuditReadStep<Unit, Result>>>;
+}
+export type AgentAuditReadStep<Unit, Result> =
+  | { readonly kind: "ready"; readonly value: Result }
+  | { readonly kind: "load"; readonly plan: AgentAuditReadPlan<Unit, Result> };
+
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
   recordDisclosure(unit: Unit, event: AuditEvent): Promise<void>;
@@ -165,6 +173,26 @@ export interface AgentAuditState<Unit> {
     agentId: string,
     selection: AgentAuditSelection,
   ): Promise<readonly AgentAuditEntry[]>;
+  storageIdentity(unit: Unit, eventId: string): Promise<string | null>;
+  prepareList(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+    selection: AgentAuditSelection,
+  ): Promise<AgentAuditReadPlan<Unit, readonly AgentAuditEntry[]> | undefined>;
+  prepareMessage(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+    eventId: string,
+  ): Promise<AgentAuditReadPlan<Unit, AgentAuditMessageLink | undefined> | undefined>;
+  prepareContent(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+    eventId: string,
+    ref: string,
+  ): Promise<AgentAuditReadPlan<Unit, SealedAuditContent | undefined> | undefined>;
   findContent(
     unit: Unit,
     namespaceId: string,

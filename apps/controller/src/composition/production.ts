@@ -1,4 +1,5 @@
 import { archiveStatus, type ArchiveStatusConfiguration } from "../audit-archive/status.ts";
+import { configuredArchiveEvidenceClient } from "../audit-archive/evidence.ts";
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
 import { validateAuthSecret } from "../auth/configuration.ts";
 import {
@@ -89,6 +90,7 @@ export interface ProductionConfig {
   readonly controlPlaneAuditEnabled?: boolean;
   readonly requireDisclosureReceipt?: boolean;
   readonly auditArchive?: ArchiveStatusConfiguration;
+  readonly auditArchiveReadCredentialFile?: string;
   /** Receives each composition phase's wall-clock duration, in order, for the startup log. */
   readonly onStartupPhase?: (phase: ProductionStartupPhase, durationMs: number) => void;
 }
@@ -246,7 +248,16 @@ export async function composeProduction(
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
         state,
         ...(auditEnabled
-          ? { agentAuditState: postgresAgentAuditState(state, config.requireDisclosureReceipt) }
+          ? {
+              agentAuditState: postgresAgentAuditState(
+                state,
+                config.requireDisclosureReceipt,
+                configuredArchiveEvidenceClient(
+                  config.auditArchive?.url,
+                  config.auditArchiveReadCredentialFile,
+                ),
+              ),
+            }
           : {}),
         recordOperations: true,
         backends: installation.backend,

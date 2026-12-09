@@ -519,9 +519,15 @@ Has one row per published archive segment file. A segment becomes `dirty` when o
 
 ### `audit_archive_members`
 
-Places each archived audit event in its segment. Deleting the event removes the row and marks its segment `dirty`.
+Places each archived audit event in its segment. The search indexes preserve the historical Agent owner, chronological order and related turn or approval identity. Deleting the event removes the row and marks its segment `dirty`. The API reads positions and volume identity through `audit_archive_read_members` and `audit_archive_read_volume`.
 
-- `event_id`, `segment_id`, `ordinal`
+- `event_id`, `segment_id`, `ordinal`, `namespace_id`, `agent_id`, `occurred_at`, `action`, `relation`
+
+### `audit_review_withholding`
+
+Keeps only the exact Agent scope and a SHA-256 digest of an automatic review identity when contradictory evidence requires withholding a reason. Authorized lifecycle deletion releases the digest once the last related evidence is gone.
+
+- `namespace_id`, `agent_id`, `identity_sha256`
 
 ### `installation_audit_capture_policy`
 

@@ -65,6 +65,7 @@ export async function ensurePostgresAgentBootstrap(
  *   app writes to (default: that sink).
  * @param [options.requestAudit] enables PostgreSQL audit for HTTP requests and the private Gateway listener.
  * @param {boolean} [options.requireDisclosureReceipt] require a committed Agent audit access record.
+ * @param [options.archiveEvidenceClient] private archive evidence service client.
  * @param [options.openShellAuditHeaders] enables the OpenShell audit receiver with these exporter headers.
  * @param [options.appOptions] extra Fastify app options, such as `agentRuntimeLogs`. They are
  *   spread last, so they may also replace a default above.
@@ -89,6 +90,7 @@ export async function createPostgresAgentApp(
     createAuditSink = (persisted) => persisted,
     requestAudit = false,
     requireDisclosureReceipt,
+    archiveEvidenceClient,
     appOptions,
     openShellAuditHeaders,
     controllerOptions,
@@ -130,7 +132,13 @@ export async function createPostgresAgentApp(
     state,
     ...(appOptions?.agentAuditCursorSecret === undefined
       ? {}
-      : { agentAuditState: postgresAgentAuditState(state, requireDisclosureReceipt) }),
+      : {
+          agentAuditState: postgresAgentAuditState(
+            state,
+            requireDisclosureReceipt,
+            archiveEvidenceClient,
+          ),
+        }),
     recordOperations: false,
     namespaceLifecycleBindings:
       sandboxDriver?.ensureNamespace === undefined
