@@ -1323,7 +1323,16 @@ func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *dev
 	}
 	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
 	items := developmentTenantBindings(state.PlatformNamespace, tenant, labels)
-	items = append(items, developmentManagedSupervisorPolicies(state.PlatformNamespace, state.PlatformNamespace, tenant, nil)...)
+	// The supervisor policies select the gateway's managed workspace namespaces
+	// by its Kubernetes driver identity; an external gateway may use any ID and
+	// runs no local management Pods to admit.
+	gatewayID := openShellGatewayService
+	localGatewayPods := true
+	if state.openShellExternal != nil {
+		gatewayID = state.openShellExternal.gatewayID
+		localGatewayPods = false
+	}
+	items = append(items, developmentManagedSupervisorPolicies(state.PlatformNamespace, state.PlatformNamespace, tenant, gatewayID, localGatewayPods, nil)...)
 	if state.openShellExternal != nil {
 		items = append(items, openShellExternalHarnessEgressPolicy(state.openShellExternal, tenant, labels))
 	}

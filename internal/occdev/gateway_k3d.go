@@ -700,7 +700,7 @@ func (r *runner) finalizeComposeDevelopmentRouting(
 	if err := r.applyComposeDevelopmentRouting(ctx, state, routing, remote, "gateway-routing"); err != nil {
 		return err
 	}
-	items := developmentManagedSupervisorPolicies(openShellGatewayNamespace, developmentGatewayNamespace, "", remote)
+	items := developmentManagedSupervisorPolicies(openShellGatewayNamespace, developmentGatewayNamespace, "", openShellGatewayService, true, remote)
 	if err := r.writeAndApply(ctx, state, "managed-openshell-connectivity", map[string]any{"apiVersion": "v1", "kind": "List", "items": items}); err != nil {
 		return err
 	}

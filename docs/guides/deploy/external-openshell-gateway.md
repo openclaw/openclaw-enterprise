@@ -18,6 +18,14 @@ export OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_ID=occ-development
 export OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE=/secure/openshell-client-secret
 ```
 
+When the gateway's Kubernetes driver identity is not the bundled
+`openshell-gateway`, also export it so the launcher's supervisor policies admit
+its workspace namespaces:
+
+```bash
+export OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID=operator-gateway
+```
+
 The endpoint must be an `https` origin without a path; the token URL must be
 the issuer's full token endpoint over `https` (or `http` to a numeric loopback
 address), and the client-secret file must exist and be nonempty. The four
@@ -51,7 +59,11 @@ The external gateway must reconcile Workspaces in the launcher's cluster:
 1. configure its Kubernetes driver for `workspaceMode: managed`, the same mode
    the [bundled integration](../../reference/drivers/kubernetes-openshell-compute.md)
    requires, with `allowed_pod_labels` covering `openclaw.dev/*`,
-   `app.kubernetes.io/name`, and `app.kubernetes.io/managed-by`;
+   `app.kubernetes.io/name`, and `app.kubernetes.io/managed-by`. Give the driver
+   a gateway identity, and export the same value as
+   `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID` when it is not the bundled
+   `openshell-gateway`, because the workspace namespaces carry it in their names
+   and labels;
 2. set the driver's `grpc_endpoint` to the gateway address the launcher's Pods
    can reach, because Supervisor Pods dial it;
 3. point the driver's static `namespace` at an existing namespace in the

@@ -14,7 +14,6 @@ import (
 // secret and the optional external gateway and issuer CA bundle.
 const (
 	openShellClientSecretContainerPath = "/run/openclaw-development/openshell-client-secret"
-	openShellExternalCAContainerPath   = "/run/openclaw-development/openshell-ca.crt"
 	// Kubernetes secret volumes mount directories, so the chart's CA mount cannot
 	// share /run/openclaw-development with the client-secret Secret.
 	openShellExternalCAKubernetesPath = "/etc/openclaw/openshell/ca.crt"
@@ -38,6 +37,10 @@ type externalOpenShell struct {
 	port           int
 	tokenAddresses []string
 	tokenPort      int
+	// gatewayID is the external gateway's Kubernetes driver identity. Managed
+	// workspace namespaces are named and labeled with it, so the supervisor
+	// policies must select by it; it defaults to the bundled gateway's ID.
+	gatewayID string
 }
 
 // resolve translates the endpoint and token endpoint hosts to exact addresses
@@ -70,6 +73,7 @@ func readExternalOpenShell(env map[string]string) (*externalOpenShell, error) {
 		"OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE": env["OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE"],
 	}
 	caSelection := env["OCC_DEVELOPMENT_OPENSHELL_CA_FILE"]
+	gatewayIDSelection := env["OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID"]
 	if endpoint == "" {
 		for name, value := range oidc {
 			if value != "" {
@@ -78,6 +82,9 @@ func readExternalOpenShell(env map[string]string) (*externalOpenShell, error) {
 		}
 		if caSelection != "" {
 			return nil, fmt.Errorf("OCC_DEVELOPMENT_OPENSHELL_CA_FILE requires OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT")
+		}
+		if gatewayIDSelection != "" {
+			return nil, fmt.Errorf("OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID requires OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT")
 		}
 		return nil, nil
 	}
@@ -120,12 +127,24 @@ func readExternalOpenShell(env map[string]string) (*externalOpenShell, error) {
 		}
 		caPath = caSelection
 	}
+	// The managed workspace namespaces carry this ID in their names and labels,
+	// so the supervisor policies must match it. OpenShell names workspaces
+	// openshell-{gateway id}-{workspace} with a 19-character workspace bound,
+	// which caps the ID at 33 characters beside the fixed prefix and separator.
+	gatewayID := openShellGatewayService
+	if gatewayIDSelection != "" {
+		if !namespaceName.MatchString(gatewayIDSelection) || len(gatewayIDSelection) > 33 {
+			return nil, fmt.Errorf("OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID must be a DNS-1123 label of at most 33 characters")
+		}
+		gatewayID = gatewayIDSelection
+	}
 	return &externalOpenShell{
 		endpoint:         origin,
 		oidcTokenURL:     tokenURL,
 		oidcClientID:     oidc["OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_ID"],
 		clientSecretPath: secretPath,
 		caPath:           caPath,
+		gatewayID:        gatewayID,
 	}, nil
 }
 

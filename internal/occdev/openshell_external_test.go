@@ -427,3 +427,91 @@ func TestComposeControlPlaneRefusesExternalOpenShell(t *testing.T) {
 		t.Fatalf("the refusal must precede state directory creation: %v", statErr)
 	}
 }
+
+func TestManagedSupervisorPoliciesSelectTheExternalGatewayID(t *testing.T) {
+	// An external gateway's workspaces are named and labeled with its own
+	// Kubernetes driver identity, and it runs no local management Pods.
+	external := externalTestState(t).openShellExternal
+	external.gatewayID = "oc4024gw"
+	items := developmentManagedSupervisorPolicies("oce-system", "envoy-gateway-system", "oce-tenant", external.gatewayID, false, nil)
+	if len(items) != 1 {
+		t.Fatalf("an external gateway renders only the Envoy route policy: %#v", items)
+	}
+	envoy := items[0].(map[string]any)
+	spec := envoy["spec"].(map[string]any)
+	from := spec["ingress"].([]any)[0].(map[string]any)["from"].([]any)[0].(map[string]any)
+	namespaceSelector := from["namespaceSelector"].(map[string]any)
+	labels := namespaceSelector["matchLabels"].(map[string]string)
+	if labels["openshell.ai/gateway-id"] != "oc4024gw" {
+		t.Fatalf("the supervisor peer must select the external gateway ID: %#v", labels)
+	}
+	if name, ok := labels["kubernetes.io/metadata.name"]; !ok || name != "openshell-oc4024gw-oce-tenant" {
+		t.Fatalf("the supervisor peer must select the external gateway's managed namespace: %#v", labels)
+	}
+}
+
+func TestManagedSupervisorPoliciesKeepTheLocalGatewayPolicy(t *testing.T) {
+	// The bundled gateway keeps its management-service policy beside the Envoy
+	// route, and its workspace selectors keep the bundled identity.
+	items := developmentManagedSupervisorPolicies("openshell-ns", "envoy-gateway-system", "", openShellGatewayService, true, nil)
+	if len(items) != 2 {
+		t.Fatalf("the bundled gateway renders both policies: %#v", items)
+	}
+	var ports []any
+	for _, item := range items {
+		spec := item.(map[string]any)["spec"].(map[string]any)
+		ingress := spec["ingress"].([]any)[0].(map[string]any)
+		ports = append(ports, ingress["ports"].([]any)...)
+	}
+	if len(ports) != 2 {
+		t.Fatalf("expected the 10443 and 8080 ports, got %#v", ports)
+	}
+	envoy := items[0].(map[string]any)
+	from := envoy["spec"].(map[string]any)["ingress"].([]any)[0].(map[string]any)["from"].([]any)[0].(map[string]any)
+	labels := from["namespaceSelector"].(map[string]any)["matchLabels"].(map[string]string)
+	if labels["openshell.ai/gateway-id"] != openShellGatewayService {
+		t.Fatalf("the bundled profile keeps the bundled gateway ID: %#v", labels)
+	}
+}
+
+func TestReadExternalOpenShellGatewayID(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "client-secret")
+	if err := os.WriteFile(secret, []byte("test-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := func() map[string]string {
+		return map[string]string{
+			"OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT":        "https://192.0.113.10:8443",
+			"OCC_DEVELOPMENT_OPENSHELL_OIDC_TOKEN_URL":          "https://192.0.113.11:8443/token",
+			"OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_ID":          "occ-openshell",
+			"OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE": secret,
+		}
+	}
+	env := base()
+	external, err := readExternalOpenShell(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if external.gatewayID != openShellGatewayService {
+		t.Fatalf("an unset gateway ID must default to the bundled gateway's: %q", external.gatewayID)
+	}
+	env = base()
+	env["OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID"] = "operator-gw-1"
+	if external, err = readExternalOpenShell(env); err != nil || external.gatewayID != "operator-gw-1" {
+		t.Fatalf("a selected gateway ID must carry through: %v %q", err, external.gatewayID)
+	}
+	env = base()
+	env["OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID"] = "Not_A_Label"
+	if _, err = readExternalOpenShell(env); err == nil || !strings.Contains(err.Error(), "DNS-1123") {
+		t.Fatalf("an invalid gateway ID must be refused: %v", err)
+	}
+	env = base()
+	env["OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID"] = strings.Repeat("g", 34)
+	if _, err = readExternalOpenShell(env); err == nil || !strings.Contains(err.Error(), "at most 33") {
+		t.Fatalf("an oversized gateway ID must be refused: %v", err)
+	}
+	env = map[string]string{"OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID": "operator-gw-1"}
+	if _, err = readExternalOpenShell(env); err == nil || !strings.Contains(err.Error(), "requires OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT") {
+		t.Fatalf("a gateway ID without an external endpoint must be refused: %v", err)
+	}
+}
