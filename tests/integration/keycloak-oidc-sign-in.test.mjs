@@ -1125,18 +1125,29 @@ async function startProviderSignIn(t, prepared, provider, user, options = {}) {
     callbackPath: paths.callbackPath,
   });
   const result = nextResponse(opened.page, paths.resultPath);
-  const [start] = await Promise.all([
-    nextResponse(opened.page, paths.startPath).then(async (response) => {
-      assert.equal(response.status(), 200);
-      return recordData(await response.json());
-    }),
-    signInThroughKeycloak(opened, user.username, user.password, {
+  const startUrl = `${origin}${paths.startPath}`;
+  /** @type {Record<string, unknown> | undefined} */
+  let start;
+  /** @param {import("playwright-core").Route} route */
+  const captureStart = async (route) => {
+    const response = await route.fetch();
+    const body = await response.body();
+    assert.equal(response.status(), 200);
+    start = recordData(JSON.parse(body.toString("utf8")));
+    await route.fulfill({ response, body });
+  };
+  await opened.page.route(startUrl, captureStart);
+  try {
+    await signInThroughKeycloak(opened, user.username, user.password, {
       buttonName: paths.buttonName,
       expectedIssuer: provider.endpoints.issuer,
       expectedButtons: options.expectedButtons,
       submit: options.submit,
-    }),
-  ]);
+    });
+  } finally {
+    await opened.page.unroute(startUrl, captureStart);
+  }
+  assert.ok(start, `expected ${paths.startPath} response`);
   return { opened, paths, result, start };
 }
 
