@@ -29,7 +29,10 @@ import {
   kubernetesGatewayNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
+import {
+  OwnershipFailure,
+  RevisionSnapshotConflict,
+} from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
 import {
   NETWORK_PROFILE_LABEL,
   ORDINARY_NETWORK_PROFILE,
@@ -45,10 +48,6 @@ import {
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
 import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import {
-  OwnershipFailure,
-  RevisionSnapshotConflict,
-} from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
