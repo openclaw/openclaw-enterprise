@@ -406,8 +406,13 @@ function validateOpenShellBackend(
       throw new ScopeViolationError(path(id, `drivers.${key}`) + " is unsupported.");
     }
   }
-  if (!isNonEmptyString(drivers.sandbox)) {
-    throw new ScopeViolationError(path(id, "drivers") + " requires a sandbox member.");
+  if (drivers.sandbox === undefined && drivers.token_service === undefined) {
+    throw new ScopeViolationError(
+      path(id, "drivers") + " requires a sandbox or token_service member.",
+    );
+  }
+  if (drivers.sandbox !== undefined && !isNonEmptyString(drivers.sandbox)) {
+    throw new ScopeViolationError(path(id, "drivers.sandbox") + " must be a Driver ID.");
   }
   return deepFreeze({
     id,
@@ -426,7 +431,7 @@ function validateOpenShellBackend(
       ...(insecureTransport === undefined ? {} : { insecureTransport }),
     },
     drivers: {
-      sandbox: drivers.sandbox,
+      ...(drivers.sandbox === undefined ? {} : { sandbox: drivers.sandbox }),
       ...(drivers.token_service === undefined
         ? {}
         : { token_service: backendId(drivers.token_service, "TokenService Driver ID") }),
@@ -435,18 +440,7 @@ function validateOpenShellBackend(
 }
 
 function backendMembers(backend: BackendDefinition): readonly string[] {
-  if (backend.type === "chatgpt") {
-    return [`service_account:${backend.drivers.service_account}`];
-  }
-  if (backend.type === "github") {
-    return [`repo:${backend.drivers.repo}`];
-  }
-  return [
-    `sandbox:${backend.drivers.sandbox}`,
-    ...(backend.drivers.token_service === undefined
-      ? []
-      : [`token_service:${backend.drivers.token_service}`]),
-  ];
+  return Object.entries(backend.drivers).map(([capability, id]) => `${capability}:${id}`);
 }
 
 export function validateBackendDefinitions(value: unknown = []): readonly BackendDefinition[] {
@@ -529,7 +523,9 @@ export function validateSelectedBackendDrivers(
     } else if (backend.type === "chatgpt") {
       requires("service_account", backend.drivers.service_account, "ServiceAccount Driver");
     } else {
-      requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
+      if (backend.drivers.sandbox !== undefined) {
+        requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
+      }
       if (backend.drivers.token_service !== undefined) {
         requires("token_service", backend.drivers.token_service, "TokenService Driver");
       }

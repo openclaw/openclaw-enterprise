@@ -105,7 +105,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		&app.namespace,
 		"namespace",
 		os.Getenv("OCC_NAMESPACE"),
-		"Namespace scope for Configuration, Secret, Preset, credential source, ServiceAccount, IAM, and Agent operations",
+		"Namespace scope for Configuration, Preset, credential source, ServiceAccount, IAM, and Agent operations",
 	)
 	flags.StringVarP(&app.output, "output", "o", "table", "Output format: table, json, or yaml")
 
@@ -116,7 +116,6 @@ func New(out, errOut io.Writer) *cobra.Command {
 		app.iamCommand(),
 		app.serviceKeyCommand(),
 		app.configurationCommand(),
-		app.secretCommand(),
 		app.presetCommand(),
 		app.credentialSourceCommand(),
 		app.serviceAccountCommand(),
@@ -354,104 +353,6 @@ func (app *application) configurationCommand() *cobra.Command {
 	}
 
 	command.AddCommand(create, get, update, deleteCommand)
-	return command
-}
-
-func (app *application) secretCommand() *cobra.Command {
-	command := commandGroup("secret", "Manage Secrets in the selected Namespace")
-
-	var createFile string
-	create := &cobra.Command{
-		Use:     "create",
-		Short:   "Create a Secret from a JSON document",
-		Example: secretCreateExample,
-		Args:    cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			namespace, body, client, err := app.namespaceJSONClient(createFile)
-			if err != nil {
-				return err
-			}
-			secret, err := client.CreateSecret(namespace, body)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secret, false)
-		},
-	}
-	create.Flags().StringVar(&createFile, "file", "", "JSON document path")
-	_ = create.MarkFlagRequired("file")
-
-	get := &cobra.Command{
-		Use:   "get ID",
-		Short: "Show Secret metadata and the resources that reference it",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			secret, err := client.GetSecret(namespace, args[0])
-			if err != nil {
-				return err
-			}
-			return app.printSecretDetail(secret)
-		},
-	}
-
-	var updateFile string
-	update := &cobra.Command{
-		Use:   "update ID",
-		Short: "Update a Secret from a JSON document",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, body, client, err := app.namespaceJSONClient(updateFile)
-			if err != nil {
-				return err
-			}
-			secret, err := client.UpdateSecret(namespace, args[0], body)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secret, false)
-		},
-	}
-	update.Flags().StringVar(&updateFile, "file", "", "JSON document path")
-	_ = update.MarkFlagRequired("file")
-
-	deleteCommand := &cobra.Command{
-		Use:   "delete ID",
-		Short: "Delete an unbound Secret",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			if err := client.DeleteSecret(namespace, args[0]); err != nil {
-				return err
-			}
-			return app.printDeletion("secret", args[0])
-		},
-	}
-
-	list := &cobra.Command{
-		Use:   "list",
-		Short: "List Secret metadata",
-		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			secrets, err := client.ListSecrets(namespace)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secrets, true)
-		},
-	}
-
-	command.AddCommand(create, list, get, update, deleteCommand)
 	return command
 }
 
@@ -780,6 +681,8 @@ func (app *application) agentCommand() *cobra.Command {
 	update.Flags().StringVar(&updateFile, "file", "", "JSON document path")
 	_ = update.MarkFlagRequired("file")
 
+	const developmentHelp = "Allow this deployment to run Embedded, without a Sandbox, or with credentials that Agent tools can copy. Use test credentials only."
+	var development bool
 	var harnessOverridesFile, retainedHarnessRevision string
 	deploy := &cobra.Command{
 		Use:   "deploy ID",
@@ -824,7 +727,7 @@ func (app *application) agentCommand() *cobra.Command {
 					return err
 				}
 			}
-			revision, err := client.DeployAgent(namespace, args[0], overrides)
+			revision, err := client.DeployAgent(namespace, args[0], overrides, development)
 			if err != nil {
 				return ordinaryDeployFailure(command.ErrOrStderr(), namespace, args[0], err)
 			}
@@ -840,11 +743,13 @@ func (app *application) agentCommand() *cobra.Command {
 			return nil
 		},
 	}
+	deploy.Flags().BoolVar(&development, "development", false, developmentHelp)
 	deploy.Flags().StringVar(&harnessOverridesFile, "harness-overrides", "", "JSON file containing requested Harness overrides")
 	deploy.Flags().StringVar(&retainedHarnessRevision, "retain-harness-overrides", "", "Revision ID whose requested Harness overrides to submit")
 	deploy.MarkFlagsMutuallyExclusive("harness-overrides", "retain-harness-overrides")
 	firstDeploymentCommand := func(recoverOnly bool) *cobra.Command {
 		var intent occclient.FirstDeploymentIntent
+		var firstDevelopment bool
 		var generation string
 		var overridesFile string
 		name, description := "deploy-first", "Deploy exactly the reviewed Configuration, only if never deployed"
@@ -872,6 +777,9 @@ func (app *application) agentCommand() *cobra.Command {
 					if err := json.Unmarshal(value, &intent.HarnessOverrides); err != nil || intent.HarnessOverrides == nil {
 						return fmt.Errorf("Harness overrides must be a JSON object")
 					}
+				}
+				if command.Flags().Changed("development") {
+					intent.Development = &firstDevelopment
 				}
 				intent.ExpectedGeneration = parsed
 				if err := intent.Validate(); err != nil {
@@ -910,6 +818,11 @@ func (app *application) agentCommand() *cobra.Command {
 				})
 			},
 		}
+		help := developmentHelp
+		if recoverOnly {
+			help = "Match the development choice of the original deployment"
+		}
+		cmd.Flags().BoolVar(&firstDevelopment, "development", false, help)
 		cmd.Flags().StringVar(&overridesFile, "harness-overrides", "", "JSON file containing the same requested Harness overrides for deployment and recovery")
 		cmd.Flags().StringVar(&intent.Key, "key", "", "Stable nonsecret intent key")
 		cmd.Flags().StringVar(&intent.ExpectedConfigurationID, "configuration", "", "Reviewed Configuration ID")
@@ -1238,12 +1151,15 @@ func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespa
 	}
 	// Connection settings can contain shell metacharacters; the intent and IDs
 	// have already passed their restricted-ASCII validation. No key value is read.
-	overridesOption := ""
+	options := ""
+	if intent.Development != nil {
+		options = " --development=" + strconv.FormatBool(*intent.Development)
+	}
 	if overridesFile != "" {
-		overridesOption = " --harness-overrides " + quote(overridesFile)
+		options += " --harness-overrides " + quote(overridesFile)
 	}
 	fmt.Fprintf(notices, "  occ --url %s --service-key-file %s --ca-bundle %s --timeout-seconds %s --namespace %s agent recover-first-deployment %s --key %s --configuration %s --generation %d%s\n",
-		quote(app.url), quote(app.serviceKeyFile), quote(app.caBundle), quote(app.timeoutSeconds), namespace, agentID, intent.Key, intent.ExpectedConfigurationID, intent.ExpectedGeneration, overridesOption)
+		quote(app.url), quote(app.serviceKeyFile), quote(app.caBundle), quote(app.timeoutSeconds), namespace, agentID, intent.Key, intent.ExpectedConfigurationID, intent.ExpectedGeneration, options)
 }
 
 // defaultDeploymentNotice says which revision deployment-status chose without

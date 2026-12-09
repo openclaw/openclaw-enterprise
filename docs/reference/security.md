@@ -243,11 +243,10 @@ to the Collector, and responses carry `Cache-Control: no-store`.
   never granted by bootstrap. A `read_logs` Restriction also blocks
   `administer`. Every poll is authorized again; a denial is audited and reaches
   no Driver.
-- **Audit.** OCC records `openclaw.agents.runtime_logs.view` before the first
+- **Audit.** OCC attempts to record `openclaw.agents.runtime_logs.view` before the first
   log read of a view and `openclaw.agents.runtime_logs.download` before reading
-  logs for each download. Both events have kind `access`. If the audit write
-  fails, OCC returns `503 RUNTIME_LOGS_AUDIT_UNAVAILABLE` without reading
-  or returning log records. When automatic container
+  logs for each download. Both events have kind `access`. An authorized read can
+  succeed even when OCC loses the observation. When automatic container
   log selection finds no Pod, the download returns only a header, without a
   download access event. A selected Pod can also return zero records after
   the audit. A [download](../guides/topics/agent-logs.md#download) uses the same

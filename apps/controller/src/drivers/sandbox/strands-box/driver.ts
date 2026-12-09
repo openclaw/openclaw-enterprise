@@ -1,3 +1,4 @@
+import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import { gatewayRoutingHostname } from "../../compute/kubernetes/gateway-routing-hostname.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
@@ -22,10 +23,14 @@ import {
   createKubernetesObjectClient,
   requireGuardedCreate,
 } from "../../kubernetes/client.ts";
+import { KubernetesRequestTimeout, kubernetesRequest } from "../../kubernetes/request.ts";
 import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
-import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import {
+  currentComputeAbortSignal,
+  withComputeAbortSignal,
+} from "../../compute/operation-context.ts";
 import {
   compileStockPolicy,
   defaultStrandsBoxNetworkEgressMode,
@@ -80,6 +85,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   ActivationPendingError,
+  type DedicatedModelDelivery,
   DependencyUnavailableError,
   SandboxRevisionUnsupportedError,
   SandboxWorkspaceSetupRefusedError,
@@ -98,13 +104,6 @@ export interface StrandsBoxOptions {
     readonly seccompProfile: string;
     readonly stockLauncher?: {
       readonly namespace: string;
-      readonly agentGrants?: readonly {
-        readonly profile: "openai-responses";
-        readonly agentId: string;
-        readonly sourceId: string;
-        readonly allowRepositoryAccess?: boolean;
-        readonly allowActionsDownloads?: boolean;
-      }[];
     };
     readonly nodeSelector: Readonly<Record<string, string>>;
     readonly controlPlanePeer: {
@@ -113,6 +112,7 @@ export interface StrandsBoxOptions {
     };
   };
   readonly policy: {
+    readonly deploymentNetworkGrants?: boolean;
     readonly network: {
       readonly endpoints: readonly { readonly host: string; readonly ports: readonly number[] }[];
       readonly egressMode?: "pinned-endpoints" | "public-https-443";
@@ -137,23 +137,6 @@ export const configurationSchema = Object.freeze({
           required: ["namespace"],
           properties: {
             namespace: { type: "string", minLength: 1, maxLength: 63 },
-            agentGrants: {
-              type: "array",
-              minItems: 1,
-              maxItems: 1,
-              items: {
-                type: "object",
-                required: ["profile", "agentId", "sourceId"],
-                additionalProperties: false,
-                properties: {
-                  profile: { type: "string", enum: ["openai-responses"] },
-                  agentId: { type: "string", minLength: 1 },
-                  sourceId: { type: "string", minLength: 1 },
-                  allowRepositoryAccess: { type: "boolean" },
-                  allowActionsDownloads: { type: "boolean" },
-                },
-              },
-            },
           },
         },
         seccompProfile: { type: "string", minLength: 1, maxLength: 240 },
@@ -182,6 +165,7 @@ export const configurationSchema = Object.freeze({
       required: ["network"],
       additionalProperties: false,
       properties: {
+        deploymentNetworkGrants: { type: "boolean" },
         network: {
           type: "object",
           required: ["endpoints"],
@@ -247,7 +231,7 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
       path: "/kubernetes/stockLauncher",
       code: "INVALID_VALUE",
       message:
-        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json, and approved HTTPS endpoints (only api.openai.com:443 unless agentGrants is configured).",
+        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json, and approved HTTPS endpoints.",
     });
   }
   const profile = input.kubernetes?.seccompProfile;
@@ -279,6 +263,10 @@ const OWNER = "openclaw.dev/namespace";
 const AGENT = "openclaw.dev/agent";
 const REVISION = "openclaw.dev/revision";
 const HASH = "openclaw.dev/strands-box-input-sha256";
+// Changing this Pod annotation is a Pod update event, as for Compute's workspace
+// node setup: the kubelet syncs the Pod and projects an optional volume created
+// after Pod start at once instead of on its periodic resync (about 1 min).
+const PROJECTION_ANNOTATION = "openclaw.dev/strands-box-projection";
 
 type StrandsBoxPolicySpec = Omit<ReturnType<typeof strandsBoxStaticNetworkPolicySpec>, "egress"> & {
   readonly egress: readonly unknown[];
@@ -410,7 +398,7 @@ function containerState(
   return "unknown";
 }
 
-function listenerReceipt(ref: SandboxResourceRef): KubernetesObject {
+function listenerReceipt(ref: SandboxResourceRef) {
   return {
     apiVersion: "v1",
     kind: "ConfigMap",
@@ -582,25 +570,31 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   >;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
 
+  get modelDelivery(): DedicatedModelDelivery {
+    if (!this.options.kubernetes.stockLauncher) {
+      return "direct";
+    }
+    return this.managedNamespace ? "proxy" : "interceptor";
+  }
+
   get networkEgressMode(): StrandsBoxNetworkEgressMode {
     return effectiveStrandsBoxNetworkEgressMode(this.options);
   }
 
-  get agentResponsesGrant() {
-    const launcher = this.options.kubernetes.stockLauncher;
-    const grant = launcher?.agentGrants?.[0];
+  readonly managedNamespace: string | undefined;
+
+  get deploymentNetworkGrantsEnabled(): boolean {
     return (
-      grant && {
-        namespace: launcher.namespace,
-        agentId: grant.agentId,
-        sourceId: grant.sourceId,
-        allowRepositoryAccess: grant.allowRepositoryAccess === true,
-        allowActionsDownloads:
-          grant.allowRepositoryAccess === true &&
-          this.networkEgressMode === "public-https-443" &&
-          grant.allowActionsDownloads !== false,
-      }
+      this.networkEgressMode === "public-https-443" &&
+      this.options.policy.deploymentNetworkGrants !== false
     );
+  }
+
+  get stockPolicyCapabilities() {
+    return {
+      endpoints: this.configuredNetworkEndpoints,
+      egressMode: this.networkEgressMode,
+    };
   }
 
   get configuredNetworkEndpoints() {
@@ -610,6 +604,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   constructor(
     options: StrandsBoxOptions,
     selection: {
+      readonly managed?: boolean;
       readonly id: string;
       readonly authentication: KubernetesAuthentication;
       readonly dns: KubernetesWorkloadPeer;
@@ -622,8 +617,16 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.dns = immutableCopy(selection.dns);
     this.id = selection.id;
     this.authentication = immutableCopy(selection.authentication);
-    if (this.agentResponsesGrant) {
-      this.networkPolicy = Object.freeze({ wildcards: false, portRanges: false, live: false });
+    const launcher = options.kubernetes.stockLauncher;
+    if (selection.managed && !launcher) {
+      throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
+    }
+    if (launcher && !selection.managed && options.policy.network.endpoints.length !== 1) {
+      throw new Error("The dedicated-key stock launcher permits only api.openai.com:443.");
+    }
+    this.managedNamespace = selection.managed ? launcher!.namespace : undefined;
+    if (this.managedNamespace) {
+      this.networkPolicy = Object.freeze({ wildcards: true, portRanges: false, live: false });
       this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
         const deploymentGrants = scope?.deploymentGrants ?? [];
         validateSandboxDeploymentNetworkGrants(deploymentGrants);
@@ -633,6 +636,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
             deploymentGrants.some(
               (grant) =>
                 grant.subject !== "agent" ||
+                !isLabelGlob(grant.host) ||
                 grant.ports.some(({ from, to }) => from !== 443 || to !== 443),
             ))
         ) {
@@ -657,26 +661,24 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           ...(deploymentGrants.length && { deploymentGrants }),
         });
       };
-      if (this.agentResponsesGrant.allowRepositoryAccess) {
-        this.admitRepositoryNetworkPolicy = (
-          policy: RepositoryNetworkPolicy,
-          network: SandboxPolicySnapshot,
-          scope,
-        ) => {
-          if (
-            !Array.isArray(policy.grants) ||
-            !isDeepStrictEqual(
-              network,
-              this.admitNetworkPolicy!(network.additions, network.version, undefined, scope),
-            )
-          ) {
-            throw new Error(
-              "Staged Box requires its admitted empty network baseline for repository grants.",
-            );
-          }
-          return network.defaults;
-        };
-      }
+      this.admitRepositoryNetworkPolicy = (
+        policy: RepositoryNetworkPolicy,
+        network: SandboxPolicySnapshot,
+        scope,
+      ) => {
+        if (
+          !Array.isArray(policy.grants) ||
+          !isDeepStrictEqual(
+            network,
+            this.admitNetworkPolicy!(network.additions, network.version, undefined, scope),
+          )
+        ) {
+          throw new Error(
+            "Staged Box requires its admitted empty network baseline for repository grants.",
+          );
+        }
+        return network.defaults;
+      };
       this.observeNetworkPolicy = (context, snapshot) =>
         this.stagedNetworkPolicy(context, snapshot);
     }
@@ -773,7 +775,6 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async stagedScope(namespaceId: string) {
-    // A changed installation grant does not move previously delivered copies.
     if (!namespaceId?.trim()) {
       throw new Error("Missing staged Box Namespace ID.");
     }
@@ -785,19 +786,85 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     };
   }
 
-  private async revisionResources(
+  // The listener receipt pins the Pod that passed startup checks. A replacement
+  // with identical labels must never inherit a renewal for that execution.
+  async renewalPod(namespaceId: string, workload: KubernetesObject, signal: AbortSignal) {
+    owned(workload, namespaceId, this.id);
+    if (workload.metadata?.deletionTimestamp) {
+      throw new DependencyUnavailableError("The Box workload is retiring.");
+    }
+    const labels = workload.metadata!.labels!;
+    const ref = {
+      namespaceName: managedNamespaceName(namespaceId),
+      resourceName: workload.metadata!.name!,
+      agentId: labels[AGENT]!,
+      revisionId: labels[REVISION]!,
+    };
+    let pin: ReturnType<StrandsBoxSandboxDriver["pinnedListener"]>;
+    let pods: KubernetesObject[];
+    try {
+      const client = await this.observerClient();
+      const receipt = await withComputeAbortSignal(signal, () => client.read(listenerReceipt(ref)));
+      signal.throwIfAborted();
+      pin = this.pinnedListener(namespaceId, ref, receipt);
+      pods = await this.listRevisionResources(
+        client,
+        "Pod",
+        ref.namespaceName,
+        {
+          [MANAGED]: labels[MANAGED]!,
+          [OWNER]: namespaceId,
+          [AGENT]: ref.agentId,
+          [REVISION]: ref.revisionId,
+        },
+        signal,
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      if (
+        error instanceof DependencyUnavailableError ||
+        (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))
+      ) {
+        throw error;
+      }
+      throw new DependencyUnavailableError("Cannot verify the original Box Pod for this renewal.");
+    }
+    const pod = pods.length === 1 ? pods[0]?.metadata : undefined;
+    if (!pod?.name || pod.uid !== pin.podUid || pod.deletionTimestamp) {
+      throw new DependencyUnavailableError("The original Box Pod cannot receive this renewal.");
+    }
+    return { podName: pod.name, podUid: pin.podUid };
+  }
+
+  private revisionResources(
     context: SandboxLogContext,
     client: KubernetesObjectApi,
     kind: "Pod" | "Deployment",
   ) {
-    const selector = Object.entries(this.labels(context))
+    return this.listRevisionResources(
+      client,
+      kind,
+      context.namespace.name,
+      this.labels(context),
+      context.signal,
+    );
+  }
+
+  private async listRevisionResources(
+    client: KubernetesObjectApi,
+    kind: "Pod" | "Deployment",
+    namespace: string,
+    labels: Record<string, string>,
+    signal: AbortSignal,
+  ) {
+    const selector = Object.entries(labels)
       .map(([key, value]) => key + "=" + value)
       .join(",");
-    const result = await withComputeAbortSignal(context.signal, () =>
+    const result = await withComputeAbortSignal(signal, () =>
       client.list(
         kind === "Pod" ? "v1" : "apps/v1",
         kind,
-        context.namespace.name,
+        namespace,
         undefined,
         undefined,
         undefined,
@@ -805,7 +872,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         selector,
       ),
     );
-    context.signal.throwIfAborted();
+    signal.throwIfAborted();
     const metadata = asRecord(result.metadata);
     if (!Array.isArray(result.items) || metadata?.continue || metadata?._continue) {
       throw new DependencyUnavailableError("Incomplete Strands Box revision resources.");
@@ -859,7 +926,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       if (!receipt) {
         return { state: "starting" };
       }
-      const pin = this.pinnedListener(context, ref, receipt);
+      const pin = this.pinnedListener(context.namespace.id, ref, receipt);
       if (pin.deploymentUid !== deployment.metadata.uid) {
         return { state: "lost", code: "SANDBOX_MISSING" };
       }
@@ -962,7 +1029,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async provisionHarness(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
-    if (context.revision.credentialDeployment || this.agentResponsesGrant) {
+    if (context.revision.credentialDeployment || this.managedNamespace) {
       throw new Error("Staged Box requires a held deployment.");
     }
     return this.provision(context);
@@ -977,19 +1044,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   requireStaged(context: CredentialDeploymentContext) {
-    const grant = this.agentResponsesGrant;
     const { revision, namespace } = context;
     this.harnessResource(context);
-    const staged = validateStockRevision(revision, this.options);
-    if (
-      !grant ||
-      grant.namespace !== namespace.name ||
-      grant.agentId !== revision.agentId ||
-      grant.sourceId !== staged.sourceId
-    ) {
-      throw new Error("Strands Box has no whole-Agent grant for this target.");
+    if (this.managedNamespace !== namespace.name) {
+      throw new Error("Strands Box requires its configured managed Namespace.");
     }
-    return grant;
+    validateStockRevision(revision, this.options);
   }
 
   private async stagedConfiguration(
@@ -1216,7 +1276,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(context: ExecutionContext): Promise<void> {
-    const { resource, existing, requireOwner } = await this.preparedRelease(context);
+    const { target, resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
       // Create only. A lost reply is reconciled by the next activation pass.
       const dispatch = context.dispatchStagedWrite;
@@ -1231,27 +1291,64 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           return send();
         }),
       );
+      // Only after the authorized CREATE succeeded: a refused or failed one throws above.
+      await this.nudgeLauncher(target, "release", context.signal);
     }
   }
 
-  private runtimeHashOptions() {
-    const stockLauncher = this.options.kubernetes.stockLauncher;
-    const hasGrantOptOut =
-      stockLauncher?.agentGrants?.some((grant) => Object.hasOwn(grant, "allowActionsDownloads")) ??
-      false;
-    const normalizedKubernetes = hasGrantOptOut
-      ? {
-          ...this.options.kubernetes,
-          stockLauncher: {
-            ...stockLauncher!,
-            agentGrants: stockLauncher!.agentGrants!.map((grant) => {
-              const { allowActionsDownloads: _optOut, ...rest } = grant;
-              return rest;
-            }),
+  /** Best effort after a write the held launcher waits for: the resync still delivers it. */
+  async nudgeLauncher(
+    target: { client: KubernetesObjectApi; namespace: string; podName: string },
+    projection: "material" | "release",
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const ownerSignal = currentComputeAbortSignal();
+    const callerSignal =
+      signal === undefined
+        ? ownerSignal
+        : ownerSignal === undefined || ownerSignal === signal
+          ? signal
+          : AbortSignal.any([ownerSignal, signal]);
+    callerSignal?.throwIfAborted();
+    try {
+      // Under the shared Kubernetes request deadline and the owner's cancellation, so a
+      // reply that never comes cannot hold the pass after the write it follows succeeded.
+      const run = () =>
+        kubernetesRequest(
+          () =>
+            target.client.patch(
+              {
+                apiVersion: "v1",
+                kind: "Pod",
+                metadata: {
+                  name: target.podName,
+                  namespace: target.namespace,
+                  annotations: { [PROJECTION_ANNOTATION]: projection },
+                },
+              },
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              PatchStrategy.MergePatch,
+            ),
+          {
+            cancelled: (reason) => reason,
+            timedOut: () => new KubernetesRequestTimeout("The launcher Pod patch timed out."),
+            deadlineElapsed: () =>
+              new KubernetesRequestTimeout("The launcher Pod patch was not sent."),
+            failed: (error) => error,
           },
-        }
-      : this.options.kubernetes;
+          { mutating: true },
+        );
+      await (callerSignal === undefined ? run() : withComputeAbortSignal(callerSignal, run));
+    } catch {
+      // A missing Pod, a refused or slow patch leaves delivery to the kubelet's resync.
+    }
+    callerSignal?.throwIfAborted();
+  }
 
+  private runtimeHashOptions() {
     // Preserve the exact pre-change hash when effective egressMode is pinned-endpoints
     // (the receiver default and stock opt-out), so interrupted deployments and retained
     // resources prepared before egressMode existed adopt cleanly across upgrades.
@@ -1267,20 +1364,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       normalizedNetwork = { ...normalizedNetwork, egressMode: "public-https-443" };
     }
 
-    if (
-      normalizedKubernetes === this.options.kubernetes &&
-      normalizedNetwork === this.options.policy.network
-    ) {
-      return this.options;
-    }
-    return {
-      ...this.options,
-      kubernetes: normalizedKubernetes,
-      policy: {
-        ...this.options.policy,
-        network: normalizedNetwork,
-      },
-    };
+    // The admission switch affects new revisions only. Saved policy owns existing grants.
+    return { kubernetes: this.options.kubernetes, policy: { network: normalizedNetwork } };
   }
 
   private legacyStockHashOptions() {
@@ -1291,25 +1376,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     ) {
       return undefined;
     }
-    const stockLauncher = this.options.kubernetes.stockLauncher;
-    const hasGrantOptOut =
-      stockLauncher.agentGrants?.some((grant) => Object.hasOwn(grant, "allowActionsDownloads")) ??
-      false;
-    if (!hasGrantOptOut) {
-      return this.options;
-    }
     return {
-      ...this.options,
-      kubernetes: {
-        ...this.options.kubernetes,
-        stockLauncher: {
-          ...stockLauncher,
-          agentGrants: stockLauncher.agentGrants!.map((grant) => {
-            const { allowActionsDownloads: _optOut, ...rest } = grant;
-            return rest;
-          }),
-        },
-      },
+      kubernetes: this.options.kubernetes,
+      policy: { network: this.options.policy.network },
     };
   }
 
@@ -1810,12 +1879,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     return port;
   }
 
-  private pinnedListener(
-    context: SandboxLogContext,
-    ref: SandboxResourceRef,
-    receipt: KubernetesObject,
-  ) {
-    owned(receipt, context.namespace.id, this.id);
+  private pinnedListener(namespaceId: string, ref: SandboxResourceRef, receipt: KubernetesObject) {
+    owned(receipt, namespaceId, this.id);
     const object = asRecord(receipt);
     const data = asRecord(object?.data);
     if (
@@ -1899,7 +1964,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const labels = this.labels(context);
     const receipt = listenerReceipt(ref);
     const pinned = (resource: KubernetesObject) => {
-      const pin = this.pinnedListener(context, ref, resource);
+      const pin = this.pinnedListener(context.namespace.id, ref, resource);
       if (pin.deploymentUid !== uid) {
         throw new Error("Strands execution receipt ownership changed.");
       }
@@ -2056,9 +2121,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       context.revision === undefined
         ? undefined
         : this.harnessResource({ namespace: context.namespace, revision: context.revision });
-    const staged = context.revision?.credentialDeployment !== undefined;
     try {
-      await this.cleanupResources(context, exact, staged);
+      await this.cleanupResources(context, exact, context.revision);
     } catch (error) {
       // Compute may have deleted the namespace and its RoleBindings between passes.
       // All Strands resources for this hook disappear with it. Revision cleanup
@@ -2078,8 +2142,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private async cleanupResources(
     context: SandboxNamespaceContext,
     exact: SandboxResourceRef | undefined,
-    staged: boolean,
+    revision: Readonly<AgentRevision> | undefined,
   ): Promise<void> {
+    const staged = revision?.credentialDeployment !== undefined;
+    const auth = revision?.harnessAuth;
+    const pinned =
+      staged || (auth?.method === "credential_source" && auth.startup?.delivery === "interceptor");
     // Stop the workload before deleting its immutable inputs or exposure. A
     // retry resumes at the same ownership-fenced objects; PVCs are never listed.
     for (const [apiVersion, kind, suffix = ""] of [
@@ -2095,8 +2163,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         : []),
       ["v1", "Secret"],
       ...(staged ? [["v1", "ConfigMap", "-release"] as const] : []),
-      ["v1", "ConfigMap"],
       ...(exact ? [["v1", "ConfigMap", "-listener"] as const] : []),
+      ["v1", "ConfigMap"],
     ] as const) {
       const resources = exact
         ? [
@@ -2148,7 +2216,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         if (!uid) {
           throw new Error("Cannot remove a Strands Box resource without its exact UID.");
         }
-        if (kind === "Deployment" && staged) {
+        if (kind === "Deployment" && pinned) {
           const pin = await read(context, {
             apiVersion: "v1",
             kind: "ConfigMap",
@@ -2184,7 +2252,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           await delay(250, undefined, { signal: context.signal });
         }
       }
-      if (kind === "Deployment" && (staged || !exact)) {
+      if (kind === "Deployment" && (pinned || !exact)) {
         // Foreground deletion does not account for an orphan. Keep the
         // listener pin and other evidence until the execution Pod is absent.
         const pin =

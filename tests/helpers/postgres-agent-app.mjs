@@ -9,7 +9,7 @@ import { createPostgresControllerAuth } from "./password-hasher.ts";
 import { postgresAgentAuditState } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
-import { AgentResponse, SecretResponse } from "../../packages/contracts/src/index.ts";
+import { AgentResponse } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, cookieHeaderFromSetCookie } from "./auth-session.ts";
@@ -20,7 +20,6 @@ import {
 import { createFixtureResponse } from "./console-fixture-response.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import { databaseUrl } from "./postgres-database.mjs";
 import { createRuntimeLogComputeDriver } from "./runtime-logs.ts";
 import { createTestSecretDriver } from "./secret-driver.ts";
@@ -65,6 +64,7 @@ export async function ensurePostgresAgentBootstrap(
  * @param [options.createAuditSink] receives the PostgreSQL audit sink and returns the sink the
  *   app writes to (default: that sink).
  * @param [options.requestAudit] enables PostgreSQL audit for HTTP requests and the private Gateway listener.
+ * @param {boolean} [options.requireDisclosureReceipt] require a committed Agent audit access record.
  * @param [options.openShellAuditHeaders] enables the OpenShell audit receiver with these exporter headers.
  * @param [options.appOptions] extra Fastify app options, such as `agentRuntimeLogs`. They are
  *   spread last, so they may also replace a default above.
@@ -77,9 +77,9 @@ export async function ensurePostgresAgentBootstrap(
  * @param [options.poolOptions]
  * @returns `{ pool, state, controller, computeDriver, app, principal, inject, deployAgent }`.
  *   `inject(method, url, body)` sends an administrator request. `deployAgent(name)` creates a
- *   ready Namespace, an Agent Configuration and API-key Secret, and an Agent whose
- *   ServicePrincipal may operate that Secret, deploys it, and returns
- *   `{ namespace, secretRef, agent, revision, createRequestId }`.
+ *   ready Namespace, an Agent Configuration and an Agent using the fixture Compute
+ *   Driver’s runtime authentication. It deploys the Agent and returns
+ *   `{ namespace, agent, revision, createRequestId }`.
  */
 export async function createPostgresAgentApp(
   t,
@@ -88,6 +88,7 @@ export async function createPostgresAgentApp(
     authSecret,
     createAuditSink = (persisted) => persisted,
     requestAudit = false,
+    requireDisclosureReceipt,
     appOptions,
     openShellAuditHeaders,
     controllerOptions,
@@ -129,7 +130,7 @@ export async function createPostgresAgentApp(
     state,
     ...(appOptions?.agentAuditCursorSecret === undefined
       ? {}
-      : { agentAuditState: postgresAgentAuditState(state) }),
+      : { agentAuditState: postgresAgentAuditState(state, requireDisclosureReceipt) }),
     recordOperations: false,
     namespaceLifecycleBindings:
       sandboxDriver?.ensureNamespace === undefined
@@ -207,7 +208,7 @@ export async function createPostgresAgentApp(
   );
   assert.ok(principal);
 
-  async function deployAgent(name) {
+  async function deployAgent(name, { development = !sandboxDriver?.provisionHarness } = {}) {
     const created = await inject("POST", "/namespaces", { name: `${name} ${randomUUID()}` });
     assert.equal(created.statusCode, 201, created.body);
     const namespace = created.json().data;
@@ -220,23 +221,11 @@ export async function createPostgresAgentApp(
       ),
     });
     assert.equal(configuration.statusCode, 201, configuration.body);
-    const secret = await inject("POST", `/namespaces/${namespace.id}/secrets`, {
-      name: `${name} key ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
-    });
-    const {
-      data: { ref: secretRef },
-    } = fixtureResponse(
-      { status: secret.statusCode, body: /** @type {unknown} */ (secret.json()) },
-      201,
-      SecretResponse,
-      "create harness Secret",
-    );
     const createdAgent = await inject("POST", `/namespaces/${namespace.id}/agents`, {
       name: `${name} ${randomUUID()}`,
       ...(sandboxDriver === undefined ? {} : { executionMode: "dedicated" }),
       configurationId: configuration.json().data.id,
-      harnessAuth: { method: "api_key", source: secretRef },
+      harnessAuth: { method: "runtime" },
     });
     const {
       data: agent,
@@ -247,13 +236,12 @@ export async function createPostgresAgentApp(
       AgentResponse,
       "create Agent",
     );
-    await grantAgentSecretOperate(pool, agent, secretRef.id);
     const revision = await controller.deployAgent(
       principal.id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { namespaceId: namespace.id, agentId: agent.id, development },
       resolveApprovedHarness,
     );
-    return { namespace, secretRef, agent, revision, createRequestId };
+    return { namespace, agent, revision, createRequestId };
   }
 
   return {

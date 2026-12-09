@@ -16,8 +16,9 @@ trusted startup YAML, not in Agent Configurations.
 
 Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 `values` holds the native OpenClaw document, including `env`, `file`, and `exec`
-SecretRefs. The optional `secretBindings` field binds exact Namespace-owned
-Secrets or supported static CredentialSources to selected Gateway environment variables; the selected owner stores values separately. A reviewed Configuration Driver, bundled or installed, stores
+SecretRefs. The optional `secretBindings` field maps Gateway environment variables to
+ready static Credential Sources in the same Namespace. The selected TokenService
+stores the values separately. A reviewed Configuration Driver, bundled or installed, stores
 the native document in development and production. The bundled Kubernetes Driver stores
 `values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
 UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
@@ -33,9 +34,8 @@ or Agent configuration.
 
 ## Installation startup configuration
 
-Set `OCC_CONFIG_PATH` to the absolute path of a trusted YAML file. Production
-requires this setting; development can omit it to retain its existing local
-defaults. When provided, both API and worker processes must read the same file.
+Set `OCC_CONFIG_PATH` to the absolute path of trusted YAML.
+Production requires it. Both processes must read the same file.
 The [production Kubernetes deployment guide](../guides/deploy/production-installation.md#configure-the-installation)
 owns the complete bundled-Driver Installation example, including immutable
 images, workload isolation, and projected ServiceAccount credentials. The

@@ -1,10 +1,16 @@
 # Deploy OCE with Argo CD
 
-On a fresh evaluation cluster, use Argo CD for the two dependencies. The OpenClaw Control Plane (OCC) CLI manages the OCE Helm release.
+If your cluster already has Agent Sandbox, OpenShell and the routing controllers,
+start with the [single OCE chart in Argo CD](argocd-control-plane.md). That
+experiment supports a fresh installation and configuration changes at the same
+release. For coordinated schema and image upgrades, keep the OpenClaw Control
+Plane (OCC) CLI in charge of the Helm release.
+
+On a fresh evaluation cluster, install in this order.
 
 1. Sync [Agent Sandbox 0.5.2](../../../deploy/examples/argocd/agent-sandbox.yaml). Wait for its API and conversion webhook.
 2. Sync [OpenShell 0.1.11](../../../deploy/examples/argocd/openshell-gateway.yaml). Check the Gateway, storage and client certificates.
-3. Install the [OCE chart](../../../deploy/helm/openclaw-enterprise/Chart.yaml) once with `occ`. Keep the release history for upgrades.
+3. Install the [OCE chart](../../../deploy/helm/openclaw-enterprise/Chart.yaml). Choose one owner, either Argo CD or `occ`.
 
 **Why keep a Helm release?** [Argo CD renders Helm templates on every sync](https://argo-cd.readthedocs.io/en/stable/user-guide/helm/#helm-hooks). The default OCE chart renders a fresh database check and administrator bootstrap on install. Pointing Argo at that chart with the defaults can replace the original Job and repeat both checks. The OCC upgrade command needs Helm history to stop writers, check migrations and recover an interrupted release.
 
@@ -15,7 +21,7 @@ Before installing or reusing Envoy Gateway, check the [routing requirements](wor
 Follow [Amazon EKS](eks-openshell-setup.md) or [Kubernetes](kubernetes-setup.md) through the GatewayClass check in step 1. Return here before prerequisite diagnosis or step 2. Keep the protected Bash session, private kubeconfig and release checkout.
 
 - Skip the manual installs of Agent Sandbox and OpenShell. If either already has an owner, keep that owner. Skip that Application and verify the existing service.
-- Leave `occ-bootstrap-credentials` absent for the CLI to create. If you supply [both bootstrap credentials](production-installation-preparation.md#optional-supply-bootstrap-credentials), pass `--bootstrap-credentials=existing` to `occ installation install` and use your matching owner files. After an interrupted attempt, [inspect the original receipt](production-handoff.md#resume-an-installation-in-progress) first.
+- For direct Argo ownership, supply the bootstrap Secret yourself. For CLI installation, leave `occ-bootstrap-credentials` absent for the CLI to create. If you run the CLI with [both bootstrap credentials](production-installation-preparation.md#optional-supply-bootstrap-credentials), pass `--bootstrap-credentials=existing` to `occ installation install` and use your matching owner files. After an interrupted attempt, [inspect the original receipt](production-handoff.md#resume-an-installation-in-progress) first.
 
 Check these cluster requirements before syncing.
 
@@ -103,6 +109,15 @@ If you reuse an existing Gateway, keep its keys. Skip Secret creation, Applicati
 
 Provision a stable Secret named `openshell-kek` in `oce-system` through your secret manager. Its `key-encryption-key` field must contain the **single-line standard base64 text of 32 random bytes** after Kubernetes decodes the field. Back it up with the Gateway database. The stock chart can generate a different key on each offline render. The example references the external key through `server.credentialStorage.existingSecret`.
 
+If the Secret manager supplies a protected file instead of creating the Kubernetes Secret, create it once. The file must hold that same base64 text without a trailing newline. Never replace an existing key during setup.
+
+```bash
+"${k[@]}" -n oce-system create secret generic openshell-kek \
+  --from-file="key-encryption-key=${KEK_FILE:?}"
+```
+
+Check the reference and sync.
+
 ```bash
 "${k[@]}" -n oce-system get secret openshell-kek -o json |
   jq -e '(.data["key-encryption-key"] // "") | @base64d |
@@ -119,6 +134,8 @@ sync_dependency openshell-gateway
 Confirm a bound data claim. If rendering reports a missing Sandbox API, check discovery on the destination and hard-refresh the Application. Keep the chart preflight enabled. A sync wave inside a single render cannot make a missing API discoverable.
 
 ## Install OCC once
+
+For [direct Argo CD ownership](argocd-control-plane.md), continue there and skip the remaining Helm steps.
 
 Finish the cluster checks in your setup guide. You can omit `OPENSHELL_CHART`, `SANDBOX_REGISTRY` and `SANDBOX_REPOSITORY` when Argo CD manages OpenShell. On EKS, run [prerequisite diagnosis](eks-openshell-setup.md#check-the-prepared-resources) with the installed controller names. In step 2 of [EKS installation](eks-openshell-installation.md#2-install-openshell-and-bootstrap-occ) or [Kubernetes setup](kubernetes-setup.md#2-install-openshell-and-bootstrap-occ), set `CLUSTER_DOMAIN` and continue at **Prepare OCC after OpenShell is ready**. On GitHub, open `docs/snippets/openshell-quickstart/cluster-installation.md` in the same checkout.
 

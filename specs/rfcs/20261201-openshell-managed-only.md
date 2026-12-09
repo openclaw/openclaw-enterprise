@@ -75,6 +75,14 @@ cluster-wide authority.
 This RFC uses OpenShell's supported managed mode. It does not change the
 Gateway's Kubernetes grants or define supported OpenShell deployment topologies.
 
+### OpenShell network decision audit
+
+Retire the OpenShell supervisor's network decision exporter. A managed Sandbox
+keeps the same ID across Agent revisions, so a delayed decision cannot be
+attributed to one revision using that ID. Helm must reject a non-empty
+`controlPlaneAudit.openShellExporterSecret` before deploying workloads. Gateway
+runtime audit and OpenShell network policy enforcement remain unchanged.
+
 ### Agent lifecycle and cutover eligibility
 
 Kubernetes Compute still owns the Agent Gateway and its route in the OpenClaw

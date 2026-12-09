@@ -40,6 +40,7 @@
         "First installation requires empty migration history under the migration lock",
         "Canonical migration commands preserve main data and serialize fresh/repeat runners",
         "Configuration migration rejects legacy revision and provisioning bindings and preserves Source bindings",
+        "Harness migration refuses retained or queued Secret inputs and keeps editable Preset settings",
         "Upstream proxy Source migration refuses a legacy authenticated selection without changing it",
         "Canonical repository policy migration preserves stock TokenService metadata and revision egress",
         "Canonical migration refuses unexplained histories before mutation",
@@ -50,7 +51,7 @@
         "OAuth callback migration expires pending consent and retires existing Template grants",
         "Namespace GitHub App Clients enforce Source ownership after upgrading 0095",
         "Migration 0105 narrows broad GitHub App Sources and active native prepared Git families",
-        "Credential cutover preserves the Channel Secret after its Configuration binding is removed",
+        "A Channel Secret must be retired after clearing legacy bindings and Source links",
         "TokenService Source migration refuses a retained pending OAuth Source without mutation",
         "Codex device cutover discards completed, cancelled and expired logins after live logins settle",
         "External ChatGPT migration rejects retired OAuth state and admits only source metadata",
@@ -60,6 +61,9 @@
         "Migration rejects legacy harness_account state without changing persisted rows",
         "Drizzle second migration preserves the applied journal and PostgreSQL schema",
         "ServiceAccount Source migration preserves issued PATs and retires manual associations",
+        "Legacy deleted Agents cannot claim complete retained-audit deletion after upgrade",
+        "Protected audit storage enforces opt-in, exact scope, capacity, and bounded expiry",
+        "Protected audit writer commits metadata and sealed content, preserving metadata when content capacity is full",
         "Policy capacity upgrade preserves a populated 32-addition row and admits 16,384"
       ]
     },

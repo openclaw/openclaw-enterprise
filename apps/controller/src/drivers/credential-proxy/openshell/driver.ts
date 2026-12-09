@@ -143,6 +143,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     this.sandbox = selection.sandbox;
   }
 
+  canAttachNativeSources(
+    sandbox: SandboxDriver | undefined,
+    backend: Backend<OpenShellGateway>,
+  ): boolean {
+    return this.nativeSourceOwner && this.sandbox === sandbox && this.backend === backend;
+  }
+
   /** Retire delivery copies for an OCC-owned Source. */
   async retireSource(
     namespace: Readonly<Namespace>,
