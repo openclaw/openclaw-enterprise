@@ -19,7 +19,8 @@ Operators register manifests. Agents select IDs. Kubernetes Compute adds
 sidecars, mounts and projected ServiceAccount tokens to selected Pods.
 
 Kerberos is the reference configuration. The daemon owns ticket acquisition,
-renewal and cache contents. OCE enforces declared execution conditions.
+renewal and cache contents. Kubernetes probes report health. OCE enforces
+workload authorization.
 
 ## Motivation
 
@@ -77,8 +78,7 @@ and frozen inputs. All hooks must tolerate retries and Worker restarts.
    Agents available.
 2. **Prepare.** After admission, the Worker calls `prepareRevision` on each
    selection. Only this hook builds the contribution. Compute validates the
-   combined requirements against Restrictions before launch. Enforce execution
-   conditions during activation, repair and restart.
+   combined requirements against Restrictions before launch.
 3. **Clean up.** On stop, replacement, withdrawal or terminal failure, Compute
    stops consumers and removes runtime copies. OpenClaw Control Plane (OCC)
    calls `cleanupRevision` in reverse order, including interrupted preparations.
@@ -102,13 +102,19 @@ duplicate keys, inline credentials and unapproved images. Never execute
 templates or send raw YAML to Kubernetes. Data-only configurations need
 just `version`, `volumes` and `harness.volumeMounts`.
 
-| Field                 | What Compute accepts                                                                                                                                                                                                  |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sidecars`            | Digest-pinned images, command, arguments, environment, mounts, resource limits and probes. Run each daemon as a [restartable init container](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/). |
-| `initContainers`      | One-time setup with the same isolation. Complete setup before dependent sidecars start.                                                                                                                               |
-| `volumes`             | Size-limited memory volumes, approved immutable Namespace ConfigMaps, private file inputs and projected ServiceAccount tokens.                                                                                        |
-| `harness`             | Read-only data mounts and non-secret environment values.                                                                                                                                                              |
-| `executionConditions` | Required files and expiry signals that control Harness execution.                                                                                                                                                     |
+| Field            | What Compute accepts                                                                                                                                                                                                  |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sidecars`       | Digest-pinned images, command, arguments, environment, mounts, resource limits and probes. Run each daemon as a [restartable init container](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/). |
+| `initContainers` | One-time setup with the same isolation. Complete setup before dependent sidecars start.                                                                                                                               |
+| `volumes`        | Size-limited memory volumes, approved immutable Namespace ConfigMaps, private file inputs and projected ServiceAccount tokens.                                                                                        |
+| `harness`        | Read-only data mounts and non-secret environment values.                                                                                                                                                              |
+
+Compute renders sidecars with `restartPolicy: Always`. Support optional
+[Kubernetes probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
+on sidecars. A `startupProbe` gates initial startup of subsequent containers.
+A failed `readinessProbe` makes the Pod unready and can interrupt Service
+traffic. It leaves the Harness running. Repeated startup or liveness failures
+restart only the affected sidecar. Reject probes on one-time init containers.
 
 Compute scopes container and volume names to the registration and revision. Reject
 reserved or overlapping paths, duplicate variables, undeclared volumes,
@@ -156,9 +162,8 @@ provisions directory accounts. Choose one keytab source per registration.
 **Customer broker.** Use the projection above. The broker verifies the token
 and binds the Pod’s ServiceAccount to a distinct directory principal per Agent
 and environment. The daemon fetches the keytab into private memory and
-refreshes it without redeployment.
-On denial, remove the cache immediately. On temporary failure, retry while
-enforcing the cache deadline and execution lease.
+refreshes it without redeployment. On denial, remove the cache immediately.
+On temporary failure, retry and discard expired tickets.
 
 Omit `credential`, the input volume and its mount, `KRB5_KTNAME` and the
 assignment step below. Use a broker-aware image. OCE never receives the keytab.
@@ -255,7 +260,19 @@ sidecars:
       - maintain
       - --service=HTTP/reports.example.test@EXAMPLE.TEST
       - --cache=/run/tickets/cache
-      - --deadline=/run/tickets/valid-until
+    startupProbe:
+      exec:
+        command: [/usr/local/bin/ticket-daemon, check-cache, --cache=/run/tickets/cache]
+      periodSeconds: 5
+      failureThreshold: 12
+    readinessProbe:
+      exec:
+        command: [/usr/local/bin/ticket-daemon, check-cache, --cache=/run/tickets/cache]
+      periodSeconds: 5
+    livenessProbe:
+      exec:
+        command: [/usr/local/bin/ticket-daemon, check-health]
+      periodSeconds: 10
     env:
       - { name: KRB5_CONFIG, value: /etc/krb/krb5.conf }
       - { name: KRB5_KTNAME, value: "FILE:/run/input/client.keytab" }
@@ -272,11 +289,6 @@ harness:
   env:
     - { name: KRB5_CONFIG, value: /etc/krb/krb5.conf }
     - { name: KRB5CCNAME, value: "FILE:/run/tickets/cache" }
-executionConditions:
-  - producer: renew
-    requiredFile: /run/tickets/cache
-    validUntilFile: /run/tickets/valid-until
-    onLoss: stopHarness
 ```
 
 `prepareRevision` returns a typed `RuntimeContribution` with the pinned
@@ -292,10 +304,11 @@ a daemon that shares a TGT for dynamic service access. This grants tools
 broader authority and requires explicit operator approval in the registration.
 The Driver never parses the cache.
 
-Publish a Unix deadline no later than ticket expiry. Remove both files at
-expiry. A startup probe waits for a usable cache. The supervisor checks the
-files and deadline before and during execution. On loss or expiry, stop the
-Harness process tree and block readiness and restart until recovery.
+The example image supplies both probe commands. `check-cache` verifies
+a usable service ticket. `check-health` checks daemon progress independently
+of ticket validity and KDC availability. The daemon removes expired tickets.
+Applications retry or fail authenticated calls when credentials are missing.
+OCE never inspects the cache.
 
 ## Interface changes
 
@@ -379,10 +392,10 @@ and repair. Check pending and running revisions every 60 seconds during
 healthy reconciliation. Queue known changes immediately.
 
 - **Allowed.** Renew the [execution lease](https://github.com/openclaw/openclaw-enterprise/blob/ba0014d615f89616d83d27d6cf84286e3b0d2ecf/docs/reference/drivers/platform.md#execution-limits)
-  for 150 seconds to cover projection delays. Compute mounts expiry read-only.
-  The daemon and supervisor enforce it at startup, restart and continuously.
-- **Unavailable.** Block starts and renewal. Retry. At expiry stop sidecar and
-  Harness execution. Outages can delay cleanup.
+  for 150 seconds to cover projection delays. Compute enforces the lease
+  independently of probes, including across container restarts.
+- **Unavailable.** If authority checks fail temporarily, block starts and lease
+  renewal. Retry. At lease expiry, stop the sidecars and Harness. Outages can delay cleanup.
 - **Withdrawn.** An execution denial or a withdrawn or replaced OCE assignment
   permanently withdraws the revision. Persist withdrawal and queue cleanup
   under release-only authority even if the deployer loses access. Check
@@ -414,12 +427,15 @@ service. AC-2 through AC-5 use the imported keytab example.
   service ticket. Reject foreign references, mismatched principals, forbidden
   destinations, unauthorized imports and ungranted ordinary bindings.
   Interrupt provisioning. Retries must preserve Agent ID and assignment.
-- **AC-4. Continuity.** Block the KDC at startup. Restore it and observe
-  renewal and reacquisition. Separately crash the daemon through ticket
-  expiry and stop the Worker through lease expiry. Verify termination,
-  blocked restart and recovery. Rotate the import. Recover the original
-  deployment receipt without relaunching. Redeploy with the new key.
-- **AC-5. Cleanup.** Withdraw during preparation and execution. Interrupt
+- **AC-4. Continuity.** Block the KDC at startup. Verify the Harness waits.
+  Restore access and observe renewal. Block the KDC through ticket expiry.
+  Verify the Pod becomes unready, the Harness and daemon keep running and
+  fresh authentication fails. Restore access and verify recovery. Stall
+  the daemon and verify only it restarts. Rotate the import. Recover the
+  original deployment receipt without relaunching. Redeploy with the new key.
+- **AC-5. Cleanup.** With healthy probes, stop the Worker through lease expiry.
+  Verify termination, blocked restart and recovery. Separately withdraw
+  during preparation and execution. Interrupt
   cleanup and restart the Worker. Verify timing, redacted audit, reverse
   cleanup, removed projections and caches, and preserved successors and
   external keys. Deploy `[]` and check mounts disappear. Delete an undeployed
@@ -428,8 +444,8 @@ service. AC-2 through AC-5 use the imported keytab example.
   the token. Reject an unapproved audience and a second consumer. Rotate
   the token and broker keytab without replacing the Pod. Authenticate again
   as the same principal. Verify no keytab entered OCE or a Kubernetes Secret.
-  Reject a sibling identity. Block Harness execution at cache expiry if the
-  broker remains unavailable.
+  Reject a sibling identity. Verify cache loss during a broker outage
+  changes readiness without terminating the Harness.
 
 ## Delivery and verification
 
@@ -455,6 +471,7 @@ To stop rollout, stop affected Agents and retain the registration for cleanup.
 
 ## Changelog
 
+- 2026-12-08 16:23 PST — Use Kubernetes sidecar probes for startup, readiness and liveness. Keep workload authorization independent.
 - 2026-12-08 16:14 PST — Add sidecar token projection and separate the Kerberos reference configuration from the Driver contract.
 - 2026-12-08 13:53 PST — Use one Kubernetes manifest Driver for sidecars and data mounts. Configure Kerberos as its first example.
 - 2026-12-02 14:59 PST — Propose the four hooks and automated Kerberos provisioning against upstream `80ca13b69`.
