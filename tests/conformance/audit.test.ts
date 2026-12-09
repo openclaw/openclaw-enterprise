@@ -2875,6 +2875,26 @@ test("queue age retains the oldest ordinary event when a newer gap is prioritize
   await queue.close();
 });
 
+test("queue age follows elapsed time when the wall clock steps", async (t) => {
+  const queue = new BackgroundAuditDelivery({ write: () => new Promise<void>(() => {}) });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const before = performance.now();
+  queue.enqueue(deliveryEvent("stalled"));
+  const after = performance.now();
+  const queuedAt = queue.health().oldestQueuedAt;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  for (const step of [-3_600_000, 7_200_000]) {
+    t.mock.timers.setTime(Date.now() + step);
+    const lower = (performance.now() - after) / 1000;
+    const age = queue.health().oldestQueuedAgeSeconds!;
+    const upper = (performance.now() - before) / 1000;
+    assert.ok(age >= lower && age <= upper, `step ${step}: ${lower} <= ${age} <= ${upper}`);
+    assert.equal(queue.health().oldestQueuedAt, queuedAt);
+  }
+  t.mock.timers.reset();
+  await queue.close(25);
+});
+
 test("a gap with a lost acknowledgement reuses the original evidence ID and payload", async () => {
   const gaps: AuditEvent[] = [];
   let gapAttempts = 0;

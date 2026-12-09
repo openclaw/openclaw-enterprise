@@ -67,7 +67,10 @@ const opaqueAuditEventId =
 interface PendingEvent {
   readonly event: AuditEvent;
   readonly bytes: number;
+  /** Wall time, reported only as `oldestQueuedAt`. */
   readonly enqueuedAt: number;
+  /** Monotonic time for queue age and oldest-item selection; immune to wall-clock steps. */
+  readonly enqueuedMonotonic: number;
   readonly content?: readonly SealedAuditContent[];
   readonly replayRefs?: readonly (string | null)[];
   readonly fallbackContentCount?: number;
@@ -234,6 +237,7 @@ export class BackgroundAuditDelivery {
       event: copy,
       bytes,
       enqueuedAt: Date.now(),
+      enqueuedMonotonic: performance.now(),
       ...(sealed ? { content: sealed } : {}),
       ...(replayRefs ? { replayRefs: [...replayRefs] } : {}),
       ...(fallbackContentCount
@@ -297,15 +301,16 @@ export class BackgroundAuditDelivery {
   }
 
   health(): AuditDeliveryHealth {
-    const now = Date.now();
-    const elapsed = (performance.now() - this.startedMonotonic) / 1000;
+    const monotonic = performance.now();
+    const elapsed = (monotonic - this.startedMonotonic) / 1000;
     // Ordinary events remain FIFO; the sole queued gap can move anywhere among them on retry.
     const ordinary = this.pending[0]?.gap ? this.pending[1] : this.pending[0];
-    const oldest = Math.min(
-      ordinary?.enqueuedAt ?? Infinity,
-      this.queuedGap?.enqueuedAt ?? Infinity,
-      this.retryGap?.enqueuedAt ?? Infinity,
-    );
+    let oldest: PendingEvent | undefined;
+    for (const candidate of [ordinary, this.queuedGap, this.retryGap]) {
+      if (candidate && (!oldest || candidate.enqueuedMonotonic < oldest.enqueuedMonotonic)) {
+        oldest = candidate;
+      }
+    }
     return Object.freeze({
       state:
         this.lostEvents ||
@@ -318,8 +323,8 @@ export class BackgroundAuditDelivery {
             : "healthy",
       queuedEvents: this.pending.length + (this.retryGap ? 1 : 0),
       queuedBytes: this.bytes + (this.retryGap?.bytes ?? 0),
-      oldestQueuedAt: Number.isFinite(oldest) ? new Date(oldest).toISOString() : null,
-      oldestQueuedAgeSeconds: Number.isFinite(oldest) ? Math.max(0, (now - oldest) / 1000) : null,
+      oldestQueuedAt: oldest ? new Date(oldest.enqueuedAt).toISOString() : null,
+      oldestQueuedAgeSeconds: oldest ? (monotonic - oldest.enqueuedMonotonic) / 1000 : null,
       deliveredEvents: this.deliveredEvents,
       observedSince: new Date(this.startedAt).toISOString(),
       eventsPerSecond: elapsed >= 1 ? this.deliveredEvents / elapsed : null,
@@ -628,6 +633,7 @@ export class BackgroundAuditDelivery {
       event,
       bytes,
       enqueuedAt: Date.now(),
+      enqueuedMonotonic: performance.now(),
       attempts: 0,
       uncertain: false,
       gap: incident,
