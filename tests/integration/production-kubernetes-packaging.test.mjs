@@ -647,6 +647,11 @@ function tenantApiRules() {
       resources: ["pods/proxy"],
       verbs: ["get"],
     },
+    {
+      apiGroups: ["gateway.networking.k8s.io"],
+      resources: ["httproutes"],
+      verbs: ["get"],
+    },
     ...runtimeLogRules,
   ];
 }
@@ -3439,7 +3444,15 @@ test(
         verbs: ["get", "create", "patch", "delete"],
       },
     );
-    assert.ok(!tenantApi.rules.some(({ resources }) => resources.includes("httproutes")));
+    // The API reads the Agent's route before it resolves browser access. Only the worker writes it.
+    assert.deepEqual(
+      tenantApi.rules.find(({ resources }) => resources.includes("httproutes")),
+      {
+        apiGroups: ["gateway.networking.k8s.io"],
+        resources: ["httproutes"],
+        verbs: ["get"],
+      },
+    );
     assert.equal(
       configured.some(({ kind }) => kind === "ConfigMap"),
       false,

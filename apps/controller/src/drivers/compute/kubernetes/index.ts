@@ -5753,6 +5753,17 @@ export class KubernetesComputeDriver implements ComputeDriver {
           gatewayNamespace,
           false,
         );
+        // The active pointer precedes activation, and an activation that never completes
+        // leaves the route without these rules. The endpoint would answer 404 until then.
+        const route = await this.getOwned(
+          "HTTPRoute",
+          this.gatewayRouteName(revision.agentId),
+          gatewayNamespace,
+          { namespaceId: revision.namespaceId, agentId: revision.agentId },
+        );
+        if (!this.browserRulesPublished(route, revision)) {
+          throw new DependencyUnavailableError("The Agent browser route is unpublished.");
+        }
         const identity = createHash("sha256")
           .update(
             JSON.stringify([
@@ -16321,12 +16332,29 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const currentRoute = publishUserRoutes
       ? undefined
       : await this.getOwned("HTTPRoute", name, namespace, ownership);
-    // Activation may already have published the delegated browser rules for this exact
-    // revision. API-server defaults can change the observed spec, so identify those rules
-    // by their canonical matches instead of comparing the complete observed manifest.
+    const route = this.gatewayRoute(
+      revision,
+      ownership,
+      namespace,
+      service,
+      "operator",
+      publishUserRoutes || this.browserRulesPublished(currentRoute, revision),
+    );
+    if (route !== undefined) {
+      await this.reconcile(route, ownership, namespace);
+    }
+  }
+
+  // Compute publishes the delegated browser rules for one exact revision.
+  // API-server defaults can change the observed spec, so identify those rules
+  // by their canonical matches instead of comparing the complete observed manifest.
+  private browserRulesPublished(
+    route: ManagedKubernetesObject<"HTTPRoute"> | undefined,
+    revision: AgentRevision,
+  ): boolean {
     const browserPath = `/native-browser${this.gatewayRoutePath(revision)}`;
     const hasBrowserRule = (type: "Exact" | "PathPrefix", value: string): boolean => {
-      const rules = currentRoute?.spec?.rules;
+      const rules = route?.spec?.rules;
       return (
         Array.isArray(rules) &&
         rules.some((rule) => {
@@ -16341,22 +16369,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         })
       );
     };
-    const alreadyPublished =
-      currentRoute?.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === revision.id &&
+    return (
+      route?.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === revision.id &&
       this.getGatewayBrowserEndpoint(revision) !== undefined &&
       hasBrowserRule("Exact", browserPath) &&
-      hasBrowserRule("PathPrefix", `${browserPath}/`);
-    const route = this.gatewayRoute(
-      revision,
-      ownership,
-      namespace,
-      service,
-      "operator",
-      publishUserRoutes || alreadyPublished,
+      hasBrowserRule("PathPrefix", `${browserPath}/`)
     );
-    if (route !== undefined) {
-      await this.reconcile(route, ownership, namespace);
-    }
   }
 
   private async recoverGatewayEnrollment(
