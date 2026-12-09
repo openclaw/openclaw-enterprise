@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d"
 ---
 
 # Audit ledger flow
@@ -231,7 +231,7 @@ the native Credential Proxy does not issue those receipts.
 
 ### 8. Archive status does not gate Agent work
 
-`audit-archive.yaml` opts into one StatefulSet replica. Helm waits for its Pod. The reader mounts the retained disk read-only. Under the writer lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
+`audit-archive.yaml` probes the opt-in StatefulSet's read-only TCP listener independently of writer health. `archive-storage.mjs` closes it on termination. Under lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
 
 ## Debugging and Verification
 
@@ -251,6 +251,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 08:59: Trace reader readiness and shutdown. (authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d - 8bf214528544d2e0a575b6fa7bfcfccb607db74d)
 
 - 2026-12-08 20:04: Trace the opt-in StatefulSet and volume identity. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 

@@ -519,21 +519,14 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
       }
     } else if (tool === "kubectl") {
-      if (
-        args.includes("get") &&
-        ["configmap", "statefulset"].some((kind) =>
-          args.includes(kind + "/openclaw-enterprise-audit-archive"),
-        )
-      ) {
+      if (args.includes("get") && args.includes("statefulset/openclaw-enterprise-audit-archive")) {
         const baseline = list(state.recoveryBaselineResources ?? [], "baseline archive resources");
         const identity =
           state.liveArchiveIdentity ??
           baseline.find(
             (item) =>
               optionalResourceField(item, "name") === "openclaw-enterprise-audit-archive" &&
-              args.includes(
-                String(field(item, "kind")).toLowerCase() + "/openclaw-enterprise-audit-archive",
-              ),
+              field(item, "kind") === "StatefulSet",
           );
         if (identity) {
           out(identity);

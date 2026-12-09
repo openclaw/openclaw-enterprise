@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 const directory = "/archive";
@@ -43,10 +43,19 @@ async function status(port) {
   }
 }
 async function childProcess(parent, command) {
-  const pids = await readFile("/proc/" + parent.pid + "/task/" + parent.pid + "/children", "utf8");
-  for (const pid of pids.trim().split(/\s+/u)) {
-    const argv = (await readFile("/proc/" + pid + "/cmdline", "utf8").catch(() => "")).split("\0");
-    if (pid && argv[0].split("/").at(-1) === command) {
+  // Some kernels omit /proc/*/task/*/children. The test has a private PID namespace.
+  for (const pid of await readdir("/proc")) {
+    if (!/^\d+$/u.test(pid)) continue;
+    let argv;
+    try {
+      const status = await readFile(`/proc/${pid}/status`, "utf8");
+      if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== parent.pid) continue;
+      argv = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ESRCH") continue;
+      throw error;
+    }
+    if (argv[0].split("/").at(-1) === command) {
       if (command === "flock") {
         assert.deepEqual(argv.slice(1, 4), ["-F", "-x", lock]);
       }
@@ -58,7 +67,7 @@ async function stop(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const exited = once(child, "exit");
     child.kill("SIGTERM");
-    await exited;
+    return exited;
   }
 }
 
@@ -106,7 +115,8 @@ try {
   await writeFile(directory + "/fill", "");
   await waitFor(async () => (await status(8080)) === "available");
   await stop(restored);
-  await stop(reader);
+  // The reader must close its listener and exit normally on Pod termination.
+  assert.deepEqual(await stop(reader), [0, null]);
   console.log("exclusive writer recovered");
 } finally {
   await Promise.all(children.map(stop));

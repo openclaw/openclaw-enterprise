@@ -1,3 +1,4 @@
+{{- /* With --reuse-values, a chart without auditArchive supplies none of its defaults. */ -}}
 {{- define "openclaw.auditArchive.normalize" -}}
 {{- $archive := .Values.auditArchive -}}
 {{- if kindIs "map" $archive -}}
@@ -29,8 +30,15 @@
 {{- if and (eq (mod $coefficient $denominator) 0) (le (div $coefficient $denominator) (div 9223372036854775807 $factor)) -}}{{- mul (div $coefficient $denominator) $factor -}}{{- end -}}
 {{- end -}}{{- end -}}
 {{- end -}}
-{{- define "openclaw.auditArchive.sameSize" -}}
-{{- $left := toString (index . 0) -}}{{- $right := toString (index . 1) -}}{{- if eq $left $right -}}true{{- else -}}{{- $a := include "openclaw.auditArchive.bytes" $left -}}{{- $b := include "openclaw.auditArchive.bytes" $right -}}{{- if and $a $b (eq $a $b) -}}true{{- end -}}{{- end -}}
+{{- /* The template is immutable. Only the PVC request may grow in place. */ -}}
+{{- define "openclaw.auditArchive.sizeMatches" -}}
+{{- if eq (toString .requested) (toString .observed) -}}
+  true
+{{- else -}}
+  {{- $requested := include "openclaw.auditArchive.bytes" .requested -}}
+  {{- $observed := include "openclaw.auditArchive.bytes" .observed -}}
+  {{- if and $requested $observed (or (eq $requested $observed) (and .allowExpansion (gt (int64 $observed) (int64 $requested)))) -}}true{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- /* Lookups can veto a conflicting mount. They never select or rewrite a claim. */ -}}
 {{- define "openclaw.auditArchive.validateMount" -}}
@@ -42,27 +50,15 @@
   {{- fail "omit auditArchive.existingClaim to reuse the retained StatefulSet claim" -}}
 {{- end -}}
 {{- $set := lookup "apps/v1" "StatefulSet" .Release.Namespace $name -}}
-{{- $previous := lookup "v1" "ConfigMap" .Release.Namespace $name -}}
-{{- range $record := list $set $previous -}}
-  {{- if $record -}}
-    {{- $labels := $record.metadata.labels | default dict -}}
-    {{- if or $record.metadata.deletionTimestamp (ne (index $labels "app.kubernetes.io/instance") $.Release.Name) (ne (index $labels "app.kubernetes.io/component") "audit-archive") (ne (index $labels "app.kubernetes.io/managed-by") "Helm") -}}
-      {{- fail "the active archive identity is not owned by this release" -}}
-    {{- end -}}
-    {{- $annotations := $record.metadata.annotations | default dict -}}
-    {{- $location := index $annotations "openclaw.dev/archive-location-id" -}}
-    {{- $claim := index $annotations "openclaw.dev/archive-claim" -}}
-    {{- if eq $record.kind "ConfigMap" -}}
-      {{- $location = $record.data.locationId -}}
-      {{- $claim = $record.data.claim -}}
-      {{- if ne $record.data.managed (ternary "true" "false" (eq $claim $name)) -}}{{- fail "the previous archive claim ownership is invalid" -}}{{- end -}}
-    {{- end -}}
-    {{- if or (ne $claim $selected) (ne $location $a.locationId) -}}
-      {{- fail "preserve the active archive claim and location ID; for an earlier managed claim set auditArchive.existingClaim to openclaw-enterprise-audit-archive" -}}
-    {{- end -}}
-  {{- end -}}
-{{- end -}}
 {{- if $set -}}
+  {{- $labels := $set.metadata.labels | default dict -}}
+  {{- if or $set.metadata.deletionTimestamp (ne (index $labels "app.kubernetes.io/instance") .Release.Name) (ne (index $labels "app.kubernetes.io/component") "audit-archive") (ne (index $labels "app.kubernetes.io/managed-by") "Helm") -}}
+    {{- fail "the active archive identity is not owned by this release" -}}
+  {{- end -}}
+  {{- $annotations := $set.metadata.annotations | default dict -}}
+  {{- if or (ne (index $annotations "openclaw.dev/archive-claim") $selected) (ne (index $annotations "openclaw.dev/archive-location-id") $a.locationId) -}}
+    {{- fail "preserve the active archive claim and location ID" -}}
+  {{- end -}}
   {{- $templates := $set.spec.volumeClaimTemplates | default list -}}
   {{- if $a.existingClaim -}}
     {{- $mounted := "" -}}
@@ -76,26 +72,26 @@
     {{- $spec := (first $templates).spec -}}
     {{- $class := "" -}}
     {{- if hasKey $spec "storageClassName" -}}{{- $class = default "-" $spec.storageClassName -}}{{- end -}}
-    {{- if or (ne $class $a.storageClass) (not (include "openclaw.auditArchive.sameSize" (list $a.size $spec.resources.requests.storage))) -}}
+    {{- if or (ne $class $a.storageClass) (not (include "openclaw.auditArchive.sizeMatches" (dict "requested" $a.size "observed" $spec.resources.requests.storage))) -}}
       {{- fail "auditArchive.size and auditArchive.storageClass must preserve the immutable archive claim template" -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
-{{- range $reserved := list $name $generated -}}
-  {{- $pvc := lookup "v1" "PersistentVolumeClaim" $.Release.Namespace $reserved -}}
-  {{- if $pvc -}}
-    {{- $labels := $pvc.metadata.labels | default dict -}}
-    {{- $annotations := $pvc.metadata.annotations | default dict -}}
-    {{- if or (ne $selected $reserved) $pvc.metadata.deletionTimestamp (ne (index $labels "app.kubernetes.io/instance") $.Release.Name) (ne (index $labels "app.kubernetes.io/component") "audit-archive") (ne (index $labels "app.kubernetes.io/managed-by") "Helm") (ne (index $annotations "openclaw.dev/archive-location-id") $a.locationId) -}}
-      {{- fail (printf "retained archive claim %s conflicts with the selected claim, release or location ID" $reserved) -}}
-    {{- end -}}
-    {{- if or (ne (default "Filesystem" $pvc.spec.volumeMode) "Filesystem") (not (deepEqual $pvc.spec.accessModes (list "ReadWriteOnce"))) -}}{{- fail "retained archive claim requires a ReadWriteOnce filesystem" -}}{{- end -}}
-    {{- if not (include "openclaw.auditArchive.sameSize" (list $a.size $pvc.spec.resources.requests.storage)) -}}{{- fail "auditArchive.size cannot change a retained archive claim" -}}{{- end -}}
-    {{- $class := default "" $pvc.spec.storageClassName -}}
-    {{- if and $a.storageClass (ne $a.storageClass $class) (not (and (eq $a.storageClass "-") (eq $class ""))) -}}{{- fail "auditArchive.storageClass cannot change a retained archive claim" -}}{{- end -}}
-  {{- else if and (or $set $previous) (eq $selected $reserved) -}}
-    {{- fail "the active archive claim is missing; restore it before upgrading" -}}
+{{- $pvc := lookup "v1" "PersistentVolumeClaim" .Release.Namespace $generated -}}
+{{- if $pvc -}}
+  {{- $labels := $pvc.metadata.labels | default dict -}}
+  {{- $annotations := $pvc.metadata.annotations | default dict -}}
+  {{- if or $a.existingClaim $pvc.metadata.deletionTimestamp (ne (index $labels "app.kubernetes.io/instance") .Release.Name) (ne (index $labels "app.kubernetes.io/component") "audit-archive") (ne (index $labels "app.kubernetes.io/managed-by") "Helm") (ne (index $annotations "openclaw.dev/archive-location-id") $a.locationId) -}}
+    {{- fail (printf "retained archive claim %s conflicts with the selected claim, release or location ID" $generated) -}}
   {{- end -}}
+  {{- if or (ne (default "Filesystem" $pvc.spec.volumeMode) "Filesystem") (not (deepEqual $pvc.spec.accessModes (list "ReadWriteOnce"))) -}}{{- fail "retained archive claim requires a ReadWriteOnce filesystem" -}}{{- end -}}
+  {{- if not (include "openclaw.auditArchive.sizeMatches" (dict "requested" $a.size "observed" $pvc.spec.resources.requests.storage "allowExpansion" true)) -}}
+    {{- fail "retained archive claim must request at least auditArchive.size" -}}
+  {{- end -}}
+  {{- $class := default "" $pvc.spec.storageClassName -}}
+  {{- if and $a.storageClass (ne $a.storageClass $class) (not (and (eq $a.storageClass "-") (eq $class ""))) -}}{{- fail "auditArchive.storageClass cannot change a retained archive claim" -}}{{- end -}}
+{{- else if and $set (not $a.existingClaim) -}}
+  {{- fail "the active archive claim is missing; restore it before upgrading" -}}
 {{- end -}}
 {{- end -}}
 {{- /* One IPv4 host. Go's ParseCIDR rejects an octet above 255 and a leading zero. */ -}}
@@ -225,7 +221,7 @@ true
 {{- include "openclaw.auditArchive.normalize" . -}}
 {{- $archive := .Values.auditArchive -}}
 {{- if and .Release.IsUpgrade (not (hasKey .Values "auditArchive")) -}}
-{{- /* Legacy --reuse-values does not contain the new chart default. Remain disabled. */ -}}
+{{- /* Upgrading with --reuse-values from a chart without this setting stays opt-in. */ -}}
 {{- else if or (not (kindIs "map" $archive)) (not (kindIs "bool" $archive.enabled)) -}}
 {{- fail "auditArchive.enabled must be a boolean; explicitly select true or false" -}}
 {{- end -}}
@@ -234,8 +230,7 @@ true
 {{- if not (kindIs "string" $archive.existingClaim) -}}{{- fail "auditArchive.existingClaim must be a string" -}}{{- end -}}
 {{- if $archive.existingClaim -}}
 {{- include "openclaw.validateResourceName" (dict "label" "auditArchive.existingClaim" "value" $archive.existingClaim) -}}
-{{- end -}}
-{{- if or (not $archive.existingClaim) (eq $archive.existingClaim "openclaw-enterprise-audit-archive") -}}
+{{- else -}}
 {{- include "openclaw.nonNegativeQuantity" (dict "name" "auditArchive.size" "value" $archive.size) -}}
 {{- if regexMatch "^[+]?(0+([.]0*)?|[.]0+)([KMGTPE]i?|[numk]|[eE][+-]?[0-9]+)?$" (toString $archive.size) -}}{{- fail "auditArchive.size must be positive" -}}{{- end -}}
 {{- if not (kindIs "string" $archive.storageClass) -}}{{- fail "auditArchive.storageClass must be a string" -}}{{- end -}}

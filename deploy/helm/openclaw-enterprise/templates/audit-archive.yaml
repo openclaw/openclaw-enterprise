@@ -85,6 +85,11 @@ spec:
           ports:
             - name: status
               containerPort: 8080
+          # The reader must serve status even when the writer or disk is unavailable.
+          readinessProbe:
+            tcpSocket:
+              port: status
+            periodSeconds: 2
           {{- end }}
         {{- end }}
       {{- if $archive.existingClaim }}
@@ -93,7 +98,6 @@ spec:
           persistentVolumeClaim:
             claimName: {{ $archive.existingClaim | quote }}
       {{- end }}
-{{- /* Keep the existing status Service's allocated cluster IP on upgrade. */}}
 {{- range $headless := list false true }}
 ---
 apiVersion: v1
