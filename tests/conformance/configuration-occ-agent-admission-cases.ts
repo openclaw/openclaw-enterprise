@@ -7,6 +7,20 @@ import {
   installation,
 } from "./configuration-occ-fixture.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
+import type {
+  Agent,
+  AgentRevision,
+  AuditEvent,
+  CredentialProxyDriver,
+  CredentialUpdateNotification,
+  Namespace,
+  StoredCredentialSource,
+  TokenServiceDriver,
+} from "../../packages/contracts/src/index.ts";
+import { createAgentCredentialRetry } from "../../packages/occ/src/agent-credential-retry.ts";
+import type { AuthorizationSnapshot } from "../../packages/occ/src/controller-authority.ts";
+import type { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
+import type { PlatformUnitOfWork } from "../../packages/occ/src/ports/platform-unit-of-work.ts";
 import { type UpdateAgentInput, type CreateAgentInput } from "../../packages/occ/src/index.ts";
 import { registerAndSelectDrivers } from "../helpers/development.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -244,5 +258,225 @@ export function registerAgentAdmissionCases(): void {
       gatewayManagedMode: true,
     });
     assert.equal(enabled.gatewayManagedMode, true);
+  });
+
+  test("Agent credential push scopes proxy notifications to the exact active Agent revision", async () => {
+    const namespaceId = "ns_00000001-0000-4000-8000-000000000001";
+    const agentId = "agt_00000001-0000-4000-8000-000000000002";
+    const siblingAgentId = "agt_00000001-0000-4000-8000-000000000009";
+    const revisionId = "rev_00000001-0000-4000-8000-000000000003";
+    const siblingRevisionId = "rev_00000001-0000-4000-8000-000000000010";
+    const sourceAId = "cs_00000001-0000-4000-8000-000000000004";
+    const sourceBId = "cs_00000001-0000-4000-8000-000000000005";
+    const tokenServiceInstanceId = "tsi_00000001-0000-4000-8000-000000000006";
+    const proxyDriverRef = {
+      id: "strands-box-proxy",
+      implementation: "strands/box-credential-proxy",
+    };
+
+    const namespace: Namespace = {
+      id: namespaceId,
+      name: "retry-scoping",
+      status: "ready",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const agent = {
+      id: agentId,
+      namespaceId,
+      name: "Target Agent",
+      status: "active",
+      desiredRuntimeState: "running",
+      activeRevisionId: revisionId,
+      servicePrincipalId: "sp_target",
+    } as unknown as Agent;
+    const revision = {
+      id: revisionId,
+      agentId,
+      namespaceId,
+      harnessAuth: { method: "runtime" },
+      credentialSources: [
+        {
+          sourceId: sourceAId,
+          sourceType: "github-app-installation",
+          tokenServiceInstanceId,
+        },
+        {
+          sourceId: sourceBId,
+          sourceType: "oauth2-refresh-token",
+          tokenServiceInstanceId,
+        },
+      ],
+      credentialDeployment: {
+        proxyDriverId: proxyDriverRef.id,
+        driver: proxyDriverRef,
+        bindings: [
+          {
+            bindingRef: "repo-a",
+            consumer: { kind: "repository" },
+            sourceRef: { kind: "credential_source", namespaceId, id: sourceAId },
+          },
+          {
+            bindingRef: "oauth-b",
+            consumer: { kind: "credential_source", sourceId: sourceBId },
+            sourceRef: { kind: "credential_source", namespaceId, id: sourceBId },
+          },
+        ],
+      },
+    } as unknown as AgentRevision;
+    const sourcesById = new Map<string, StoredCredentialSource>([
+      [
+        sourceAId,
+        {
+          id: sourceAId,
+          namespaceId,
+          name: "Shared GitHub App Source",
+          ownerCapability: "token_service",
+          driverId: "occ-token-service",
+          tokenServiceInstanceId,
+          type: "github-app-installation",
+          state: "ready",
+        } as unknown as StoredCredentialSource,
+      ],
+      [
+        sourceBId,
+        {
+          id: sourceBId,
+          namespaceId,
+          name: "OAuth Source",
+          ownerCapability: "token_service",
+          driverId: "occ-token-service",
+          tokenServiceInstanceId,
+          type: "oauth2-refresh-token",
+          state: "ready",
+        } as unknown as StoredCredentialSource,
+      ],
+    ]);
+
+    const notifications: CredentialUpdateNotification[] = [];
+    const audited: AuditEvent[] = [];
+    const failure: { sourceId: string | undefined } = { sourceId: undefined };
+
+    // Simulate a per-recipient proxy that serves both the target Agent and a stopping sibling
+    // sharing the same Source. Without recipient scoping, fan-out would fail on the sibling.
+    const stagedTargets = [
+      { agentId, revisionId, healthy: true },
+      { agentId: siblingAgentId, revisionId: siblingRevisionId, healthy: false },
+    ];
+    const proxy = {
+      id: proxyDriverRef.id,
+      capability: "credential_proxy",
+      async notifyCredentialUpdated(
+        notification: CredentialUpdateNotification,
+        resolveCredential: () => Promise<{ credential: string; version?: string }>,
+        signal: AbortSignal,
+      ) {
+        signal.throwIfAborted();
+        notifications.push(notification);
+        const matchingTargets = notification.recipient
+          ? stagedTargets.filter(
+              (target) =>
+                target.agentId === notification.recipient?.agentId &&
+                target.revisionId === notification.recipient.revisionId,
+            )
+          : stagedTargets;
+        if (matchingTargets.some((target) => !target.healthy)) {
+          throw new Error("Sibling target is stopping or withdrawn.");
+        }
+        await resolveCredential();
+      },
+    } as unknown as CredentialProxyDriver;
+    const proxyOwner = {
+      ref: proxyDriverRef,
+      require: (capability: string) => {
+        assert.equal(capability, "credential_proxy");
+        return proxy;
+      },
+    } as unknown as InstalledDriver;
+    const tokenService = {
+      async resolveCredential(
+        instance: { sourceRef: { id: string }; tokenServiceInstanceId: string },
+        signal: AbortSignal,
+      ) {
+        signal.throwIfAborted();
+        if (instance.sourceRef.id === failure.sourceId) {
+          throw new Error("expired token");
+        }
+        return { credential: "synthetic-token", version: "v1" };
+      },
+    } as unknown as TokenServiceDriver;
+    const unitOfWork = {
+      namespaces: { lockNamespace: async () => namespace },
+      agents: { lockAgent: async () => agent },
+      revisions: { findRevision: async () => revision },
+      credentialSources: {
+        listCredentialWithdrawals: async () => [],
+        lockCredentialSource: async (_ns: string, id: string) => sourcesById.get(id),
+      },
+      audit: {
+        append: async (event: AuditEvent) => {
+          audited.push(event);
+        },
+      },
+    } as unknown as PlatformUnitOfWork;
+
+    const retry = createAgentCredentialRetry({
+      transactions: {
+        requireIndependentMutation: () => undefined,
+        transact: async (work) => work(unitOfWork),
+      },
+      authority: {
+        holdAuthority: async () => undefined,
+        authorize: async () => ({}) as unknown as AuthorizationSnapshot,
+        authorizeAgentPrincipal: async () => undefined,
+      },
+      proxyOwner: () => proxyOwner,
+      tokenService: (instanceId) => {
+        assert.equal(instanceId, tokenServiceInstanceId);
+        return tokenService;
+      },
+      timeoutMs: 5_000,
+    });
+    const audit = {
+      started: () => ({ action: "started" }) as unknown as AuditEvent,
+      empty: () => ({ action: "empty" }) as unknown as AuditEvent,
+      result: (result: { sourceId: string; outcome: string }) =>
+        ({ action: "result", details: result }) as unknown as AuditEvent,
+    };
+
+    const explicit = await retry.pushAgentCredentials(
+      administrator,
+      { namespaceId, agentId, sources: [sourceAId] },
+      audit,
+    );
+    assert.deepEqual(explicit, [{ sourceId: sourceAId, outcome: "succeeded" }]);
+    assert.deepEqual(notifications, [
+      {
+        sourceRef: { kind: "credential_source", namespaceId, id: sourceAId },
+        recipient: { agentId, revisionId },
+      },
+    ]);
+
+    notifications.length = 0;
+    failure.sourceId = sourceBId;
+    const all = await retry.pushAgentCredentials(
+      administrator,
+      { namespaceId, agentId, sources: "all" },
+      audit,
+    );
+    assert.deepEqual(all, [
+      { sourceId: sourceAId, outcome: "succeeded" },
+      { sourceId: sourceBId, outcome: "resolution_failed" },
+    ]);
+    assert.deepEqual(notifications, [
+      {
+        sourceRef: { kind: "credential_source", namespaceId, id: sourceAId },
+        recipient: { agentId, revisionId },
+      },
+      {
+        sourceRef: { kind: "credential_source", namespaceId, id: sourceBId },
+        recipient: { agentId, revisionId },
+      },
+    ]);
+    assert.equal(audited.length, 5);
   });
 }

@@ -65,7 +65,7 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
       throw new ScopeViolationError("The exact Agent identity is missing.");
     }
 
-    const { sources, deployment } = await dependencies.transactions.transact(async (state) => {
+    const plan = await dependencies.transactions.transact(async (state) => {
       await dependencies.authority.holdAuthority(state);
       await dependencies.authority.authorize(principalId, "operate", {
         kind: "agent",
@@ -139,8 +139,13 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
       }
       // External delivery cannot roll back with PostgreSQL. Record the authorized attempt before it starts.
       await state.audit.append(selected.length === 0 ? audit.empty() : audit.started());
-      return { sources: selected, deployment };
+      return {
+        sources: selected,
+        deployment,
+        recipient: { agentId: agent.id, revisionId: revision.id },
+      };
     });
+    const { sources, deployment, recipient } = plan;
 
     const results: AgentCredentialPushResult[] = [];
     for (const source of sources) {
@@ -161,7 +166,7 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
         }
         const signal = AbortSignal.timeout(dependencies.timeoutMs);
         await proxy.notifyCredentialUpdated(
-          { sourceRef: source.sourceRef },
+          { sourceRef: source.sourceRef, recipient },
           async () => {
             try {
               return await dependencies

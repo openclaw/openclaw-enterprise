@@ -412,10 +412,31 @@ interface CredentialPolicyReducerOperations {
   ): Promise<CredentialPolicyObservation | undefined>;
 }
 
-/** Material-free change event; a missing version does not prevent delivery. */
+/** Exact Agent revision targeted by a scoped credential delivery retry. */
+export interface CredentialUpdateRecipient {
+  readonly agentId: string;
+  readonly revisionId: string;
+}
+
+/**
+ * Material-free change event; a missing version does not prevent delivery.
+ *
+ * When `recipient` is present (for example, during an operator-triggered Agent
+ * credential delivery retry), per-recipient Credential Proxies can scope targeted
+ * delivery and authorization checks to that exact Agent revision instead of fanning
+ * out to sibling Agents sharing the same Source. Shared-provider Credential Proxies
+ * (such as OpenShell) continue enforcing shared provider recipient checks across
+ * every Sandbox attached to the shared Provider.
+ */
 export interface CredentialUpdateNotification {
   readonly sourceRef: CredentialSourceReference;
   readonly version?: string;
+  /**
+   * Optional target Agent revision for a scoped delivery retry.
+   * Per-recipient proxies can limit delivery to this exact revision; shared-provider
+   * proxies continue enforcing shared provider recipient checks.
+   */
+  readonly recipient?: CredentialUpdateRecipient;
 }
 
 /** Trusted, material-free context for a staged credential deployment. */
@@ -475,10 +496,13 @@ export interface CredentialProxyDriver extends Driver {
       | { readonly targetRef: CredentialDeploymentTarget; readonly bindingRefs?: readonly string[] }
       | { readonly unboundDeployment: CredentialDeploymentRef },
   ): Promise<void>;
-  /** Handle an update for this exact source, without an Agent revision. With no delivery resource,
-   * succeed without resolving or creating one. Otherwise resolve only when transfer is needed.
-   * A push requires a version on resolved material and acknowledges only after every serving copy
-   * can use it. Concurrent updates must not restore an older delivered version. */
+  /** Handle an update for this exact source. When `notification.recipient` is omitted, update
+   * every serving copy for the source; when present, per-recipient proxies can scope targeted
+   * retries to that exact Agent revision while shared-provider proxies continue enforcing
+   * shared provider recipient checks. With no matching delivery resource, succeed without
+   * resolving or creating one. Otherwise resolve only when transfer is needed. A push requires
+   * a version on resolved material and acknowledges only after every affected serving copy can
+   * use it. Concurrent updates must not restore an older delivered version. */
   notifyCredentialUpdated?(
     notification: CredentialUpdateNotification,
     resolveCredential: () => Promise<ResolvedCredential>,
