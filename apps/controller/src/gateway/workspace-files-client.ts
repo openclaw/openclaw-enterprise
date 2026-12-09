@@ -1,6 +1,4 @@
 import {
-  GatewayClient,
-  type GatewayClientOptions,
   GatewayClientRequestError,
   GatewayClientRequestTimeoutError,
 } from "@openclaw/gateway-client";
@@ -16,6 +14,12 @@ import {
   type ControllerWorkspaceFileWriteRequest,
   type ControllerWorkspaceFileWriteResult,
 } from "./contracts.ts";
+import {
+  createWorkspaceFilesConnections,
+  type GatewayHello,
+  type WorkspaceFilesConnection,
+  type WorkspaceFilesConnections,
+} from "./workspace-files-connections.ts";
 
 export const NATIVE_WORKSPACE_FILE_CONTENT_MAX_BYTES = 16 * 1024;
 
@@ -31,15 +35,21 @@ export type NativeWorkspaceFilesTargetResolver = (
   request: ControllerWorkspaceFileReadRequest | ControllerWorkspaceFileWriteRequest,
 ) => Promise<NativeWorkspaceFilesTarget | undefined> | NativeWorkspaceFilesTarget | undefined;
 
+export interface NativeWorkspaceFilesAccess extends ControllerWorkspaceFilesAccess {
+  /** Close the Gateway connections kept for reuse. The creator owns this call. */
+  close(): Promise<void>;
+}
+
 export function createNativeWorkspaceFilesAccess(
   resolveTarget: NativeWorkspaceFilesTargetResolver,
-): ControllerWorkspaceFilesAccess {
+): NativeWorkspaceFilesAccess {
+  const connections = createWorkspaceFilesConnections();
   return {
     read: async (request) => {
       if (!isAllowedWorkspaceFileName(request.filename)) {
         return { status: "unavailable" };
       }
-      const result = await requestNativeWorkspaceFile(request, resolveTarget, "read");
+      const result = await requestNativeWorkspaceFile(request, resolveTarget, connections, "read");
       if (result.status !== "ok") {
         return result;
       }
@@ -52,7 +62,7 @@ export function createNativeWorkspaceFilesAccess(
       ) {
         return { status: "unavailable" };
       }
-      const result = await requestNativeWorkspaceFile(request, resolveTarget, "write");
+      const result = await requestNativeWorkspaceFile(request, resolveTarget, connections, "write");
       if (result.status !== "ok") {
         return { status: "unavailable" };
       }
@@ -64,11 +74,11 @@ export function createNativeWorkspaceFilesAccess(
       }
       return normalized;
     },
+    close: () => connections.close(),
   };
 }
 
 type WorkspaceFileOperation = "read" | "write";
-type GatewayHello = Parameters<NonNullable<GatewayClientOptions["onHelloOk"]>>[0];
 
 type NativeRequestResult =
   | { readonly status: "ok"; readonly payload: unknown }
@@ -77,87 +87,109 @@ type NativeRequestResult =
 async function requestNativeWorkspaceFile(
   request: ControllerWorkspaceFileReadRequest | ControllerWorkspaceFileWriteRequest,
   resolveTarget: NativeWorkspaceFilesTargetResolver,
+  connections: WorkspaceFilesConnections,
   operation: WorkspaceFileOperation,
 ): Promise<NativeRequestResult> {
-  const timeoutMs = remainingDeadlineMs(request.deadline);
-  if (timeoutMs === undefined || request.signal.aborted) {
-    return { status: "unavailable" };
-  }
-
-  let requestSent = false;
-  let resolveHello!: (hello: GatewayHello) => void;
-  let rejectHello!: (error: Error) => void;
-  const connected = new Promise<GatewayHello>((resolve, reject) => {
-    resolveHello = resolve;
-    rejectHello = reject;
-  });
-  let client: GatewayClient | undefined;
-
-  try {
-    const target = normalizeTarget(await resolveTarget(request));
-    if (target === undefined) {
+  // A reused socket that drops before a write is sent, or during an idempotent read, gets one
+  // fresh retry. Retries re-resolve the current target (picking up any rotated key) and never
+  // replace a newer pooled slot installed while the first attempt was in flight. Once onSent
+  // fires for a write, it never retries.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (remainingDeadlineMs(request.deadline) === undefined || request.signal.aborted) {
       return { status: "unavailable" };
     }
-    client = new GatewayClient({
-      url: target.url,
-      clientName: "gateway-client",
-      mode: "backend",
-      role: "operator",
-      deviceIdentity: null,
-      scopes: [],
-      edgeAuthHeaders: { "x-api-key": target.apiKey },
-      onHelloOk: resolveHello,
-      onConnectError: rejectHello,
-    });
-    client.start();
-    const hello = await waitForHello(connected, request, timeoutMs);
-    if (!hasGrant(hello, operation)) {
+    let target: NativeWorkspaceFilesTarget | undefined;
+    try {
+      target = normalizeTarget(await resolveTarget(request));
+    } catch {
       return { status: "unavailable" };
     }
-    const defaults = hello.snapshot.sessionDefaults;
-    const nativeAgentId =
-      target.preferSoleNativeAgent === true &&
-      defaults?.ownership === "sole" &&
-      defaults.selectionRequired === false &&
-      isNonEmptyString(defaults.defaultAgentId)
-        ? defaults.defaultAgentId
-        : target.nativeAgentId;
-    const requestTimeoutMs = remainingDeadlineMs(request.deadline);
-    if (requestTimeoutMs === undefined || request.signal.aborted) {
+    if (
+      target === undefined ||
+      request.signal.aborted ||
+      remainingDeadlineMs(request.deadline) === undefined
+    ) {
       return { status: "unavailable" };
     }
-    const params =
-      operation === "read"
-        ? { agentId: nativeAgentId, name: request.filename }
-        : {
-            agentId: nativeAgentId,
-            name: request.filename,
-            content: (request as ControllerWorkspaceFileWriteRequest).content,
-          };
-    const payload = await client.request(
-      operation === "read" ? "agents.files.get" : "agents.files.set",
-      params,
-      {
-        signal: request.signal,
-        timeoutMs: requestTimeoutMs,
-        onSent: () => {
-          requestSent = true;
+    let requestSent = false;
+    let connection: WorkspaceFilesConnection | undefined;
+    try {
+      const helloTimeoutMs = remainingDeadlineMs(request.deadline);
+      if (helloTimeoutMs === undefined || request.signal.aborted) {
+        return { status: "unavailable" };
+      }
+      connection = connections.acquire(
+        {
+          namespaceId: request.revision.namespaceId,
+          agentId: request.revision.agentId,
+          revisionId: request.revision.id,
+          url: target.url,
+          apiKey: target.apiKey,
         },
-      },
-    );
-    return { status: "ok", payload };
-  } catch (error) {
-    if (operation === "write" && writeOutcomeUnknown(error, requestSent)) {
-      throw new ControllerWorkspaceFileUnknownOutcomeError(undefined, { cause: error });
+        { allowReplace: attempt === 0 },
+      );
+      const hello = await waitForHello(connection.hello, request, helloTimeoutMs);
+      if (!hasGrant(hello, operation)) {
+        return { status: "unavailable" };
+      }
+      const defaults = hello.snapshot.sessionDefaults;
+      const nativeAgentId =
+        target.preferSoleNativeAgent === true &&
+        defaults?.ownership === "sole" &&
+        defaults.selectionRequired === false &&
+        isNonEmptyString(defaults.defaultAgentId)
+          ? defaults.defaultAgentId
+          : target.nativeAgentId;
+      const requestTimeoutMs = remainingDeadlineMs(request.deadline);
+      if (requestTimeoutMs === undefined || request.signal.aborted) {
+        return { status: "unavailable" };
+      }
+      const params =
+        operation === "read"
+          ? { agentId: nativeAgentId, name: request.filename }
+          : {
+              agentId: nativeAgentId,
+              name: request.filename,
+              content: (request as ControllerWorkspaceFileWriteRequest).content,
+            };
+      const payload = await connection.request(
+        operation === "read" ? "agents.files.get" : "agents.files.set",
+        params,
+        {
+          signal: request.signal,
+          timeoutMs: requestTimeoutMs,
+          onSent: () => {
+            requestSent = true;
+          },
+        },
+      );
+      return { status: "ok", payload };
+    } catch (error) {
+      if (operation === "write" && writeOutcomeUnknown(error, requestSent)) {
+        throw new ControllerWorkspaceFileUnknownOutcomeError(undefined, { cause: error });
+      }
+      if (operation === "read" && isMissingFileError(error)) {
+        return { status: "missing" };
+      }
+      const canRetryDeadReusedConnection =
+        attempt === 0 &&
+        connection !== undefined &&
+        connection.reused &&
+        (operation === "read" || !requestSent) &&
+        !request.signal.aborted &&
+        !(error instanceof GatewayClientRequestError) &&
+        !(error instanceof GatewayClientRequestTimeoutError) &&
+        remainingDeadlineMs(request.deadline) !== undefined;
+      if (canRetryDeadReusedConnection) {
+        // connection.request() already retired the failed connection without interrupting siblings.
+        continue;
+      }
+      return { status: "unavailable" };
+    } finally {
+      connection?.release();
     }
-    if (operation === "read" && isMissingFileError(error)) {
-      return { status: "missing" };
-    }
-    return { status: "unavailable" };
-  } finally {
-    client?.stop();
-    await client?.stopAndWait({ timeoutMs: 1_000 }).catch(() => undefined);
   }
+  return { status: "unavailable" };
 }
 
 function waitForHello(

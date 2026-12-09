@@ -130,8 +130,8 @@ bytes as hex without a trailing newline under `occ`. See
 
 Helm mounts that Secret into the OCC API and worker at
 `/etc/openclaw/gateway-api-key/key` and sets `OCC_GATEWAY_API_KEY_PATH`.
-The Gateway-level SecurityPolicy references the same Secret. OCC reads the key
-for each operation and sends it as `x-api-key`. Envoy validates and strips that
+The Gateway-level SecurityPolicy references the same Secret. OCC sends the key
+as `x-api-key` when opening a connection. Envoy validates and strips that
 header before forwarding.
 
 The tenant-worker role grants Secret get/create/update/delete for admitted Gateway
@@ -181,9 +181,10 @@ CA bundle; otherwise it uses Node's existing trust store. Explicit CA trust
 requires an explicit issuer. Keep root, listener, service-key, and other
 credential Secrets distinct.
 
-OCC rereads the service-key file for new operations, allowing projected Secret
-updates without an API restart after Envoy also observes the update. Rotation
-is not coordinated atomically between those consumers. Node loads additional
+OCC reloads changed service-key files, including projected Secret updates,
+without restart after Envoy observes the update (rotation is not atomic).
+[Workspace connection reuse](agents/workspace-files.md#connection-reuse)
+defines metadata checks and session lifetimes. Node loads additional
 CA trust at process startup: changing the trust bundle requires restarting both
 the API and worker. Workspace nodes receive a public CA snapshot at launch;
 their Harness workloads also need replacement when that trust changes.

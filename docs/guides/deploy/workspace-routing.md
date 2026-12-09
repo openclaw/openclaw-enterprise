@@ -342,14 +342,14 @@ before retrying. Verify existing PVC identities, sessions and channels after cut
 
 ### Rotate the service key and certificates
 
-**Service key.** OCC rereads the key per operation without restarting.
+**Service key.** OCC detects a changed key file on the next operation without restarting.
 
 1. Keep `occ` unchanged. Add the new key under another client ID in the Envoy Secret.
 2. Once Envoy accepts it, set `occ` to it and keep the previous key under another ID.
 3. Verify the file at `OCC_GATEWAY_API_KEY_PATH` matches the new key in every API
    and worker Pod without displaying either key. Requests can succeed with either.
-4. Remove the old key. Confirm Envoy rejects it and accepts the new key.
-   Read a workspace file through OCC.
+4. Remove the old key, confirm Envoy rejects it, and after pooled sessions
+   expire (at most 30 s) or an API rollout, read a workspace file via OCC.
 
 **Renewal.** The generated ten-year root reuses its key. The leaf lasts 90 days.
 cert-manager renews both 30 days before expiry. Leaf renewal under the trusted
@@ -365,7 +365,7 @@ and root Certificate. Stage trust first or plan downtime.
 2. Replace API and worker Pods. API replacement rebuilds [IdP trust](oidc-sign-in.md#trust-a-private-idp-ca).
    Once they load the bundle, [deploy new versions](../topics/agent-revisions.md#update-and-deploy)
    of affected Agents through OCC. Confirm each new workspace node trusts the intended roots.
-3. Switch Envoy’s certificate. Verify fresh OCC and authenticated Harness connections.
+3. Switch Envoy’s certificate. After 30 s, verify fresh OCC and Harness connections.
 4. Remove the old root once no chain needs it. Repeat step 2 and connection checks.
 
 OCC uses the service key over WSS with CA and hostname verification.

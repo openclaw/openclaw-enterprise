@@ -97,3 +97,35 @@ See [gateway routing](../gateway-routing.md) for transport,
 [workspace-file setup](../../guides/deploy/workspace-routing.md#agent-workspace-files) to enable
 access, the [HTTP API](../api.md#get-namespacesnamespaceidagentsagentidworkspacefilesname)
 for schemas, and the [execution flow](../../flows/workspace-files.md) for implementation.
+
+## Connection reuse
+
+Each API instance retains up to 64 reusable Gateway WSS connections, sharing
+one connection per Agent only while the selected version, target URL and
+service key match. A connection accepts new operations for at most 30 seconds
+and closes after 15 seconds idle. Superseded, evicted or expired connections
+stay open only until their in-flight operations finish, so busy bursts across
+more than 64 Agents can transiently exceed 64 sockets while draining; API
+shutdown closes all open connections.
+
+Each operation keeps its own IAM authorization, deadline, cancellation signal
+and Hello-grant check. Cancelling one operation does not disturb other requests
+on the same connection. A close after Hello stops SDK background reconnection for that session; a
+connect error (refused connection, TLS failure, or rejected upgrade) discards
+the connection and fails waiting callers immediately. A close before Hello
+without a connect error withdraws the connection from reuse and lets the SDK
+keep trying for callers already waiting, within their deadlines.
+When a reused connection suffers a qualifying transport failure during a read
+or before a write frame is sent (excluding Gateway RPC errors, SDK request
+timeouts and caller cancellation) while time remains on the request deadline,
+OCC re-resolves the target and retries once without replacing a newer pooled
+slot (using a one-shot connection if cutover occurred). OCC never replays a
+dispatched write. Native grants, sole-roster defaults and Envoy authentication
+refresh on each new connection, so policy or roster changes can take up to 30
+seconds to affect reused sessions.
+
+Validated service-key bytes are reused only while the file's device, inode,
+size, modification time and change time stay unchanged after settling past
+filesystem timestamp granularity (2 seconds). Concurrent checks share one load
+only for the same settled file generation, and missing, invalid or changed
+files fail closed or reload without restart.

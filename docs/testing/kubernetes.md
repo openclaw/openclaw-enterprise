@@ -310,8 +310,10 @@ and `OCC_TEST_WORKSPACE_ENVOY_IMAGE`:
 node --test tests/integration/workspace-files-native.test.ts
 ```
 
-This checks file access without model calls. It does not prove Kubernetes
-routing policies, PostgreSQL or worker execution. Selecting only one image fails.
+This checks file access, Envoy `api_key_auth` connection reuse, in-flight read
+recovery, post-dispatch write non-replay, key rotation, and natural expiry
+without model calls. It does not prove Kubernetes routing policies, PostgreSQL
+or worker execution. Selecting only one image fails.
 
 ### Native Gateway sharing
 
