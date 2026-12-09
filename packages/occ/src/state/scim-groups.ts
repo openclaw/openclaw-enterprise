@@ -58,9 +58,11 @@ function projection(includeMembers: boolean): string {
 /** PostgreSQL mirrors directory membership writes to the linked native IAM Group. */
 export class PostgresScimGroups {
   private readonly state: PostgresPlatformState;
+  private readonly allowlist: ReadonlyMap<string, string> | undefined;
 
-  constructor(state: PostgresPlatformState) {
+  constructor(state: PostgresPlatformState, allowlist?: ReadonlyMap<string, string>) {
     this.state = state;
+    this.allowlist = allowlist;
   }
 
   private key(context: AuthorizedScimContext): string[] {
@@ -212,7 +214,39 @@ export class PostgresScimGroups {
     return { added: added.rowCount ?? 0, removed: removed.rowCount ?? 0 };
   }
 
+  private async linkedGroup(context: AuthorizedScimContext, id: string) {
+    const result = await this.query(
+      context,
+      "SELECT iam_group_id FROM occ.scim_groups WHERE group_id=$1",
+      [id],
+    );
+    return (result.rows[0] as { iam_group_id: string | null }).iam_group_id;
+  }
+
+  private async denyGroup(
+    context: AuthorizedScimContext,
+    action: "create" | "update" | "delete",
+  ): Promise<never> {
+    // The write transaction rolls back. Deliver the denial independently of its receipt.
+    await this.state.auditSink.append({
+      id: "aud_" + randomUUID(),
+      installationId: context.installationId,
+      occurredAt: new Date().toISOString(),
+      kind: "authorization_denial",
+      actorId: "scim:" + context.sourceId,
+      action: "authentication.scim.group." + action,
+      resource: { kind: "installation", id: context.installationId },
+      outcome: "denied",
+      reasonCode: "SCIM_GROUP_NOT_ALLOWED",
+    });
+    throw new ScimError(403, "The directory cannot manage this Group.");
+  }
+
   async create(context: AuthorizedScimContext, input: ScimGroupInput): Promise<ScimGroupRecord> {
+    const approved = input.externalId && this.allowlist?.get(input.externalId);
+    if (this.allowlist && !approved) {
+      return this.denyGroup(context, "create");
+    }
     await this.holdMutation(context);
     // Default enrollment and configured policy replacement must see either side of takeover.
     await context.unit.installations.holdIAMConfiguration("exclusive");
@@ -230,19 +264,17 @@ export class PostgresScimGroups {
        VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
       [...this.key(context), id, input.externalId ?? null, JSON.stringify(input.profile)],
     );
+    // Check the trigger's actual target under the takeover lock. A mismatch rolls back
+    // both the directory row and any native group creation or membership replacement.
+    const linked = approved || recovery.rows.length ? await this.linkedGroup(context, id) : null;
+    if (approved && linked !== approved) {
+      return this.denyGroup(context, "create");
+    }
     const changed = await this.replaceMembers(context, id, input);
-    if (recovery.rows.length) {
-      const linked = await this.query(
-        context,
-        "SELECT iam_group_id FROM occ.scim_groups WHERE group_id=$1",
-        [id],
-      );
-      const { iam_group_id } = linked.rows[0] as { iam_group_id: string };
-      const memberships = recovery.rows as { group_id: string; principal_id: string }[];
-      const removed = memberships.find((row) => row.group_id === iam_group_id);
-      if (removed) {
-        await this.protectRecovery(context, removed.principal_id, removed.group_id);
-      }
+    const memberships = recovery.rows as { group_id: string; principal_id: string }[];
+    const removed = memberships.find((row) => row.group_id === linked);
+    if (removed) {
+      await this.protectRecovery(context, removed.principal_id, removed.group_id);
     }
     await this.audit(context, id, "create", changed.added, changed.removed);
     return this.get(context, id);
@@ -281,6 +313,16 @@ export class PostgresScimGroups {
     await this.holdMutation(context);
     const current = await this.get(context, id, true, true);
     const next = transform(current);
+    if (this.allowlist) {
+      const approved = current.externalId && this.allowlist.get(current.externalId);
+      if (
+        !approved ||
+        (next !== null && next.externalId !== current.externalId) ||
+        (await this.linkedGroup(context, id)) !== approved
+      ) {
+        return this.denyGroup(context, next === null ? "delete" : "update");
+      }
+    }
     if (next === null) {
       // Retire the resource and unlink native IAM before removing the directory edges.
       await this.query(

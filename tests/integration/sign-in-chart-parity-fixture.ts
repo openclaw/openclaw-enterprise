@@ -88,7 +88,8 @@ async function limited<T>(task: () => Promise<T>): Promise<T> {
     }
   }
 }
-export const render = (values: ChartValues) => limited(() => renderChart(values));
+export const render = (values: Parameters<typeof renderChart>[0]) =>
+  limited(() => renderChart(values));
 export const refusal = (values: ChartValues) => limited(() => chartRefusal(values));
 
 // One workspace for every API start: the Installation file, the gateway key the chart mounts,

@@ -4,6 +4,7 @@ import test from "node:test";
 import pg from "pg";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   preparePostgresSignInInstallation,
   type SignInApp,
@@ -122,18 +123,17 @@ test(
       accounts: { native: { email: "native-user@example.test" } },
     });
     const advertised = "https://directory.example.test/scim/v2";
-    const server = (app = await fixture.composeApp(
-      {
-        ...oidcUpgradeSettings(admin.id),
-        OCC_SCIM_BASE_URL: advertised,
-        OCC_SCIM_SOURCE: "group-directory",
-        OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
-      },
-      { iamConfiguration: { defaultUserGroups: ["members"], roles: [], roleBindings: [] } },
-    ));
+    const settings = {
+      ...oidcUpgradeSettings(admin.id),
+      OCC_SCIM_BASE_URL: advertised,
+      OCC_SCIM_SOURCE: "group-directory",
+      OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
+    };
+    const iamConfiguration = { defaultUserGroups: ["members"], roles: [], roleBindings: [] };
+    const server = (app = await fixture.composeApp(settings, { iamConfiguration }));
     const administrator = await signedInHeaders(server, consoleOrigin, admin, address());
     const endpoint = await server.listen({ host: "127.0.0.1", port: 0 });
-    const base = endpoint + "/scim/v2";
+    let base = endpoint + "/scim/v2";
     const installation = await fixture.state.loadInstallation();
     assert.ok(installation);
 
@@ -898,5 +898,83 @@ test(
     );
 
     assert.deepEqual((await nativeIAM()).bindings, nativeBefore.bindings);
+
+    await t.test("the operator limits directory writes to approved Group pairs", async () => {
+      const approved = { externalId: "directory-editors", iamGroupId: "team_editors" };
+      await fixture.pool.query(
+        "INSERT INTO occ.iam_groups(id,name) VALUES ($1,'Editors'),('team_other','Other')",
+        [approved.iamGroupId],
+      );
+      // First sync would remove this local membership if the wrong target committed.
+      await fixture.pool.query(
+        "INSERT INTO occ.iam_group_memberships(group_id,principal_id) VALUES ('team_other',$1)",
+        [await accountPrincipalId(fixture.pool, accounts.native.id)],
+      );
+
+      async function restart(allowlist: (typeof approved)[]) {
+        await app?.close();
+        app = await fixture.composeApp(
+          { ...settings, OCC_SCIM_GROUP_ALLOWLIST: JSON.stringify(allowlist) },
+          { iamConfiguration },
+        );
+        base = (await app.listen({ host: "127.0.0.1", port: 0 })) + "/scim/v2";
+      }
+
+      await restart([approved]);
+      const before = await nativeIAM();
+      const count = object((await request("/Groups")).body).totalResults;
+      // Neither a matching name nor a listed directory ID alone authorizes takeover.
+      for (const input of [
+        groupInput("Editors", [first]),
+        groupInput("Editors", [first], "directory-other"),
+        groupInput("Other", [first], approved.externalId),
+        groupInput("Unlisted", [first], approved.externalId),
+      ]) {
+        assert.equal((await request("/Groups", "POST", input)).status, 403);
+      }
+      assert.equal(object((await request("/Groups")).body).totalResults, count);
+      assert.deepEqual(await nativeIAM(), before);
+      await waitFor("refused Group creation survives rollback in the audit log", async () => {
+        const result = await fixture.pool.query(
+          `SELECT id FROM occ.audit_events WHERE actor_id=$1 AND kind='authorization_denial'
+           AND action='authentication.scim.group.create' AND outcome='denied' LIMIT 1`,
+          ["scim:" + sourceId],
+        );
+        return result.rows[0];
+      });
+
+      const created = group(
+        await request("/Groups", "POST", groupInput(" EDITORS ", [], approved.externalId)),
+        201,
+      );
+      const path = "/Groups/" + created.id;
+      const add = patch([{ op: "add", path: "members", value: [{ value: first }] }]);
+      const linked = group(await request(path, "PATCH", add));
+      assert.deepEqual(memberIds(linked), [first]);
+      const synced = await nativeIAM();
+      const principal = await accountPrincipalId(fixture.pool, first);
+      assert.ok(
+        synced.memberships.some(
+          (row) => row.group_id === approved.iamGroupId && row.principal_id === principal,
+        ),
+      );
+      assert.equal((await request(path, "PUT", groupInput("Editors"))).status, 403);
+      const reassign = patch([
+        { op: "replace", path: "members", value: [] },
+        { op: "replace", path: "externalId", value: "directory-other" },
+      ]);
+      assert.equal((await request(path, "PATCH", reassign)).status, 403);
+
+      // A changed allowlist must protect existing links, including membership-only writes.
+      const clear = patch([{ op: "replace", path: "members", value: [] }]);
+      await restart([{ ...approved, iamGroupId: "team_other" }]);
+      assert.equal((await request(path, "PATCH", clear)).status, 403);
+      await restart([]);
+      assert.equal((await request(path, "PATCH", clear)).status, 403);
+      assert.equal((await request(path, "DELETE")).status, 403);
+      assert.deepEqual(await readGroup(created.id), linked);
+      assert.deepEqual(await nativeIAM(), synced);
+      await createUser("users-remain-enabled");
+    });
   },
 );

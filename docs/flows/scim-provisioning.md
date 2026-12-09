@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-09 00:40"
-last_updated_session: "authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6"
+updated: "2026-12-09 05:17"
+last_updated_session: "authoring-run/414bd92e-e12a-4aef-86db-87019ef35d8a"
 ---
 
 # SCIM provisioning flow
@@ -35,7 +35,9 @@ graph TD
   T -->|Yes| K{"Requested resource"}
   K -->|User| U["Check profile and identity"]
   K -->|Group sync off| X["Return 404"]
-  K -->|Group sync on| G["Match native group and check members"]
+  K -->|Group sync on| H{"Group pair allowed?"}
+  H -->|No| D1["Roll back and return 403"]
+  H -->|Yes or no list| G["Check members"]
   U --> M["Commit account or memberships with audit"]
   G --> M
   M --> N["Return SCIM response"]
@@ -137,6 +139,10 @@ does not issue a human session.
 
 ### 6. Synchronize native Groups
 
+`apps/controller/src/auth/configuration.ts:scimOperatorSettings` reads the
+[optional allowlist](../guides/deploy/scim-users.md#limit-group-provisioning)
+at API startup. Invalid or duplicate pairs prevent startup.
+
 `apps/controller/src/auth/scim-group-profile.ts:scimGroupPatch` builds the
 final member set and records intermediate additions for validation.
 `packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
@@ -144,7 +150,13 @@ with User deletion and requires current SCIM IDs from the same source.
 
 `migrations/0135_scim_directory.sql:link_scim_group` matches the normalized
 name on first sync. It creates a native group if none matches and rejects
-ambiguity. Later renames use the saved ID. Statement triggers mirror direct
+ambiguity. With an allowlist, `PostgresScimGroups.create` checks the directory
+ID and verifies the trigger's actual target before commit. A mismatch rolls
+back the link and any native changes. `PostgresScimGroups.change` checks the
+locked pair on updates and deletion and refuses changes to `externalId`.
+Denials go to the audit sink independently of the transaction.
+
+Later renames use the saved ID. Statement triggers mirror direct
 memberships to native IAM and update resource timestamps. The group keeps
 its role bindings.
 
@@ -191,6 +203,7 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
+- 2026-12-09 05:17: Trace Group allowlist checks on first sync and subsequent writes. (authoring-run/414bd92e-e12a-4aef-86db-87019ef35d8a - 0a3d017914f7c1681534cd35e583f7adf655998d)
 - 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
 - 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)
 - 2026-12-08 10:44: Document permanent account retirement, ownership and transactional SCIM receipts. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - e44cd0896119d802a3d8c24a8cc48089539beb9b)

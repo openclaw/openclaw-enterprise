@@ -300,6 +300,7 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly pool: SchemaAuthPoolV1;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
+  readonly scimGroupAllowlist?: ReadonlyMap<string, string>;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;
   readonly defaultUserGroupIds?: readonly string[];
@@ -2092,6 +2093,7 @@ export async function createPostgresControllerAuth(
     oidc: configuredOidc,
     scimSource,
     scimBaseURL,
+    scimGroupAllowlist,
     defaultUserGroupIds = [],
     passwordSignIn,
     onWarning,
@@ -2202,7 +2204,7 @@ export async function createPostgresControllerAuth(
         oidc?.directoryAnchor === "oid" ? directoryObjectId : undefined,
         defaultUserGroupIds,
       ),
-      groups: new PostgresScimGroups(state),
+      groups: new PostgresScimGroups(state, scimGroupAllowlist),
       baseUrl,
       memberBaseUrls: [baseUrl, consoleBase],
     };

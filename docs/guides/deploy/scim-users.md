@@ -34,8 +34,9 @@ For either caller, `installation.administer` scoped to this Installation ID
 is sufficient for all SCIM settings and token operations.
 
 Grant this permission only to callers you trust to delegate provisioning.
-With group provisioning enabled, the bearer can change membership in any
-Installation Group, including groups that grant administrative access.
+By default, enabling group provisioning lets the bearer manage any Installation
+Group, including groups that grant administrative access. To limit this authority,
+[set a group allowlist](#limit-group-provisioning) before enabling Groups.
 
 ## Enable directory provisioning
 
@@ -53,15 +54,14 @@ Installation Group, including groups that grant administrative access.
    lose access. Sign-in stops creating accounts and adding memberships. The
    configured admission claim still applies. Recovery transfers are blocked.
 4. Select **Generate bearer token**. Copy the endpoint and token into the
-   provisioning application's protected settings. The token controls the entire
-   source. OCE stores only its digest and shows the token once.
+   provisioning application's protected settings. OCE stores only the token
+   digest and shows the token once.
 5. Provision a disposable user. Verify sign-in, updates, deactivation during an
    active session, reactivation and deletion. Compare directory receipts with
    OCE's account, session and audit records.
-6. Review existing group names, members and grants before selecting **Enable group
-   provisioning**. If OCE holds unlinked directory Groups, enabling provisioning
-   immediately replaces the matched groups' local membership with the saved
-   directory membership. Run a full sync and verify permissions.
+6. Review group names, members and grants before selecting **Enable group
+   provisioning**. The first sync replaces the matched group's local membership.
+   Run a full sync and verify permissions.
 
 ## Manage the bearer token and enablement
 
@@ -153,11 +153,43 @@ but `GET /Users/{id}` still returns `active: true`, stop pending retries.
 Send a SCIM PATCH to that ID replacing `active` with `false`. Read the User
 again and confirm `active: false` before relying on the withdrawal.
 
+## Limit group provisioning
+
+To let the directory manage only selected Groups, pair each stable directory
+`externalId` with an existing Installation [Group ID](../../reference/authorization/default-users.md#installation-iam-configuration).
+For example, to sync the directory's Editors group to the configured `editors` Group,
+add this setting to your Helm values.
+
+```yaml
+auth:
+  scim:
+    groupAllowlist:
+      - externalId: directory-editors
+        iamGroupId: group_config_editors
+```
+
+Without Helm, set `OCC_SCIM_GROUP_ALLOWLIST` to the same array in JSON.
+Use each ID once. IDs are case-sensitive. Omit the setting to keep the default
+behavior. Set it to `[]` to refuse all Group writes. Reads and User provisioning
+continue. New Users still join locally managed default groups. Deleting a User
+still removes their memberships.
+
+On first sync the name must match the approved Group. The directory must send
+the same `externalId` on POST and PUT. OCE checks both IDs on every write,
+including membership changes and DELETE. A policy refusal returns `403` and
+leaves both groups unchanged. The bearer still controls the approved membership.
+
+**Removing a pair preserves existing access.** To withdraw access, remove the
+members and verify the result before removing the pair. To return control to
+local IAM, delete the directory Group while the pair is still allowed.
+Pause group provisioning during a policy change. Resume after all API replicas
+use the same list.
+
 ## Groups and memberships
 
 `/Groups` supports the same operations and pagination. On first sync, OCE
 compares Installation group names ignoring case and surrounding whitespace.
-OCE takes over the matching group or creates one if none match. Multiple
+OCE takes over the matching group. Without an allowlist it creates one if none match. Multiple
 matches return `409`. Renaming keeps both IDs and the group's role bindings.
 
 First sync returns `409` if it would remove the

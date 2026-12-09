@@ -15,10 +15,17 @@ const helm = process.env.OCC_HELM_BIN ?? "helm";
 
 export { chartTooling } from "./production-chart.ts";
 
-function templateArguments(overrides: ChartValues, chart = productionChartPath): string[] {
+type SignInValues = Readonly<Record<string, ChartValues[string] | readonly unknown[]>>;
+
+function templateArguments(overrides: SignInValues, chart = productionChartPath): string[] {
   const overrideArgs: string[] = [];
   for (const [key, value] of Object.entries(overrides)) {
-    overrideArgs.push("--set", `${key}=${value}`);
+    // Helm's --set cannot represent an empty list.
+    if (Array.isArray(value)) {
+      overrideArgs.push("--set-json", `${key}=${JSON.stringify(value)}`);
+    } else {
+      overrideArgs.push("--set", `${key}=${value}`);
+    }
   }
   return productionValuesTemplateArgs(chart, overrideArgs);
 }
@@ -53,8 +60,8 @@ function string(value: unknown, label: string): string {
   return value;
 }
 
-/** Renders the example install with `--set` overrides and returns its named resources. */
-export async function renderChart(overrides: ChartValues = {}): Promise<ChartResource[]> {
+/** Renders the example install with overrides and returns its named resources. */
+export async function renderChart(overrides: SignInValues = {}): Promise<ChartResource[]> {
   const { stdout } = await renderTemplate(templateArguments(overrides));
   let parsed: unknown[];
   try {

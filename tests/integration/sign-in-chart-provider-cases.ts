@@ -29,6 +29,7 @@ import {
   resolveSecrets,
   secrets,
   settle,
+  startupCode,
   startsUp,
   tooling,
 } from "./sign-in-chart-parity-fixture.ts";
@@ -60,7 +61,42 @@ export function registerProviderCases() {
       const reserved = await select(values);
       assert.equal(reserved.OCC_SCIM_SOURCE, "directory");
       assert.equal(reserved.OCC_SCIM_ANCHOR, "sub");
+      assert.equal(reserved.OCC_SCIM_GROUP_ALLOWLIST, undefined);
       assert.equal(reserved.OCC_AUTH_OIDC_SCOPES, undefined);
+
+      const pair = { externalId: "directory-editors", iamGroupId: "group_config_editors" };
+      const closed = await select({ ...values, "auth.scim.groupAllowlist": [] });
+      assert.equal(closed.OCC_SCIM_GROUP_ALLOWLIST, "[]");
+      // Kubernetes expands $(NAME) in environment values unless the dollar is escaped.
+      const literal = { externalId: "dir-$(OCC_SCIM_SOURCE)", iamGroupId: "group_config_more" };
+      const restricted = await render({ ...values, "auth.scim.groupAllowlist": [pair, literal] });
+      const api = resolveSecrets(signInSettings(deploymentEnv(restricted, "api")));
+      assert.deepEqual(JSON.parse(api.OCC_SCIM_GROUP_ALLOWLIST!), [
+        pair,
+        { ...literal, externalId: "dir-$$(OCC_SCIM_SOURCE)" },
+      ]);
+      assert.equal(
+        signInSettings(deploymentEnv(restricted, "worker")).OCC_SCIM_GROUP_ALLOWLIST,
+        undefined,
+      );
+      await startsUp(api);
+      assert.equal(
+        await startupCode({ ...resolveSecrets(await select({})), OCC_SCIM_GROUP_ALLOWLIST: "[]" }),
+        "SCIM_GROUP_ALLOWLIST_INVALID",
+      );
+      for (const setting of [
+        "invalid",
+        "null",
+        JSON.stringify([{ externalId: "directory-editors" }]),
+        JSON.stringify([{ externalId: "bad\ud800", iamGroupId: "\udc00id" }]),
+        JSON.stringify([pair, { ...pair, externalId: "other" }]),
+        JSON.stringify([pair, { ...pair, iamGroupId: "other" }]),
+      ]) {
+        assert.equal(
+          await startupCode({ ...api, OCC_SCIM_GROUP_ALLOWLIST: setting }),
+          "SCIM_GROUP_ALLOWLIST_INVALID",
+        );
+      }
 
       const tenant = "https://login.microsoftonline.com/11111111-1111-4111-8111-111111111111";
       const objectId = await select({
@@ -95,6 +131,7 @@ export function registerProviderCases() {
         { "auth.scim.anchor": "verified-email" },
         { "auth.scim.anchor": "oid" },
         { "auth.scim.bearer": "forbidden" },
+        { "auth.scim.groupAllowlist[0].externalId": "unpaired" },
       ]) {
         assert.match(await chartRefusal({ ...values, ...overrides }), /scim|auth\.recoveryUserId/i);
       }
