@@ -259,100 +259,102 @@ Restricted. Record production upgrades and additional node images separately.
 
 ## Proposed extension for managed inference and Git
 
-Allow one saved Agent to use [managed inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
-and optional [Git](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
-in the guarded tenant. Preserve pilot and unbound defaults. Removing
-`agentGrants` for multi-Agent Box is proposed separately in
-[RFC-20261208-strands-deployment-policy](20261208-strands-deployment-policy.md).
+Allow authorized Agents in the guarded Namespace to use [managed inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
+and optional [Git](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
+[RFC-20261208-strands-deployment-policy](20261208-strands-deployment-policy.md)
+([#8459](https://github.com/openclaw/openclaw-enterprise/pull/8459), [#8467](https://github.com/openclaw/openclaw-enterprise/pull/8467))
+removes `stockLauncher.agentGrants`, authorizes revisions in OCC and renews per
+Box. The pilot, its installer
+([#8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)) and unbound
+defaults stay independent.
 
-### Verify the intended mode at startup
+### What guarded Namespace admission adds
 
-Replace only the blanket refusal of bound `stockLauncher.agentGrants`. The
-installer pins mode, identities and exact configuration independently of
-mounted inputs. At startup, API and Worker reject missing, stale or mismatched
-targets, including pilot replay. Retain every Namespace and workload check.
+Replace only `resolveStockKubernetesNamespace`’s refusal of managed Proxy
+delivery, keeping Namespace and workload checks. Pin an independent SHA-256
+digest of the approved startup file outside mounted inputs. API, Worker and
+Installation check verify parsed bytes on start, refusing missing, stale or
+mismatched digests, `agentGrants`, altered settings, pilot replay or another
+Namespace.
 
-- **Pilot.** Reject `agentGrants`. Removing a managed grant cannot select this
-  mode. Return only through verified retirement and reversal.
-- **Managed.** Require the paired Box Sandbox and Credential Proxy, OCC
-  TokenService and exactly one approved grant. Match `agentId` and `sourceId`
-  to the saved Agent and static OpenAI Source. Require
-  `profile: openai-responses`. Never substitute a dedicated key.
+- **Pilot.** Refuse managed Proxy delivery; clearing Proxy or pin never selects
+  pilot implicitly (reversal needs verified retirement).
+- **Managed guarded Namespace.** Pin Installation, guarded Namespace
+  (`namespaceId`, name, UID, Pod Security labels), paired Box Sandbox, Credential
+  Proxy, OCC TokenService and guarded policy bounds—not an Agent, Source, model
+  profile or Git grant. Adding or retiring Agents needs no startup edit or
+  restart; never substitute a dedicated key.
+- **Inference alone (first step).** OCC authorizes deployer, Agent and Source per
+  revision for `api.openai.com:443` Responses only; refuse repositories, refresh
+  mounts, extra destinations and bindings without hardcoding another model
+  profile.
+- **Git (separate step).** Require guarded opt-in and repository, GitHub App and
+  Namespace approvals across token repos. Add HTTPS `github.com:443` and optional
+  `api.github.com:443` (public metadata, approved PRs). Any Box process may use
+  approved routes. Reject direct API Sources, plugins, mixed credentials,
+  executable-only and issue-capable grants.
 
-Verify revision grants, inference selection and Source permissions
-for the deployer and Agent.
-Permit only Responses at `api.openai.com:443` for inference alone. Omit or
-disable `allowRepositoryAccess`. Reject repository selections and refresh mounts.
+Keep both guards, writer restrictions and node profiles. Recheck Namespace
+identity, pinned Pod UID and listener binding before sensitive writes (staging,
+material, refresh, release). Only the launcher mounts Pod UID-bound read-only
+material, release and refresh projections; reject extra mounts, identities and
+drift. Admission cannot authorize revisions.
 
-For Git, explicitly enable `allowRepositoryAccess`. Verify repository selection,
-GitHub App and Namespace approvals across token repositories. Add `github.com:443`.
-Optional `api.github.com:443` permits public metadata reads and approved pull
-requests. Require HTTPS. Any Agent process can use approved routes. Reject other
-Agents, direct API Sources, plugins, mixed credentials and issue-capable grants.
+### Mode changes and recovery
 
-Keep both guards, writer restrictions and node profiles. Only the launcher may
-mount Pod UID-bound read-only material, release and required refresh projections.
-Reject extra mounts and projected identities. Admission cannot authorize revisions.
+Pinning Installation and guarded Namespace—not per-Agent grants—keeps approval
+valid across restarts, Agent changes and recovery, including retired revisions
+needing the original Proxy. Pilot replay, altered settings or another Namespace
+ID, name or UID fails startup or writes.
 
-### Change modes and recover
+Keep pins until qualification; fence empty pilot commissioning. Fresh tenants
+need new identities; retain identities only with verified commissioning and
+installed state:
 
-Keep current pins until qualification. Fence before commissioning an empty
-pilot tenant with an Agent Configuration. Fresh tenants need new identities.
-Retain identities only with verified commissioning and installed state.
-Refuse unverified adoption.
-
-In either direction and during recovery, follow this sequence.
-
-1. Maintain an independent fence across restarts. Block submissions,
-   enrollment, delivery, queued and recoverable work, competing writers and
-   automatic restoration. Permit retirement under original registrations.
-   Withdraw managed access, Stop and verify retirement and removal of all
-   mounted copies, including refresh material, before changing registrations.
-   Preserve administration of retained Sources and Clients.
-2. For initial setup, stage OCC TokenService under these same controls. In
-   verified pilot mode allow only operator saves of the stopped Agent and
-   Source for their IDs. No temporary key is required.
-3. Stop writers. Verify the complete predecessor. Preserve Namespace UID and
-   pins. Verify both guards on every serving Kubernetes API server. Start the
-   successor API alone. Verify mounts and Installation identity. For Git,
-   let the administrator configure the Client, approvals and stopped Agent
-   selection. Check permissions. Recheck guards, fence, queues, leases and
-   producers immediately before Worker startup.
-4. Verify the running Worker and its mounts. Exclude stale work before lifting
-   the fence. On uncertainty retain guards, fence and recovery inputs until one
-   complete configuration verifies. Keep the Agent stopped on reversal.
-   Restore and verify Restricted before unbinding.
-
-Preserve history. Rehearse startup and recovery before switching. Stopped
-revisions can require the original Proxy. On incompatibility retain the predecessor.
+1. Keep an independent fence across restarts blocking submissions, enrollment,
+   delivery, queued/recoverable work, competing writers and auto-restoration.
+   Permit retirement under original registrations; withdraw, Stop and confirm
+   copy removal (including refresh material) before changing registrations.
+   Preserve Sources and Clients.
+2. Stage OCC TokenService under this fence. Pilot permits only operator saves of
+   stopped Agents and Sources (no temporary key).
+3. Stop writers; verify predecessor, Namespace UID, pins and guards on every API
+   server. Start successor API alone under the digest; verify mounts and
+   identity. For Git, configure Client, approvals and stopped Agent selections,
+   checking permissions. Recheck guards, fence, queues, leases and producers
+   before Worker start.
+4. Verify Worker and mounts; exclude stale work before lifting the fence. Keep
+   guards, fence and recovery inputs on uncertainty. Keep Agents stopped on
+   reversal; restore Restricted before unbinding. Rehearse recovery; keep
+   predecessor if retired revisions block start.
 
 ### Additional acceptance criteria
 
-- Retest pilot and unbound installations. Both processes must accept the approved
-  managed target and refuse missing, extra or mismatched grants, wrong modes and
-  implicit reversal. Verify explicit reversal. Interrupt each transition with
-  queued and recoverable work. Keep it blocked through startup and recovery.
-- Repeat AC-1 through AC-4 for managed routes. Deploy through API and Worker.
-  Check both guards with the rendered Pod and a denied mount change. Reject
-  Namespace drift before writes, including disappearance on reread.
-- Restart both processes with retired model-only history. Deploy the saved Agent
-  again without Git. Verify inference and refusal of additional routes.
-- For Git apply [AC-5](20261118-strands-box/index.md#ac-5) with reduced replacement
-  rights. With and without `api.github.com`, verify inference and native push
-  on one revision, remote refs, denied repositories, renewal without restart,
-  withdrawal and Stop. Test offline inference after release. Without that
-  endpoint verify publication remains unavailable. Require draft publication
-  and PR readback only when enabled and authorized. Deny unauthorized
-  publication.
-- With the endpoint, publish on a writable Console-managed selection without
-  issue rights. Retire it. Enable [issue
-  creation](../../docs/reference/repository-credentials/access-levels.md#issue-creation)
-  with Issues write on the App and Source. Reapprove Write on every token
-  repository. Refuse this otherwise valid deployment for issue authority before
-  workload credential delivery or release.
+- Retest pilot and unbound setups. All three startup checks accept the digest and
+  refuse missing, stale or mismatched digests, `agentGrants`, altered settings,
+  wrong modes, pilot replay and implicit reversal; verify explicit reversal. Keep
+  queued and recoverable work blocked across interrupted transitions and recovery.
+- Without startup edits or restart, deploy two authorized Agents in the guarded
+  Namespace on inference alone. Verify separate release approvals (Agent B’s
+  cannot release Agent A); stopping or withdrawing one leaves the other serving.
+  Refuse unsupported routes and bindings without hardcoding another model profile.
+- Repeat AC-1–4 for managed routes via API and Worker, checking guards on the
+  rendered Pod and a denied mount. Verify Namespace identity and actual Pod UID
+  before sensitive writes (drift, reread disappearance, replacement Pod).
+  Restart under the same digest with retired model-only history and redeploy
+  without Git.
+- For Git, apply [AC-5](20261118-strands-box/index.md#ac-5) with reduced
+  replacement rights. With and without `api.github.com`, verify inference,
+  one-revision native push, remote refs, denied repos, renewal without restart,
+  withdrawal, Stop and offline inference. Without `api.github.com`, publication
+  stays unavailable; require draft PR publication and readback only when enabled
+  and authorized, denying unauthorized calls.
+- With `api.github.com`, publish on a writable PR-only Console selection, retire
+  it, enable [issue creation](../../docs/reference/repository-credentials/access-levels.md#issue-creation)
+  (App/Source Issues write, token repos Write reapproved) and refuse for issue
+  authority before delivery or release.
 - Require [held launch](20261118-strands-box/strands-box-held-launch.md). Delay
-  material, release and spawn across Stop and withdrawal. If retirement wins,
-  prevent later delivery, renewal and launch. Block replacement during
-  uncertainty. Issued credentials can survive until expiry or provider
-  revocation. Record simulated transport, server admission and installed
-  execution separately.
+  material, release and spawn across Stop and withdrawal; if retirement wins,
+  block delivery, renewal and launch. Block replacement on uncertainty; issued
+  tokens survive until expiry or revocation. Separate simulated, server-admission
+  and installed evidence.
