@@ -75,6 +75,7 @@
         "production image server startup loads bundled Kubernetes, OpenShell, and ChatGPT modules",
         "production image startup rejects an invalid gateway StorageClass before persistence",
         "production image worker startup loads the shared runtime graph",
+        "production image packages the SCIM source operator",
         "production image runs the chart's pre-upgrade Installation check",
         "production image includes the OpenShell gRPC proto asset",
         "production image includes console shell and public assets"

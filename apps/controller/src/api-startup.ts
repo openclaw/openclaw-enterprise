@@ -5,6 +5,7 @@ import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
   isDevelopmentBrowserOrigin,
   validateAuthSecret,
+  validateScimBaseURL,
   refuseRewrittenIpv4Host,
   refuseWrittenUserinfo,
 } from "./auth/configuration.ts";
@@ -63,6 +64,8 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly authSecret: string;
   readonly auditContentSecret: AuditContentSecret;
   readonly authBaseURL: string;
+  readonly scimSource?: string;
+  readonly scimBaseURL?: string;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
@@ -97,6 +100,9 @@ function startupFailureCode(error: unknown): string {
   }
   if (/OCC_AUDIT_CONTENT_(?:PREVIOUS_SECRETS|SECRET)/.test(message)) {
     return "AUDIT_CONTENT_SECRET_INVALID";
+  }
+  if (/OCC_SCIM_BASE_URL/.test(message)) {
+    return "SCIM_BASE_URL_INVALID";
   }
   if (
     /OCC_AUTH_BASE_URL|OCC_AUTH_COOKIE_DOMAIN|OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN|OCC_AGENT_NATIVE_ADMIN_DOMAIN|Shared session cookies|Console and Agent hostnames|loopback host|loopback HTTP\(S\) URL/.test(
@@ -326,6 +332,18 @@ function configuration(env: ApiEnvironment): ApiSettings {
 
   // { google?, oidc? }: each configured provider carries the recovery user ID.
   const humanLogin = humanLoginConfiguration(env);
+  validateScimBaseURL(env.OCC_SCIM_BASE_URL);
+  if (
+    env.OCC_SCIM_SOURCE !== undefined &&
+    (!databaseUrl ||
+      !humanLogin.oidc ||
+      humanLogin.passwordSignIn !== "recovery-only" ||
+      !/^[a-z][a-z0-9-]{0,62}$/.test(env.OCC_SCIM_SOURCE))
+  ) {
+    throw new Error(
+      "SCIM requires PostgreSQL, a named source, guarded OIDC and recovery-only password sign-in.",
+    );
+  }
   const clientAddress = clientAddressConfiguration(env);
   const authSecret =
     mode === "production"
@@ -344,6 +362,8 @@ function configuration(env: ApiEnvironment): ApiSettings {
     authSecret,
     auditContentSecret,
     authBaseURL,
+    ...(env.OCC_SCIM_SOURCE === undefined ? {} : { scimSource: env.OCC_SCIM_SOURCE }),
+    ...(env.OCC_SCIM_BASE_URL === undefined ? {} : { scimBaseURL: env.OCC_SCIM_BASE_URL }),
     ...humanLogin,
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),
     nativeAdmin,
