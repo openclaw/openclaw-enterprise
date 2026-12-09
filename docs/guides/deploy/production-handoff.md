@@ -258,32 +258,32 @@ Before an actual cutover, fence old writers and workloads. RWO storage and norma
 version routing do not provide independent process fencing during a node
 partition.
 
-For an update, retain the reviewed deployment inputs and a verified recovery
-point, rehearse the candidate in a separate environment, and repeat the workload
-checks before widening use. Define the failure response with the infrastructure
-owner; reverting a Helm release or image does not restore database, Secret, or
-workspace state. A saved version fixes the requested configuration and
-references. Referenced Secret values and resolved plugin releases can change. See
+Retain reviewed deployment inputs and a verified recovery point. Rehearse
+upgrades and rollbacks in isolation. Repeat workload checks before wider use.
+Define the failure response with the infrastructure owner. Reverting a Helm
+release or image does not restore database, Secret, or workspace state.
+A saved version fixes the requested configuration and references. Referenced
+Secret values and resolved plugin releases can change. See
 [version snapshots](../../reference/agents/deployment.md#revisions-and-deployment)
 and [plugin lifecycle](../../reference/agent-plugins.md#lifecycle).
 
 ### Check conversation continuity
 
-Threads can reply despite missing turns. Isolate upgrade and rollback
-rehearsals. On gaps, mismatches or uncertainty, stop and reconcile without
-resending.
+Stale threads can reply. Record evidence at backup capture or, for same-data
+rollback, after the candidate replies and before switching images.
+Keep evidence private outside backups. Omit bodies and credentials.
 
-1. Before backup, record the test chat’s Gateway `sessionId` and unique markers
-   for its last completed request and reply. Keep evidence private outside backups.
-   Omit bodies and credentials.
+1. Record the test chat’s Gateway `sessionId` and unique markers for its last
+   completed request and reply.
 2. For dedicated Codex thread reuse, match that exchange in
    [Harness `codex-sessions`](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
    Record linked parent thread and completed turn IDs. Include each reused
    worker’s thread ID, last completed turn ID and answer marker.
-3. Check each restored history’s IDs, links, markers and completed turns.
-   Send one distinct, harmless follow-up. Verify the parent assigns those
-   workers new work and uses their answers.
-4. Reopen each history. Match both completed exchanges on the original threads.
+3. Match each recovered history’s IDs, links, markers and completed turns.
+   On gaps, mismatches or uncertainty, stop and reconcile without resending.
+4. Send one distinct, harmless follow-up. Verify the parent assigns those
+   workers new work and uses their answers. Reopen each history. Match both
+   completed exchanges on original threads.
 
 [Split-layout re-creation](split-layout-upgrade.md#export-and-re-create)
 changes Agent IDs. Archive chats separately before deletion.
