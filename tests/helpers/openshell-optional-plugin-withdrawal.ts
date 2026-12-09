@@ -19,7 +19,6 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { initializeSecretDriver } from "../../apps/controller/src/drivers/secret/setup.ts";
 import { VaultHTTP } from "../../apps/controller/src/drivers/secret/vault-http.ts";
 import { readTestVaultConfiguration } from "./vault-configuration.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -248,7 +247,6 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   const initial = await loadInstallationFile(t, configuration, { environment });
   assert.ok(initial);
   assert.ok(initial.secretDriver);
-  await initializeSecretDriver(initial.secretDriver, state);
   controller.registerDriver(initial.secretDriver);
   controller.selectDriver("secret", initial.secretDriver.id);
   await installTokenServiceDriver(controller, initial, state);
@@ -330,7 +328,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   }
   native.registerDriver(runtime.computeDriver);
   native.selectDriver("compute", runtime.computeDriver.id);
-  // Keep the API Driver bound to its own state. The Worker initializes its own Driver.
+  // The API and Worker use separate Secret Drivers with their own process roles.
   await installTokenServiceDriver(
     native,
     { ...runtime, secretDriver: initial.secretDriver },
@@ -644,41 +642,35 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     });
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
+  // Observe the real Source keys without reading the stored credentials.
+  const vault = vaultConfiguration && (await VaultHTTP.create(vaultConfiguration));
+  const vaultSource = async (sourceId: string) => {
+    assert.ok(vault && vaultConfiguration);
+    const privateId = JSON.stringify([
+      "token_service",
+      instanceId,
+      "credential_source",
+      namespace.id,
+      sourceId,
+    ]);
+    const ownerId = createHash("sha256")
+      .update(JSON.stringify([controller.installation.id, privateId]))
+      .digest("hex");
+    const metadata = await vault.call(
+      "GET",
+      `${vaultConfiguration.mount}/metadata/${vaultConfiguration.prefix}/${ownerId}`,
+    );
+    const version = metadata.current_version;
+    assert.ok(typeof version === "number" && Number.isSafeInteger(version) && version > 0);
+    return { ownerId, version };
+  };
   if (slackToken !== undefined) {
     await t.test("Vault-backed Slack MCP read succeeds in a native OpenClaw turn", async () => {
       let stage = "custody";
       try {
-        assert.ok(vaultConfiguration);
-        const vault = await VaultHTTP.create(vaultConfiguration);
         for (const source of [model, slackSource]) {
-          const privateId = JSON.stringify([
-            "token_service",
-            instanceId,
-            "credential_source",
-            namespace.id,
-            source.id,
-          ]);
-          const ownerId = createHash("sha256")
-            .update(JSON.stringify([controller.installation.id, privateId]))
-            .digest("hex");
-          const receipt = (
-            await pool.query("SELECT version FROM occ.private_secret_receipts WHERE owner_id=$1", [
-              ownerId,
-            ])
-          ).rows[0];
-          assert.ok(
-            receipt && receipt.version > 0,
-            "The Source must have a committed Vault receipt.",
-          );
-          const metadata = await vault.call(
-            "GET",
-            `${vaultConfiguration.mount}/metadata/${vaultConfiguration.prefix}/${ownerId}`,
-          );
-          assert.equal(
-            metadata.current_version,
-            receipt.version,
-            "Vault metadata must match the Source receipt.",
-          );
+          const { ownerId, version } = await vaultSource(source.id);
+          assert.equal(version, 1, "Each new static Source must have exactly one Vault version.");
           assert.equal(
             await fixture.maybeResource(
               "secret",
@@ -914,17 +906,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
     await probeMcpPolicy();
   });
-  if (vaultConfigurationFile !== undefined) {
+  if (vault) {
     await t.test(
       "Vault replacement survives failed Proxy delivery and reaches the controlled origin on retry",
       async () => {
-        const receipts = async () =>
-          (
-            await pool.query(
-              "SELECT owner_id, version FROM occ.private_secret_receipts ORDER BY owner_id",
-            )
-          ).rows;
-        const before = await receipts();
+        const before = await vaultSource(customSource.id);
         await forward.stop();
         try {
           await request(
@@ -940,20 +926,13 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
             `${managementPort}:8080`,
           );
         }
-        const committed = await receipts();
-        assert.equal(committed.length, before.length);
-        const changed = committed.filter(
-          (row: { owner_id: string; version: number }, index: number) =>
-            row.version !== before[index].version,
-        );
-        assert.equal(changed.length, 1, "failed delivery must commit exactly one Vault version");
+        const committed = await vaultSource(customSource.id);
         assert.equal(
-          changed[0].version,
-          before.find((row: { owner_id: string }) => row.owner_id === changed[0].owner_id).version +
-            1,
+          committed.version,
+          before.version + 1,
+          "Vault must store the replacement once",
         );
-        // The existing gRPC channel reconnects after its one-second initial backoff.
-        // Each authorized retry must keep the same committed Vault receipt.
+        // The gRPC channel reconnects after backoff. Retries must only deliver the saved version.
         await waitFor(
           "Proxy delivery retry after management transport recovery",
           async () => {
@@ -964,7 +943,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
             assert.equal(pushed.results[0].sourceId, customSource.id);
             assert.ok(["delivery_failed", "succeeded"].includes(pushed.results[0].outcome));
             assert.deepEqual(
-              await receipts(),
+              await vaultSource(customSource.id),
               committed,
               "authorized retry must not rewrite custody",
             );
@@ -1155,5 +1134,12 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     (await request("GET", `${base}/credential-sources/${customSource.id}`)).state,
     "ready",
   );
+  if (vault) {
+    // Withdrawing access must leave both original Sources and the one replacement intact.
+    for (const source of [model, slackSource]) {
+      assert.equal((await vaultSource(source.id)).version, 1);
+    }
+    assert.equal((await vaultSource(customSource.id)).version, 2);
+  }
   assert.equal((await request("GET", agentPath)).activeRevisionId, revision.id);
 }

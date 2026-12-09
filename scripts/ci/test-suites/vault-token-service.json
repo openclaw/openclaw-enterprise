@@ -10,9 +10,7 @@
   "files": [
     {
       "path": "tests/integration/postgres-vault-token-service.test.ts",
-      "expectedTests": [
-        "Vault custody commits with Source and Client owners and refuses unacknowledged versions"
-      ]
+      "expectedTests": ["Vault uses native CAS and resolves current Source and Client credentials"]
     }
   ]
 }

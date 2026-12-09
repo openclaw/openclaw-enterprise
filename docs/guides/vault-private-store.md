@@ -1,10 +1,10 @@
 # Configure the Vault KV v2 Secret Driver
 
-Use Vault KV v2 to store credentials for OCC-managed Sources and Clients. Configure PostgreSQL for OCC before you start. Provision Vault separately. API and Worker need network access to its HTTPS endpoint and Kubernetes service accounts accepted by its authentication role.
+Use Vault KV v2 to store credentials for OCC-managed Sources and Clients. Provision Vault separately. API and Worker need network access to its HTTPS endpoint and Kubernetes service accounts accepted by its authentication role.
 
 ## 1. Prepare the mount and policy
 
-With an authorized Vault administrator, create a dedicated mount and require CAS with one retained version:
+Ask a Vault administrator to create a dedicated mount that requires check-and-set (CAS) and retains one version.
 
 ```sh
 vault secrets enable -path=oce-kv kv-v2
@@ -73,6 +73,6 @@ Remove Agent bindings, then delete Sources and Clients through the running OCE A
 
 For authentication failures, check the projected audience, Vault role bindings, TokenReview authorization, token expiry, and TLS trust. For retention refusals, restore the mount and key settings from the [storage reference](../reference/drivers/vault-private-store.md#storage-and-retirement). Do not log JWTs, Vault tokens, or credential bytes.
 
-An unknown Vault response or database commit can leave an orphan or a version mismatch. For example, GitHub can revoke an App token before the database records that result. Do not assume that the provider token still works. Preserve the record. Stop or fence affected writers, wait for outstanding operations to settle, and compare Vault audit evidence, the exact owner reference, PostgreSQL owner state, and `private_secret_receipts`. The receipt's creation time identifies the original key. Its version identifies the acknowledged write.
+A failed request does not prove that Vault rejected the write. If PostgreSQL rolls back after Vault accepts a replacement, the next read can use the new credential. Stop affected writers and wait for outstanding operations to finish. Compare the Vault audit log, exact owner reference and key version with the Source or Client registration in OCC. For an existing registration, verify the active credential through its owner. Rotate or retire it if the outcome remains uncertain.
 
-Only a separately authorized administrator may delete a proven orphan. Confirm that no committed registration owns it, then remove that exact Vault metadata record and enroll the credential again through OCE. Never infer the path from a display name. If commit status is unknown, preserve both states until resolved. Repair a receipt only with independent evidence that the exact write belongs to the owner and was intended. Otherwise recover or retire the credential before re-enrollment. OCE supplies no automatic orphan cleanup or store-switch coordinator.
+A failed enrollment can leave a key without a registration. Preserve the key if the database commit is uncertain. Only a separately authorized Vault administrator may remove the exact metadata record after confirming that no committed registration owns it. Never infer a path from a display name. Enroll the credential again through OCE after cleanup.

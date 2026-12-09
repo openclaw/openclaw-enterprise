@@ -163,7 +163,6 @@ import {
   removedPolicyDetails,
   validateBackendDefinitions,
 } from "@openclaw-enterprise/occ";
-import { initializeSecretDriver } from "./drivers/secret/setup.ts";
 import type { GitHubAppIssuerOptions } from "./connections/github-app-issuer.ts";
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
@@ -1833,9 +1832,6 @@ export class ControllerWorker {
     }
     if (this.sandboxRegistration === undefined) {
       installSelectedSandboxDrivers(provisioning, selectedSandboxDrivers);
-    }
-    if (this.secretDriver !== undefined) {
-      await initializeSecretDriver(this.secretDriver, this.state);
     }
     for (const driver of [
       this.iam,

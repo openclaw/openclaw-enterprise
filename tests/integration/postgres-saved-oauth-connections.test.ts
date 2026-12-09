@@ -649,9 +649,6 @@ test(
           provisionAuthAccount: (...args: Parameters<typeof provision>) => provision(...args),
         },
       });
-    if (secretDriver instanceof VaultSecretDriver) {
-      await secretDriver.initialize(state);
-    }
     const resolveClient = controller.resolveConnectionClient.bind(controller);
     const storeIdentity = randomUUID();
     await secretDriver.create(

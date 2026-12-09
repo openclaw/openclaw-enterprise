@@ -571,7 +571,11 @@ export class OAuthAccountTokens {
     signal: AbortSignal,
   ): Promise<OAuthCredentialSource> {
     await this.resolveClient(ref, source);
-    const custody = { sourceId: ref.sourceId, secret: ref.secret };
+    const { custody, schedule } = await this.grants.create(
+      { sourceId: ref.sourceId, secret: ref.secret },
+      grant,
+      signal,
+    );
     try {
       signal.throwIfAborted();
       return await this.state.transact(async (unit) => {
@@ -579,7 +583,6 @@ export class OAuthAccountTokens {
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
-        const { schedule } = await this.grants.create(custody, grant, signal);
         const created = await unit.credentialSources.createCredentialSource(source);
         if (
           created.ownerCapability !== "token_service" ||

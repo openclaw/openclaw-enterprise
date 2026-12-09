@@ -1,10 +1,6 @@
 export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
-export type {
-  PrivateSecretReceipt,
-  PrivateSecretReceiptRepository,
-} from "./ports/private-secret-receipts.ts";
 export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
 export type { CreateNamespaceInput } from "./namespace-operations.ts";

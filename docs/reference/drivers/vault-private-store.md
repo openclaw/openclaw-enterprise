@@ -14,7 +14,7 @@ kind: reference/driver/impl
 
 ## Overview
 
-Select `vault-kv-v2` as the [Secret Driver](secret.md) to store Credential Source and Client values for OCC TokenService. The Driver requires PostgreSQL for storage receipts. It does not import existing Vault paths, issue credentials, or change Agent permissions.
+Select `vault-kv-v2` as the [Secret Driver](secret.md) to store Credential Source and Client values for OCC TokenService. It does not import existing Vault paths, issue credentials, or change Agent permissions.
 
 [Configure Vault](../../guides/vault-private-store.md) for setup and recovery. [TokenService custody](../../flows/token-service-static-custody.md) explains execution. Real Agent qualification is a separate [QA scenario](../../testing/vault.md); passing custody tests alone does not establish runtime delivery.
 
@@ -24,13 +24,13 @@ The API creates or reads the store identity marker. The Worker reads it at start
 
 ### Storage and retirement
 
-Vault keys use a SHA-256 hash of the JSON array `[ref.installationId, ref.id]`. The stored owner reference must match the requested owner. The mount requires `cas_required=true`, `max_versions=1`, and `delete_version_after=0s`. The Driver checks mount configuration at startup and effective key retention before and after writes.
+Vault keys use a SHA-256 hash of the JSON array `[ref.installationId, ref.id]`. The stored owner reference must match the requested owner. The mount requires `cas_required=true`, `max_versions=1`, and `delete_version_after=0s`. The Driver checks the mount at startup and before writes. Before replacing or retiring an existing key, it also checks the key’s retention settings.
 
-A private PostgreSQL receipt records the key creation time and committed KV version. Its key also identifies the configured store and owner. Source and Client operations share the receipt's owner transaction. Standalone private operations open a short receipt transaction. The bootstrap identity marker has no credential receipt.
+The Driver creates keys with `cas=0` and reads the current value only after checking its owner. Updates use Vault check-and-set (CAS) with the version read from the key. A competing write changes the version and prevents the stale replacement. The `compareAndSwap` method returns `false` if the expected bytes differ or Vault reports a CAS conflict. Other backend failures raise an error.
 
-Reads require matching owner identity, key creation time, and committed version. Updates use Vault CAS against that version. Compare-and-swap also compares the expected bytes. A failed database acknowledgment cannot expose a newer Vault value through TokenService. If the Vault version differs from the receipt, the Driver refuses reads and replacement until an operator investigates. OCE does not automatically adopt or delete an orphan.
+Like a Kubernetes Secret write, a Vault write is independent of the PostgreSQL transaction. If the transaction rolls back after an update, a later read can return the new value. A failed enrollment can leave a key without a registration. See [manual recovery](../../guides/vault-private-store.md#investigate-refused-or-uncertain-operations).
 
-On deletion, the Driver uses compare-and-swap to replace the value with a marker that identifies the owner. It confirms that earlier versions are destroyed or absent from retained metadata. Vault metadata and the marker receipt remain so stale writers cannot recreate material and repeated retirement can confirm the same result. After a lost reply, the Driver accepts a marker only if the key creation time matches and the version equals the recorded version or its immediate successor. Receipt fields, Vault paths, and stored values are absent from public Source and Client responses.
+An absent key counts as deleted. For an existing credential, the Driver writes an owner marker using the observed version. It verifies that earlier versions are destroyed or absent from retained metadata. The marker contains no credential. Keeping the marker and metadata prevents stale writes and lets a retry confirm retirement after a lost reply.
 
 ## Configuration
 
@@ -72,12 +72,12 @@ drivers:
 
 Vault credentials belong only to API and Worker. Credential Proxy receives authorized delivery material. Kubernetes Compute stages a separate copy for a dedicated Gateway revision. A running Gateway retains its startup value until redeployment. A dedicated Harness receives neither Vault authentication nor Gateway-only copies. In embedded mode the Harness shares the Gateway process. See [Gateway Source bindings](../configuration/secrets.md#secret-bindings).
 
-HTTP calls have a 15-second deadline combined with the caller's cancellation signal, reject redirects, and cap responses at 1 MiB. Errors omit backend response text and authentication details. Vault failure never falls back to Kubernetes custody. Operators must provide consistent reads. The Driver rejects observed version mismatches. Vault administrators and backup operators remain trusted, including for retention changes and backup deletion.
+HTTP calls have a 15-second deadline combined with the caller's cancellation signal, reject redirects, and cap responses at 1 MiB. Errors omit backend response text and authentication details. Vault failure never falls back to Kubernetes custody. Operators must provide consistent reads. The Driver checks the version returned by each write. Vault administrators and backup operators remain trusted, including for retention changes and backup deletion.
 
 ## Troubleshooting
 
-| Symptom                                                     | Check                                                                         | Recovery and expected result                                                                                                                                        |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup fails at login.                                     | Check the Vault role, token audience and TLS trust.                           | [Correct the controller identity](../../guides/vault-private-store.md#2-mount-the-controller-identity) and restart. Both processes must read the same store marker. |
-| Vault refuses a write.                                      | Check the mount and key retention settings.                                   | Restore [required retention](#storage-and-retirement) before retrying a confirmed rejection.                                                                        |
-| A write has an unknown outcome or a receipt does not match. | Compare the owner, key creation time and version with the PostgreSQL receipt. | Follow [manual recovery](../../guides/vault-private-store.md#investigate-refused-or-uncertain-operations). Verify the committed credential through OCC.             |
+| Symptom                         | Check                                                                | Recovery and expected result                                                                                                                                        |
+| ------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup fails at login.         | Check the Vault role, token audience and TLS trust.                  | [Correct the controller identity](../../guides/vault-private-store.md#2-mount-the-controller-identity) and restart. Both processes must read the same store marker. |
+| Vault refuses a write.          | Check the mount and key retention settings.                          | Restore [required retention](#storage-and-retirement) before retrying a confirmed rejection.                                                                        |
+| A write has an unknown outcome. | Compare the Vault audit log and key owner with the OCC registration. | Follow [manual recovery](../../guides/vault-private-store.md#investigate-refused-or-uncertain-operations). Verify the active credential through OCC.                |

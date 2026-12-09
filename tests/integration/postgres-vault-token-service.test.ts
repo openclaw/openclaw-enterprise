@@ -13,12 +13,12 @@ import { withIndependentComputeAbortSignal } from "../../apps/controller/src/dri
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
+import { databaseUrl } from "../helpers/postgres-database.mjs";
 
 const selected = process.env.OCC_TEST_VAULT_REAL === "1";
 
 test(
-  "Vault custody commits with Source and Client owners and refuses unacknowledged versions",
+  "Vault uses native CAS and resolves current Source and Client credentials",
   {
     skip: !selected && "Select the real Vault lane with Kubernetes authentication and PostgreSQL.",
     timeout: 120_000,
@@ -27,8 +27,7 @@ test(
     assert.ok(
       databaseUrl &&
         process.env.OCC_TEST_VAULT_CONFIGURATION_FILE &&
-        process.env.OCC_TEST_VAULT_ADMIN_TOKEN_FILE &&
-        process.env.OCC_TEST_VAULT_MIGRATION_DATABASE_URL,
+        process.env.OCC_TEST_VAULT_ADMIN_TOKEN_FILE,
     );
     const configuration = await readTestVaultConfiguration(
       process.env.OCC_TEST_VAULT_CONFIGURATION_FILE,
@@ -78,11 +77,10 @@ test(
       label: "vault-custody",
       authSecret: "vault-custody-integration-session-secret",
     });
-    const migrator = testPool(t, {
-      connectionString: process.env.OCC_TEST_VAULT_MIGRATION_DATABASE_URL,
-    });
-    // Drop a real backend reply after Vault commits; no fake storage or CAS implementation.
+    // Delay or drop requests at the TLS boundary. Vault performs all successful writes and CAS checks.
     const tls = await createTlsMaterial(t);
+    let race: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+    let competingWrites = 0;
     let refuseWrite = false;
     let loseWriteReply = false;
     const proxy = createServer({ key: tls.key, cert: tls.cert }, async (incoming, outgoing) => {
@@ -91,6 +89,14 @@ test(
         chunks.push(Buffer.from(chunk));
       }
       const write = incoming.method === "POST" && incoming.url?.includes("/data/");
+      if (race && write) {
+        // Both requests must target the same live version before Vault sees either write.
+        competingWrites += 1;
+        if (competingWrites === 2) {
+          race.resolve();
+        }
+        await race.promise;
+      }
       if (refuseWrite && write) {
         refuseWrite = false;
         outgoing.writeHead(400).end();
@@ -129,9 +135,7 @@ test(
       origin: await listen(t, proxy),
       caFile: tls.certFile,
     };
-    const secretDriver = new VaultSecretDriver(custodyConfiguration);
-    await secretDriver.initialize(state);
-    const store = secretDriver;
+    const store = new VaultSecretDriver(custodyConfiguration);
     const role = await admin(
       "GET",
       `auth/${configuration.authentication.mount}/role/${configuration.authentication.role}`,
@@ -142,7 +146,7 @@ test(
     );
     const marker = {
       installationId: controller.installation.id,
-      id: `token-service-store-identity:${secretDriver.id}`,
+      id: `token-service-store-identity:${store.id}`,
     };
     try {
       await store.create(marker, randomUUID());
@@ -219,14 +223,8 @@ test(
         AbortSignal.timeout(10_000),
       );
     assert.ok((await resolve()).credential === material);
-    const receipt = async () =>
-      (
-        await pool.query(
-          "SELECT created_at,version FROM occ.private_secret_receipts WHERE owner_id=$1",
-          [ownerKey],
-        )
-      ).rows[0];
-    assert.equal((await receipt()).version, 1);
+    const metadata = () => admin("GET", `${configuration.mount}/metadata/${path}`);
+    assert.equal((await metadata()).current_version, 1);
 
     // A backend refusal must not look like an expected-value mismatch to a refresh caller.
     const original = await store.withValue(ref, async (value) => value);
@@ -235,86 +233,64 @@ test(
       () => store.compareAndSwap(ref, original, randomUUID()),
       DependencyUnavailableError,
     );
-    assert.equal((await receipt()).version, 1);
+    assert.equal((await metadata()).current_version, 1);
 
-    // OCC writers serialize on the receipt. Only the first still sees the expected value.
+    // A losing native CAS must leave the winner readable without a second write.
     const replacements = [
       JSON.stringify({ version: randomUUID(), credential: "one" }),
       JSON.stringify({ version: randomUUID(), credential: "two" }),
     ];
+    race = Promise.withResolvers<void>();
     const raced = await Promise.all(
       replacements.map((value) => store.compareAndSwap(ref, original, value)),
     );
+    race = undefined;
+    assert.equal(competingWrites, 2);
     assert.equal(raced.filter(Boolean).length, 1);
     assert.equal(raced.filter((value) => !value).length, 1);
-    assert.equal((await receipt()).version, 2);
-    // Restore through the supported API; no backend version is adopted to recover the losing CAS.
+    assert.equal((await metadata()).current_version, 2);
+    assert.ok(
+      (await store.withValue(ref, async (value) => value)) === replacements[raced.indexOf(true)],
+    );
+    assert.equal(await store.compareAndSwap(ref, original, randomUUID()), false);
+
     const updated = await inject("PATCH", `${base}/${source.id}`, { secret: material });
     assert.equal(updated.statusCode, 200, updated.body);
     assert.ok((await resolve()).credential === material);
 
-    // A real PostgreSQL constraint aborts the owner transaction after Vault accepts the write.
-    await migrator.query(
-      "ALTER TABLE occ.private_secret_receipts ADD CONSTRAINT vault_refuse_receipt CHECK (version < 4) NOT VALID",
+    // Vault committed this update before its response was lost. A failed API request
+    // does not restore the previous credential. The next resolution reads the current value.
+    const replacement = randomUUID();
+    loseWriteReply = true;
+    assert.ok(
+      (await inject("PATCH", `${base}/${source.id}`, { secret: replacement })).statusCode >= 400,
     );
-    try {
-      const failed = await inject("PATCH", `${base}/${source.id}`, { secret: randomUUID() });
-      assert.ok(failed.statusCode >= 400, failed.body);
-    } finally {
-      await migrator.query(
-        "ALTER TABLE occ.private_secret_receipts DROP CONSTRAINT vault_refuse_receipt",
-      );
-    }
-    assert.equal((await receipt()).version, 3);
-    assert.equal(
-      (await admin("GET", `${configuration.mount}/metadata/${path}`)).current_version,
-      4,
-    );
-    await assert.rejects(resolve, DependencyUnavailableError);
-    await assert.rejects(() => store.update(ref, material), DependencyUnavailableError);
+    assert.equal((await metadata()).current_version, 4);
+    assert.ok((await resolve()).credential === replacement);
 
-    // Independently observed administrative evidence permits this exact receipt repair.
-    // This simulates the documented fenced operator action, never automatic adoption.
-    await migrator.query("UPDATE occ.private_secret_receipts SET version=4 WHERE owner_id=$1", [
-      ownerKey,
-    ]);
-    // Fail the real Source retirement transaction after Vault accepts its tombstone.
-    // The static owner must issue only one backend retirement write, so the retry can
-    // confirm that exact next version without adopting unrelated material.
-    await migrator.query(
-      "ALTER TABLE occ.private_secret_receipts ADD CONSTRAINT vault_refuse_retirement CHECK (version < 5) NOT VALID",
-    );
-    try {
-      const failed = await inject("DELETE", `${base}/${source.id}`);
-      assert.ok(failed.statusCode >= 400, failed.body);
-    } finally {
-      await migrator.query(
-        "ALTER TABLE occ.private_secret_receipts DROP CONSTRAINT vault_refuse_retirement",
-      );
-    }
-    assert.equal((await receipt()).version, 4);
+    // After the lost reply, a retry must recognize this owner's retirement marker without rewriting it.
+    loseWriteReply = true;
+    assert.ok((await inject("DELETE", `${base}/${source.id}`)).statusCode >= 400);
     const retired = await admin("GET", `${configuration.mount}/data/${path}`);
     assert.equal(retired.data?.retired, true);
     assert.equal(retired.data?.value, undefined);
-    const metadataBeforeRetry = await admin("GET", `${configuration.mount}/metadata/${path}`);
-    assert.equal(metadataBeforeRetry.current_version, 5);
+    assert.equal((await metadata()).current_version, 5);
     const retried = await inject("DELETE", `${base}/${source.id}`);
     assert.equal(retried.statusCode, 204, retried.body);
-    assert.equal((await receipt()).version, 5);
     await assert.rejects(
       () => store.withValue(ref, async () => undefined),
       DependencyUnavailableError,
     );
-    const metadata = await admin("GET", `${configuration.mount}/metadata/${path}`);
-    assert.equal(metadata.current_version, 5);
+    const afterRetry = await metadata();
+    assert.equal(afterRetry.current_version, 5);
     assert.ok(
-      Object.entries(metadata.versions ?? {}).every(
+      Object.entries(afterRetry.versions ?? {}).every(
         ([version, value]) => Number(version) === 5 || (value as { destroyed: boolean }).destroyed,
       ),
     );
 
     // A lost create response leaves an unregistered record. Only the test administrator
-    // removes it after proving that neither an owner row nor a receipt committed.
+    // removes it after verifying that no Source row committed.
     const beforeKeys = new Set(
       (await admin("LIST", `${configuration.mount}/metadata/${configuration.prefix}`)).keys,
     );
@@ -341,26 +317,7 @@ test(
         .rowCount,
       0,
     );
-    assert.equal(
-      (
-        await pool.query("SELECT owner_id FROM occ.private_secret_receipts WHERE owner_id=$1", [
-          orphan,
-        ])
-      ).rowCount,
-      0,
-    );
     await admin("DELETE", `${configuration.mount}/metadata/${configuration.prefix}/${orphan}`);
-
-    const retrySource = await inject("POST", base, {
-      name: "Lost retirement",
-      type: "static",
-      secret: randomUUID(),
-    });
-    assert.equal(retrySource.statusCode, 201);
-    const retryPath = `${base}/${retrySource.json().data.id}`;
-    loseWriteReply = true;
-    assert.ok((await inject("DELETE", retryPath)).statusCode >= 400);
-    assert.equal((await inject("DELETE", retryPath)).statusCode, 204);
 
     // Retention drift and untrusted TLS fail closed before accepting new custody.
     await admin("POST", `${configuration.mount}/config`, {
@@ -386,9 +343,12 @@ test(
       });
     }
     const { caFile: _privateCA, ...untrusted } = custodyConfiguration;
-    // Secret Driver setup must fail closed before any TokenService selection or installation.
+    // Without the disposable CA, the first request must refuse the Vault endpoint.
     const untrustedDriver = new VaultSecretDriver(untrusted);
-    await assert.rejects(() => untrustedDriver.initialize(state), DependencyUnavailableError);
+    await assert.rejects(
+      () => untrustedDriver.withValue(marker, async () => undefined),
+      DependencyUnavailableError,
+    );
 
     const substituted = await inject("POST", base, {
       name: "Ownership substitution",
@@ -410,29 +370,16 @@ test(
     const substitutedKey = createHash("sha256")
       .update(JSON.stringify([substitutedRef.installationId, substitutedRef.id]))
       .digest("hex");
-    loseWriteReply = true;
-    assert.ok(
-      (await inject("PATCH", `${base}/${substitutedSource.id}`, { secret: randomUUID() }))
-        .statusCode >= 400,
-    );
-    await assert.rejects(
-      () => store.withValue(substitutedRef, async () => undefined),
-      DependencyUnavailableError,
-    );
     const mismatched = await admin(
       "GET",
       `${configuration.mount}/data/${configuration.prefix}/${substitutedKey}`,
     );
     assert.deepEqual(mismatched.data?.owner, substitutedRef);
-    // An out-of-band writer cannot make another owner's material usable, even if SQL
-    // acknowledges that version. Keep the corrupt record for fixture disposal.
+    // A newer version from another owner must never be used or retired by this Source.
     await admin("POST", `${configuration.mount}/data/${configuration.prefix}/${substitutedKey}`, {
-      options: { cas: 2 },
+      options: { cas: 1 },
       data: { owner: { ...substitutedRef, id: "other-owner" }, value: "substituted" },
     });
-    await migrator.query("UPDATE occ.private_secret_receipts SET version=3 WHERE owner_id=$1", [
-      substitutedKey,
-    ]);
     await assert.rejects(
       () => store.withValue(substitutedRef, async () => undefined),
       DependencyUnavailableError,
@@ -442,7 +389,6 @@ test(
       ...custodyConfiguration,
       prefix: "outside-policy",
     });
-    await deniedStore.initialize(state);
     await assert.rejects(
       () => deniedStore.withValue(ref, async () => undefined),
       DependencyUnavailableError,
@@ -472,7 +418,7 @@ test(
       0,
     );
 
-    // The real post-exchange caller commits OAuth grant custody and Source state together.
+    // The real post-exchange caller stores the grant and resolves it through TokenService.
     const accessToken = randomUUID();
     const oauth = await owner.createSource(
       {

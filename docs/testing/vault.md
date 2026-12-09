@@ -1,19 +1,18 @@
 # Verify Vault private custody
 
-Use a disposable Vault KV v2 mount, real Kubernetes authentication, and PostgreSQL. Custody checks exercise actual Fastify Source and Client operations, Vault CAS and retention, PostgreSQL receipt transactions, the trusted OAuth post-exchange caller, and token re-login. The custody lane does not run an Agent.
+Use a disposable Vault KV v2 mount, real Kubernetes authentication, and PostgreSQL. Custody checks exercise actual Fastify Source and Client operations, Vault CAS and retention, the trusted OAuth post-exchange caller, and token re-login. The custody lane does not run an Agent.
 
 ## Custody lane
 
 Prepare Vault with the [operator configuration](../guides/vault-private-store.md). The test role must have a 10-second token TTL so the re-login assertion crosses expiry. Use a loopback TLS endpoint and a unique prefix. Supply:
 
-| Variable                                | Input                                                                                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `OCC_TEST_VAULT_CONFIGURATION_FILE`     | Private JSON file containing the `drivers.secret.configuration` object from the Installation.                      |
-| `OCC_TEST_VAULT_ADMIN_TOKEN_FILE`       | Private file containing a separately authorized token for administrative fault injection in this disposable mount. |
-| `OCC_TEST_VAULT_REAL`                   | Set by the lane to `1`; selected tests fail on missing inputs.                                                     |
-| `OCC_TEST_VAULT_MIGRATION_DATABASE_URL` | Prepared by the lane for a temporary receipt-rejection constraint.                                                 |
+| Variable                            | Input                                                                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `OCC_TEST_VAULT_CONFIGURATION_FILE` | Private JSON file containing the `drivers.secret.configuration` object from the Installation.                      |
+| `OCC_TEST_VAULT_ADMIN_TOKEN_FILE`   | Private file containing a separately authorized token for administrative fault injection in this disposable mount. |
+| `OCC_TEST_VAULT_REAL`               | Set by the lane to `1`; selected tests fail on missing inputs.                                                     |
 
-Run the repository's prepare/run/cleanup workflow with lane `vault-token-service`, as described in [PostgreSQL testing](postgresql.md). The lane provisions its own role-separated PostgreSQL server. Do not point it at shared credential data: the test performs an explicit receipt repair with independently observed Vault evidence after a deliberately rejected transaction.
+Run the repository's prepare/run/cleanup workflow with lane `vault-token-service`, as described in [PostgreSQL testing](postgresql.md). The lane provisions its own role-separated PostgreSQL server. Keep shared credentials out of this mount. The test races two conditional writes, drops Vault replies, checks that a replacement remains readable, retries retirement and manually removes a proven orphan.
 
 ## Real Agent delivery
 
@@ -35,7 +34,7 @@ Set `OCC_TEST_VAULT_CONFIGURATION_FILE` and select `tests/integration/openshell-
 
 ## Controlled origin and route denial
 
-With the same Vault configuration and [OpenShell prerequisites](openshell.md), select `tests/integration/openshell-optional-plugin-withdrawal-real.test.ts` in lane `openshell`. The case imports a Plugin, binds a static bearer Source through a Connection Template, and deploys a real OpenClaw Agent. Its disposable HTTPS MCP origin records request paths and credential digests. The case checks an admitted request at that origin, denies an off-route request without an origin receipt, fails the first Proxy delivery after replacement, retries the committed Vault version, and checks the replacement digest at the origin. It does not use a production Plugin service.
+With the same Vault configuration and [OpenShell prerequisites](openshell.md), select `tests/integration/openshell-optional-plugin-withdrawal-real.test.ts` in lane `openshell`. The case imports a Plugin, binds a static bearer Source through a Connection Template, and deploys a real OpenClaw Agent. Its disposable HTTPS MCP origin records request paths and credential digests. The case checks an admitted request at that origin, denies an off-route request without an origin receipt, fails the first Proxy delivery after replacement, retries delivery without another Vault write, and checks the replacement digest at the origin. It does not use a production Plugin service.
 
 ## Real Slack MCP
 
@@ -47,7 +46,7 @@ These selected cases require a separately prepared Vault endpoint with real Kube
 
 1. Create a static Source through the OCC API and resolve it through the TokenService.
 2. Stop the active Vault node. Wait for a different active node, then resolve the existing Source and replace its credential through OCC.
-3. Stop the new active node to remove quorum. Check that OCC refuses reads and writes and does not advance the PostgreSQL receipt.
-4. Restore quorum and resolve the last committed value through the same OCC endpoint. Restore all voters and check their membership.
+3. Stop the new active node to remove quorum. Check that OCC refuses reads and writes.
+4. Restore quorum. Verify that the Vault version has not advanced and resolve the last successful replacement through the same OCC endpoint. Restore all voters and check their membership.
 
 Record the storage, routing, consistency settings, tested commit, and result. This procedure does not qualify backup recovery, cross-region replication, or a specific production load balancer.

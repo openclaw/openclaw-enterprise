@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-12-08
-last_updated_session: authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0
+updated: 2026-12-09
+last_updated_session: authoring-run/ed18f596-5f3e-40bf-aef6-6754e98a71cb
 ---
 
 # Managed static credential source custody flow
@@ -59,10 +59,11 @@ selected Driver does not transfer credentials.
 - OpenShell TokenService uses its own Provider store. It binds the native
   resolver only when the matching Sandbox and Credential Proxy are present.
 
-With Vault selected, [Driver setup](../../apps/controller/src/drivers/secret/setup.ts)
-initializes [VaultSecretDriver](../../apps/controller/src/drivers/secret/vault.ts)
-before OCC installs TokenService. The Driver authenticates with the projected
-Kubernetes token and checks the KV v2 mount's retention settings.
+[Installation configuration](../../apps/controller/src/composition/installation-config.ts)
+selects [VaultSecretDriver](../../apps/controller/src/drivers/secret/vault.ts)
+for `vault-kv-v2`. When API and Worker access the store identity marker at
+startup, the Driver authenticates with the projected Kubernetes token and
+checks the KV v2 mount settings.
 
 For OpenShell, [Namespace reconciliation](../../packages/occ/src/namespace-lifecycle.ts)
 records the cleanup owner before [Workspace setup](../../apps/controller/src/backends/openshell/workspace.ts).
@@ -81,11 +82,8 @@ The OCC Source manager authorizes the collection request, then checks the ready 
 
 An uncertain private-store write can leave material without a Source record. A failure after TokenService commits can leave a Source without its creator grant or completion audit. POST reports failure; the committed request intent remains. The private store has no inventory operation.
 
-For Vault, [`withPrivateSecretReceipts`](../../packages/occ/src/state/postgres-state.ts)
-saves the key creation time and Vault version in the Source transaction.
-The Driver opens a separate transaction when there is no owner transaction.
-If a Vault write succeeds but the transaction fails, the new version has no
-committed receipt. The Driver refuses to use it. See [manual recovery](../guides/vault-private-store.md#investigate-refused-or-uncertain-operations).
+PostgreSQL cannot roll back a write to Vault or Kubernetes. For an orphaned
+Vault key, follow [manual recovery](../guides/vault-private-store.md#investigate-refused-or-uncertain-operations).
 
 ### 3. Read or update the Source
 
@@ -95,9 +93,9 @@ After exact IAM authorization, OCC reads Source metadata directly from the share
 
 For a credential change, OCC commits intent and releases its locks before it calls TokenService, including when an active staged Agent revision uses the Source. TokenService commits the new credential, then notifies the selected Credential Proxy with the exact Source reference and version. The notification contains no credential. The Proxy can resolve that Source through the same TokenService instance when it needs the value. The native Proxy updates an existing Provider; if no Provider exists, it returns without resolving or creating one. OCC records completion after the owner returns. If delivery fails, OCC audits the committed Source update and the `CREDENTIAL_DELIVERY_FAILED` outcome separately. The new credential remains in custody. Driver failures are sanitized before responses, logs, or audit.
 
-The Vault Driver checks the owner, key creation time and committed version
-before it returns a value. It uses Vault compare-and-swap to replace that
-version and saves the new version with the owner state.
+The Vault Driver verifies the exact owner and reads the current key version.
+Vault accepts the update only if that version is still current. If PostgreSQL
+rolls back after Vault accepts the write, the next read can return the new value.
 
 ### 4. Retire the Source
 
@@ -108,8 +106,8 @@ OCC authorizes exact DELETE, refuses blocking references, and commits `deleting`
 TokenService calls the selected Driver’s `delete` method once per static Source retirement attempt.
 The Kubernetes Driver erases the value before the API requests deletion.
 Vault replaces the credential with a marker that identifies its owner.
-The Driver verifies that no older value remains and retains the receipt so
-a retry can confirm retirement.
+The Driver verifies that no older value remains. A retry can confirm the same
+marker without another write.
 
 ### 5. Stop at the Agent delivery boundary
 
@@ -140,6 +138,8 @@ See [Vault verification](../testing/vault.md) for custody, Gateway and Proxy che
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 14:22: Trace native Vault version checks and the effect of a PostgreSQL rollback. (authoring-run/ed18f596-5f3e-40bf-aef6-6754e98a71cb - ca44c8f9f7b8a25e1d7696d0f6031f2d328222de)
 
 - 2026-12-08 17:45: Trace the Vault Secret Driver and its receipt checks. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)
 

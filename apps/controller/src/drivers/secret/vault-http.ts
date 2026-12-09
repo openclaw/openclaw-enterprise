@@ -31,9 +31,11 @@ function validateCertificateBundle(pem: string): void {
 
 export class VaultResponseError extends DependencyUnavailableError {
   readonly status: number;
-  constructor(status: number) {
+  readonly casConflict: boolean;
+  constructor(status: number, casConflict = false) {
     super("Vault private custody request was refused.");
     this.status = status;
+    this.casConflict = casConflict;
   }
 }
 
@@ -202,7 +204,22 @@ export class VaultHTTP {
           res.on("error", reject);
           res.on("end", () => {
             if (res.statusCode !== 200) {
-              reject(new VaultResponseError(res.statusCode ?? 0));
+              // Only this KV v2 refusal is a lost CAS. Never propagate Vault error text.
+              let casConflict = false;
+              if (res.statusCode === 400 && method === "POST") {
+                try {
+                  const errors = asRecord(
+                    JSON.parse(Buffer.concat(chunks).toString("utf8")),
+                  )?.errors;
+                  casConflict =
+                    Array.isArray(errors) &&
+                    errors.length === 1 &&
+                    errors[0] === "check-and-set parameter did not match the current version";
+                } catch {
+                  // A non-JSON refusal remains a dependency failure.
+                }
+              }
+              reject(new VaultResponseError(res.statusCode ?? 0, casConflict));
               return;
             }
             try {
