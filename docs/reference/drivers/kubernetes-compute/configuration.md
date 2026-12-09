@@ -197,7 +197,7 @@ UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
 Installation-private Secrets in a separate Namespace. By default, use a
-dedicated API key and omit `kubernetes.stockLauncher.agentGrants`. The
+dedicated API key and omit the Strands Box Credential Proxy. The
 [managed inference preview](#guarded-managed-inference) requires separate approval.
 
 ```yaml
@@ -260,16 +260,10 @@ verified empty commissioning and unchanged Installation and Namespace identities
 
 Use the [managed OpenAI Source](../strands-box.md#use-a-managed-openai-source)
 with OCC TokenService and the paired Box Sandbox and Credential Proxy.
-Keep the Namespace binding. Set exactly one launcher grant for the stopped
-Agent and its static Source. Permit only `api.openai.com:443`. Omit repository
-access. Direct API Sources and Git are outside this profile.
-
-```yaml
-agentGrants:
-  - profile: openai-responses
-    agentId: <saved Agent ID>
-    sourceId: <approved Source ID>
-```
+Keep the Namespace binding. Permit only `api.openai.com:443`. Omit repository
+access. Direct API Sources and Git are outside this profile. Each authorized
+Agent in the bound Namespace uses its own saved static OpenAI Source and
+per-Agent release approval without editing startup YAML or restarting.
 
 Set Helm `controlPlane.stockModelConfigSHA256` to the reviewed lowercase
 digest from `sha256sum approved.yaml`. Helm supplies

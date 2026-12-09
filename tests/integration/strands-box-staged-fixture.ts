@@ -105,6 +105,7 @@ async function startStockBoxReadinessListener(
     tls: { key: Buffer; cert: string };
     revisionId: string;
     dedicatedKey: boolean;
+    heldStartup: boolean;
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
@@ -126,7 +127,21 @@ async function startStockBoxReadinessListener(
         const workload = JSON.parse(config.data["workload.json"]) as { transportHash: string };
         const bearer = req.headers.authorization?.match(/^Bearer (.+)$/u)?.[1];
         assert.ok(bearer && sha256Hex(bearer) === workload.transportHash);
-        res.end(JSON.stringify({ state: "serving" }));
+        res.end(
+          JSON.stringify(
+            options.heldStartup
+              ? {
+                  state: "failed",
+                  runtimeFailure: {
+                    component: "agent",
+                    check: "gateway-state-lock",
+                    checkedAt: new Date().toISOString(),
+                    code: "UNAVAILABLE",
+                  },
+                }
+              : { state: "serving" },
+          ),
+        );
         return;
       }
       assert.ok(config?.data?.transportRef);
@@ -210,6 +225,8 @@ export async function attachStagedBoxKubernetesHarness(
       readNamespace: SecretCore["readNamespace"];
     };
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
+    retainedPods?: V1Pod[];
+    heldStartup?: boolean;
     core: SecretCore;
   },
 ) {
@@ -285,6 +302,7 @@ export async function attachStagedBoxKubernetesHarness(
   );
 
   const pods: V1Pod[] = [];
+  const listedPods = () => [...(options.retainedPods ?? []), ...pods];
   let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
@@ -470,7 +488,7 @@ export async function attachStagedBoxKubernetesHarness(
           orphan.listedUid = pod.uid;
         }
       }
-      const items = kind === "Pod" ? pods : [...transport.objects.values()];
+      const items = kind === "Pod" ? listedPods() : [...transport.objects.values()];
       return {
         items: items
           .filter((item) => {
@@ -494,6 +512,13 @@ export async function attachStagedBoxKubernetesHarness(
         } else {
           pods.length = 0;
         }
+      } else if (ref.kind === "Deployment" && ref.metadata?.name && options.retainedPods) {
+        const index = options.retainedPods.findIndex(
+          (pod) => pod.metadata?.name === `${ref.metadata!.name}-pod`,
+        );
+        if (index !== -1) {
+          options.retainedPods.splice(index, 1);
+        }
       }
     },
   });
@@ -503,6 +528,7 @@ export async function attachStagedBoxKubernetesHarness(
         tls,
         revisionId: revision.id,
         dedicatedKey,
+        heldStartup: options.heldStartup === true,
         harnessName,
         kubernetesNamespace,
         challenge: "a".repeat(64),
@@ -619,7 +645,7 @@ export async function attachStagedBoxKubernetesHarness(
           },
           async listNamespacedPod(request: { labelSelector?: string; namespace: string }) {
             const matches = matchLabels(request.labelSelector);
-            const selected = pods.filter(
+            const selected = listedPods().filter(
               (pod) =>
                 pod.metadata?.namespace === request.namespace && matches(pod.metadata?.labels),
             );
@@ -817,6 +843,7 @@ export async function attachStagedBoxKubernetesHarness(
       return posts;
     },
     retainedObjects: transport.objects,
+    pods,
     hasPod: () => pods.some((pod) => pod.metadata?.uid === podUid),
     deployments,
     writes,

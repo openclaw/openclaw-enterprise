@@ -161,9 +161,11 @@ export async function verifyOpenShellOwnerSession(input) {
     );
   }
   async function launch() {
-    const popup = consolePage.waitForEvent("popup");
-    await consolePage.getByRole("link", { name: "Open Agent UI", exact: true }).click();
-    const page = await popup;
+    const link = consolePage.getByRole("link", { name: "Open Agent UI", exact: true });
+    // The Console checks access asynchronously. Start the popup deadline only
+    // once the link is actionable, without submitting a launch during the check.
+    await link.click({ trial: true, timeout: 120_000 });
+    const [page] = await Promise.all([consolePage.waitForEvent("popup"), link.click()]);
     await hello(page);
     await waitForStockUi(page);
     assert.equal(new URL(page.url()).origin, origin);

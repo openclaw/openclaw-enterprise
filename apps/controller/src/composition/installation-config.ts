@@ -301,8 +301,7 @@ export function installationControllerOptions(
       }
       if (
         pair.kind === "strands-box" &&
-        (!pair.grant.allowRepositoryAccess ||
-          harness.id !== "codex" ||
+        (harness.id !== "codex" ||
           harness.mode !== "dedicated" ||
           !pair.proxy.isPairedWith(pair.sandbox))
       ) {
@@ -364,7 +363,6 @@ export interface InstallationRuntimeDrivers {
         readonly kind: "strands-box";
         readonly sandbox: StrandsBoxSandboxDriver;
         readonly proxy: StrandsBoxCredentialProxyDriver;
-        readonly grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
       };
   readonly openShellTokenServiceBackend?: Backend<OpenShellGateway>;
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[];
@@ -393,40 +391,13 @@ export interface InstallationRuntimeDrivers {
 // Admission-only opt-out toggles must not rotate the InstalledDriver registration digest,
 // so already-saved revisions keep reconciling and renewing under their frozen policies while
 // new admissions honor the toggle.
-function openShellRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
+function sandboxRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
   const policy = asRecord(configuration.policy);
   if (!policy || !Object.hasOwn(policy, "deploymentNetworkGrants")) {
     return configuration;
   }
   const { deploymentNetworkGrants: _optOut, ...restPolicy } = policy;
   return { ...configuration, policy: restPolicy };
-}
-
-function strandsBoxRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
-  const kubernetes = asRecord(configuration.kubernetes);
-  const stockLauncher = asRecord(kubernetes?.stockLauncher);
-  const agentGrants = stockLauncher?.agentGrants;
-  if (!kubernetes || !stockLauncher || !Array.isArray(agentGrants)) {
-    return configuration;
-  }
-  const normalizedGrants = agentGrants.map((entry) => {
-    const record = asRecord(entry);
-    if (!record || !Object.hasOwn(record, "allowActionsDownloads")) {
-      return entry;
-    }
-    const { allowActionsDownloads: _optOut, ...restGrant } = record;
-    return restGrant;
-  });
-  return {
-    ...configuration,
-    kubernetes: {
-      ...kubernetes,
-      stockLauncher: {
-        ...stockLauncher,
-        agentGrants: normalizedGrants,
-      },
-    },
-  };
 }
 
 /** Bind Source retirement to the concrete selected Proxy and its Sandbox placement. */
@@ -983,18 +954,21 @@ function resolveStockKubernetesNamespace(input: {
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
   readonly launcher: StrandsBoxOptions["kubernetes"]["stockLauncher"];
+  readonly managedBox: boolean;
   readonly environment: NodeJS.ProcessEnv;
 }): StockKubernetesNamespace | undefined {
   const { compute, configured, secret, launcher, environment } = input;
   const modelOnly = environment.OCC_STOCK_MODEL_CONFIG_SHA256 !== undefined;
-  if (modelOnly && (compute.stockTenantAdmission === undefined || !launcher?.agentGrants)) {
-    throw new Error("OCC_STOCK_MODEL_CONFIG_SHA256 requires a bound model grant.");
+  if (modelOnly && (compute.stockTenantAdmission === undefined || !input.managedBox)) {
+    throw new Error(
+      "OCC_STOCK_MODEL_CONFIG_SHA256 requires stockTenantAdmission with the Strands Box Credential Proxy.",
+    );
   }
   if (compute.stockTenantAdmission === undefined) {
     return undefined;
   }
-  if (!modelOnly && launcher?.agentGrants !== undefined) {
-    throw new Error("Stock tenant admission requires a dedicated key without agentGrants.");
+  if (!modelOnly && input.managedBox) {
+    throw new Error("Stock tenant admission requires a dedicated key without Credential Proxy.");
   }
   const stockNamespace = input.kubernetesCompute
     ? StockKubernetesNamespace.from(compute as unknown as KubernetesComputeDriverOptions)
@@ -1267,12 +1241,22 @@ async function composeInstallationConfiguration(
     sandboxSelection?.id === "strands-box-sandbox"
       ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
       : undefined;
-  const boxGrants = asRecord(boxLauncher)?.agentGrants;
-  const stagedStrandsBoxGit =
-    tokenServiceId === "occ" &&
-    credentialProxy?.implementation === "strands-box" &&
-    Array.isArray(boxGrants) &&
-    asRecord(boxGrants[0])?.allowRepositoryAccess === true;
+  if (Object.hasOwn(asRecord(boxLauncher) ?? {}, "agentGrants")) {
+    throw new Error(
+      "stockLauncher.agentGrants is no longer supported. Review Agent and Source permissions before removing it. Select the Strands Box Credential Proxy for managed delivery.",
+    );
+  }
+  const managedBox = boxLauncher !== undefined && credentialProxy?.implementation === "strands-box";
+  const guardedBoxModel =
+    managedBox && asRecord(computeSelection.configuration)?.stockTenantAdmission !== undefined;
+  if (guardedBoxModel && repositoryConfiguration !== undefined) {
+    throw new Error(
+      environment.OCC_STOCK_MODEL_CONFIG_SHA256 === undefined
+        ? "Stock tenant admission requires a dedicated key without Credential Proxy."
+        : "Guarded stock Box permits only managed OpenAI inference.",
+    );
+  }
+  const stagedStrandsBoxGit = tokenServiceId === "occ" && managedBox && !guardedBoxModel;
   const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
     sandbox: sandboxSelection !== undefined,
     kubernetes: kubernetesCompute,
@@ -1328,8 +1312,8 @@ async function composeInstallationConfiguration(
     sandbox = Object.freeze({
       ...sandbox,
       configuredDriverId: sandbox.id,
-      id: launcher.agentGrants ? STRANDS_STAGED_MODEL_ID : STRANDS_STOCK_MODEL_ID,
-      ...(launcher.agentGrants && {
+      id: managedBox ? STRANDS_STAGED_MODEL_ID : STRANDS_STOCK_MODEL_ID,
+      ...(managedBox && {
         definition: {
           ...sandbox.definition,
           configurationContributions: [SandboxNetworkPolicyConfiguration],
@@ -1360,18 +1344,14 @@ async function composeInstallationConfiguration(
     }
   }
   if (
-    launcher?.agentGrants &&
+    managedBox &&
     (tokenServiceSelection?.implementation !== OCCTokenServiceDriver.implementation ||
       options.createSandboxDriver ||
-      sandboxNetworkPolicyCeiling?.length ||
-      (!launcher.agentGrants[0]?.allowRepositoryAccess && repositoryNetworkPolicyCeiling?.length))
+      sandboxNetworkPolicyCeiling?.length)
   ) {
     throw new Error(
       "Staged Strands Box requires the bundled Sandbox, OCC TokenService and no additional network grants.",
     );
-  }
-  if (launcher?.agentGrants && credentialProxy === undefined) {
-    throw new Error("Staged Strands Box requires an explicit drivers.credential_proxy selection.");
   }
   if (credentialProxy && (!sandbox || !tokenServiceSelection)) {
     throw new Error("drivers.credential_proxy requires drivers.sandbox and drivers.token_service.");
@@ -1456,6 +1436,7 @@ async function composeInstallationConfiguration(
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
     launcher,
+    managedBox,
     environment,
   });
   const namespaceBinding = environment.OCC_PREPROVISIONED_NAMESPACE;
@@ -1615,6 +1596,7 @@ async function composeInstallationConfiguration(
         sandbox.configuration as unknown as StrandsBoxOptions,
         {
           id: sandbox.id,
+          managed: managedBox,
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
@@ -1622,14 +1604,10 @@ async function composeInstallationConfiguration(
         },
       );
       if (credentialProxy) {
-        const grant = driver.agentResponsesGrant;
-        if (!grant) {
-          throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
-        }
         const proxy = new StrandsBoxCredentialProxyDriver(driver);
-        nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy, grant };
+        nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy };
         sandboxRegistration = new InstalledDriver(
-          { ...sandbox, configuration: strandsBoxRegistrationConfiguration(sandbox.configuration) },
+          { ...sandbox, configuration: sandboxRegistrationConfiguration(sandbox.configuration) },
           {
             capabilities: { sandbox: driver, credential_proxy: proxy },
           },
@@ -1674,7 +1652,7 @@ async function composeInstallationConfiguration(
       });
       nativeCredentialDelivery = { kind: "openshell", sandbox: driver, proxy };
       const configuration = {
-        sandbox: openShellRegistrationConfiguration(sandbox.configuration),
+        sandbox: sandboxRegistrationConfiguration(sandbox.configuration),
         backend: openShellBackend,
       };
       const shared = proxy.id === driver.id;
@@ -1721,7 +1699,6 @@ async function composeInstallationConfiguration(
         tokenServiceId === "occ" &&
         (nativeCredentialDelivery?.kind === "openshell" ||
           (nativeCredentialDelivery?.kind === "strands-box" &&
-            nativeCredentialDelivery.grant.allowRepositoryAccess === true &&
             hasGitHubApiEndpoint(nativeCredentialDelivery.sandbox)));
       repositoryRuntime = composeLiveRepositoryPolicy(
         { backend: repositoryBackend, selection: repoSelection },

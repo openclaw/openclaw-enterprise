@@ -2291,6 +2291,44 @@ test("OpenShell Source notification checks a Sandbox attached during resolution 
   assert.equal(f.state.updates.length, 0);
 });
 
+test("OpenShell Source notification with recipient still checks every Sandbox attached to the shared Provider", async (t) => {
+  const f = await fixture(t);
+  await f.configure();
+  f.observeServing();
+  const peer = addSecondSandboxTarget(f);
+  peer.sandbox.spec.providers.push(f.state.provider!.metadata.name);
+  let checkedPeer = false;
+  f.proxy.bindSourceRevisionResolver(async (_sourceRef, agentId) => {
+    if (agentId === peer.context.revision.agentId) {
+      checkedPeer = true;
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    assert.equal(agentId, f.context.revision.agentId);
+    return { revision: f.context.revision, activeBindingRefs: new Set([binding.bindingRef]) };
+  });
+
+  // OpenShell updates a single shared Provider object under OCC custody, so recipient scoping
+  // on a targeted retry must not bypass authorization checks for sibling Sandboxes attached to it.
+  const resolutionsBefore = f.resolutions();
+  await assert.rejects(
+    f.proxy.notifyCredentialUpdated(
+      {
+        sourceRef: binding.sourceRef,
+        recipient: {
+          agentId: f.context.revision.agentId,
+          revisionId: f.context.revision.id,
+        },
+      },
+      f.suppliedBinding.resolveCredential,
+      t.signal,
+    ),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(checkedPeer, true);
+  assert.equal(f.resolutions(), resolutionsBefore);
+  assert.equal(f.state.updates.length, 0);
+});
+
 test("OpenShell Source notification fails closed when sourceRevisionResolver is unbound for non-repository Sources", async (t) => {
   const f = await fixture(t);
   await f.configure();
@@ -7352,29 +7390,14 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
         api: boolean,
         downloads?: boolean,
         mode: "public-https-443" | "pinned-endpoints" = "public-https-443",
-        repositoryAccess = true,
       ) => {
         const tenant = kubernetesNamespaceName(namespace.id);
         const options = boxSelection(tenant, "amd64");
         return new StrandsBoxSandboxDriver(
           {
             ...options,
-            kubernetes: {
-              ...options.kubernetes,
-              stockLauncher: {
-                namespace: tenant,
-                agentGrants: [
-                  {
-                    profile: "openai-responses",
-                    agentId: "agent-fixture",
-                    sourceId: "model-fixture",
-                    allowRepositoryAccess: repositoryAccess,
-                    ...(downloads === undefined ? {} : { allowActionsDownloads: downloads }),
-                  },
-                ],
-              },
-            },
             policy: {
+              ...(downloads === undefined ? {} : { deploymentNetworkGrants: downloads }),
               network: {
                 egressMode: mode,
                 endpoints: [
@@ -7386,6 +7409,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
             },
           },
           {
+            managed: true,
             id: "strands-box-sandbox",
             authentication: { mode: "inCluster" },
             dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
@@ -7527,13 +7551,6 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
           sandbox: box(true, undefined, "pinned-endpoints"),
           enforceAdmissionOptOut: false,
         })?.deploymentNetworkGrants,
-        undefined,
-      );
-      assert.equal(
-        admitGitHubRepositoryCredentials(actionsReg, {
-          ...input,
-          sandbox: box(true, undefined, "public-https-443", false),
-        }),
         undefined,
       );
       assert.equal(

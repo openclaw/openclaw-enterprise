@@ -60,6 +60,15 @@ test("guarded stock tenant admission requires independent approval of the exact 
   const namespaceName = kubernetesNamespaceName(namespaceId);
   installation.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace = namespaceName;
 
+  // An old allowlist must never be silently discarded.
+  const old = structuredClone(installation);
+  Object.assign(old.drivers.sandbox.configuration.kubernetes.stockLauncher, {
+    agentGrants: [
+      { profile: "openai-responses", agentId: "previous-agent", sourceId: "previous-source" },
+    ],
+  });
+  await assert.rejects(loadInstallationFile(t, old), /Review Agent and Source permissions/);
+
   // The same managed Source installation remains valid outside the dedicated-key pilot.
   await loadInstallationFile(t, installation);
   Object.assign(installation.drivers.compute.configuration, {
@@ -70,7 +79,10 @@ test("guarded stock tenant admission requires independent approval of the exact 
       policyVersion: "v1.36",
     },
   });
-  await assert.rejects(loadInstallationFile(t, installation), /dedicated key without agentGrants/);
+  await assert.rejects(
+    loadInstallationFile(t, installation),
+    /dedicated key without Credential Proxy/,
+  );
 
   const approve = (config: unknown) => ({
     environment: {
@@ -106,30 +118,51 @@ test("guarded stock tenant admission requires independent approval of the exact 
     /only managed OpenAI inference/,
   );
 
-  // A stale mount must not select the pilot or move approval to another Agent.
+  // A stale mount must not select the pilot or move approval to another Namespace.
+  const otherNamespaceId = "ns_33333333-3333-4333-8333-333333333333";
+  const otherNamespaceName = kubernetesNamespaceName(otherNamespaceId);
   const changed = structuredClone(installation);
-  const launcher = changed.drivers.sandbox.configuration.kubernetes.stockLauncher;
-  launcher.agentGrants[0]!.agentId = "agt_22222222-2222-4222-8222-222222222222";
+  changed.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace = otherNamespaceName;
+  Object.assign(changed.drivers.compute.configuration, {
+    stockTenantAdmission: {
+      namespaceId: otherNamespaceId,
+      namespaceName: otherNamespaceName,
+      namespaceUid: "44444444-4444-4444-8444-444444444444",
+      policyVersion: "v1.36",
+    },
+  });
   await assert.rejects(
     loadInstallationFile(t, changed, approved),
     /approved stock model configuration/,
   );
-  Reflect.deleteProperty(launcher, "agentGrants");
-  Reflect.deleteProperty(changed.drivers, "credential_proxy");
+  const pilot = structuredClone(installation);
+  Reflect.deleteProperty(pilot.drivers, "credential_proxy");
   await assert.rejects(
-    loadInstallationFile(t, changed, approved),
+    loadInstallationFile(t, pilot, approved),
     /approved stock model configuration/,
   );
   await assert.rejects(
-    loadInstallationFile(t, changed, approve(changed)),
-    /requires a bound model grant/,
+    loadInstallationFile(t, pilot, approve(pilot)),
+    /requires stockTenantAdmission with the Strands Box Credential Proxy/,
   );
 
   // Even an independently approved file cannot widen this profile.
-  const git = structuredClone(installation);
-  Object.assign(git.drivers.sandbox.configuration.kubernetes.stockLauncher.agentGrants[0]!, {
-    allowRepositoryAccess: true,
-  });
+  const git = {
+    ...structuredClone(installation),
+    repository: {
+      id: "github-repo",
+      configuration: { sessionDurationSeconds: 600 },
+      policyMode: "built-in",
+    },
+    backend: [
+      {
+        id: "github-backend",
+        type: "github",
+        drivers: { repo: "github-repo" },
+        configuration: {},
+      },
+    ],
+  };
   await assert.rejects(loadInstallationFile(t, git, approve(git)), /only managed OpenAI inference/);
   const extra = structuredClone(installation);
   const network = extra.drivers.sandbox.configuration.policy.network;
@@ -143,7 +176,7 @@ test("guarded stock tenant admission requires independent approval of the exact 
   Reflect.deleteProperty(installation.drivers.compute.configuration, "stockTenantAdmission");
   await assert.rejects(
     loadInstallationFile(t, installation, approve(installation)),
-    /requires a bound model grant/,
+    /requires stockTenantAdmission with the Strands Box Credential Proxy/,
   );
 });
 

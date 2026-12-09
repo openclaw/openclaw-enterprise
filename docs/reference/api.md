@@ -88,7 +88,7 @@ the paths.
 
 | Resource | Operations |
 | --- | --- |
-| [Authentication](#authentication) | 23 operations |
+| [Authentication](#authentication) | 31 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 15 operations |
@@ -128,6 +128,14 @@ the paths.
 | [`POST /api/auth/providers/oidc/start`](#post-apiauthprovidersoidcstart) | Start OIDC sign-in for an enrolled account |
 | [`GET /api/auth/recovery`](#get-apiauthrecovery) | Inspect the recovery account designation |
 | [`POST /api/auth/recovery`](#post-apiauthrecovery) | Move the recovery designation to another Installation administrator |
+| [`GET /api/auth/scim`](#get-apiauthscim) | Inspect SCIM configuration and prerequisites |
+| [`POST /api/auth/scim/disable`](#post-apiauthscimdisable) | Disable SCIM and resume the configured OIDC sign-in enrollment rules |
+| [`POST /api/auth/scim/enable`](#post-apiauthscimenable) | Enable SCIM provisioning |
+| [`POST /api/auth/scim/groups/disable`](#post-apiauthscimgroupsdisable) | Pause group synchronization and retain memberships |
+| [`POST /api/auth/scim/groups/enable`](#post-apiauthscimgroupsenable) | Enable directory group synchronization |
+| [`POST /api/auth/scim/token/issue`](#post-apiauthscimtokenissue) | Issue the first SCIM bearer token |
+| [`POST /api/auth/scim/token/revoke`](#post-apiauthscimtokenrevoke) | Revoke the SCIM bearer token |
+| [`POST /api/auth/scim/token/rotate`](#post-apiauthscimtokenrotate) | Rotate the SCIM bearer token |
 | [`POST /api/auth/service-keys`](#post-apiauthservicekeys) | Issue a service API key |
 | [`DELETE /api/auth/service-keys/{keyId}`](#delete-apiauthservicekeyskeyid) | Revoke a service API key |
 | [`GET /api/auth/session`](#get-apiauthsession) | Inspect authentication without revealing session tokens |
@@ -1180,6 +1188,852 @@ Example response
     "methodId": "method-recovery-password",
     "principalId": "principal-recovery-administrator",
     "userId": "user-recovery-admin"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /api/auth/scim`
+
+<span id="get-apiauthscim"></span>
+
+Inspect SCIM configuration and prerequisites
+
+**Operation ID:** `getScimConfiguration`
+
+**Permissions:** Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `ScimConfigurationStatus` | Yes | — |
+| `data.availability` | `object or object` | Yes | — |
+| `data.baseUrl` | `string` | Yes | — |
+| `data.capabilities` | `object` | Yes | — |
+| `data.capabilities.groups` | `boolean` | Yes | — |
+| `data.capabilities.users` | `true` | Yes | — |
+| `data.configured` | `boolean` | Yes | — |
+| `data.enabled` | `boolean` | Yes | — |
+| `data.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.oidc` | `object or null` | Yes | — |
+| `data.providerId` | `string or null` | Yes | — |
+| `data.sourceId` | `string or null` | Yes | — |
+| `data.token` | `object` | Yes | — |
+| `data.token.active` | `boolean` | Yes | — |
+| `data.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "availability": {
+      "available": true
+    },
+    "baseUrl": "https://control.example.com/scim/v2",
+    "capabilities": {
+      "groups": false,
+      "users": true
+    },
+    "configured": true,
+    "enabled": true,
+    "lastOperation": "issue",
+    "oidc": {
+      "clientId": "example-client",
+      "displayName": "Example identity provider",
+      "enrollment": {
+        "assignGroups": true,
+        "createAccount": true
+      },
+      "issuer": "https://identity.example.com"
+    },
+    "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sourceId": "directory",
+    "token": {
+      "active": true,
+      "generation": 1
+    },
+    "version": 2
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/disable`
+
+<span id="post-apiauthscimdisable"></span>
+
+Disable SCIM and resume the configured OIDC sign-in enrollment rules
+
+**Operation ID:** `disableScim`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 3
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": false,
+      "lastOperation": "disable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": false,
+        "generation": 3
+      },
+      "version": 4
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/enable`
+
+<span id="post-apiauthscimenable"></span>
+
+Enable SCIM provisioning
+
+**Operation ID:** `enableScim`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 0
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "enable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": false,
+        "generation": 0
+      },
+      "version": 1
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/groups/disable`
+
+<span id="post-apiauthscimgroupsdisable"></span>
+
+Pause group synchronization and retain memberships
+
+**Operation ID:** `disableScimGroups`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 3
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "groups.disable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 1
+      },
+      "version": 4
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/groups/enable`
+
+<span id="post-apiauthscimgroupsenable"></span>
+
+Enable directory group synchronization
+
+**Operation ID:** `enableScimGroups`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 2
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": true,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "groups.enable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 1
+      },
+      "version": 3
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/token/issue`
+
+<span id="post-apiauthscimtokenissue"></span>
+
+Issue the first SCIM bearer token
+
+**Operation ID:** `issueScimToken`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 1
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.bearer` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "bearer": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "issue",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 1
+      },
+      "version": 2
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/token/revoke`
+
+<span id="post-apiauthscimtokenrevoke"></span>
+
+Revoke the SCIM bearer token
+
+**Operation ID:** `revokeScimToken`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 2
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "revoke",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": false,
+        "generation": 2
+      },
+      "version": 3
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/token/rotate`
+
+<span id="post-apiauthscimtokenrotate"></span>
+
+Rotate the SCIM bearer token
+
+**Operation ID:** `rotateScimToken`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 2
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.bearer` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "bearer": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "rotate",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 2
+      },
+      "version": 3
+    }
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -15481,6 +16335,8 @@ Reusable schema names are referenced by operation request and response tables.
 | `PushAgentCredentialsResponse` | `object` |
 | `RegisterGitHubAppTokenServiceSourceBody` | `object` |
 | `RegisterTokenServiceSourceBody` | `object` |
+| `ScimAdministrationError` | `object` |
+| `ScimConfigurationStatus` | `object` |
 | `UpdateTokenServiceSourceBody` | `object` |
 | `SafeJsonValue` | `string or boolean or number or null or array<SafeJsonValue> or object<string, SafeJsonValue>` |
 | `PluginDriverIdentity` | `object` |
