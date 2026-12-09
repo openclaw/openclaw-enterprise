@@ -5,6 +5,11 @@ import type {
   SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
+import {
+  createPostgresAuditOtlp,
+  prepareAuditOtlp,
+  type AuditOtlpClaim,
+} from "./postgres-audit-otlp.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
@@ -797,6 +802,24 @@ export class PostgresPlatformState implements PlatformStateStore {
   async boundAgentAuditTransaction(unit: PlatformUnitOfWork): Promise<void> {
     await boundAgentAuditTransaction((statement, parameters) =>
       this.queryInTransaction(unit, statement, parameters),
+    );
+  }
+
+  auditOtlpOutbox(installationId: string, destinationId: string) {
+    return createPostgresAuditOtlp(this.pool, installationId, destinationId);
+  }
+
+  async prepareAuditOtlp(
+    unit: PlatformUnitOfWork,
+    claim: AuditOtlpClaim,
+    destinationId: string,
+    ids: readonly string[],
+  ) {
+    return prepareAuditOtlp(
+      (statement, values) => this.queryInTransaction(unit, statement, values),
+      claim,
+      destinationId,
+      ids,
     );
   }
 

@@ -35,6 +35,7 @@
     "tests/integration/postgres-repository-broker-receipts.test.ts",
     "tests/integration/postgres-worker-stale-claim.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
+    "tests/integration/postgres-audit-otlp.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
@@ -433,6 +434,13 @@
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
         "a stale worker whose held interval renewal succeeds after a takeover stopped its effect first"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-audit-otlp.test.ts",
+      "expectedTests": [
+        "Agent audit export transmits only approved metadata and bounds retries across worker replicas",
+        "Audit expiry, IAM revocation, and accepted purge cancel pending export while overload preserves the ledger"
       ]
     },
     {

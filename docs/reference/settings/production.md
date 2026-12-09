@@ -157,6 +157,9 @@ Secret via `controlPlaneAudit.contentEncryptionSecretName`
 (`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
 omitting it falls back to `OCC_AUTH_SECRET` for demos.
 
+See [Export Agent audit metadata](../../guides/topics/audit-export.md) to configure
+a separate authenticated OpenTelemetry Collector.
+
 ### External sign-in and trusted proxies
 
 These optional variables reach only the API, never other workloads.

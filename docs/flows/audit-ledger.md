@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/4c414e66-bc17-402e-a0d3-557e500f9117"
 ---
 
 # Audit ledger flow
@@ -232,6 +232,7 @@ the native Credential Proxy does not issue those receipts.
 ## Related docs
 
 - [Audit log](../guides/topics/audit-log.md)
+- [Agent audit export flow](audit-otlp-export.md)
 - [Namespace IAM policy flow](namespace-iam-policy.md)
 - [Controller worker and durable reconciliation](controller-worker.md)
 - [Logging flow](common-logging.md)
@@ -241,6 +242,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 22:40: Link the Agent audit export flow. (authoring-run/4c414e66-bc17-402e-a0d3-557e500f9117 - f2afc07ae4a3cbd04fcfd72519f0e02e991e4585)
 
 - 2026-12-07 09:48: Trace rejection of the retired OpenShell exporter at chart render. (authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526 - e492eb277c369a3dc90ca2202816c3b09f4ed23c)
 

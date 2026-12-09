@@ -381,6 +381,11 @@ export {
 } from "./state/human-authentication-maintenance.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
 export type {
+  AuditOtlpClaim,
+  AuditOtlpEvent,
+  AuditOtlpOutbox,
+} from "./state/postgres-audit-otlp.ts";
+export type {
   AgentAuditState,
   AgentScope,
   RuntimeEvidence,
