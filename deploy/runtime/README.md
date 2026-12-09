@@ -248,7 +248,7 @@ clawhub inspect "$(jq -r .clawhub.skill "$manifest")" \
     'any(.version.files[]; .path == "SKILL.md" and .sha256 == $sha)'
 ```
 
-The build checks both skills, the platform [archive](https://github.com/openclaw/gogcli/releases/tag/v0.46.0),
+The build checks both skills, the platform [archive](https://github.com/openclaw/gogcli/releases/tag/v0.48.3),
 and the binary digest and version.
 
 After [Plugin selection](../../docs/guides/topics/plugins-configure.md#use-the-console),
