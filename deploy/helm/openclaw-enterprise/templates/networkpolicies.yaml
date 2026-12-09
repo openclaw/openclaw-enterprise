@@ -38,6 +38,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: openclaw-enterprise-control-plane-egress
+{{- with include "openclaw.networkPolicy.signInEgressNotice" . }}
+  # {{ . }}
+{{- end }}
 spec:
   podSelector:
     matchLabels:

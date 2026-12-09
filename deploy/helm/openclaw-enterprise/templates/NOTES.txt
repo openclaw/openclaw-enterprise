@@ -6,6 +6,10 @@ It reads the selected Secret and writes no credentials to the old volume.
 Keep the original values. To prepare a copy for a future install, see
 occ installation migrate-values --help.
 {{- end }}
+{{- with include "openclaw.networkPolicy.signInEgressNotice" . }}
+
+{{ . }}
+{{- end }}
 {{- with include "openclaw.trustedProxy.notice" . }}
 
 {{ . }}

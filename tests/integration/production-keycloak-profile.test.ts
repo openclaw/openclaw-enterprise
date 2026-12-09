@@ -65,13 +65,37 @@ test(
     assert.deepEqual(preflight.errors, []);
     assert.deepEqual(preflight.warnings, []);
 
-    const documents = (await parseProductionChart(helmTemplate({ directory }))).map(record);
+    const manifests = helmTemplate({ directory });
+    const documents = (await parseProductionChart(manifests)).map(record);
     const api = documents.find(
       (document) =>
         document.kind === "Deployment" &&
         record(document.metadata).name === "openclaw-enterprise-api",
     );
     assert.ok(api, "the API Deployment must render");
+    // Helm can retain either provider’s settings during an upgrade, even for a disabled provider.
+    const controlPlaneEgress = (document: Data) =>
+      document.kind === "NetworkPolicy" &&
+      record(document.metadata).name === "openclaw-enterprise-control-plane-egress";
+    const policy = documents.find(controlPlaneEgress);
+    assert.ok(policy);
+    assert.deepEqual(record(policy.spec).egress, [{}]);
+    assert.doesNotMatch(manifests, /egressCidrs/);
+    for (const provider of ["oidc", "google"]) {
+      const legacy = helmTemplate({ directory }, [], "oce", [
+        "--is-upgrade",
+        "--set",
+        `auth.${provider}.egressCidrs[0]=192.0.2.50/32`,
+      ]);
+      assert.ok(legacy.includes(`auth.${provider}.egressCidrs`));
+      assert.match(legacy, /WARNING: .*unrestricted egress/);
+      assert.doesNotMatch(legacy, /192\.0\.2\.50/);
+      assert.deepEqual(
+        (await parseProductionChart(legacy)).map(record).find(controlPlaneEgress),
+        policy,
+      );
+    }
+
     const pod = record(record(record(api.spec).template).spec);
     const apiContainer = array(pod.containers)
       .map(record)
