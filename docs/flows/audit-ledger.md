@@ -1,17 +1,16 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/9e46f731-06c7-47e0-9064-468dee84af41"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d"
 ---
 
 # Audit ledger flow
 
 ## Overview
 
-OCC records control-plane and runtime observations in PostgreSQL. Permission,
-claim, approval, and business-state checks determine whether work may proceed.
-Most audit delivery runs independently and may be delayed or lost. Historical events
-that describe durable admission retain their original meaning.
+OCC records control-plane and runtime observations in PostgreSQL. Permissions,
+claims, approvals and business state govern execution. Independent delivery can
+lag or lose events. Historical admission records retain their original meaning.
 
 ## Entry Points
 
@@ -232,13 +231,14 @@ Namespace read and exact `read_audit`, respects retained denies and returns no c
 
 ### 8. Archive status does not gate Agent work
 
-When enabled, `audit-archive.yaml` runs one StatefulSet replica. Helm `--wait`
-includes its Pod. The reader mounts the retained disk read-only. Under the writer
-lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter`
-probes capacity and atomically publishes synced files without replacement.
-`handleAuditPolicyOperation` rechecks authority after I/O. `fetchArchiveStatus`
-rejects inconsistent capacity or timestamps and preserves valid worker progress
-across local faults. `ArchiveCapacitySamples` retains one sample.
+Helm waits for the reader's TCP listener independently of writer health.
+`audit-archive.yaml` mounts the reader's disk read-only. `archive-storage.mjs`
+closes the listener on termination. Under lock,
+`apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume` checks identity.
+`createArchiveWriter` publishes synced files without replacement.
+`fetchArchiveStatus` validates capacity and timestamps,
+preserving progress across local faults. `ArchiveCapacitySamples` keeps one sample.
+`handleAuditPolicyOperation` reauthorizes after I/O.
 
 ## Debugging and Verification
 
@@ -258,6 +258,10 @@ across local faults. `ArchiveCapacitySamples` retains one sample.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 09:59: Combine readiness and monitoring. (authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d - b5973ef1026f9e8dcde4ef1844c7a35f90a67832)
+
+- 2026-12-09 08:59: Trace reader readiness and shutdown. (authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d - 8bf214528544d2e0a575b6fa7bfcfccb607db74d)
 
 - 2026-12-08 20:27: Trace opt-in archive monitoring. (authoring-run/9e46f731-06c7-47e0-9064-468dee84af41 - 7e45c4144fd697c5cba5998668ca8af991b934bd)
 

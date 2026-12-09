@@ -24,12 +24,10 @@ named class. For an operator-owned claim, supply the same `existingClaim`
 every time. Use a dedicated filesystem that supports file locks, hard links,
 directory sync and writes by UID and GID 1000.
 
-If an earlier installation has the managed claim `openclaw-enterprise-audit-archive`,
-set `existingClaim` to that exact name and preserve its location ID, size and class.
-Replace any previous `auto` value with a boolean. Helm checks live ownership and
-refuses conflicting selections. Offline templates and Argo CD cannot inspect
+Helm checks live ownership and refuses conflicting selections when it can query
+the cluster. Offline templates and Argo CD cannot inspect
 cluster state. Verify retained claim names, UIDs and backing volumes before syncing,
-rolling back or reinstalling. Never delete a claim to clear a failed rollout.
+rolling back or reinstalling. Preserve any claim that has ever held data.
 Kubernetes can provision a new, empty disk if a template claim is removed.
 
 The writer takes an exclusive filesystem lock and records the release, namespace,
@@ -40,21 +38,51 @@ The coordinated upgrader records the first observed claim UID and volume binding
 and checks them across retries and rollback. It cannot detect a replacement that
 predates the first observation. Back up the claim separately from PostgreSQL.
 
-## Installation and recovery
+## Expand a bound claim
 
-With storage enabled, Helm `--wait` waits for the archive Pod. A missing claim
-or pending volume can therefore time out installation or upgrade even when the
-API and worker are healthy. Check the release and installation receipt before
-retrying. Restore the original binding and follow the normal upgrade recovery
-procedure. Same-candidate rollback requires a bound claim. Do not repeat an
-uncertain installation.
+Back up the disk and check that its StorageClass allows expansion and the driver
+supports it. Increase the storage request on the bound PVC directly. Keep
+`auditArchive.size` and `auditArchive.storageClass` unchanged. The StatefulSet
+claim template is immutable. For example, after growing a `10Gi` claim to
+`20Gi`, keep `10Gi` in Helm on upgrade and re-enablement. The retained PVC
+must request at least that much. Verify the claim UID and volume name stayed
+the same and that both the PVC capacity and filesystem have grown.
 
-Kubernetes replaces deleted Pods and restarts exited containers. The writer
-retries lock failures with capped backoff. A running Pod can still report
-unavailable storage. Helm supplies `OCC_CHART_AUDIT_ARCHIVE` to the API for
-on-demand checks.
+## Recover a pending claim
+
+With storage enabled, Helm `--wait` waits for the archive Pod and the reader's
+TCP listener. A pending claim can time out the rollout even when the API and
+worker are healthy. Check `helm status`, the installation receipt, and the
+events from `kubectl describe pvc` and `kubectl describe pod` in the release
+namespace. Prefer making the requested class or capacity available and
+retrying with unchanged values.
+
+For an [interrupted installation](../../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
+or [coordinated upgrade](../../guides/deploy/production-upgrade-recovery.md),
+reconcile the original attempt first. [Same-candidate rollback](../../guides/deploy/production-helm-recovery.md)
+requires the original bound claim. Never replace a claim recorded by recovery,
+an operator-owned claim, or a previously bound disk. If its history is uncertain,
+stop and verify it with the storage administrator.
+
+For a direct Helm rollout with a wrong initial size or class, use these steps
+only for a newly generated claim that has **never bound or held data**.
+
+1. Pause competing reconciliation. Verify the release, namespace, claim UID
+   and creation history. Rule out provisioning in progress, a matching volume
+   or any prior use. A `Pending` phase alone is insufficient.
+2. Delete only the archive StatefulSet and wait for its Pod to disappear.
+   Recheck that the same PVC is still `Pending`, with no `spec.volumeName` or
+   backing volume. Delete only that PVC with UID and resource-version
+   preconditions. Stop if either changed.
+3. Upgrade the same release with the corrected values and `--wait`. Confirm the
+   new claim is bound and the reader is ready before resuming reconciliation.
 
 ## Check availability
+
+Kubernetes replaces deleted Pods and restarts exited containers. The reader
+closes its listener on termination. The writer retries lock failures with capped
+backoff. A ready reader can report unavailable storage. Helm supplies
+`OCC_CHART_AUDIT_ARCHIVE` to the API for on-demand checks.
 
 When Control Plane audit is enabled, an authorized administrator can call
 `GET /installation/audit-storage-status`. Its default response retains the legacy shape.

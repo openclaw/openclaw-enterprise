@@ -13,7 +13,7 @@ if (!locationId || !directory) {
 if (role === "writer") {
   await prepareArchiveVolume(directory, locationId, process.env.OCC_AUDIT_ARCHIVE_OWNER);
 }
-await startArchiveService({
+const server = await startArchiveService({
   role,
   locationId,
   directory,
@@ -24,3 +24,7 @@ await startArchiveService({
     ? { writerStatusUrl: "http://127.0.0.1:8081/internal/audit-archive/status" }
     : {}),
 });
+
+const shutdown = () => server.close();
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

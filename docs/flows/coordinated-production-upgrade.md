@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-08
-last_updated_session: authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007
+updated: 2026-12-09
+last_updated_session: authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d
 ---
 
 # Production image upgrade flow
@@ -112,7 +112,7 @@ and live mappings; invalid evidence fails.
 `scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
 Exceptions cover curated Codex plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`scripts/upgrade-helm-state.py:verify_archive_identity` binds the StatefulSet claim UID and volume across retries and rollback. Helm waits for enabled archive Pods.
+`scripts/upgrade-helm-state.py:verify_archive_identity` accepts PVC growth beyond the immutable template size. Helm waits for the archive reader.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
@@ -210,12 +210,11 @@ Before retry, verify migration mode, handoff identities, ownership, zero replica
 no deletion or Pods, and the Worker receipt. Recheck Helm status and initializers.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
-`scripts/upgrade-helm-state.py:recover` checks the original Helm payload, release ownership, manifest namespaces,
-completed Job and Pod, and security contexts. Recovery compares Kubernetes quantities and
-checks source or inherited claim observations through rollback and resume.
-`check-recovery` repeats admission before preflight
-and dispatch, including both application identities. Accepted or uncertain recovery
-permits readback only.
+`scripts/upgrade-helm-state.py:recover` verifies the original Helm payload, ownership,
+manifest namespaces, completed Job and Pod, security contexts and Kubernetes quantities.
+Retries, rollback and resume preserve the observed claim UID and volume.
+`check-recovery` rechecks admission and both application identities before preflight
+and dispatch. Accepted or uncertain recovery permits readback only.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
 `verify_workload_changes` checks retired entries before rollback and changed selections
@@ -374,6 +373,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 08:59: Accommodate archive PVC expansion. (authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d - 8bf214528544d2e0a575b6fa7bfcfccb607db74d)
 
 - 2026-12-08 20:04: Track the retained StatefulSet claim and volume binding. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 

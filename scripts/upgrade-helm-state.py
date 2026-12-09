@@ -139,27 +139,21 @@ def attempt(directory, nonce=None):
 
 
 def validate_archive_transition(baseline, candidate):
-    before = documents(read(baseline))[0].get("auditArchive")
+    before = documents(read(baseline))[0].get("auditArchive", {})
     after = documents(read(candidate))[0].get("auditArchive")
-    require(before is None or isinstance(before, dict), "installed archive settings are invalid")
+    require(isinstance(before, dict) and type(before.get("enabled", False)) is bool,
+            "installed archive settings are invalid")
     require(isinstance(after, dict) and type(after.get("enabled")) is bool,
             "archive transitions require an explicit boolean enabled setting")
-    allowed = {"enabled", "locationId", "size", "storageClass", "existingClaim", "_provisionClaim"}
+    allowed = {"enabled", "locationId", "size", "storageClass", "existingClaim"}
     require(not (set(after) - allowed), "archive transition contains unknown settings")
-    require(after.get("_provisionClaim") == (before or {}).get("_provisionClaim"),
-            "archive provisioning evidence cannot be changed by an operator candidate")
-    if after["enabled"] is False:
+    if not after["enabled"]:
         require({key: value for key, value in after.items() if key != "enabled"} ==
-                {key: value for key, value in (before or {}).items() if key != "enabled"},
+                {key: value for key, value in before.items() if key != "enabled"},
                 "disabling archive storage may change only enabled")
     else:
-        # An earlier enabled chart used a retained hook claim. Moving to the
-        # StatefulSet may only make that exact existing disk explicit.
-        legacy = (before or {}).get("enabled") is True and not before.get("existingClaim") and (
-            after == {**before, "existingClaim": ARCHIVE_NAME})
-        require((before or {}).get("enabled", False) in (False, "auto") or legacy,
-                "archive settings on an enabled installation are protected")
-        if (before or {}).get("existingClaim"):
+        require(not before.get("enabled"), "archive settings on an enabled installation are protected")
+        if before.get("existingClaim"):
             require(after.get("existingClaim") == before["existingClaim"]
                     and after.get("locationId", "primary") == before.get("locationId", "primary"),
                     "preserve the configured archive claim and location on re-enablement")
@@ -196,59 +190,55 @@ def verify_archive_identity(directory, candidate, release, namespace, kubeconfig
     require(isinstance(name, str) and re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", name)
             and isinstance(location, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", location)
             and archive.get("existingClaim") != ARCHIVE_CLAIM, "archive selection is invalid")
-    # StatefulSet PVCs are not in Helm's manifest. Check both reserved names:
-    # the earlier chart's retained hook must never be shadowed by a new disk.
     before = load(directory / "before-helm-status.json")
     manifest = before.get("manifest", "")
     records = [doc for doc in (documents(manifest.encode()) if manifest.strip() else [])
-               if doc.get("kind") in ("ConfigMap", "StatefulSet")
-               and doc.get("metadata", {}).get("name") == ARCHIVE_NAME]
+               if doc.get("kind") == "StatefulSet" and doc.get("metadata", {}).get("name") == ARCHIVE_NAME]
     require(len(records) <= 1, "archive predecessor contains conflicting identities")
     if records:
         record = records[0]
-        legacy = record["kind"] == "ConfigMap"
-        identity = record.get("data", {}) if legacy else record["metadata"].get("annotations", {})
+        identity = record["metadata"].get("annotations", {})
         require(archive_owned(record, release)
-                and identity.get("claim" if legacy else "openclaw.dev/archive-claim") == name
-                and identity.get("locationId" if legacy else "openclaw.dev/archive-location-id") == location,
+                and identity.get("openclaw.dev/archive-claim") == name
+                and identity.get("openclaw.dev/archive-location-id") == location,
                 "preserve the active archive claim and location ID")
         if not (directory / "helm-started").exists():
-            live = archive_get(record["kind"].lower(), ARCHIVE_NAME, kubeconfig, context, namespace)
+            live = archive_get("statefulset", ARCHIVE_NAME, kubeconfig, context, namespace)
             require(live and archive_owned(live, release)
-                    and (live.get("data") == identity if legacy
-                         else contains(live["metadata"].get("annotations", {}), identity)),
+                    and contains(live["metadata"].get("annotations", {}), identity),
                     "live archive identity differs from the deployed predecessor")
-    selected = None
-    for claim_name in dict.fromkeys((ARCHIVE_NAME, ARCHIVE_CLAIM, name)):
-        claim = archive_get("persistentvolumeclaim", claim_name, kubeconfig, context, namespace)
-        if not claim:
-            continue
-        metadata = claim["metadata"]
-        spec = claim["spec"]
-        require(claim_name == name and metadata.get("name") == name and metadata.get("uid")
-                and not metadata.get("deletionTimestamp") and spec.get("volumeMode", "Filesystem") == "Filesystem",
-                "archive claim conflicts with the selected volume or is being deleted")
-        if name in (ARCHIVE_NAME, ARCHIVE_CLAIM):
-            require(archive_owned(claim, release) and spec.get("accessModes") == ["ReadWriteOnce"]
-                    and metadata.get("annotations", {}).get("openclaw.dev/archive-location-id") == location,
-                    "retained archive claim owner or location differs")
-            size = spec.get("resources", {}).get("requests", {}).get("storage")
-            require(resource_quantities_equal([[size, str(archive.get("size", "10Gi"))]]),
-                    "archive claim storage quantity differs from its candidate")
-            storage_class = archive.get("storageClass")
-            require(not storage_class or ("" if storage_class == "-" else storage_class) == (spec.get("storageClassName") or ""),
-                    "retained archive claim StorageClass differs")
-        selected = claim
+    # The StatefulSet's retained PVC is absent from Helm's manifest. An operator
+    # claim must not silently replace it when re-enabling storage.
+    if name != ARCHIVE_CLAIM:
+        require(not archive_get("persistentvolumeclaim", ARCHIVE_CLAIM, kubeconfig, context, namespace),
+                "retained archive claim conflicts with the selected volume")
+    selected = archive_get("persistentvolumeclaim", name, kubeconfig, context, namespace)
     # Bind the first observation before another render can fail. Every retry,
     # rollback and resume shares this immutable receipt, even across attempts.
     receipt = directory / "archive-claim.json"
-    if not selected:
+    if selected is None:
         require(not (required or records or archive.get("existingClaim") or receipt.exists() or receipt.is_symlink()),
                 "previously selected archive claim is absent")
         return None
-    stage_json(receipt, {"name": name, "uid": selected["metadata"]["uid"], "release": release,
+    metadata = selected["metadata"]
+    spec = selected["spec"]
+    require(metadata.get("name") == name and metadata.get("uid")
+            and not metadata.get("deletionTimestamp") and spec.get("volumeMode", "Filesystem") == "Filesystem",
+            "archive claim conflicts with the selected volume or is being deleted")
+    if name == ARCHIVE_CLAIM:
+        require(archive_owned(selected, release) and spec.get("accessModes") == ["ReadWriteOnce"]
+                and metadata.get("annotations", {}).get("openclaw.dev/archive-location-id") == location,
+                "retained archive claim owner or location differs")
+        # A PVC may have grown since the immutable claim template was created.
+        size = spec.get("resources", {}).get("requests", {}).get("storage")
+        require(resource_quantities_match([[size, str(archive.get("size", "10Gi"))]], allow_expansion=True),
+                "archive claim storage must be at least the initial request")
+        storage_class = archive.get("storageClass")
+        require(not storage_class or ("" if storage_class == "-" else storage_class) == (spec.get("storageClassName") or ""),
+                "retained archive claim StorageClass differs")
+    stage_json(receipt, {"name": name, "uid": metadata["uid"], "release": release,
                          "namespace": namespace, "locationId": location}, "archive claim identity changed")
-    volume = selected["spec"].get("volumeName")
+    volume = spec.get("volumeName")
     binding = directory / "archive-volume.json"
     if volume:
         stage_json(binding, {"volumeName": volume}, "archive volume binding changed")
@@ -449,21 +439,23 @@ def same_security_context(actual, expected):
     return ({} if left is None else left) == ({} if right is None else right)
 
 
-def resource_quantities_equal(quantities):
+def resource_quantities_match(quantities, *, allow_expansion=False):
     if not quantities:
         return True
     # Reuse the existing Kubernetes fixed-point comparator, including native
     # precision and capping, rather than maintaining a second quantity parser.
     comparator = Path(__file__).resolve().parents[1] / "apps/controller/src/drivers/compute/kubernetes/resource-quantities.ts"
-    equal = command(["node", "--input-type=module", "--eval", """
+    comparisons = command(["node", "--input-type=module", "--eval", """
 import { readFileSync } from "node:fs";
 const { compareResourceQuantities } = await import(process.argv[1]);
 process.stdout.write(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map(
-  ([actual, expected]) => typeof actual === "string" && typeof expected === "string" && compareResourceQuantities(actual, expected) === 0
+  ([actual, expected]) => typeof actual === "string" && typeof expected === "string"
+    ? compareResourceQuantities(actual, expected) : undefined
 )));
 """, comparator.as_uri()], input=json.dumps(quantities).encode(), timeout=15)
-    compared = json.loads(equal)
-    return isinstance(compared, list) and len(compared) == len(quantities) and all(value is True for value in compared)
+    compared = json.loads(comparisons)
+    return isinstance(compared, list) and len(compared) == len(quantities) and all(
+        type(value) is int and (value == 0 or (allow_expansion and value > 0)) for value in compared)
 
 
 def pod_matches(actual, expected):
@@ -492,7 +484,7 @@ def pod_matches(actual, expected):
                     observed = live.get("resources", {}).get(section, {}).get(resource)
                     quantities.append([str(observed), str(quantity)])
                     candidate["resources"][section][resource] = observed
-    return resource_quantities_equal(quantities) and contains(actual, normalized)
+    return resource_quantities_match(quantities) and contains(actual, normalized)
 
 
 def candidate_release_matches(state, rendered, values, release, namespace):
