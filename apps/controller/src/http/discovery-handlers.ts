@@ -6,8 +6,7 @@ import type {
 import type { OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { listManagedMcpToolNames } from "../connections/mcp-tool-discovery.ts";
-import type { fetchGithubMarketplace } from "../drivers/plugin/github-marketplace.ts";
-import { listPluginMarketplaceEntries } from "../drivers/plugin/import-package.ts";
+import type { createPluginMarketplace } from "../plugin-marketplace.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
 import { MAX_JSON_BODY_DEPTH, tooDeepFailure } from "./json-depth.ts";
@@ -62,7 +61,7 @@ export function isPluginReleaseUpload(operation: OccApiRoute): boolean {
 }
 
 export interface DiscoveryHandlersDeps {
-  readonly fetchGithubMarketplace: typeof fetchGithubMarketplace;
+  readonly marketplace: ReturnType<typeof createPluginMarketplace>;
   readonly getManagedMcpDiscoveryTransport: () =>
     | Pick<NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>, "resolveHost" | "fetch">
     | undefined;
@@ -115,18 +114,27 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
 
     if (isPluginReleaseUpload(operation)) {
       // These routes share the pre-body Namespace authorization and per-actor budget.
+      reply.header("cache-control", "no-store");
+      const ref = typeof body?.ref === "string" ? { ref: body.ref } : {};
+      if (operation.operationId === "listPluginMarketplace") {
+        const data = await deps.marketplace.list(
+          { repositoryUrl: body?.repositoryUrl as string, ...ref },
+          pluginDiscoveryRequestSignal(reply),
+        );
+        reply.send({ data, meta: { requestId: request.id } });
+        return true;
+      }
       const entry =
         typeof body?.marketplaceEntry === "string"
           ? { marketplaceEntry: body.marketplaceEntry }
           : {};
       const github =
         typeof body?.repositoryUrl === "string"
-          ? await deps.fetchGithubMarketplace(
+          ? await deps.marketplace.resolve(
               {
                 repositoryUrl: body.repositoryUrl,
                 ...entry,
-                ...(operation.operationId === "listPluginMarketplace" && { listOnly: true }),
-                ...(typeof body.ref === "string" && { ref: body.ref }),
+                ...ref,
                 ...(typeof body.commit === "string" && { commit: body.commit }),
                 ...(typeof body.archiveSha256 === "string" && {
                   archiveSha256: body.archiveSha256,
@@ -135,12 +143,6 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
               pluginDiscoveryRequestSignal(reply),
             )
           : undefined;
-      reply.header("cache-control", "no-store");
-      if (operation.operationId === "listPluginMarketplace" && github) {
-        const entries = await listPluginMarketplaceEntries(github.archive);
-        reply.send({ data: { commit: github.commit, entries }, meta: { requestId: request.id } });
-        return true;
-      }
       const result = await controller.importPluginRelease(
         context.actorId,
         namespaceId,
