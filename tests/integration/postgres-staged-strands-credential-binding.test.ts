@@ -1648,7 +1648,7 @@ test(
         const session = await signInToControllerApp(api, adminAccount);
         const gateway = await observeGateway(subtest, apiDrivers.computeDriver);
         const send = async (
-          method: "GET" | "POST",
+          method: "GET" | "POST" | "PATCH" | "PUT",
           url: string,
           body: object | undefined,
           status: number,
@@ -1678,6 +1678,65 @@ test(
         );
         assert.equal(refusedExtra.statusCode, 409, refusedExtra.body);
         assert.match(refusedExtra.json().error.message, /without unapproved consumers/);
+
+        // Guarded inference also refuses sandbox policy network additions, non-preset Sources,
+        // and other unsupported consumers.
+        await send(
+          "PATCH",
+          `${base}/agents/${agentA.id}/sandbox-policy/networking/editing`,
+          { enabled: true },
+          200,
+        );
+        const refusedPolicy = remember(
+          await api.inject({
+            method: "PUT",
+            url: `${base}/agents/${agentA.id}/sandbox-policy/networking`,
+            headers: authenticatedHeaders(session, { host: new URL(session.origin).host }),
+            remoteAddress: "127.0.0.1",
+            payload: {
+              expectedVersion: 1,
+              additions: [
+                {
+                  id: "extra-https",
+                  binary: "/usr/bin/curl",
+                  host: "example.com",
+                  ports: [{ from: 443, to: 443 }],
+                },
+              ],
+            },
+          }),
+        );
+        assert.equal(refusedPolicy.statusCode, 409, refusedPolicy.body);
+        await send(
+          "PATCH",
+          `${base}/agents/${agentA.id}/sandbox-policy/networking/editing`,
+          { enabled: false },
+          200,
+        );
+
+        const nonStaticModelAgent = await request(
+          "POST",
+          `${base}/agents`,
+          {
+            name: `Guarded non-preset Agent ${randomUUID()}`,
+            configurationId: codexConfiguration.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: extraSource.id },
+            credentialSources: [{ sourceId: extraSource.id }],
+          },
+          201,
+        );
+        const refusedNonPreset = remember(
+          await api.inject({
+            method: "POST",
+            url: `${base}/agents/${nonStaticModelAgent.id}/deploy`,
+            headers: authenticatedHeaders(session, { host: new URL(session.origin).host }),
+            remoteAddress: "127.0.0.1",
+            payload: {},
+          }),
+        );
+        assert.equal(refusedNonPreset.statusCode, 409, refusedNonPreset.body);
+        assert.match(refusedNonPreset.json().error.message, /without unapproved consumers/);
 
         const workerDrivers = await loadTarget();
         const placement = { version, readNamespace: core.readNamespace.bind(core) };
@@ -1746,6 +1805,10 @@ test(
           placement,
           retainedObjects: harnessB.retainedObjects,
           retainedPods: harnessB.pods,
+        });
+        assert.ok(apiDrivers.sandboxDriver && workerDrivers.sandboxDriver);
+        Object.assign(apiDrivers.sandboxDriver, {
+          observer: Reflect.get(workerDrivers.sandboxDriver, "observer"),
         });
 
         // Prove Agent B's release cannot release Agent A: even with Agent B's -release present
@@ -1841,13 +1904,56 @@ test(
           `POST /http-chat/namespaces/${namespaceId}/agents/${agentA.id}/revisions/${revisionA.id}/v1/chat/completions`,
         );
 
-        // Stopping Agent A tears down only Agent A and leaves Agent B serving and usable.
+        // Withdrawing the shared static OpenAI Source from Agent A blocks Agent A chat immediately,
+        // requires Agent A Stop to settle, and leaves Agent B serving on the same shared Source.
+        const withdrawnA = await send(
+          "POST",
+          `${withdrawalPath(agentA.id, model.id)}/withdraw`,
+          undefined,
+          202,
+        );
+        assert.equal(withdrawnA.state, "pending");
+        const deniedChatA = remember(
+          await api.inject({
+            method: "POST",
+            url: `/agents/${agentA.id}/chat`,
+            headers: authenticatedHeaders(session, { host: new URL(session.origin).host }),
+            remoteAddress: "127.0.0.1",
+            payload: { messages: [{ role: "user", content: "Blocked A" }] },
+          }),
+        );
+        assert.equal(deniedChatA.statusCode, 503, deniedChatA.body);
+        await send(
+          "POST",
+          `/agents/${agentB.id}/chat`,
+          { messages: [{ role: "user", content: "Still serving B during A withdraw" }] },
+          200,
+        );
+        assert.equal(
+          gateway.arrivals.at(-1),
+          `POST /http-chat/namespaces/${namespaceId}/agents/${agentB.id}/revisions/${revisionB.id}/v1/chat/completions`,
+        );
+
+        // Stopping Agent A tears down only Agent A, settles its withdrawal, and leaves Agent B serving.
         await send("POST", `${base}/agents/${agentA.id}/stop`, undefined, 202);
         await withSelectedWorker(
           workerDrivers,
           async () => {
             const stoppedA = await waitForStopWork(agentA.id, "guarded Agent A to stop");
             assert.equal(stoppedA.state, "succeeded", stoppedA.reason_code ?? "");
+            await waitUntil(
+              "guarded Agent A withdrawal settled",
+              async () =>
+                (
+                  await state.read((view) =>
+                    view.credentialSources.findCredentialWithdrawal(
+                      namespaceId,
+                      revisionA.id,
+                      model.id,
+                    ),
+                  )
+                )?.state === "revoked",
+            );
           },
           5,
         );
@@ -1866,7 +1972,40 @@ test(
         assert.equal(harnessA.hasObject("Deployment", harnessB.harnessName), true);
         assert.equal(harnessA.hasObject("ConfigMap", `${harnessB.harnessName}-release`), true);
         assert.equal(harnessA.hasObject("Secret", `${harnessB.harnessName}-material`), true);
+        assert.equal(harnessA.hasObject("Secret", `${harnessB.harnessName}-refresh`), false);
         assert.equal(harnessB.hasPod(), true);
+
+        // While Agent B still serves on the shared static Source, PATCH returns 409,
+        // credentials/push ("all") skips static Sources, and explicit credentials/push fails
+        // closed without writing any -refresh Secret.
+        const blockedRotate = remember(
+          await api.inject({
+            method: "PATCH",
+            url: `${base}/credential-sources/${model.id}`,
+            headers: authenticatedHeaders(session, { host: new URL(session.origin).host }),
+            remoteAddress: "127.0.0.1",
+            payload: { secret: `sk-${randomUUID()}` },
+          }),
+        );
+        assert.equal(blockedRotate.statusCode, 409, blockedRotate.body);
+        const pushAll = await send(
+          "POST",
+          `${base}/agents/${agentB.id}/credentials/push`,
+          { sources: "all" },
+          200,
+        );
+        assert.deepEqual(pushAll.results, []);
+        const pushExplicit = await send(
+          "POST",
+          `${base}/agents/${agentB.id}/credentials/push`,
+          { sources: [model.id] },
+          200,
+        );
+        assert.deepEqual(pushExplicit.results, [
+          { sourceId: model.id, outcome: "delivery_failed" },
+        ]);
+        assert.equal(harnessA.hasObject("Secret", `${harnessB.harnessName}-refresh`), false);
+
         await send(
           "POST",
           `/agents/${agentB.id}/chat`,
@@ -1878,8 +2017,9 @@ test(
           `POST /http-chat/namespaces/${namespaceId}/agents/${agentB.id}/revisions/${revisionB.id}/v1/chat/completions`,
         );
 
-        // Stop Agent B cleanly, then verify restart/recovery under the same digest and
-        // fail-closed rejection of pilot replay, altered settings, and another Namespace.
+        // Stop Agent B cleanly, confirm static Source rotation is now permitted, then verify
+        // restart/recovery under the same digest and fail-closed rejection of pilot replay,
+        // altered settings, and another Namespace.
         await send("POST", `${base}/agents/${agentB.id}/stop`, undefined, 202);
         await withSelectedWorker(
           workerDrivers,
@@ -1891,6 +2031,12 @@ test(
         );
         assert.equal(harnessA.hasObject("Deployment", harnessB.harnessName), false);
         assert.equal(harnessA.hasObject("Secret", `${harnessB.harnessName}-material`), false);
+        await send(
+          "PATCH",
+          `${base}/credential-sources/${model.id}`,
+          { secret: `sk-${randomUUID()}` },
+          200,
+        );
 
         await api.close();
         closed = true;

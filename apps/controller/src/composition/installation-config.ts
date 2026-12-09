@@ -301,7 +301,8 @@ export function installationControllerOptions(
       }
       if (
         pair.kind === "strands-box" &&
-        (harness.id !== "codex" ||
+        (pair.sandbox.guardedModelOnly ||
+          harness.id !== "codex" ||
           harness.mode !== "dedicated" ||
           !pair.proxy.isPairedWith(pair.sandbox))
       ) {
@@ -1020,7 +1021,12 @@ async function composeInstallationConfiguration(
   const { configuration, configurationPath, logging } = startup;
   // Match the bytes parsed for this start. Reopening a mounted file can read a different revision.
   const approved = environment.OCC_STOCK_MODEL_CONFIG_SHA256;
-  if (approved !== undefined && (!configuration?.drivers || approved !== startup.fileSha256)) {
+  if (
+    approved !== undefined &&
+    (!/^[a-f0-9]{64}$/u.test(approved) ||
+      !configuration?.drivers ||
+      approved !== startup.fileSha256)
+  ) {
     throw new Error("Startup does not match the approved stock model configuration.");
   }
   if (configuration === undefined && options.mode === "production") {
@@ -1247,9 +1253,14 @@ async function composeInstallationConfiguration(
     );
   }
   const managedBox = boxLauncher !== undefined && credentialProxy?.implementation === "strands-box";
-  const guardedBoxModel =
-    managedBox && asRecord(computeSelection.configuration)?.stockTenantAdmission !== undefined;
-  if (guardedBoxModel && repositoryConfiguration !== undefined) {
+  const computeConfiguration = asRecord(computeSelection.configuration);
+  const guardedBoxModel = managedBox && computeConfiguration?.stockTenantAdmission !== undefined;
+  const guardedBoxModelDisallowedFeature =
+    repositoryConfiguration !== undefined ||
+    configuration.repositoryNetworkPolicyCeiling !== undefined ||
+    asRecord(computeConfiguration?.network)?.publicGithubRead !== undefined ||
+    asRecord(computeConfiguration?.runtime)?.channelEgress !== undefined;
+  if (guardedBoxModel && guardedBoxModelDisallowedFeature) {
     throw new Error(
       environment.OCC_STOCK_MODEL_CONFIG_SHA256 === undefined
         ? "Stock tenant admission requires a dedicated key without Credential Proxy."

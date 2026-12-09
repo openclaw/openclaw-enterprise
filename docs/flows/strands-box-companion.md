@@ -78,39 +78,34 @@ and extracted binaries before building.
 | `amd64`      | `strands-box-contain-trampoline` | `1360d73dd4de035765cbc719867a20a474d4d328d9300425e627bd5abbc7c159` |
 | `amd64`      | `strands-box-sock-alias`         | `768298a2d285413dec6181efe965c28c84f79ad887cfe59e721a81c17e5c0465` |
 
-Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1` AppArmor and seccomp profiles, restored procfs masks and the matching listener certificate receipt. Qualify the Agent and a child process. Artifacts alone are insufficient.
+Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1` AppArmor and seccomp profiles, restored procfs masks and the matching listener receipt. Qualify the Agent and a child process; artifacts alone are insufficient.
 
-On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key and keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and the Configuration Driver verify the managed tenant UID, Gateway membership and Pod Security labels. The Secret Driver keeps Source and Client values in a separate Installation namespace.
+On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key without RuntimeClass exemptions. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and the Configuration Driver verify the managed tenant UID, Gateway membership and Pod Security labels. The Secret Driver keeps Source and Client values in a separate Installation namespace.
 
-For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks the bound inputs offline. Unbind requires verified Restricted enforcement. Only unbind accepts a saved Worker count of zero, after verifying a completed API-only bind.
+For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks bound inputs offline. Unbind requires verified Restricted enforcement and alone accepts a saved Worker count of zero after a completed API-only bind.
 
-The separate [managed inference preview](../reference/drivers/kubernetes-compute/configuration.md#guarded-managed-inference)
-also forbids exemptions. [Startup](../../apps/controller/src/composition/installation-config.ts)
-checks the approved file. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
-rechecks the Namespace before Worker authorization for material and release.
+The separate [managed inference preview](../reference/drivers/kubernetes-compute/configuration.md#guarded-managed-inference) also forbids exemptions. [Startup](../../apps/controller/src/composition/installation-config.ts) checks the approved file; the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) rechecks the Namespace before Worker authorization for material and release.
 
 ### Self-managed admission
 
 Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting `oce-strands-box` skips every Pod Security check for that class cluster-wide. Keep the validating policy and Deny binding active throughout.
 
 1. Pin the provider image by digest and verify the Box release binaries.
-   Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
-   the companion image architecture and node-qualified seccomp profile. Restrict
-   scheduling to reviewed nodes. Install the
-   [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
-   The seccomp generator requires the OCI Linux specification from an ordinary
-   Restricted container using the reviewed containerd defaults.
+   Match `kubernetes.io/arch` (`arm64` or `amd64`) to the companion image and
+   node-qualified seccomp profile, restrict scheduling to reviewed nodes, and
+   install [node profiles](../../deploy/runtime/strands-box/profiles/README.md)
+   in enforce mode. Generate seccomp from an ordinary Restricted container's
+   reviewed containerd OCI Linux spec.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
    for the exact image, ReplicaSet controller ServiceAccount and
-   `request.namespace`. Use the same namespace in the
+   `request.namespace`, matching the
    [stock launcher configuration](../reference/drivers/strands-box.md#stock-launcher-preview)
-   with its required Compute settings. Use the managed `oce-<15-hex>` name or
-   a pre-created Restricted namespace registered via `existingNamespace`.
-   Verify policy status before installing the class and exemption. Only trusted
-   operators may change policies, bindings, the class or node profiles. Restrict
-   workload templates, configuration, Secrets, exec and attach to trusted operators
-   and OCE. Exclude untrusted mutating webhooks. The creator check identifies
-   the controller only. Restrict who can write its Deployment.
+   and required Compute settings (`oce-<15-hex>` or a pre-created Restricted
+   namespace via `existingNamespace`). Verify policy status before installing
+   the class and exemption. Limit policies, bindings, the class, node profiles,
+   workload templates, configuration, Secrets, exec and attach to trusted
+   operators and OCE, excluding untrusted mutating webhooks; the creator check
+   identifies only the controller, not who wrote its Deployment.
 3. Check [admission](../../deploy/runtime/strands-box/admission/check.ts)
    against the generated Deployment. The lab uses the
    `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path

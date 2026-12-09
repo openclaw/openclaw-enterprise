@@ -699,6 +699,7 @@ export function validateStockRevision(
 export function stockModelDelivery(
   { namespace, requirements, revision }: SandboxHarnessContext,
   options: StrandsBoxOptions,
+  modelOnly = false,
 ) {
   const launcher = options.kubernetes.stockLauncher;
   if (launcher === undefined) {
@@ -722,7 +723,17 @@ export function stockModelDelivery(
     refuse();
   }
   if (revision.credentialDeployment !== undefined) {
-    const staged = validateStockRevision(revision, options);
+    const staged = validateStockRevision(
+      revision,
+      modelOnly
+        ? {
+            modelOnly: true,
+            allowActionsDownloads: false,
+            egressMode: effectiveStrandsBoxNetworkEgressMode(options),
+            endpoints: options.policy.network.endpoints,
+          }
+        : options,
+    );
     requireResponsesRuntime(revision, requirements);
     const managedEnvs = new Set((staged.sources ?? []).map((source) => source.environment));
     requireModelEnvironment(requirements, undefined, managedEnvs);

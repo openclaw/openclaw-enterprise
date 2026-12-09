@@ -261,9 +261,10 @@ verified empty commissioning and unchanged Installation and Namespace identities
 Use the [managed OpenAI Source](../strands-box.md#use-a-managed-openai-source)
 with OCC TokenService and the paired Box Sandbox and Credential Proxy.
 Keep the Namespace binding. Permit only `api.openai.com:443`. Omit repository
-access. Direct API Sources and Git are outside this profile. Each authorized
-Agent in the bound Namespace uses its own saved static OpenAI Source and
-per-Agent release approval without editing startup YAML or restarting.
+access. Direct API Sources and Git are outside this profile. Authorized
+Agents in the bound Namespace may use separate or shared saved static OpenAI
+Sources with per-Agent release approval without editing startup YAML or
+restarting.
 
 Set Helm `controlPlane.stockModelConfigSHA256` to the reviewed lowercase
 digest from `sha256sum approved.yaml`. Helm supplies

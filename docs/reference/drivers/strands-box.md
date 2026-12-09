@@ -220,27 +220,27 @@ drivers:
 ```
 
 For each dedicated-key Agent, bind a ready static OpenAI Source without a
-preset or Template. Grant the Agent and deployer `operate` on that Source.
-Stop every Agent that uses the key through the stock interceptor and wait for
-cleanup before replacing it. A failed launch can still hold a copy.
-For managed delivery, [configure the pair](#use-a-managed-openai-source).
+preset or Template and grant the Agent and deployer `operate`. Stop every
+dependent Agent and wait for cleanup before replacing the key; a failed launch
+can still hold a copy. For managed delivery,
+[configure the pair](#use-a-managed-openai-source).
 
 [Apply changes](../../guides/deploy/production-installation-changes.md) with
 matching chart and images. For an immutable startup Secret, stage a successor
-(`installation.secretName`, same Installation ID and key). Keep the original
+(`installation.secretName`, same Installation ID and key) and keep the original
 until rollout checks pass. Stock rejects projected identity tokens and requires
 the OpenAI defaults above.
 
 [Verify and requalify](../../flows/strands-box-companion.md#stock-launcher)
 unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Dedicated-key Box
-substitutes the key only on `POST api.openai.com/v1/responses`. Set spending
-limits because every container process can call it. Its `unprotected` admission
+substitutes the key only on `POST api.openai.com/v1/responses`; set spending
+limits since every container process can call it. Its `unprotected` admission
 excludes Git, extra endpoints, standalone search and managed plugins.
 
-When changing launchers, stop old revisions with the original Worker. Keep
-it for cleanup. Rotate or revoke retired keys. Use a fresh Agent and key.
-Omit `stockLauncher` for the receiver. Its processes can read the key.
-Select development mode on each deployment and redeploy to use a replacement.
+When changing launchers, stop old revisions with the original Worker, keep it
+for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
+Omit `stockLauncher` for the receiver (its processes can read the key);
+enable development mode per deployment and redeploy for a replacement.
 
 ### Use a managed OpenAI Source
 

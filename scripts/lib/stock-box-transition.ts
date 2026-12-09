@@ -76,6 +76,7 @@ function normalizeInstallation(
   check(
     compute.id === "compute-kubernetes" &&
       sandbox.id === "strands-box-sandbox" &&
+      !Object.hasOwn(drivers, "credential_proxy") &&
       peer.namespace === namespace,
     "Expected the stock Kubernetes profile for the control namespace.",
   );
@@ -168,6 +169,8 @@ export function prepareStockBoxTransition(input: StockBoxTransitionInput) {
     isKubernetesResourceName(predecessor.name) &&
       installation.secretName === predecessor.name &&
       secretKey(key) &&
+      (controlPlane.stockModelConfigSHA256 === undefined ||
+        controlPlane.stockModelConfigSHA256 === "") &&
       (count === 1 || count === "1" || recovering) &&
       record(values.strandsBox).workerReadiness === true &&
       gatewayRouting.enabled === true &&

@@ -92,6 +92,33 @@ test("guarded stock tenant admission requires independent approval of the exact 
     },
   });
   const approved = approve(installation);
+  const digest = approved.environment.OCC_STOCK_MODEL_CONFIG_SHA256;
+  for (const invalid of [
+    "",
+    digest.toUpperCase(),
+    `${digest}\n`,
+    ` ${digest}`,
+    `${digest} `,
+    digest.slice(1),
+    "not-a-digest",
+  ]) {
+    await assert.rejects(
+      loadInstallationFile(t, installation, {
+        environment: { OCC_STOCK_MODEL_CONFIG_SHA256: invalid },
+      }),
+      /approved stock model configuration/,
+      `invalid digest ${JSON.stringify(invalid)}`,
+    );
+  }
+  await assert.rejects(
+    loadInstallationFile(t, installation, {
+      environment: {
+        ...approved.environment,
+        OCC_PREPROVISIONED_NAMESPACE: `${namespaceId}:22222222-2222-4222-8222-222222222222`,
+      },
+    }),
+    /matching stock Box launcher namespace/,
+  );
   const drivers = await loadInstallationFile(t, installation, approved);
   assert.ok(drivers?.sandboxDriver);
   assert.equal(drivers.sandboxDriver.networkPolicy?.wildcards, false);
@@ -172,6 +199,47 @@ test("guarded stock tenant admission requires independent approval of the exact 
   await assert.rejects(
     loadInstallationFile(t, extra, approve(extra)),
     /only managed OpenAI inference/,
+  );
+  const withPublicGithubRead = structuredClone(installation);
+  Object.assign(withPublicGithubRead.drivers.compute.configuration.network, {
+    publicGithubRead: {
+      namespace: "openclaw-system",
+      podLabels: { "app.kubernetes.io/component": "public-github-read" },
+      address: "10.96.0.55",
+    },
+  });
+  await assert.rejects(
+    loadInstallationFile(t, withPublicGithubRead, approve(withPublicGithubRead)),
+    /only managed OpenAI inference/,
+  );
+  const withRepoCeiling = {
+    ...structuredClone(installation),
+    repositoryNetworkPolicyCeiling: [{ repository: "octocat/demo", accessLevel: "read" }],
+  };
+  await assert.rejects(
+    loadInstallationFile(t, withRepoCeiling, approve(withRepoCeiling)),
+    /only managed OpenAI inference/,
+  );
+  const withChannelEgress = structuredClone(installation);
+  Object.assign(withChannelEgress.drivers.compute.configuration.runtime, {
+    channelEgress: {
+      envoyNamespace: "envoy-gateway-system",
+      serviceName: "openclaw-channel-egress",
+      occListenerPort: 18080,
+      gatewayListenerPort: 18081,
+    },
+  });
+  await assert.rejects(
+    loadInstallationFile(t, withChannelEgress, approve(withChannelEgress)),
+    /only managed OpenAI inference/,
+  );
+  const withLegacyGrants = structuredClone(installation);
+  Object.assign(withLegacyGrants.drivers.sandbox.configuration.kubernetes.stockLauncher, {
+    agentGrants: [],
+  });
+  await assert.rejects(
+    loadInstallationFile(t, withLegacyGrants, approve(withLegacyGrants)),
+    /stockLauncher\.agentGrants is no longer supported/,
   );
   Reflect.deleteProperty(installation.drivers.compute.configuration, "stockTenantAdmission");
   await assert.rejects(

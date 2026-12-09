@@ -346,6 +346,16 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   pods.push(pod);
   const pending = { code: "CREDENTIAL_ACTIVATION_PENDING" };
   await assert.rejects(driver.stagedTarget(context, expected), pending);
+  await t.test("listener receipt creation refuses Namespace drift before writing", async (t) => {
+    const drifted = structuredClone(commissioned);
+    drifted.metadata!.uid = randomUUID();
+    resources.set(key(commissioned), drifted);
+    t.after(() => {
+      resources.set(key(commissioned), commissioned);
+    });
+    await assert.rejects(driver.harnessStatus(context), /Stock tenant identity/);
+    assert.equal(resources.has(`ConfigMap/${name}-listener`), false);
+  });
   assert.deepEqual(await driver.harnessStatus(context), { state: "starting" });
   const target = await driver.stagedTarget(context, expected);
   assert.equal(target.status, undefined);
@@ -1037,13 +1047,36 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   assert.equal(pairedWrites, writesBeforeMaterialAdoption);
   assert.equal(resolved, 1);
   const requiresRetirement = { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" };
-  const notify = () =>
+  const notify = (recipient?: { agentId: string; revisionId: string }) =>
     proxy.notifyCredentialUpdated(
-      { sourceRef: deployment.bindings[0]!.sourceRef },
+      {
+        sourceRef: deployment.bindings[0]!.sourceRef,
+        ...(recipient === undefined ? {} : { recipient }),
+      },
       async () => assert.fail("Static Box refresh must never resolve fresh material"),
       context.signal,
     );
   await assert.rejects(notify(), requiresRetirement);
+  await assert.rejects(
+    notify({ agentId: context.revision.agentId, revisionId: context.revision.id }),
+    requiresRetirement,
+  );
+  await notify({ agentId: "agt_other", revisionId: "rev_other" });
+  await t.test(
+    "notifyCredentialUpdated verifies the guarded Namespace before scanning",
+    async (t) => {
+      const drifted = structuredClone(commissioned);
+      drifted.metadata!.uid = randomUUID();
+      resources.set(key(commissioned), drifted);
+      t.after(() => {
+        resources.set(key(commissioned), commissioned);
+      });
+      await assert.rejects(
+        notify({ agentId: "agt_other", revisionId: "rev_other" }),
+        /Stock tenant identity/,
+      );
+    },
+  );
   await t.test(
     "a retained copy must identify its Source before an update can proceed",
     async (t) => {

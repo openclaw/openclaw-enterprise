@@ -1358,7 +1358,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
 
   /** Best effort after a write the held launcher waits for: the resync still delivers it. */
   async nudgeLauncher(
-    target: { client: KubernetesObjectApi; namespace: string; podName: string },
+    target: {
+      client: KubernetesObjectApi;
+      namespace: string;
+      podName: string;
+      verifyNamespace?: () => Promise<void>;
+    },
     projection: "material" | "release",
     signal?: AbortSignal,
   ): Promise<void> {
@@ -1371,6 +1376,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           : AbortSignal.any([ownerSignal, signal]);
     callerSignal?.throwIfAborted();
     try {
+      if (this.guardedModelOnly) {
+        if (!target.verifyNamespace) {
+          throw new Error("Strands Box launcher nudge requires Namespace verification.");
+        }
+        await target.verifyNamespace();
+      }
       // Under the shared Kubernetes request deadline and the owner's cancellation, so a
       // reply that never comes cannot hold the pass after the write it follows succeeded.
       const run = () =>
@@ -1466,7 +1477,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const acceptedHashes = legacyStockHash ? [hash, legacyStockHash] : [hash];
     const labels = this.labels(context);
     // Validate the revision and tenant before adopting or creating a deployment.
-    const inputs = strandsBoxResourceInputs(context, this.options, labels, this.dns, this.routing);
+    const inputs = strandsBoxResourceInputs(
+      context,
+      this.options,
+      labels,
+      this.dns,
+      this.routing,
+      this.guardedModelOnly,
+    );
     const { networkPolicy } = inputs;
     const metadata = { namespace: ref.namespaceName, name: ref.resourceName };
     // A completed preparation is immutable, including its exact input identity.
@@ -1530,6 +1548,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           this.checkEndpointPolicy(current, networkPolicy, legacyStockHash);
         }
       }
+    }
+    if (this.guardedModelOnly) {
+      await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
     }
     for (const resource of resources) {
       let current = await read(context, resource);
@@ -1764,6 +1785,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (isDeepStrictEqual(current.egress, desired.egress)) {
       return;
     }
+    if (this.guardedModelOnly) {
+      await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+    }
     const patch = {
       apiVersion: "networking.k8s.io/v1",
       kind: "NetworkPolicy",
@@ -1874,6 +1898,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     let current = await read(context, desired);
     let created = false;
     if (!current) {
+      if (this.guardedModelOnly) {
+        await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+      }
       try {
         current = await api(context).create(desired);
         created = true;
@@ -2064,6 +2091,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const cert = listenerLeaf(terminated.message, pod.metadata.uid, ref);
     // Concurrent workers may observe different Pods. A single create wins.
     // Every retry uses the winner, including after the Deployment replaces a Pod.
+    if (this.guardedModelOnly) {
+      await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+    }
     try {
       await api(context).create({
         ...receipt,
