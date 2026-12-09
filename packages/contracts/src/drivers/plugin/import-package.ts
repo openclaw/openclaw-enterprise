@@ -19,13 +19,14 @@ export interface ImportedMcpServer {
   readonly bearerEnv?: string;
 }
 
-type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
+type PluginPackageFormat = "agent-plugins" | "claude" | "codex" | "mcp-url";
 
 export interface InspectedPluginPackage {
   readonly format: PluginPackageFormat;
   readonly name: string;
   readonly version?: string;
   readonly description?: string;
+  /** Hash of the upload bytes or the canonical source descriptor for a direct MCP URL. */
   readonly archiveSha256: string;
   readonly digest: string;
   readonly marketplaceEntry?: string;

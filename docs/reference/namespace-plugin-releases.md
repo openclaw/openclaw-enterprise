@@ -2,9 +2,25 @@
 
 A Namespace or Installation administrator with `namespace:publish_plugins` can inspect and publish a package in that Namespace. OCC retains the reviewed content under an immutable digest. An Agent owner needs `namespace:read` to select a published release. See [Import a plugin](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent).
 
+## Choose an import source
+
+All requests below use `POST /namespaces/{namespaceId}/plugin-releases` as the base path. Choose one source per preview. The API requires `namespace:publish_plugins` before GitHub access or archive processing.
+
+| Source                    | Preview input                                                 | What the publisher reviews                                                                        |
+| ------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Uploaded archive          | `archiveBase64` and optional `marketplaceEntry`               | One package or a local entry in the archive.                                                      |
+| Public GitHub marketplace | `repositoryUrl`, `marketplaceEntry` and the selected `commit` | A package inside the repository at a full commit SHA.                                             |
+| Remote MCP server         | `mcpUrl` and optional `displayName`                           | A single fixed HTTPS endpoint. The Driver generates a stable server name from the normalized URL. |
+
+1. For GitHub, append `/marketplace` to the base path and send a public repository URL and optional `ref`. A GitHub tree URL or a link to the marketplace file can supply the ref. OCC resolves the branch or tag once. Choose an available entry and retain the returned commit. External package sources remain unavailable. To preview a single root package directly, omit the entry and supply a repository URL with an optional ref.
+2. Append `/preview` and send the selected input. Check the skill names, server URLs and omissions. The response includes `digest`, `archiveSha256` and, for GitHub, `commit`. For an MCP URL, `archiveSha256` identifies the normalized URL and display name. The preview does not contact the MCP server, infer an authentication method or create a Connection Template.
+3. Publish at the base path with the reviewed input and both hashes. For GitHub, send the commit instead of a branch or tag. OCC retrieves the pinned archive again and verifies the reviewed bytes and content. A mismatch requires a new preview. Deployment reads the retained release without contacting GitHub.
+
+OCC streams public GitHub archives from `codeload.github.com` without credentials or redirects. Each download is limited to 64 MiB compressed, 128 MiB expanded and 16,384 entries. Listing reads the index and package metadata. For a selected entry, OCC builds a deterministic archive from the index and the selected package. Its `archiveSha256` covers that archive. The usual package limits still apply, including 16 MiB compressed and 32 MiB expanded. For private or larger repositories, upload the resolved plugin as an archive. Keep credentials out of URLs. A direct MCP URL cannot include a query or fragment.
+
 ## Package contents
 
-Upload an Agent Plugins, Claude or Codex package, or select one named marketplace entry whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. Publication requires at least one supported declaration.
+Upload an Agent Plugins, Claude or Codex package, or select one named marketplace entry whose files are in the archive. The preview lists skill names, fixed HTTPS Streamable HTTP MCP servers and excluded declarations. OCC excludes hooks, commands, provider-specific agents and local MCP launch commands. Import never runs package code. Unsafe archive paths and package size limits apply to the entire upload. A package can declare up to 4,096 MCP servers across its descriptors. Publication requires at least one supported declaration.
 
 For Codex, include `.codex-plugin/plugin.json`. A selected entry in `.agents/plugins/marketplace.json` must use a local source. Its name must match the Codex manifest. If the package has a portable `plugin.json`, OCC reads only the Agent Plugins declarations.
 
@@ -14,8 +30,8 @@ A published release retains `SKILL.md`, supporting files, and executable modes. 
 
 ## Release selection
 
-This workflow requires a published Namespace package. Direct URL entry and
-Agent-owned MCP instances are a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
+The Agent selects a published digest. Direct URL import creates a Namespace release.
+Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
 Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and the
 matching Plugin Driver. Select `occ-import:<digest>` in the Agent draft. OCC resolves the

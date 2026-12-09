@@ -1,9 +1,30 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buffer } from "node:stream/consumers";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
+
+type PluginArchiveEntry = readonly [
+  path: string,
+  contents: string | Buffer,
+  options?: { mode?: number; pax?: Record<string, string>; type?: string; linkname?: string },
+];
+
+export async function pluginArchive(files: readonly PluginArchiveEntry[]): Promise<string> {
+  const { pack } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
+    "tar-stream",
+  );
+  const archive = pack();
+  const packed = buffer(archive);
+  for (const [name, contents, options] of files) {
+    archive.entry({ name, ...options }, contents);
+  }
+  archive.finalize();
+  return (await packed).toString("base64");
+}
 
 export async function importedPluginPackage(
   t: TestContext,

@@ -538,6 +538,7 @@ export const requestExamples = {
     authMethod: "api_key",
     apiKey: "replace-with-your-authorized-model-key",
   },
+  listPluginMarketplace: { repositoryUrl: "https://github.com/example/marketplace", ref: "main" },
   previewPluginRelease: { archiveBase64: pluginPackageArchive },
   publishPluginRelease: {
     archiveBase64: pluginPackageArchive,
@@ -976,6 +977,10 @@ export const responseExamples = {
   pollAgentDeviceAuthorization: device,
   pollSavedAgentDeviceAuthorization: device,
   discoverAgentModels: [{ id: "gpt-5.1-codex", name: "gpt-5.1-codex" }],
+  listPluginMarketplace: {
+    commit: "a".repeat(40),
+    entries: [{ name: "reporting", available: true }],
+  },
   previewPluginRelease: publishedPluginRelease,
   publishPluginRelease: publishedPluginRelease,
   discoverAgentPlugins: catalog,

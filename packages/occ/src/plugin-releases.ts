@@ -10,6 +10,11 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import { NotImplementedError, ResourceStateConflictError } from "./errors.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
+export type PluginReleaseInput =
+  | { readonly archiveBase64: string; readonly marketplaceEntry?: string }
+  | { readonly archive: Uint8Array; readonly marketplaceEntry?: string }
+  | { readonly mcpUrl: string; readonly displayName?: string };
+
 export interface PluginReleasePublication {
   readonly digest: string;
   readonly archiveSha256: string;
@@ -35,26 +40,40 @@ export function createPluginReleases(dependencies: {
   async function importPluginRelease(
     principalId: string,
     namespaceId: string,
-    input: { readonly archiveBase64: string; readonly marketplaceEntry?: string },
+    input: PluginReleaseInput,
     publication?: PluginReleasePublication,
   ) {
     await authorizePluginPublication(principalId, namespaceId);
     await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
     const driver = dependencies.pluginDriver();
-    if (!driver.inspectPackage) {
-      throw new NotImplementedError(
-        "plugin_releases.import",
-        "The selected Plugin Driver cannot import a plugin package.",
-      );
+    let release: InspectedPluginPackage;
+    if ("mcpUrl" in input) {
+      if (!driver.inspectMcpUrl) {
+        throw new NotImplementedError(
+          "plugin_releases.import",
+          "The selected Plugin Driver cannot inspect an MCP URL.",
+        );
+      }
+      release = await driver.inspectMcpUrl(input.mcpUrl, input.displayName);
+    } else {
+      if (!driver.inspectPackage) {
+        throw new NotImplementedError(
+          "plugin_releases.import",
+          "The selected Plugin Driver cannot import a plugin package.",
+        );
+      }
+      const archive =
+        "archive" in input ? input.archive : Buffer.from(input.archiveBase64, "base64");
+      if (
+        "archiveBase64" in input &&
+        Buffer.from(archive).toString("base64") !== input.archiveBase64
+      ) {
+        throw new PluginPackageInspectionError(
+          "The upload must contain one base64-encoded package.",
+        );
+      }
+      release = await driver.inspectPackage(archive, input.marketplaceEntry);
     }
-    const archive = Buffer.from(input.archiveBase64, "base64");
-    if (archive.toString("base64") !== input.archiveBase64) {
-      throw new PluginPackageInspectionError("The upload must contain one base64-encoded package.");
-    }
-    const release: InspectedPluginPackage = await driver.inspectPackage(
-      archive,
-      input.marketplaceEntry,
-    );
     if (publication) {
       if (
         release.digest !== publication.digest ||

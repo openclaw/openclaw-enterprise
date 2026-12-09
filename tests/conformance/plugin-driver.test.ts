@@ -6,17 +6,85 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { NotImplementedError } from "../../packages/occ/src/index.ts";
+import { PluginPackageInspectionError } from "../../packages/contracts/src/index.ts";
 import type {
   ConnectionTemplateVersion,
   CredentialSource,
 } from "../../packages/contracts/src/index.ts";
 import { context } from "./plugin-driver-fixtures.ts";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 
 import "./plugin-driver-openclaw-policy-cases.ts";
 import "./plugin-driver-openclaw-tool-denial-cases.ts";
 import "./plugin-driver-codex-catalog-cases.ts";
 import "./plugin-driver-codex-catalog-reader-cases.ts";
 import "./plugin-driver-codex-configuration-cases.ts";
+import "./plugin-driver-marketplace-cases.ts";
+
+test("direct MCP imports retain one fixed server with stable identity across previews and Drivers", async () => {
+  const driver = new OCCPluginDriver();
+  const release = await driver.inspectMcpUrl("https://notes.example.org");
+  assert.equal(release.format, "mcp-url");
+  assert.equal(release.name, "notes.example.org");
+  assert.deepEqual(release.skills, []);
+  assert.deepEqual(release.unsupported, []);
+  assert.equal(release.mcpServers.length, 1);
+  const [server] = release.mcpServers;
+  assert.ok(server);
+  assert.equal(server.url, "https://notes.example.org/");
+  assert.equal(server.bearerEnv, undefined);
+  assert.deepEqual(await new CodexPluginDriver().inspectMcpUrl(server.url), release);
+  const named = await driver.inspectMcpUrl(server.url, "Team notes");
+  assert.equal(named.name, "Team notes");
+  assert.notEqual(named.digest, release.digest);
+  assert.notEqual(named.archiveSha256, release.archiveSha256);
+  assert.deepEqual(named.mcpServers, [server]);
+
+  // A shared display name must never alias two servers in the worker's tool namespace.
+  const other = await driver.inspectMcpUrl("https://files.example.org:8443/team/mcp", "Team notes");
+  assert.notEqual(other.digest, named.digest);
+  assert.notEqual(other.archiveSha256, named.archiveSha256);
+  assert.notEqual(other.mcpServers[0]?.name, server.name);
+  const id = "occ-import:" + named.digest;
+  const description = await driver.describeDeployment({
+    plugin: { catalog: "driver", pluginId: id },
+    selection: { enabled: true },
+    release: named,
+    connections: {},
+  });
+  // Publishing never grants tool, network or credential access.
+  assert.deepEqual(description.tools, []);
+  assert.deepEqual(description.networkRequirements, []);
+  assert.deepEqual(description.credentials, {});
+});
+
+test("direct MCP inspection refuses unsafe locators and invalid names without echoing secrets", async () => {
+  const driver = new OCCPluginDriver();
+  const secret = randomUUID();
+  const host = "notes.example.org";
+  for (const url of [
+    syntheticCredentialUrl({ username: "author", password: secret, host }),
+    `https://${host}/mcp?key=${secret}`,
+    `https://${host}/mcp#${secret}`,
+    `http://${host}/mcp`,
+    "https://127.0.0.1/mcp",
+    "https://private.localhost/mcp",
+    "https://notes.example.org/team/../mcp",
+    "https://notes.example.org/${TOKEN}",
+  ]) {
+    await assert.rejects(
+      driver.inspectMcpUrl(url),
+      (error: unknown) =>
+        error instanceof PluginPackageInspectionError && !error.message.includes(secret),
+    );
+  }
+  for (const name of ["   ", "line\nbreak", "n".repeat(129)]) {
+    await assert.rejects(
+      driver.inspectMcpUrl("https://notes.example.org", name),
+      PluginPackageInspectionError,
+    );
+  }
+});
 
 test("bundled Plugin Drivers enforce Harness identity", async () => {
   const occ = new OCCPluginDriver();

@@ -1,14 +1,14 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/0842c065-e640-434f-b464-9af217026bb6
+last_updated_session: authoring-run/8f99fd67-8ea3-41aa-b06c-8e686d79e6f4
 ---
 
 # Agent Plugin Deployment Flow
 
 ## Overview
 
-Deployment freezes selections, Driver and policy. Harnesses own tools and approvals.
+Deployment pins selections, Driver and policy.
 
 ## Entry Points
 
@@ -24,7 +24,7 @@ Deployment freezes selections, Driver and policy. Harnesses own tools and approv
 
 ```mermaid
 graph TD
-  U0["Preview and publish a package"] -->|Namespace publish_plugins| U1["Store release by Namespace and digest"]
+  U0["Review and publish a plugin"] -->|Namespace publish_plugins| U1["Store release by Namespace and digest"]
   U1 -->|select| A
   D0["Request discovery"] -->|Create| D1["Authorize Agent create"]
   D0 -->|Saved| E0["Authorize Agent read/update"]
@@ -74,11 +74,7 @@ graph TD
 
 ### Publish a Namespace release
 
-[`importPluginRelease`](../../packages/occ/src/plugin-releases.ts) checks Namespace `publish_plugins`.
-[`inspectPluginPackage`](../../apps/controller/src/drivers/plugin/import-package.ts) validates
-[Codex files](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
-Publication verifies archive and release digests, then saves immutable content and audit together.
-Selection requires Namespace `read`.
+[Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins`. The Driver inspects uploads, pinned GitHub archives or MCP URLs. [Publication](../../packages/occ/src/plugin-releases.ts) verifies both hashes and commits release and audit together. Selection requires Namespace `read`.
 
 ### Credential-scoped discovery
 
@@ -305,6 +301,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 01:41: Trace GitHub and MCP imports. (authoring-run/8f99fd67-8ea3-41aa-b06c-8e686d79e6f4 - 5d3d0c8bfd27637091134369ab3c2afabd0a6100)
 
 - 2026-12-09 01:32: Trace Gateway skill delivery on Codex. (authoring-run/0842c065-e640-434f-b464-9af217026bb6 - b63d2bae6b5dd7f051647b91290fc20bb7724c4d)
 

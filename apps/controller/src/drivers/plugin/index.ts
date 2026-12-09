@@ -1,4 +1,5 @@
 import { inspectPluginPackage } from "./import-package.ts";
+import { inspectMcpUrl } from "./import-mcp-url.ts";
 import { validateImportedSkillSize } from "./imported-skill-size.ts";
 import { describeManagedDeployment, describeImportedDeployment } from "./managed-deployment.ts";
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
@@ -360,6 +361,7 @@ function notImplemented(operation: string, message: string): NotImplementedError
 }
 
 class BundledPluginDriverBase {
+  readonly inspectMcpUrl = inspectMcpUrl;
   readonly capability = "plugin" as const;
   readonly id: string;
   readonly implementation: string;

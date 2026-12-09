@@ -6,6 +6,7 @@ import {
   useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -33,7 +34,7 @@ import {
   lookupBody,
 } from "../helpers/console-channel-directory.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
+import { importedPluginPackage, pluginArchive } from "../helpers/imported-plugin-package.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
@@ -195,6 +196,91 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
   catalog.release();
+});
+
+test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL independently", async (t) => {
+  const repositoryUrl = "https://github.com/example/plugins";
+  const commit = "1f".repeat(20);
+  const archive = Buffer.from(
+    await pluginArchive([
+      [
+        "repo/.agents/plugins/marketplace.json",
+        JSON.stringify({
+          plugins: [
+            { name: "reports", source: { source: "local", path: "./reports" } },
+            { name: "external", source: { source: "url", url: "https://example.org/package" } },
+          ],
+        }),
+      ],
+      ["repo/reports/.codex-plugin/plugin.json", JSON.stringify({ name: "reports" })],
+      ["repo/reports/skills/summary/SKILL.md", "Summarize the report."],
+    ]),
+    "base64",
+  );
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  // Replace only the external GitHub download. The controller lists, inspects and publishes the archive.
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Import sources", {
+    fetchGithubMarketplace: async () => ({ archive, commit, archiveSha256 }),
+  });
+  controller(fixture).installPluginDrivers([new OCCPluginDriver()]);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, new URL("/console/namespaces", fixture.origin).href);
+  await page.getByRole("button", { name: "Import plugin into Import sources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import plugin into Import sources" });
+  const source = dialog.getByLabel("Import from");
+  const publish = dialog.getByRole("button", { name: "Publish to Namespace" });
+  const base = `${fixture.origin}/namespaces/${namespace.id}/plugin-releases`;
+  async function submit(label: string, suffix: string, expected: object) {
+    const reply = responseTo(page, "POST", base + suffix);
+    await dialog.getByRole("button", { name: label, exact: true }).click();
+    const response = await reply;
+    assert.deepEqual(response.request().postDataJSON(), expected);
+    assert.equal(response.status(), 200, await response.text());
+    return responseData(await response.json());
+  }
+  await source.selectOption({ label: "GitHub marketplace" });
+  await dialog.getByLabel("GitHub repository URL").fill(repositoryUrl);
+  const ref = dialog.getByLabel("Branch, tag or commit");
+  await ref.fill("main");
+  await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "main" });
+  const plugin = dialog.getByLabel("Marketplace plugin");
+  await dialog.getByText("Commit " + commit, { exact: true }).waitFor();
+  assert.ok(await plugin.locator('option[value="external"]').isDisabled());
+  await plugin.selectOption("reports");
+  const github = { repositoryUrl, marketplaceEntry: "reports", commit };
+  const reviewed = await submit("Preview package", "/preview", github);
+  await dialog.getByText("summary", { exact: true }).waitFor();
+  await publish.waitFor();
+  // An edited ref invalidates the entire listing, even if it will resolve to the same SHA.
+  await ref.fill("next");
+  assert.ok(await publish.isHidden());
+  assert.ok(await plugin.isHidden());
+  await submit("Load marketplace", "/marketplace", { repositoryUrl, ref: "next" });
+  await plugin.selectOption("reports");
+  await submit("Preview package", "/preview", github);
+  await submit("Publish to Namespace", "", { ...github, digest: reviewed.digest, archiveSha256 });
+  const confirmation = dialog.getByText("Release published to this Namespace’s plugin catalog.");
+  await confirmation.waitFor();
+
+  await source.selectOption({ label: "MCP server URL" });
+  const endpoint = dialog.getByLabel("MCP server URL", { exact: true });
+  const mcpUrl = "https://reports.example.org/mcp";
+  await endpoint.fill(mcpUrl);
+  await submit("Preview package", "/preview", { mcpUrl });
+  await publish.waitFor();
+  const displayName = "Weekly reports";
+  await dialog.getByLabel("Display name").fill(displayName);
+  assert.ok(await publish.isHidden());
+  const mcp = await submit("Preview package", "/preview", { mcpUrl, displayName });
+  await dialog.getByRole("heading", { name: displayName }).waitFor();
+  await dialog.getByText(mcpUrl, { exact: false }).waitFor();
+  await submit("Publish to Namespace", "", {
+    mcpUrl,
+    displayName,
+    digest: mcp.digest,
+    archiveSha256: mcp.archiveSha256,
+  });
+  await confirmation.waitFor();
 });
 
 test("A Namespace publisher can import without Agents, then an Agent owner can select the release", async (t) => {

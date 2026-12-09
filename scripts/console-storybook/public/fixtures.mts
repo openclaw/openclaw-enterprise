@@ -802,7 +802,9 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       if (
         scenario.pluginImport &&
         method === "POST" &&
-        (resource === "plugin-releases/preview" || resource === "plugin-releases")
+        ["plugin-releases/marketplace", "plugin-releases/preview", "plugin-releases"].includes(
+          resource,
+        )
       ) {
         if (scenario.pluginImport === "denied") {
           return error(403, "FORBIDDEN");
@@ -810,24 +812,60 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         if (scenario.pluginImport === "invalid") {
           return error(422, "INVALID_REQUEST", "The package contains an unsafe relative path.");
         }
-        const preview = {
-          format: "claude",
-          name: "weekly-reports",
-          version: "1.0.0",
-          description: "Prepare a weekly summary from the reporting service.",
-          digest: previewDigest,
-          archiveSha256: "0".repeat(64),
-          skills: ["weekly-summary"],
-          mcpServers: [
-            { name: "reports", url: "https://reports.example.com/mcp", bearerEnv: "REPORTS_TOKEN" },
-          ],
-          unsupported: [
-            {
-              component: "hooks",
-              reason: "This component does not run on the dedicated OpenClaw worker.",
-            },
-          ],
-        };
+        const commit = "99fe055b302379af1bcf040e052ac3878b93851f";
+        if (resource === "plugin-releases/marketplace") {
+          return response({
+            commit,
+            entries: [
+              {
+                name: "weekly-reports",
+                available: true,
+                description: "Summarize reports for the team.",
+              },
+              {
+                name: "external-reports",
+                available: false,
+                unavailableReason: "Separate repository required.",
+              },
+            ],
+          });
+        }
+        const fields = body && typeof body === "object" ? body : {};
+        const endpoint =
+          "mcpUrl" in fields && typeof fields.mcpUrl === "string" ? fields.mcpUrl : undefined;
+        const preview = endpoint
+          ? {
+              name: "displayName" in fields ? fields.displayName : new URL(endpoint).hostname,
+              format: "mcp-url",
+              digest: previewDigest,
+              archiveSha256: "0".repeat(64),
+              skills: [],
+              mcpServers: [{ name: "mcp_890be4921fca52b1", url: endpoint }],
+              unsupported: [],
+            }
+          : {
+              ...("repositoryUrl" in fields ? { commit } : {}),
+              format: "claude",
+              name: "weekly-reports",
+              version: "1.0.0",
+              description: "Prepare a weekly summary from the reporting service.",
+              digest: previewDigest,
+              archiveSha256: "0".repeat(64),
+              skills: ["weekly-summary"],
+              mcpServers: [
+                {
+                  name: "reports",
+                  url: "https://reports.example.com/mcp",
+                  bearerEnv: "REPORTS_TOKEN",
+                },
+              ],
+              unsupported: [
+                {
+                  component: "hooks",
+                  reason: "This component does not run on the dedicated OpenClaw worker.",
+                },
+              ],
+            };
         if (resource === "plugin-releases") {
           if (
             typeof body !== "object" ||

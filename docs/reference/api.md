@@ -92,7 +92,7 @@ the paths.
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 15 operations |
-| [Namespaces](#namespaces) | 10 operations |
+| [Namespaces](#namespaces) | 11 operations |
 | [Agents](#agents) | 66 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
@@ -4858,7 +4858,8 @@ Example response
 | [`PUT /namespaces/{namespaceId}/audit-capture-policy`](#put-namespacesnamespaceidauditcapturepolicy) | Narrow capture in a permitted Namespace |
 | [`GET /namespaces/{namespaceId}/permissions`](#get-namespacesnamespaceidpermissions) | Report advisory primary IAM permissions on a readable Namespace, not authorization for a later operation |
 | [`POST /namespaces/{namespaceId}/plugin-releases`](#post-namespacesnamespaceidpluginreleases) | Publish a reviewed plugin release in this Namespace |
-| [`POST /namespaces/{namespaceId}/plugin-releases/preview`](#post-namespacesnamespaceidpluginreleasespreview) | Inspect the components of a plugin package or marketplace entry |
+| [`POST /namespaces/{namespaceId}/plugin-releases/marketplace`](#post-namespacesnamespaceidpluginreleasesmarketplace) | List local entries at a pinned commit in a public GitHub plugin marketplace |
+| [`POST /namespaces/{namespaceId}/plugin-releases/preview`](#post-namespacesnamespaceidpluginreleasespreview) | Preview an upload, public GitHub plugin or remote MCP URL |
 
 #### `GET /namespaces`
 
@@ -5465,12 +5466,7 @@ Publish a reviewed plugin release in this Namespace
 
 **Content type:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `archiveBase64` | `string` | Yes | min length: 4; max length: 22369624; A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed. |
-| `archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `marketplaceEntry` | `string` | No | min length: 1; max length: 128 |
+Schema: `object or object or object`.
 
 Example request
 ```json
@@ -5505,9 +5501,10 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
 | `data.description` | `string` | No | — |
 | `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
+| `data.format` | `"agent-plugins" or "claude" or "codex" or "mcp-url"` | Yes | — |
 | `data.mcpServers` | `array<object>` | Yes | — |
 | `data.mcpServers[].bearerEnv` | `string` | No | — |
 | `data.mcpServers[].name` | `string` | Yes | — |
@@ -5542,13 +5539,13 @@ Example response
 }
 ```
 
-#### `POST /namespaces/{namespaceId}/plugin-releases/preview`
+#### `POST /namespaces/{namespaceId}/plugin-releases/marketplace`
 
-<span id="post-namespacesnamespaceidpluginreleasespreview"></span>
+<span id="post-namespacesnamespaceidpluginreleasesmarketplace"></span>
 
-Inspect the components of a plugin package or marketplace entry
+List local entries at a pinned commit in a public GitHub plugin marketplace
 
-**Operation ID:** `previewPluginRelease`
+**Operation ID:** `listPluginMarketplace`
 
 **Permissions:** Requires publish_plugins permission on the requested Namespace.
 
@@ -5570,8 +5567,93 @@ Inspect the components of a plugin package or marketplace entry
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `archiveBase64` | `string` | Yes | min length: 4; max length: 22369624; A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed. |
-| `marketplaceEntry` | `string` | No | min length: 1; max length: 128 |
+| `ref` | `string` | No | min length: 1; max length: 255 |
+| `repositoryUrl` | `string` | Yes | min length: 1; max length: 1024; Public GitHub repository or marketplace file URL. |
+
+Example request
+```json
+{
+  "ref": "main",
+  "repositoryUrl": "https://github.com/example/marketplace"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `422` | The uploaded plugin package cannot be inspected. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.commit` | `string` | Yes | pattern: `^[0-9a-f]{40}$` |
+| `data.entries` | `array<object>` | Yes | — |
+| `data.entries[].available` | `boolean` | Yes | — |
+| `data.entries[].description` | `string` | No | — |
+| `data.entries[].name` | `string` | Yes | — |
+| `data.entries[].unavailableReason` | `string` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "entries": [
+      {
+        "available": true,
+        "name": "reporting"
+      }
+    ]
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /namespaces/{namespaceId}/plugin-releases/preview`
+
+<span id="post-namespacesnamespaceidpluginreleasespreview"></span>
+
+Preview an upload, public GitHub plugin or remote MCP URL
+
+**Operation ID:** `previewPluginRelease`
+
+**Permissions:** Requires publish_plugins permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `publish_plugins` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+Schema: `object or object or object or object`.
 
 Example request
 ```json
@@ -5603,9 +5685,10 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.commit` | `string` | No | pattern: `^[0-9a-f]{40}$` |
 | `data.description` | `string` | No | — |
 | `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
+| `data.format` | `"agent-plugins" or "claude" or "codex" or "mcp-url"` | Yes | — |
 | `data.mcpServers` | `array<object>` | Yes | — |
 | `data.mcpServers[].bearerEnv` | `string` | No | — |
 | `data.mcpServers[].name` | `string` | Yes | — |

@@ -40,6 +40,8 @@ export interface PluginDriver extends Driver {
   readonly importedSkillsOnly?: boolean;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
+  /** Preview a fixed endpoint without connecting to it or granting access. */
+  inspectMcpUrl?(url: string, displayName?: string): Promise<InspectedPluginPackage>;
   /** Exact native requests that need the dedicated Harness account for an enabled selection.
    * OCC binds them to the admitted account origin and executable under the Installation ceiling. */
   hostedAccountRequests?(

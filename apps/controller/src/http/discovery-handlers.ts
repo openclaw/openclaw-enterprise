@@ -6,6 +6,8 @@ import type {
 import type { OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { listManagedMcpToolNames } from "../connections/mcp-tool-discovery.ts";
+import type { fetchGithubMarketplace } from "../drivers/plugin/github-marketplace.ts";
+import { listPluginMarketplaceEntries } from "../drivers/plugin/import-package.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
 import { MAX_JSON_BODY_DEPTH, tooDeepFailure } from "./json-depth.ts";
@@ -53,12 +55,14 @@ export function validateConfiguration(
 
 export function isPluginReleaseUpload(operation: OccApiRoute): boolean {
   return (
+    operation.operationId === "listPluginMarketplace" ||
     operation.operationId === "previewPluginRelease" ||
     operation.operationId === "publishPluginRelease"
   );
 }
 
 export interface DiscoveryHandlersDeps {
+  readonly fetchGithubMarketplace: typeof fetchGithubMarketplace;
   readonly getManagedMcpDiscoveryTransport: () =>
     | Pick<NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>, "resolveHost" | "fetch">
     | undefined;
@@ -110,15 +114,44 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
     }
 
     if (isPluginReleaseUpload(operation)) {
+      // These routes share the pre-body Namespace authorization and per-actor budget.
+      const entry =
+        typeof body?.marketplaceEntry === "string"
+          ? { marketplaceEntry: body.marketplaceEntry }
+          : {};
+      const github =
+        typeof body?.repositoryUrl === "string"
+          ? await deps.fetchGithubMarketplace(
+              {
+                repositoryUrl: body.repositoryUrl,
+                ...entry,
+                ...(operation.operationId === "listPluginMarketplace" && { listOnly: true }),
+                ...(typeof body.ref === "string" && { ref: body.ref }),
+                ...(typeof body.commit === "string" && { commit: body.commit }),
+                ...(typeof body.archiveSha256 === "string" && {
+                  archiveSha256: body.archiveSha256,
+                }),
+              },
+              pluginDiscoveryRequestSignal(reply),
+            )
+          : undefined;
+      reply.header("cache-control", "no-store");
+      if (operation.operationId === "listPluginMarketplace" && github) {
+        const entries = await listPluginMarketplaceEntries(github.archive);
+        reply.send({ data: { commit: github.commit, entries }, meta: { requestId: request.id } });
+        return true;
+      }
       const result = await controller.importPluginRelease(
         context.actorId,
         namespaceId,
-        {
-          archiveBase64: body?.archiveBase64 as string,
-          ...(body?.marketplaceEntry === undefined
-            ? {}
-            : { marketplaceEntry: body.marketplaceEntry as string }),
-        },
+        github
+          ? { archive: github.archive, ...entry }
+          : typeof body?.mcpUrl === "string"
+            ? {
+                mcpUrl: body.mcpUrl,
+                ...(typeof body.displayName === "string" && { displayName: body.displayName }),
+              }
+            : { archiveBase64: body?.archiveBase64 as string, ...entry },
         operation.operationId === "publishPluginRelease"
           ? {
               digest: body?.digest as string,
@@ -136,8 +169,10 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
             }
           : undefined,
       );
-      reply.header("cache-control", "no-store");
-      reply.send({ data: result, meta: { requestId: request.id } });
+      reply.send({
+        data: github ? { ...result, commit: github.commit } : result,
+        meta: { requestId: request.id },
+      });
       return true;
     }
 

@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { promisify } from "node:util";
+import {
+  inspectPluginPackage,
+  listPluginMarketplaceEntries,
+  marketplacePackageRoot,
+  marketplacePackageRoots,
+  packPluginArchive,
+} from "../../apps/controller/src/drivers/plugin/import-package.ts";
+
+// GitHub archives contain one wrapping directory, including for a plugin at repository root.
+async function marketplace(t: TestContext, files: Record<string, string>, withLink = false) {
+  const root = await mkdtemp(join(tmpdir(), "oce-marketplace-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const wrapper = "library-1234abcd";
+  for (const [path, contents] of Object.entries(files)) {
+    const file = join(root, wrapper, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, contents);
+  }
+  if (withLink) {
+    await symlink("marketplace.json", join(root, wrapper, "alias"));
+  }
+  const { stdout } = await promisify(execFile)("tar", ["-czf", "-", "-C", root, wrapper], {
+    encoding: "buffer",
+  });
+  return stdout;
+}
+
+test("marketplace listing isolates broken entries and preserves the selected package identity", async (t) => {
+  const archive = await marketplace(t, {
+    ".agents/plugins/marketplace.json": JSON.stringify({
+      plugins: [
+        { name: "notes", source: { source: "local", path: "./" } },
+        { name: "external", source: { source: "url", url: "https://example.org/external" } },
+        { name: "escape", source: "./../other" },
+        { name: "missing", source: "./not-in-repo" },
+        { name: "repeated", source: "./a" },
+        { name: "repeated", source: "./b" },
+        { name: "wrong", source: "./wrong" },
+        { name: "broken", source: "./broken" },
+        null,
+        { name: "portable", source: "./shared" },
+      ],
+    }),
+    ".codex-plugin/plugin.json": JSON.stringify({ name: "notes", description: "Write notes." }),
+    "skills/write/SKILL.md": "Write a note.",
+    "wrong/.codex-plugin/plugin.json": JSON.stringify({ name: "different" }),
+    "broken/.codex-plugin/plugin.json": "{",
+    "shared/plugin.json": JSON.stringify({
+      $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+      name: "shared",
+    }),
+    "shared/skills/plan/SKILL.md": "---\nname: plan\ndescription: Plan the day.\n---\n",
+  });
+  const rows = await listPluginMarketplaceEntries(archive);
+  assert.equal(rows.length, 10);
+  assert.deepEqual(
+    rows.filter((row) => row.available),
+    [
+      { name: "notes", available: true, description: "Write notes." },
+      { name: "portable", available: true },
+    ],
+  );
+  assert.deepEqual(
+    rows.slice(1, 9).map((row) => row.name),
+    ["external", "escape", "missing", "repeated", "repeated", "wrong", "broken", "Entry 9"],
+  );
+  for (const row of rows.slice(1, 9)) {
+    assert.ok(row.unavailableReason);
+    assert.doesNotMatch(row.unavailableReason, /example\.org/);
+    await assert.rejects(inspectPluginPackage(archive, row.name), {
+      message: row.unavailableReason,
+    });
+  }
+  const root = await inspectPluginPackage(archive, "notes");
+  assert.equal(root.format, "codex");
+  assert.deepEqual(
+    root.skills.map(({ name }) => name),
+    ["write"],
+  );
+  const shared = await inspectPluginPackage(archive, "portable");
+  assert.equal(shared.format, "agent-plugins");
+  assert.equal(shared.name, "shared");
+  assert.equal(shared.marketplaceEntry, "portable");
+});
+
+test("Claude and portable indexes resolve local sources without following remote entries", async (t) => {
+  const plugins = [
+    { name: "guide", source: "./guide", description: "Read the guide." },
+    { name: "remote", source: "https://example.org/remote" },
+    { name: "absent", source: "./absent" },
+  ];
+  for (const index of [".claude-plugin/marketplace.json", "marketplace.json"]) {
+    const archive = await marketplace(t, {
+      [index]: JSON.stringify({ plugins }),
+      "guide/.claude-plugin/plugin.json": JSON.stringify({ name: "guide" }),
+      "guide/skills/check/SKILL.md": "Check the guide.",
+    });
+    const rows = await listPluginMarketplaceEntries(archive);
+    assert.deepEqual(rows[0], { name: "guide", available: true, description: "Read the guide." });
+    assert.deepEqual(
+      rows.map((row) => row.available),
+      [true, false, false],
+    );
+    await assert.rejects(inspectPluginPackage(archive, "absent"), /directory is missing/);
+    const guide = await inspectPluginPackage(archive, "guide");
+    assert.equal(guide.format, "claude");
+    assert.equal(guide.skills[0]?.name, "check");
+  }
+});
+
+test("marketplace listing rejects ambiguous indexes and links anywhere in the archive", async (t) => {
+  const index = JSON.stringify({ plugins: [{ name: "guide", source: "." }] });
+  const files = { "marketplace.json": index, "skills/guide/SKILL.md": "Read the guide." };
+  const ambiguous = await marketplace(t, { ...files, ".claude-plugin/marketplace.json": index });
+  await assert.rejects(listPluginMarketplaceEntries(ambiguous), /one marketplace index/);
+  const linked = await marketplace(t, files, true);
+  await assert.rejects(listPluginMarketplaceEntries(linked), /link or a special file/);
+});
+
+test("a selected GitHub package has identical review bytes across archive orderings", async () => {
+  const path = ".agents/plugins/marketplace.json";
+  const index = JSON.stringify({
+    plugins: [
+      { name: "billing", source: { source: "local", path: "./plugins/billing" } },
+      { name: "outside", source: { source: "git-subdir", path: "./plugins/billing" } },
+      { name: "traversal", source: "./plugins/../other" },
+      { name: "duplicate", source: "./one" },
+      { name: "duplicate", source: "./two" },
+      { name: "root", source: "." },
+    ],
+  });
+  const resolve = (name: string) => marketplacePackageRoot(path, Buffer.from(index), name);
+  assert.deepEqual(
+    marketplacePackageRoots(path, Buffer.from(index)),
+    new Set(["plugins/billing/", ""]),
+  );
+  assert.equal(resolve("billing"), "plugins/billing/");
+  assert.equal(resolve("root"), "");
+  assert.throws(() => resolve("outside"), /separate package/);
+  assert.throws(() => resolve("traversal"), /unsafe relative path/);
+
+  // Like the Stripe package, this manifest declares a skill root and uses the default MCP file.
+  const file = (body: string, executable = false) => ({ bytes: Buffer.from(body), executable });
+  const instruction = "plugins/billing/skills/upgrade/SKILL.md";
+  const files = new Map([
+    [path, file(index)],
+    ["plugins/billing/.codex-plugin/plugin.json", file('{"name":"billing","skills":"./skills"}')],
+    [instruction, file("Review the upgrade guide.")],
+    [
+      "plugins/billing/.mcp.json",
+      file('{"mcpServers":{"billing":{"type":"http","url":"https://billing.example.org"}}}'),
+    ],
+  ]);
+  const first = await packPluginArchive(files);
+  const second = await packPluginArchive(new Map([...files].reverse()));
+  assert.deepEqual(first, second);
+  const reviewed = await inspectPluginPackage(first, "billing");
+  assert.deepEqual(
+    reviewed.skills.map((skill) => skill.name),
+    ["upgrade"],
+  );
+  assert.deepEqual(reviewed.mcpServers, [{ name: "billing", url: "https://billing.example.org/" }]);
+
+  // Repacking must never turn an executable file into an admissible Codex text file.
+  files.set(instruction, file("Review the upgrade guide.", true));
+  await assert.rejects(
+    inspectPluginPackage(await packPluginArchive(files), "billing"),
+    /non-executable/,
+  );
+});
+
+test("selective archive packing enforces limits even for highly compressible files", async () => {
+  const file = { bytes: Buffer.alloc(16 * 1024 * 1024), executable: false };
+  // Two 16 MiB file bodies fit the byte budget exactly, but the archive headers do not.
+  await assert.rejects(
+    packPluginArchive(
+      new Map([
+        ["one", file],
+        ["two", file],
+      ]),
+    ),
+    /32 MiB/,
+  );
+  await assert.rejects(
+    packPluginArchive(new Map(), new Set(Array.from({ length: 4097 }, (_, i) => `dir-${i}`))),
+    /archive entry/,
+  );
+  await assert.rejects(packPluginArchive(new Map([["../outside", file]])), /unsafe relative path/);
+});
+
+test("repeated Claude paths retain one skill and the last server declaration wins", async (t) => {
+  const archive = await marketplace(t, {
+    ".claude-plugin/plugin.json": JSON.stringify({
+      name: "notes",
+      skills: ["./skills", "././skills/"],
+      mcpServers: [
+        "./servers.json",
+        { notes: { type: "http", url: "https://example.org/other" } },
+        "././servers.json",
+      ],
+    }),
+    "skills/write/SKILL.md": "Write notes.",
+    "servers.json": JSON.stringify({
+      mcpServers: { notes: { type: "http", url: "https://example.org/mcp" } },
+    }),
+  });
+  const release = await inspectPluginPackage(archive);
+  assert.deepEqual(
+    release.skills.map((skill) => skill.name),
+    ["write"],
+  );
+  assert.deepEqual(release.mcpServers, [{ name: "notes", url: "https://example.org/mcp" }]);
+});
+
+test("MCP declarations share one budget across files even when server names overlap", async (t) => {
+  const servers = JSON.stringify(
+    Object.fromEntries(Array.from({ length: 2049 }, (_, i) => ["server" + i, {}])),
+  );
+  const archive = await marketplace(t, {
+    ".claude-plugin/plugin.json": JSON.stringify({
+      name: "notes",
+      mcpServers: ["./one.json", "./two.json"],
+    }),
+    "one.json": servers,
+    "two.json": servers,
+  });
+  await assert.rejects(inspectPluginPackage(archive), /at most 4096 MCP servers/);
+});

@@ -53,7 +53,7 @@ import {
   slackValidationConfiguration,
 } from "./occ-api-injected-fixture.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
-import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
+import { importedPluginPackage, pluginArchive } from "../helpers/imported-plugin-package.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
@@ -61,9 +61,8 @@ import { validateModelCredentialReferences } from "../../apps/controller/src/dri
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -844,18 +843,150 @@ test("plugin preview and publication share an upload budget per authenticated pr
   assert.ok(denied.some((response) => response.status === 429));
 });
 
-async function pluginArchive(files) {
-  const { pack } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
-    "tar-stream",
+test("a publisher reviews one remote MCP URL and publishes only the reviewed endpoint", async () => {
+  const { controller, fixture, namespace } = await readyNamespaceFixture("direct-mcp");
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  const path = `/namespaces/${namespace.id}/plugin-releases`;
+  const input = { mcpUrl: "https://notes.example.org/team/mcp", displayName: "Notes" };
+  const preview = (body) => controller.request("POST", path + "/preview", { body });
+  // No credential-bearing URL can become a release or appear in a validation error.
+  const secret = randomUUID();
+  const unsafe = await preview({ mcpUrl: input.mcpUrl + "?token=" + secret });
+  assertApiError(unsafe, 422, "INVALID_REQUEST");
+  assert.equal(JSON.stringify(unsafe.body).includes(secret), false);
+  const review = await preview(input);
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.data.format, "mcp-url");
+  assert.equal(review.data.name, input.displayName);
+  assert.deepEqual(review.data.skills, []);
+  assert.deepEqual(
+    review.data.mcpServers.map(({ url }) => url),
+    [input.mcpUrl],
   );
-  const archive = pack();
-  const packed = buffer(archive);
-  for (const [name, contents, options] of files) {
-    archive.entry({ name, ...options }, contents);
+  const { digest, archiveSha256 } = review.data;
+  const publish = (body) =>
+    controller.request("POST", path, { body: { ...body, digest, archiveSha256 } });
+  assertApiError(await publish({ ...input, archiveBase64: "YQ==" }), 400, "INVALID_REQUEST");
+  const tampered = await publish({ ...input, mcpUrl: "https://notes.example.org/admin/mcp" });
+  assertApiError(tampered, 409, "RESOURCE_CONFLICT");
+  const list = () => fixture.platformState.read((state) => state.pluginReleases.list(namespace.id));
+  assert.deepEqual(await list(), []);
+  const published = await publish(input);
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.deepEqual(published.data, review.data);
+  // Publication exposes a connection slot, without assigning an account or granting tools.
+  const catalog = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+    body: { harnessId: "openclaw", q: digest },
+  });
+  assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
+  const pluginId = `occ-import:${digest}`;
+  assert.deepEqual(
+    catalog.data.plugins.map(({ id }) => id),
+    [pluginId],
+  );
+  const slot = catalog.data.credentialSlots.find((entry) => entry.pluginId === pluginId);
+  assert.equal(slot.id, review.data.mcpServers[0].name);
+  assert.deepEqual(slot.sources, []);
+});
+
+test("GitHub marketplace publication pins the selected entry to the reviewed commit", async () => {
+  const repositoryUrl = "https://github.com/example/team-plugins";
+  const ref = "release/candidate";
+  const commit = "a".repeat(40);
+  const index = {
+    plugins: [
+      { name: "reports", source: { source: "local", path: "./plugins/reports" } },
+      { name: "external", source: { source: "url", url: "https://external.example.org/" } },
+    ],
+  };
+  const archiveBase64 = await pluginArchive([
+    ["repo/.agents/plugins/marketplace.json", JSON.stringify(index)],
+    [
+      "repo/plugins/reports/.codex-plugin/plugin.json",
+      JSON.stringify({ name: "reports", description: "Review reports." }),
+    ],
+    ["repo/plugins/reports/skills/report/SKILL.md", "Read references/guide.txt."],
+    ["repo/plugins/reports/skills/report/references/guide.txt", "Reviewed content."],
+  ]);
+  const archive = Buffer.from(archiveBase64, "base64");
+  const archiveSha256 = createHash("sha256").update(archive).digest("hex");
+  const reads = [];
+  const { controller, fixture, namespace } = await readyNamespaceFixture("github-import", {
+    async fetchGithubMarketplace(source) {
+      reads.push(source);
+      // Only the first read may resolve the branch. All later reads must use its commit.
+      if (reads.length > 1 && source.commit !== commit) {
+        throw new Error("The branch advanced after listing.");
+      }
+      return { archive, archiveSha256, commit };
+    },
+  });
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  const path = `/namespaces/${namespace.id}/plugin-releases`;
+  const source = { repositoryUrl, ref };
+  const post = (suffix, body, session) =>
+    controller.request("POST", path + suffix, { body, session });
+  const reader = await fixture.createAuthPrincipal("marketplace-reader");
+  fixture.state.identities.push(reader.principal);
+  // A caller without publication rights must not be able to start a repository download.
+  for (const route of ["/marketplace", "/preview"]) {
+    assertApiError(await post(route, source, reader.session), 403, "FORBIDDEN");
   }
-  archive.finalize();
-  return (await packed).toString("base64");
-}
+  for (const body of [
+    { ...source, mcpUrl: "https://remote.example.org/mcp" },
+    { ...source, archiveBase64 },
+    { ...source, commit },
+  ]) {
+    assertApiError(await post("/preview", body), 400, "INVALID_REQUEST");
+  }
+  assert.deepEqual(reads, []);
+  const listed = await post("/marketplace", source);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.data.commit, commit);
+  assert.deepEqual(listed.data.entries[0], {
+    name: "reports",
+    available: true,
+    description: "Review reports.",
+  });
+  assert.equal(listed.data.entries[1].name, "external");
+  assert.equal(listed.data.entries[1].available, false);
+  assert.ok(listed.data.entries[1].unavailableReason);
+  assert.deepEqual(reads, [{ ...source, listOnly: true }]);
+  const selected = { repositoryUrl, commit: listed.data.commit, marketplaceEntry: "reports" };
+  const review = await post("/preview", selected);
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  assert.equal(review.data.commit, commit);
+  assert.equal(review.data.archiveSha256, archiveSha256);
+  assert.deepEqual(review.data.skills, ["report"]);
+  const approved = { digest: review.data.digest, archiveSha256 };
+  assertApiError(await post("", { ...selected, ...approved }, reader.session), 403, "FORBIDDEN");
+  // A moving ref cannot substitute for the reviewed commit. A valid archive also
+  // cannot be published with another entry's digest.
+  assertApiError(
+    await post("", { ...source, marketplaceEntry: "reports", ...approved }),
+    400,
+    "INVALID_REQUEST",
+  );
+  assert.equal(reads.length, 2);
+  assertApiError(
+    await post("", { ...selected, ...approved, digest: "0".repeat(64) }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
+  assert.deepEqual(
+    await fixture.platformState.read((state) => state.pluginReleases.list(namespace.id)),
+    [],
+  );
+  const published = await post("", { ...selected, ...approved });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.deepEqual(published.data, review.data);
+  assert.deepEqual(reads.at(-1), { ...selected, archiveSha256 });
+  const saved = await fixture.platformState.read((state) =>
+    state.pluginReleases.find(namespace.id, approved.digest),
+  );
+  assert.equal(saved.marketplaceEntry, "reports");
+  assert.equal(saved.archiveSha256, archiveSha256);
+});
 
 test("a publisher selects a local Codex marketplace package and retains its reviewed skills", async (t) => {
   const installation = buildSandboxInstallation();
