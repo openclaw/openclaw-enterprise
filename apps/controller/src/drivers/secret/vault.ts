@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   requireConfiguration,
-  type ErrorDetail,
   type PrivateSecretRef,
   type SecretDriver,
 } from "@openclaw-enterprise/contracts";
@@ -16,11 +15,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
-import {
-  isValidVaultOrigin,
-  vaultSecretDriverSchema,
-  type VaultSecretDriverConfiguration,
-} from "./vault-configuration.ts";
+import { vaultConfiguration, type VaultSecretDriverConfiguration } from "./vault-configuration.ts";
 import { VaultHTTP, VaultResponseError } from "./vault-http.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -34,20 +29,8 @@ function refuse(): never {
 /** Vault owns versioning; the receipt only acknowledges the version committed by OCC. */
 export class VaultSecretDriver implements SecretDriver {
   static readonly implementation = "occ/vault-kv-v2";
-  static readonly configurationSchema = vaultSecretDriverSchema;
-  static validateConfiguration(
-    configuration: Readonly<VaultSecretDriverConfiguration>,
-  ): readonly ErrorDetail[] {
-    return isValidVaultOrigin(configuration.origin)
-      ? []
-      : [
-          {
-            path: "/origin",
-            code: "INVALID_FORMAT",
-            message: "Vault origin must be an HTTPS origin.",
-          },
-        ];
-  }
+  static readonly configurationSchema = vaultConfiguration.configurationSchema;
+  static readonly validateConfiguration = vaultConfiguration.validateConfiguration;
 
   readonly capability = "secret" as const;
   readonly implementation = VaultSecretDriver.implementation;
@@ -189,47 +172,17 @@ export class VaultSecretDriver implements SecretDriver {
     return actual.createdAt === expected?.createdAt && actual.version === expected.version;
   }
 
-  private async write(
-    ref: PrivateSecretRef,
-    cas: number,
-    data: Record<string, unknown>,
-    allowCasConflict: true,
-  ): Promise<Awaited<ReturnType<VaultSecretDriver["live"]>> | undefined>;
-  private async write(
-    ref: PrivateSecretRef,
-    cas: number,
-    data: Record<string, unknown>,
-    allowCasConflict?: false,
-  ): Promise<Awaited<ReturnType<VaultSecretDriver["live"]>>>;
-  private async write(
-    ref: PrivateSecretRef,
-    cas: number,
-    data: Record<string, unknown>,
-    allowCasConflict = false,
-  ) {
-    let result: Record<string, unknown>;
-    try {
-      result = await this.http.call("POST", this.path("data", ref), {
-        options: { cas },
-        data: { owner: { installationId: ref.installationId, id: ref.id }, ...data },
-      });
-    } catch (error) {
-      if (allowCasConflict && error instanceof VaultResponseError && error.status === 400) {
-        return undefined;
-      }
-      throw error;
-    }
+  private async write(ref: PrivateSecretRef, cas: number, data: Record<string, unknown>) {
+    const payload = { owner: { installationId: ref.installationId, id: ref.id }, ...data };
+    const result = await this.http.call("POST", this.path("data", ref), {
+      options: { cas },
+      data: payload,
+    });
     if (result.version !== cas + 1) {
       refuse();
     }
     const live = await this.live(ref);
-    if (
-      live.receipt.version !== result.version ||
-      !isDeepStrictEqual(live.data, {
-        owner: { installationId: ref.installationId, id: ref.id },
-        ...data,
-      })
-    ) {
+    if (live.receipt.version !== result.version || !isDeepStrictEqual(live.data, payload)) {
       refuse();
     }
     await this.settings(live.metadata);
@@ -259,22 +212,19 @@ export class VaultSecretDriver implements SecretDriver {
   }
 
   async withValue<T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T> {
-    const read = async (expected?: PrivateSecretReceipt) => {
-      const live = await this.live(ref);
-      if (
-        (ref.id !== this.markerId && !this.matches(live.receipt, expected)) ||
-        live.data.retired !== undefined ||
-        typeof live.data.value !== "string"
-      ) {
-        refuse();
-      }
-      return use(live.data.value);
-    };
-    return ref.id === this.markerId
-      ? read()
-      : this.receipts(false, async (receipts) =>
-          read(await receipts.find(this.storeId, this.owner(ref))),
-        );
+    const marker = ref.id === this.markerId;
+    const expected = marker
+      ? undefined
+      : await this.receipts(false, (receipts) => receipts.find(this.storeId, this.owner(ref)));
+    const live = await this.live(ref);
+    if (
+      (!marker && !this.matches(live.receipt, expected)) ||
+      live.data.retired !== undefined ||
+      typeof live.data.value !== "string"
+    ) {
+      refuse();
+    }
+    return use(live.data.value);
   }
 
   async update(ref: PrivateSecretRef, value: string): Promise<void> {
@@ -305,13 +255,7 @@ export class VaultSecretDriver implements SecretDriver {
         return false;
       }
       await this.settings(live.metadata);
-      const next =
-        expected !== undefined
-          ? await this.write(ref, live.receipt.version, { value }, true)
-          : await this.write(ref, live.receipt.version, { value });
-      if (!next) {
-        return false;
-      }
+      const next = await this.write(ref, live.receipt.version, { value });
       if (next.receipt.createdAt !== live.receipt.createdAt) {
         refuse();
       }

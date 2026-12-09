@@ -3,12 +3,13 @@ import { readFile } from "node:fs/promises";
 import { request } from "node:https";
 import { createSecureContext } from "node:tls";
 
+import { requireConfiguration } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
 import { currentComputeAbortSignal } from "../compute/operation-context.ts";
 import {
-  isValidVaultConfiguration,
+  vaultConfiguration,
   VAULT_PATH_PATTERN,
   type VaultSecretDriverConfiguration,
 } from "./vault-configuration.ts";
@@ -50,11 +51,9 @@ export class VaultHTTP {
     this.ca = ca;
   }
 
-  static async create(configuration: VaultSecretDriverConfiguration): Promise<VaultHTTP> {
+  static async create(input: VaultSecretDriverConfiguration): Promise<VaultHTTP> {
     try {
-      if (!isValidVaultConfiguration(configuration)) {
-        throw new Error();
-      }
+      const configuration = requireConfiguration(vaultConfiguration, input);
       const ca =
         configuration.caFile === undefined
           ? undefined

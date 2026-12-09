@@ -83,14 +83,20 @@ test(
     });
     // Drop a real backend reply after Vault commits; no fake storage or CAS implementation.
     const tls = await createTlsMaterial(t);
+    let refuseWrite = false;
     let loseWriteReply = false;
     const proxy = createServer({ key: tls.key, cert: tls.cert }, async (incoming, outgoing) => {
       const chunks: Buffer[] = [];
       for await (const chunk of incoming) {
         chunks.push(Buffer.from(chunk));
       }
-      const dropped =
-        loseWriteReply && incoming.method === "POST" && incoming.url?.includes("/data/");
+      const write = incoming.method === "POST" && incoming.url?.includes("/data/");
+      if (refuseWrite && write) {
+        refuseWrite = false;
+        outgoing.writeHead(400).end();
+        return;
+      }
+      const dropped = loseWriteReply && write;
       if (dropped) {
         loseWriteReply = false;
       }
@@ -222,8 +228,16 @@ test(
       ).rows[0];
     assert.equal((await receipt()).version, 1);
 
-    // Native Vault CAS arbitrates concurrent writers, rather than an in-process lock.
+    // A backend refusal must not look like an expected-value mismatch to a refresh caller.
     const original = await store.withValue(ref, async (value) => value);
+    refuseWrite = true;
+    await assert.rejects(
+      () => store.compareAndSwap(ref, original, randomUUID()),
+      DependencyUnavailableError,
+    );
+    assert.equal((await receipt()).version, 1);
+
+    // OCC writers serialize on the receipt. Only the first still sees the expected value.
     const replacements = [
       JSON.stringify({ version: randomUUID(), credential: "one" }),
       JSON.stringify({ version: randomUUID(), credential: "two" }),

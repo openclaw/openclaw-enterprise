@@ -1,4 +1,4 @@
-import type { JSONSchema } from "@openclaw-enterprise/contracts";
+import type { ConfigurationDefinition, ErrorDetail } from "@openclaw-enterprise/contracts";
 
 export const VAULT_PATH_PATTERN = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
 
@@ -6,11 +6,11 @@ const path = {
   type: "string",
   minLength: 1,
   maxLength: 512,
-  pattern: "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
+  pattern: VAULT_PATH_PATTERN.source,
 };
 const file = { type: "string", minLength: 2, maxLength: 4096, pattern: "^/", writeOnly: true };
 
-export function isValidVaultOrigin(origin: string): boolean {
+function isValidVaultOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
     return url.protocol === "https:" && url.origin === origin && !url.username && !url.password;
@@ -19,60 +19,43 @@ export function isValidVaultOrigin(origin: string): boolean {
   }
 }
 
-function isValidVaultPath(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length >= 1 &&
-    value.length <= 512 &&
-    VAULT_PATH_PATTERN.test(value)
-  );
-}
-
-function isValidAbsoluteFile(value: unknown): value is string {
-  return (
-    typeof value === "string" && value.length >= 2 && value.length <= 4096 && value.startsWith("/")
-  );
-}
-
-/** Defense-in-depth validation for direct callers that bypass Installation schema checks. */
-export function isValidVaultConfiguration(configuration: VaultSecretDriverConfiguration): boolean {
-  return (
-    isValidVaultOrigin(configuration.origin) &&
-    (configuration.caFile === undefined || isValidAbsoluteFile(configuration.caFile)) &&
-    isValidVaultPath(configuration.mount) &&
-    isValidVaultPath(configuration.prefix) &&
-    (configuration.namespace === undefined || isValidVaultPath(configuration.namespace)) &&
-    isValidVaultPath(configuration.authentication.mount) &&
-    isValidVaultPath(configuration.authentication.role) &&
-    typeof configuration.authentication.audience === "string" &&
-    configuration.authentication.audience.length >= 1 &&
-    configuration.authentication.audience.length <= 256 &&
-    isValidAbsoluteFile(configuration.authentication.jwtFile)
-  );
-}
-
-export const vaultSecretDriverSchema: JSONSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["origin", "mount", "prefix", "authentication"],
-  properties: {
-    origin: { type: "string", minLength: 1, maxLength: 2048, pattern: "^https://" },
-    caFile: file,
-    mount: path,
-    prefix: path,
-    namespace: path,
-    authentication: {
-      type: "object",
-      additionalProperties: false,
-      writeOnly: true,
-      required: ["mount", "role", "audience", "jwtFile"],
-      properties: {
-        mount: path,
-        role: path,
-        audience: { type: "string", minLength: 1, maxLength: 256 },
-        jwtFile: file,
+export const vaultConfiguration: ConfigurationDefinition<VaultSecretDriverConfiguration> = {
+  configurationSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["origin", "mount", "prefix", "authentication"],
+    properties: {
+      origin: { type: "string", minLength: 1, maxLength: 2048, pattern: "^https://" },
+      caFile: file,
+      mount: path,
+      prefix: path,
+      namespace: path,
+      authentication: {
+        type: "object",
+        additionalProperties: false,
+        writeOnly: true,
+        required: ["mount", "role", "audience", "jwtFile"],
+        properties: {
+          mount: path,
+          role: path,
+          audience: { type: "string", minLength: 1, maxLength: 256 },
+          jwtFile: file,
+        },
       },
     },
+  },
+  validateConfiguration(
+    configuration: Readonly<VaultSecretDriverConfiguration>,
+  ): readonly ErrorDetail[] {
+    return isValidVaultOrigin(configuration.origin)
+      ? []
+      : [
+          {
+            path: "/origin",
+            code: "INVALID_FORMAT",
+            message: "Vault origin must be an HTTPS origin.",
+          },
+        ];
   },
 };
 
