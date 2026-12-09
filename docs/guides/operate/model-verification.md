@@ -38,7 +38,12 @@ provider status or error code. Keep full logs and the deployment file private.
 
 ## Choose a model for dedicated Codex
 
-Use the same credential that the Agent will use. If you use an existing credential source and only have its registered name, ask its owner for a Codex model ID that works with it.
+**Custom gateway** — Get a Responses-compatible model ID from the gateway
+administrator or its approved catalog. Skip the public discovery commands
+below. They send credentials directly from your shell, outside the Agent’s
+Credential Proxy and its destination checks.
+
+For public services, use each command only with a credential issued for its destination. If you use an existing credential source and only have its registered name, ask its owner for a Codex model ID that works with it.
 
 **ChatGPT service account token.** From the operator’s Bash shell, use the private token file to look up its workspace account, then list the model IDs in that account’s Codex catalog. Set `credential_file` to the token file you selected in the quickstart.
 
