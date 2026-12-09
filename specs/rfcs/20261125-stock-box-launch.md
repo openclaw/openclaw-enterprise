@@ -260,21 +260,48 @@ Restricted. Record production upgrades and additional node images separately.
 
 ## Managed Strands Box in a guarded Namespace
 
-`compute.stockTenantAdmission` (the EKS Baseline plus ValidatingAdmissionPolicy
-guard) and managed credential delivery (`drivers.credential_proxy: strands-box`
-with `drivers.token_service: occ`) are orthogonal. Managed Strands Box runs in
-a guarded Namespace with no extra startup-file SHA-256 flag and no
-inference-only lockout.
+Under this proposal, `compute.stockTenantAdmission` protects the Namespace
+independently of credential delivery. The EKS guard replaces the cluster-wide
+RuntimeClass exemption. For managed delivery, select `strands-box` in
+`drivers.credential_proxy.implementation` and `occ` in `drivers.token_service.id`.
 
-Authorized Agents get the full managed Strands Box experience from
-[RFC-20261208-strands-deployment-policy](20261208-strands-deployment-policy.md)
+OCC authorizes each Agent revision under the
+[deployment policy](20261208-strands-deployment-policy.md)
 ([#8459](https://github.com/openclaw/openclaw-enterprise/pull/8459),
-[#8467](https://github.com/openclaw/openclaw-enterprise/pull/8467)): multi-Agent
-[OpenAI inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source),
+[#8467](https://github.com/openclaw/openclaw-enterprise/pull/8467)).
+Agents can use [OpenAI inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source),
 [GitHub App repository access](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
-(Git, pull requests, issues, and Actions), direct API Sources, per-Box renewal,
-and independent stop and withdrawal. Normal OCC authorization governs every
-grant; omitting `drivers.credential_proxy` preserves the dedicated-key pilot.
+(Git, pull requests, issues and Actions) and direct API Sources. Each Box
+retains independent renewal, Stop and withdrawal.
+
+### Startup authority and recovery
+
+For guarded Strands Box, this amendment supersedes two requirements in the
+[deployment RFC](20261208-strands-deployment-policy.md#at-startup) and
+[step 2 of its plan](../plans/20261208-strands-deployment-policy.md).
+OCC requires no independent startup SHA-256 digest. AC-4 no longer requires
+rejection of an older startup file solely because of its age.
+
+Use Kubernetes role-based access control to limit writes to the startup
+Secret to authorized control plane operators. An operator can restore an
+older, compatible Secret without OCC detecting the rollback. Operators
+accept this risk and must verify the intended configuration before each
+rollout or restore.
+
+Reject mismatched cluster or tenant bindings and Installation Secrets in the
+tenant Namespace. Keep the Pod admission guard, node profiles and restrictions
+on workload writers. Before delivery or release, verify the live Pod UID
+and its listener receipt. Keep the configuration and policy hashes in each
+launch approval. Reject stale receipts and approvals for another execution.
+Recheck grants and withdrawal before each delivery, including renewal.
+
+On a fresh Installation, omit `drivers.credential_proxy` for the dedicated-key
+pilot. A Helm change cannot convert saved revisions or bypass retirement
+checks. Stop retires executions but leaves their history. If a retained
+revision requires the managed Proxy, OCC must refuse startup without it,
+even after every Agent stops. Keep or restore the original Driver
+registrations in the startup Secret and restart OCC. Never fall back to
+direct delivery.
 
 ### Write-time Namespace checks
 
@@ -284,24 +311,17 @@ before every sensitive Kubernetes write: `provision`, `-listener`, `-material`,
 `-release`, `-refresh`, `NetworkPolicy`, diagnostic `Service`, and launcher
 nudge. Drift fails closed without holding Worker handoff locks.
 
-### Accepted trade-offs
-
-This design prioritizes simplicity over extra ceremony:
-
-- **No startup-file SHA-256 pin:** rely on control-plane RBAC for the startup
-  Secret instead of a duplicate digest environment variable.
-- **No `stockTenantAdmission` feature lockout:** guarded admission replaces the
-  cluster-wide `RuntimeClass` exemption; OCC authorization governs inference,
-  Git, and direct API access.
-- **Standard mode transitions:** switching between dedicated-key and managed
-  mode uses normal operator Helm and Secret configuration, while OCC revision
-  and retirement checks still block incompatible or unretired deployments.
-
 ### Acceptance criteria
 
 - Run two authorized Agents in a guarded Namespace with OpenAI inference,
   GitHub App Git, and `-refresh` renewal with no extra env flag; verify
   independent release approval and stop/withdrawal.
+- Deny unauthorized startup Secret writes. Have an authorized operator
+  restore an older, compatible Secret and verify startup without a digest.
+  Refuse an incompatible tenant binding and another Box's launch approval.
+- After both Stops, retain the managed revisions and remove the Proxy from
+  startup configuration. Verify OCC refuses startup. Restore the recorded
+  registrations and verify startup with the same retained data.
 - Confirm Namespace UID or Pod Security label drift fails closed across every
   sensitive write (`provision`, `-listener`, `-material`, `-release`, `-refresh`,
   `NetworkPolicy`, diagnostic `Service`, and launcher nudge).
