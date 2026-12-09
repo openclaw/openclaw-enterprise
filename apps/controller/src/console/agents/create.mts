@@ -1879,12 +1879,14 @@ function renderAgentForm(
     { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
   let pluginHarness = harness.value;
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
-  // Codex serves curated plugins only to ChatGPT logins; API-key Agents get them disabled.
   const apiKeyCodex = () =>
     harness.value === "codex" && (binding?.method ?? authMethod.value) === "api_key";
   function discoveryCredential() {
-    if (catalogUnavailable || apiKeyCodex()) {
+    if (catalogUnavailable) {
       return null;
+    }
+    if (apiKeyCodex()) {
+      return mode.value === "dedicated" && pluginDiscoveryCredential !== null ? {} : null;
     }
     if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
       return {};
@@ -1973,7 +1975,9 @@ function renderAgentForm(
     context,
     input: plugins,
     canDiscover: () => Boolean(discoveryCredential()),
-    canPrefetch: () => pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
+    importedSkillsOnly: apiKeyCodex,
+    canPrefetch: () =>
+      !apiKeyCodex() && pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
@@ -2003,7 +2007,7 @@ function renderAgentForm(
         return "This Installation has no plugin catalog for the selected Harness.";
       }
       return apiKeyCodex()
-        ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
+        ? "Imported skills require dedicated Codex. Hosted plugins require a ChatGPT login."
         : pluginDiscoveryCredential === "none"
           ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
           : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Locator, Page } from "playwright";
 
-import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import type { CreateAgentBody, ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import type {
   AgentListResponse,
@@ -433,7 +433,7 @@ test("Save repository access shows busy while its request runs", async (t) => {
 test("a permanently disabled button says not allowed, not busy", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
-  const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
+  const driver = new OCCPluginDriver();
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
   const namespace = await fixture.createNamespace("Disabled cursor", { ready: true });
@@ -448,8 +448,8 @@ test("a permanently disabled button says not allowed, not busy", async (t) => {
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").waitFor();
-  // An API key can never browse the catalog, so Load plugins stays disabled: nothing is pending.
+  await dialog.getByText(/The selected Plugin Driver does not offer a catalog/).waitFor();
+  // This Driver cannot serve Codex, so Load plugins stays disabled even after capability checks.
   // Its reason shows, so it stays focusable (aria-disabled, finding 2899) and fades its label,
   // not the whole button, which would dim its focus ring (finding 2863).
   const load = dialog.getByRole("button", { name: "Load plugins" });

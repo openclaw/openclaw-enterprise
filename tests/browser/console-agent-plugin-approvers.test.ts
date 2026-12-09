@@ -856,8 +856,12 @@ async function savedCodexPluginFixture(
   native.registerDriver(tokens);
   native.selectDriver("token_service", tokens.id);
   const driver = new CodexPluginDriver();
-  native.registerDriver(driver);
-  native.selectDriver("plugin", driver.id);
+  if (preset === "openai") {
+    native.installPluginDrivers([new OCCPluginDriver(), driver]);
+  } else {
+    native.registerDriver(driver);
+    native.selectDriver("plugin", driver.id);
+  }
 
   async function enroll(name: string) {
     const response = await fixture.request(
@@ -921,21 +925,70 @@ async function discoveryResponse(
   return response;
 }
 
-test("A saved OpenAI API-key Source cannot browse Codex hosted Apps", async (t) => {
-  const { fixture, namespace, agent, path, page } = await savedCodexPluginFixture(t, "openai");
+test("A saved OpenAI API-key Source can select imported skills without browsing hosted Apps", async (t) => {
+  const { fixture, namespace, agent, path, page, catalogUrl } = await savedCodexPluginFixture(
+    t,
+    "openai",
+  );
+  const native = controller(fixture);
+  const compute = createTestKubernetesComputeDriver("compute-codex-import");
+  native.registerDriver(compute);
+  native.selectDriver("compute", compute.id);
+
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByText(/This Agent uses an API key/).waitFor();
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").waitFor();
-  await dialog.getByText(pluginJsonFallback, { exact: true }).waitFor();
-  assert.equal(await dialog.getByText(installationPolicyWarning, { exact: true }).count(), 0);
-  assert.equal(
-    await dialog.getByRole("button", { name: "Load plugins", exact: true }).isEnabled(),
-    false,
+  const load = dialog.getByRole("button", { name: "Load plugins", exact: true });
+  await dialog.getByText(/No imported skills are available/).waitFor();
+
+  const archiveBase64 = await importedPluginPackage(t, "readable marker", { executable: false });
+  const releases = `/namespaces/${namespace.id}/plugin-releases`;
+  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const { digest, archiveSha256 } = record(preview.data);
+  const published = await fixture.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  await discoveryResponse(page, catalogUrl, () => load.click());
+  const title = "import-probe 1.0.0 (" + text(digest).slice(0, 12) + ")";
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  assert.equal(await dialog.getByLabel("Filter tools").count(), 0);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  const id = "occ-import:" + text(digest);
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [id]: { enabled: true },
+  });
+  assert.deepEqual(
+    pathRequests(requests, "POST", `${path}/plugins`).map(({ body }) => body),
+    [{}, {}],
   );
-  assert.deepEqual(pathRequests(requests, "POST", `${path}/plugins`), []);
+  // A saved release must stay enablement-only while the catalog is still in flight.
+  const catalog = await holdRequests(t, page, `**${path}/plugins`, { method: "POST" });
+  await page.reload();
+  await page.getByText(/This Agent uses an API key/).waitFor();
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await catalog.requested;
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: id, exact: true }).click();
+  assert.equal(await dialog.getByLabel(`Enable ${id}`, { exact: true }).isChecked(), true);
+  const policies = dialog.getByRole("group", { name: "Plugin policies" });
+  assert.equal(
+    await policies.getByRole("combobox", { name: /require approval for/i }).isDisabled(),
+    true,
+  );
+  assert.equal(
+    await dialog.getByRole("group", { name: "Driver policy" }).getByRole("combobox").count(),
+    0,
+  );
+  assert.equal(await dialog.getByRole("button", { name: /Load tools/ }).count(), 0);
+  assert.deepEqual(pathRequests(requests, "POST", `${path}/plugins/details`), []);
+  catalog.release();
 });
 
 test("Agent plugin discovery refuses mismatched details and retries the selected plugin", async (t) => {

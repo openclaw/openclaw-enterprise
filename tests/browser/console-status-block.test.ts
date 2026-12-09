@@ -349,7 +349,7 @@ test("Notices and the sign-in alert", async (t) => {
       const { page } = await newPage(t, fixture, { browser });
       await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
       const warning = page.getByText(
-        "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED). Change its Harness authentication under Credentials to use plugins.",
+        "This Agent uses an API key. It can use imported skills. Hosted plugins require a ChatGPT login under Credentials.",
         { exact: true },
       );
       await warning.waitFor();

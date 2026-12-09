@@ -412,9 +412,7 @@ export function createPluginFields({
   const next = button("Next page", () => loadPage("next"));
   const pagination = element("div", { className: "plugin-pagination" }, previous, next);
   // While the catalog cannot load, Load plugins and the pager are disabled and the status line
-  // says why, such as "Plugin browsing is unavailable with API-key authentication.": each is
-  // described by it (finding D796) and stays in the Tab order (finding 2899). Called wherever the
-  // status line or the controls change.
+  // explains why. Each control references it (finding D796) and stays in the Tab order (finding 2899).
   function describeCatalogControls() {
     const reason = (configuredOnly && !catalog?.reloadRequired) || catalog?.canLoad ? null : status;
     const blocked = disabled || !catalog?.canLoad || catalog?.status === "loading";
@@ -1416,7 +1414,16 @@ export function createPluginFields({
     );
     for (const id of Object.keys(values ?? {})) {
       if (!entries.has(id)) {
-        entries.set(id, { id, name: id, tools: null });
+        // Configured can open before discovery finishes or after a catalog refusal.
+        const skillOnly =
+          id.startsWith("occ-import:") &&
+          capabilities?.driver?.implementation === "occ/codex-plugin";
+        entries.set(id, {
+          id,
+          name: id,
+          tools: null,
+          ...(skillOnly && { policyScope: "enablement_only" as const }),
+        });
       }
     }
     const availableIds = new Set(

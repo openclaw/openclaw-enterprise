@@ -174,6 +174,25 @@ export const pluginSelectionState = {
 
 export const pluginSelections = JSON.stringify(pluginSelectionState, null, 2);
 
+export const importedSkillDiscovery = {
+  pages: {
+    initial: {
+      plugins: [
+        {
+          id: "occ-import:" + "4db48de7d3d10fac".repeat(4),
+          name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+          description: "Prepare a weekly summary with the imported reporting skill.",
+          policyScope: "enablement_only",
+          selectableWithoutTools: true,
+          tools: [],
+        },
+      ],
+      nextCursor: null,
+    },
+  },
+  details: {},
+} satisfies Parameters<typeof servePluginDiscovery>[0];
+
 export const pluginDiscovery = {
   pages: {
     initial: {

@@ -1105,17 +1105,18 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  // Codex serves curated plugins only to ChatGPT logins: the API-key default cannot browse them.
+  // A credential-free catalog can contain recorded hosted Apps. API keys see only imported skills.
   assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  await dialog
-    .getByText("Codex plugins need a ChatGPT login. With an OpenAI API key", { exact: false })
-    .waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
-  assert.deepEqual(pathRequests(requests, "POST", catalogPath), []);
+  await dialog.getByText("No plugins were returned.").waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Linear", exact: true }).count(), 0);
+  assert.deepEqual(
+    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
+    [{ harnessId: "codex" }],
+  );
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
 
   await openCreateTab(page, "basics");
@@ -1126,7 +1127,7 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await linear.waitFor();
   assert.deepEqual(
     pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{ harnessId: "codex" }],
+    [{ harnessId: "codex" }, { harnessId: "codex" }],
   );
   await linear.click();
   await dialog.getByRole("button", { name: "Add Linear", exact: true }).click();
@@ -1137,6 +1138,17 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
     pathRequests(requests, "POST", `${catalogPath}/details`).map(({ body }) => body),
     [{ harnessId: "codex", pluginId: "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c" }],
   );
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await openCreateTab(page, "basics");
+  // Changing model credentials narrows the available catalog without changing prior selections.
+  await page.getByLabel("Authentication method").selectOption("api_key");
+  await openCreateTab(page, "plugins");
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByText("No plugins were returned.").waitFor();
+  assert.equal(await linear.count(), 0);
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    "codex-plugin:linear@openai-curated-remote": { enabled: true },
+  });
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");

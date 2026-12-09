@@ -385,7 +385,7 @@ test("Agent detail separates the current version, viewed version, and latest dep
   // D331: a startup warning says what happened to the plugin, not only its code.
   await versionRecord
     .getByText(
-      "linear@openai-curated-remote was disabled for this startup because it is not authenticated: Codex plugins need a ChatGPT login rather than an API key, and some also need their app connected to that account. (PLUGIN_AUTH_REQUIRED)",
+      "linear@openai-curated-remote was disabled for this startup because it is not authenticated: hosted Codex plugins require a ChatGPT login, and some also need their app connected to that account. (PLUGIN_AUTH_REQUIRED)",
     )
     .waitFor();
   const observations = page.locator(".version-diagnostics");
@@ -3187,7 +3187,7 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
     namespace.id,
     "Hosted plugin Agent",
     nativeValues("plugin-discovery-auth", { harnessId: "codex" }),
-    // No API key: Codex serves plugins only to ChatGPT logins.
+    // No saved credential is available for hosted Codex plugins.
     { executionMode: "dedicated", harnessAuth: null },
   );
   const { page } = await newPage(t, fixture);
@@ -3210,7 +3210,7 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
   assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
 });
 
-test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugins", async (t) => {
+test("Agent draft plugin picker keeps configured hosted selections when an API key limits discovery", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
@@ -3230,34 +3230,28 @@ test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugi
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
   await login(page, fixture, url);
-  await page
-    .getByText(
-      "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED).",
-      { exact: false },
-    )
-    .waitFor();
+  await page.getByText(/This Agent uses an API key/).waitFor();
+  const id = "codex-plugin:linear@openai-curated-remote";
+  const selections = { [id]: { enabled: true, toolDefaults: { approval: "write_actions" } } };
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  const editor = page.getByLabel("Plugin selections JSON", { exact: true });
+  await editor.fill(JSON.stringify(selections));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const unavailable = "Plugin browsing is unavailable with API-key authentication.";
-  await dialog.getByText(unavailable).waitFor();
-  // Load plugins and the pager are disabled for the reason that line gives, each is described
-  // by it (finding D796), and Tab still reaches each (finding 2899).
-  for (const name of ["Load plugins", "Previous page", "Next page"]) {
-    const control = dialog.getByRole("button", { name, exact: true });
-    assert.equal(await control.isDisabled(), true, name);
-    await expectReachableReason(page, control, unavailable);
-  }
-  // The empty list must not tell the user to load a catalog they cannot load.
-  await dialog
-    .getByText("To add a plugin by ID, choose Done and edit Plugin selections JSON.")
-    .waitFor();
-  assert.equal(await dialog.getByText("Load plugins to browse available choices.").count(), 0);
-  assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
-    0,
-  );
+  await dialog.getByText("No plugins were returned.").waitFor();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: id, exact: true }).click();
+  assert.equal(await dialog.getByLabel(`Enable ${id}`, { exact: true }).isChecked(), true);
   await dialog.getByRole("button", { name: "Done" }).click();
-  assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
+  assert.deepEqual(JSON.parse(await editor.inputValue()), selections);
+  assert.deepEqual(
+    pathRequests(
+      requests,
+      "POST",
+      `/namespaces/${namespace.id}/agents/${agent.id}/plugins/details`,
+    ),
+    [],
+  );
 });
 
 test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, under occ-plugin", async (t) => {
@@ -3284,20 +3278,28 @@ test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, und
   await login(page, fixture, url);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const unavailable =
+    "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.";
+  await dialog.getByText(unavailable).waitFor();
+  assert.equal(await dialog.getByText(/Load imported skills from this Namespace/).count(), 0);
+  // Load plugins and the pager are disabled for the reason that line gives, each is described
+  // by it (finding D796), and Tab still reaches each (finding 2899).
+  for (const name of ["Load plugins", "Previous page", "Next page"]) {
+    const control = dialog.getByRole("button", { name, exact: true });
+    assert.equal(await control.isDisabled(), true, name);
+    await expectReachableReason(page, control, unavailable);
+  }
+  // The empty list must not tell the user to load a catalog they cannot load.
   await dialog
-    .getByText(
-      "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
-    )
+    .getByText("To add a plugin by ID, choose Done and edit Plugin selections JSON.")
     .waitFor();
-  assert.equal(
-    await dialog.getByText("Plugin browsing is unavailable with API-key authentication.").count(),
-    0,
-  );
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
+  assert.equal(await dialog.getByText("Load plugins to browse available choices.").count(), 0);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
     0,
   );
+  await dialog.getByRole("button", { name: "Done" }).click();
+  assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
 });
 
 test("Agent draft browses the curated catalog without a saved credential", async (t) => {
@@ -3312,7 +3314,7 @@ test("Agent draft browses the curated catalog without a saved credential", async
     namespace.id,
     "Curated plugin Agent",
     nativeValues("curated-revision", { harnessId: "codex" }),
-    // No API key: Codex serves plugins only to ChatGPT logins.
+    // No saved credential is available for hosted Codex plugins.
     { executionMode: "dedicated", harnessAuth: null },
   );
   const { page } = await newPage(t, fixture);

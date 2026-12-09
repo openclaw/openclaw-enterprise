@@ -22,6 +22,7 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
+  importedSkillDiscovery,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -419,17 +420,20 @@ export function createAgentDetailScenarios({
       },
       pluginsApiKeySource: {
         group: "Pages/Agent detail",
-        name: "Hosted Apps unavailable with an API key Source",
+        name: "Imported skills with an API key Source",
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
         pluginCapabilities,
+        pluginDiscovery: importedSkillDiscovery,
         actions: [click("Configure plugins")],
-        description: "Codex shows why the saved model API key cannot load hosted Apps.",
+        description:
+          "An API-key Codex Agent can use published skills without a hosted plugin login.",
         steps: [
-          "Read the API key explanation in Plugins. Open Configure plugins and verify that Load plugins is unavailable.",
+          "Choose Load plugins and add weekly-reports. Confirm that the release offers only an enablement checkbox.",
+          "Choose Done, then Save plugin selections. Check the saved selection in the draft.",
         ],
-        gap: "This simulated Console state does not contact the hosted Apps catalog.",
+        gap: "The Agent, published release, and save are simulated. No hosted account is used.",
       },
     } satisfies Record<string, AgentDetailScenario>,
 

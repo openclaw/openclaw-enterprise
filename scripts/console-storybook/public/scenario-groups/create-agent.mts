@@ -11,6 +11,7 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  importedSkillDiscovery,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -594,17 +595,17 @@ export const createAgentFormScenarios = {
   },
   createPluginsUnavailable: {
     group: "Pages/Create Agent",
-    name: "Plugin discovery needs a service account credential",
+    name: "Imported skills with an API key",
     path: create,
     pluginCapabilities,
+    pluginDiscovery: importedSkillDiscovery,
     actions: [...form, click("Configure plugins")],
-    description:
-      "Hosted plugin discovery requires a Codex account Source. Existing plugin IDs and policies stay in Plugin selections JSON.",
+    description: "Load this Namespace's published skills while keeping API-key authentication.",
     steps: [
-      "Click Done, open Plugin selections JSON, and enter a known plugin ID and policy.",
-      "Open Configure plugins and choose the configured plugin. Change a policy, click Done, and inspect the JSON.",
+      "Load plugins, choose weekly-reports and add it. Check that the picker offers no hosted app or account controls.",
+      "Choose Done and expand Plugin selections JSON to inspect the enabled release ID.",
     ],
-    gap: "API keys do not enable this discovery flow. Enter only dummy credentials in Storybook.",
+    gap: "The Namespace catalog is simulated and no Agent is deployed.",
   },
   createPluginsRequirePatSource: {
     group: "Pages/Create Agent",

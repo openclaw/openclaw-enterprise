@@ -38,7 +38,7 @@ export const CreateInvalidPluginSelections = {
 };
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
-  name: "Plugin discovery needs a service account credential",
+  name: "Imported skills with an API key",
 };
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),

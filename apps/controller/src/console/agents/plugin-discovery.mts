@@ -40,6 +40,7 @@ interface PluginDiscoveryOptions extends Pick<
   context: PluginDiscoveryContext;
   canDiscover(): boolean;
   canPrefetch?(): boolean;
+  importedSkillsOnly?(): boolean;
   isCheckingCapabilities?(): boolean;
   isPending(): boolean;
   unavailableMessage: Message;
@@ -100,6 +101,7 @@ export function createPluginDiscovery({
   input,
   canDiscover,
   canPrefetch = () => false,
+  importedSkillsOnly = () => false,
   isCheckingCapabilities = () => false,
   isPending,
   unavailableMessage,
@@ -159,7 +161,11 @@ export function createPluginDiscovery({
 
   function catalogSnapshot(): PluginFieldCatalog {
     const available = canLoad();
-    const statusMessage = available ? availableMessage : unavailableMessage;
+    const statusMessage = !available
+      ? unavailableMessage
+      : importedSkillsOnly()
+        ? "Load imported skills from this Namespace. Hosted plugins require a ChatGPT login."
+        : availableMessage;
     return {
       ...catalog,
       entries: pageIds.map((id) => entries.get(id)).filter((entry) => entry !== undefined),
@@ -425,7 +431,7 @@ export function createPluginDiscovery({
     catalog = { ...catalog, status: "loading" };
     render();
     try {
-      const page = (await context.request(catalogPath, {
+      const result = (await context.request(catalogPath, {
         method: "POST",
         readOnly: true,
         signal: requests.signal,
@@ -437,6 +443,14 @@ export function createPluginDiscovery({
       if (!context.isCurrent() || active !== generation) {
         return;
       }
+      // The credential-free curated catalog can include hosted apps. Namespace releases
+      // appear on its first page and only their skills are available to API-key Codex.
+      const page: PluginCatalogPage = importedSkillsOnly()
+        ? {
+            plugins: result.plugins.filter(({ id }) => id.startsWith("occ-import:")),
+            nextCursor: null,
+          }
+        : result;
       for (const entry of page.plugins) {
         entries.set(entry.id, entry);
       }
@@ -466,7 +480,13 @@ export function createPluginDiscovery({
       catalog = {
         ...catalog,
         status: "error",
-        message: discoveryError(error, deniedMessage, unsupportedMessage, "Load plugins"),
+        message:
+          importedSkillsOnly() && error.code === "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED"
+            ? withRequestId(
+                "No imported skills are available to this Agent. Hosted plugins require a ChatGPT login.",
+                error.requestId,
+              )
+            : discoveryError(error, deniedMessage, unsupportedMessage, "Load plugins"),
       };
     } finally {
       if (context.isCurrent() && active === generation) {
