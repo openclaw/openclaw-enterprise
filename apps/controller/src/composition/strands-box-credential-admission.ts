@@ -1,7 +1,6 @@
 import {
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AgentRevision,
-  type RepositoryAccess,
 } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-enterprise/occ";
 
@@ -13,18 +12,6 @@ import {
   supportsStockPolicy,
   validateStockRevision,
 } from "../drivers/sandbox/strands-box/model.ts";
-
-function hasEmptyRepositorySelection(access: RepositoryAccess | undefined): boolean {
-  // OCC validates saved assignments. An editor can remove every repository
-  // while keeping the versioned Client and installation for future selections.
-  return (
-    access === undefined ||
-    (access.defaultProfile === "github-repository" &&
-      access.repositories.length === 0 &&
-      (access.githubAppClientId === undefined ||
-        (access.githubInstallationId !== undefined && access.assignmentVersion !== undefined)))
-  );
-}
 
 type GrantInput = Parameters<NonNullable<ControllerOptions["agentModelGrant"]>>[0];
 
@@ -55,11 +42,7 @@ export function strandsBoxAgentModelGrant({
     harness.id !== "codex" ||
     harness.mode !== "dedicated" ||
     (!("agentId" in agent) &&
-      (Object.keys(agent.plugins ?? {}).length !== 0 ||
-        agent.networkProxy !== undefined ||
-        (sandbox.guardedModelOnly &&
-          (!hasEmptyRepositorySelection(agent.repositoryAccess) ||
-            agent.credentialSources?.some(({ sourceId }) => sourceId !== source.id) === true))))
+      (Object.keys(agent.plugins ?? {}).length !== 0 || agent.networkProxy !== undefined))
   ) {
     throw new ResourceStateConflictError(STAGED_MODEL_GRANT_ERROR);
   }
@@ -111,8 +94,7 @@ export function supportsStrandsBoxPair({
       ...sandbox.stockPolicyCapabilities,
       ...(explain ? { explain } : {}),
       allowActionsDownloads:
-        !sandbox.guardedModelOnly &&
-        (enforceAdmissionOptOut === false || sandbox.deploymentNetworkGrantsEnabled),
+        enforceAdmissionOptOut === false || sandbox.deploymentNetworkGrantsEnabled,
       deploymentGrants,
     })
   );

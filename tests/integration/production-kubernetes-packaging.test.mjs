@@ -871,59 +871,6 @@ test("Installation checksum rolls only its consumers", tooling, async () => {
   }
 });
 
-test("stock model approval is independent of the Installation checksum", tooling, async () => {
-  const name = "OCC_STOCK_MODEL_CONFIG_SHA256";
-  const field = "controlPlane.stockModelConfigSHA256";
-  const digest = "a".repeat(64);
-  const box = { ...gatewayRoutingValues, "strandsBox.workerReadiness": "true" };
-  for (const [overrides, expected] of [
-    [{ "controlPlane.installationChecksum": "b".repeat(64) }, []],
-    [{ [field]: digest }, [{ name, value: digest }]],
-    [{ "controlPlane.installationChecksum": "", [field]: digest }, [{ name, value: digest }]],
-    [{ "controlPlane.installationChecksum": digest, [field]: digest }, [{ name, value: digest }]],
-  ]) {
-    const { api, worker, initialization } = controlPlaneWorkloads(
-      await renderObjects({ ...box, ...overrides }, { isUpgrade: true }),
-    );
-    for (const container of [
-      api.spec.template.spec.containers.find((item) => item.name === "api"),
-      worker.spec.template.spec.containers.find((item) => item.name === "worker"),
-      initialization.spec.template.spec.initContainers.find(
-        (item) => item.name === "installation-check",
-      ),
-    ]) {
-      assert.deepEqual(
-        container.env.filter((entry) => entry.name === name),
-        expected,
-        container.name,
-      );
-    }
-  }
-  await assert.rejects(
-    render({
-      ...box,
-      "controlPlane.installationChecksum": "b".repeat(64),
-      [field]: digest,
-    }),
-    /controlPlane\.stockModelConfigSHA256 must match controlPlane\.installationChecksum when both are set/,
-  );
-  await assert.rejects(
-    render({
-      ...gatewayRoutingValues,
-      [field]: digest,
-      "preprovisionedNamespace.namespaceId": "ns_fixture",
-      "preprovisionedNamespace.uid": "11111111-2222-3333-4444-555555555555",
-    }),
-    /Stock model approval cannot use preprovisionedNamespace/,
-  );
-  for (const invalid of [digest.toUpperCase(), digest.slice(1), "false"]) {
-    await assert.rejects(
-      render({ [field]: invalid }),
-      /controlPlane\.stockModelConfigSHA256 must be/,
-    );
-  }
-});
-
 registerNativeAdminAndRuntimeLogCases(agentNativeAdminValues, runtimeLogRules);
 
 test(

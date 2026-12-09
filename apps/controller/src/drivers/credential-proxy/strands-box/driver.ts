@@ -594,7 +594,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (!entry) {
           return;
         }
-        if (this.sandbox.guardedModelOnly || !entry.rotating) {
+        if (!entry.rotating) {
           requireRetirement();
         }
         // Bound non-cooperative authorization or K8s calls at the delivery deadline
@@ -626,9 +626,6 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     signal: AbortSignal,
     isSettled: () => boolean,
   ) {
-    if (this.sandbox.guardedModelOnly) {
-      requireRetirement();
-    }
     const maxRefreshWriteAttempts = 8;
     const base = copy.metadata!.name!;
     const labels = copy.metadata?.labels ?? scope.labels;
@@ -648,6 +645,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       // Read the Secret and verify the pinned Pod before resolving. A competing delivery then
       // conflicts on create or resourceVersion, and a missing, terminating, replaced, or unowned
       // Pod or terminating Secret never mints or decrypts credential material.
+      await scope.verifyNamespace(signal);
       assertDeliveryActive(signal, isSettled);
       const resolved = await resolve();
       assertDeliveryActive(signal, isSettled);
@@ -676,6 +674,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
             "The Box refresh Secret is missing its resourceVersion.",
           );
         }
+        await scope.verifyNamespace(signal);
         assertDeliveryActive(signal, isSettled);
         try {
           await scope.client.patch(
@@ -705,6 +704,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
         }
       } else {
+        await scope.verifyNamespace(signal);
         assertDeliveryActive(signal, isSettled);
         try {
           await scope.client.create({

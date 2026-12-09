@@ -116,19 +116,6 @@ and follow the guide for your cluster.
 
 ## Upgrade or roll back the image pair
 
-### Guarded managed inference preview
-
-Rehearse [managed recovery](../../reference/drivers/kubernetes-compute/configuration.md#guarded-managed-inference)
-separately from the dedicated installer. Throughout both transitions, block
-enrollment, submissions, delivery, queued work, retries and competing writers.
-Withdraw access and verify retirement under original registrations.
-Preserve history and its required Proxy. Reapprove changed files independently.
-
-Verify the predecessor and both guards on every serving API server.
-Start only the API. Verify identity, mounts and permissions. Recheck queues,
-leases and producers before Worker startup. Maintain restrictions until the
-running Worker verifies and stale work cannot resume.
-
 ### Verify EKS admission through maintenance
 
 Follow the [installation procedure](../deploy/strands-box-installation.md)

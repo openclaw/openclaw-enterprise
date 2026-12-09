@@ -152,7 +152,6 @@ import { loadInstallationPresets, type ShadowedDefaultPreset } from "./installat
 export { loadOperationalLoggingConfiguration } from "./startup-file.ts";
 
 export interface StartupConfigurationSnapshot {
-  readonly fileSha256?: string;
   readonly configuration?: ConfigurationRecord;
   readonly configurationPath?: string;
   readonly logging: LoggingConfiguration;
@@ -301,8 +300,7 @@ export function installationControllerOptions(
       }
       if (
         pair.kind === "strands-box" &&
-        (pair.sandbox.guardedModelOnly ||
-          harness.id !== "codex" ||
+        (harness.id !== "codex" ||
           harness.mode !== "dedicated" ||
           !pair.proxy.isPairedWith(pair.sandbox))
       ) {
@@ -512,7 +510,6 @@ export async function loadStartupConfigurationSnapshot(options: {
   return Object.freeze({
     ...(configuration === undefined ? {} : { configuration }),
     ...(startup.path === undefined ? {} : { configurationPath: startup.path }),
-    ...(startup.fileSha256 === undefined ? {} : { fileSha256: startup.fileSha256 }),
     logging,
     ...(observability === undefined ? {} : { observability }),
   });
@@ -955,21 +952,11 @@ function resolveStockKubernetesNamespace(input: {
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
   readonly launcher: StrandsBoxOptions["kubernetes"]["stockLauncher"];
-  readonly managedBox: boolean;
   readonly environment: NodeJS.ProcessEnv;
 }): StockKubernetesNamespace | undefined {
   const { compute, configured, secret, launcher, environment } = input;
-  const modelOnly = environment.OCC_STOCK_MODEL_CONFIG_SHA256 !== undefined;
-  if (modelOnly && (compute.stockTenantAdmission === undefined || !input.managedBox)) {
-    throw new Error(
-      "OCC_STOCK_MODEL_CONFIG_SHA256 requires stockTenantAdmission with the Strands Box Credential Proxy.",
-    );
-  }
   if (compute.stockTenantAdmission === undefined) {
     return undefined;
-  }
-  if (!modelOnly && input.managedBox) {
-    throw new Error("Stock tenant admission requires a dedicated key without Credential Proxy.");
   }
   const stockNamespace = input.kubernetesCompute
     ? StockKubernetesNamespace.from(compute as unknown as KubernetesComputeDriverOptions)
@@ -1019,23 +1006,6 @@ async function composeInstallationConfiguration(
   }
   const startup = options.startupConfiguration ?? (await loadStartupConfigurationSnapshot(options));
   const { configuration, configurationPath, logging } = startup;
-  // Match the bytes parsed for this start. Reopening a mounted file can read a different revision.
-  const approved = environment.OCC_STOCK_MODEL_CONFIG_SHA256;
-  if (approved !== undefined) {
-    if (!/^[a-f0-9]{64}$/u.test(approved)) {
-      throw new Error(
-        "OCC_STOCK_MODEL_CONFIG_SHA256 must be a lowercase 64-character SHA-256 digest.",
-      );
-    }
-    if (!configuration?.drivers) {
-      throw new Error("OCC_STOCK_MODEL_CONFIG_SHA256 requires a startup YAML with drivers.");
-    }
-    if (approved !== startup.fileSha256) {
-      throw new Error(
-        "Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane.stockModelConfigSHA256.",
-      );
-    }
-  }
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
   }
@@ -1260,21 +1230,7 @@ async function composeInstallationConfiguration(
     );
   }
   const managedBox = boxLauncher !== undefined && credentialProxy?.implementation === "strands-box";
-  const computeConfiguration = asRecord(computeSelection.configuration);
-  const guardedBoxModel = managedBox && computeConfiguration?.stockTenantAdmission !== undefined;
-  const guardedBoxModelDisallowedFeature =
-    repositoryConfiguration !== undefined ||
-    configuration.repositoryNetworkPolicyCeiling !== undefined ||
-    asRecord(computeConfiguration?.network)?.publicGithubRead !== undefined ||
-    asRecord(computeConfiguration?.runtime)?.channelEgress !== undefined;
-  if (guardedBoxModel && guardedBoxModelDisallowedFeature) {
-    throw new Error(
-      environment.OCC_STOCK_MODEL_CONFIG_SHA256 === undefined
-        ? "Stock tenant admission requires a dedicated key without Credential Proxy."
-        : "Guarded stock Box permits only managed OpenAI inference.",
-    );
-  }
-  const stagedStrandsBoxGit = tokenServiceId === "occ" && managedBox && !guardedBoxModel;
+  const stagedStrandsBoxGit = tokenServiceId === "occ" && managedBox;
   const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
     sandbox: sandboxSelection !== undefined,
     kubernetes: kubernetesCompute,
@@ -1454,7 +1410,6 @@ async function composeInstallationConfiguration(
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
     launcher,
-    managedBox,
     environment,
   });
   const namespaceBinding = environment.OCC_PREPROVISIONED_NAMESPACE;

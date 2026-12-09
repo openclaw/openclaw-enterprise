@@ -167,7 +167,7 @@ deletion steps.
 
 ## Stock launcher preview
 
-For dedicated keys on EKS 1.36, follow the [EKS guide](../../guides/deploy/strands-box-installation.md)
+On EKS 1.36, follow the [EKS guide](../../guides/deploy/strands-box-installation.md)
 for an OCE-managed tenant. Verify the independent
 [all-Pod guard](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
 before switching to Baseline, and keep the RuntimeClass exemption off.
@@ -220,48 +220,51 @@ drivers:
 ```
 
 For each dedicated-key Agent, bind a ready static OpenAI Source without a
-preset or Template and grant the Agent and deployer `operate`. Stop every
-dependent Agent and wait for cleanup before replacing the key; a failed launch
-can still hold a copy. For managed delivery,
-[configure the pair](#use-a-managed-openai-source).
+preset or Template. Grant the Agent and deployer `operate` on that Source.
+Stop every Agent that uses the key through the stock interceptor and wait for
+cleanup before replacing it. A failed launch can still hold a copy.
+For managed delivery, [configure the pair](#use-a-managed-openai-source).
 
 [Apply changes](../../guides/deploy/production-installation-changes.md) with
 matching chart and images. For an immutable startup Secret, stage a successor
-(`installation.secretName`, same Installation ID and key) and keep the original
+(`installation.secretName`, same Installation ID and key). Keep the original
 until rollout checks pass. Stock rejects projected identity tokens and requires
 the OpenAI defaults above.
 
 [Verify and requalify](../../flows/strands-box-companion.md#stock-launcher)
 unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Dedicated-key Box
-substitutes the key only on `POST api.openai.com/v1/responses`; set spending
-limits since every container process can call it. Its `unprotected` admission
+substitutes the key only on `POST api.openai.com/v1/responses`. Set spending
+limits because every container process can call it. Its `unprotected` admission
 excludes Git, extra endpoints, standalone search and managed plugins.
 
-When changing launchers, stop old revisions with the original Worker, keep it
-for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
+When changing launchers, stop old revisions with the original Worker, keep
+it for cleanup, rotate or revoke retired keys, and use a fresh Agent and key.
 Omit `stockLauncher` for the receiver (its processes can read the key);
 enable development mode per deployment and redeploy for a replacement.
 
 ### Use a managed OpenAI Source
 
-The [guarded tenant preview](kubernetes-compute/configuration.md#guarded-managed-inference) excludes Git and extra Sources. Before controller changes, [retire managed revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair); follow the image-pair steps for dedicated keys.
+Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair); follow the image-pair steps for dedicated keys.
 
-Apply current migrations and configure the Installation once. Select `occ` TokenService
-and the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with
-the Sandbox ID, an OCE-managed Namespace, the same companion image in both the
+Apply current migrations and configure the Installation once. Select the `occ`
+TokenService and the
+[Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with the
+Sandbox ID, an OCE-managed Namespace, the same companion image in both the
 Installation and admission policy, and an empty `sandboxNetworkPolicyCeiling`.
+Managed delivery also works inside a
+[guarded EKS tenant](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+(`stockTenantAdmission`) without a RuntimeClass exemption, supporting OpenAI,
+Git, direct APIs and renewal.
 
 OCC rejects `stockLauncher.agentGrants` at startup. **Review existing grants
-before you remove that list.** Any Agent with the required permissions can
-now use a Source within the Installation limits. Every process in its Box
-can use the approved routes.
+before removing it.** Permitted Agents can use Sources within Installation
+limits, and every process in their Box shares approved routes.
 
-For each dedicated Codex Agent, [register or select a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
-Grant the deployer and Agent principal `credential_source:operate` on each
-attached Source. Save the model Source in `harnessAuth` and
-`credentialSources`, then deploy. Adding an Agent requires no OCC restart.
+For each dedicated Codex Agent, [register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source),
+grant the deployer and Agent `credential_source:operate`, save it in
+`harnessAuth` and `credentialSources`, and deploy without restarting OCC.
 
-The managed launcher does not support Plugins.
+Managed launchers do not support Plugins.
 [Additional model routes and renewal](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
 are proposed.
 

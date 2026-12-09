@@ -402,7 +402,9 @@ spec:
             - name: OCC_METRICS_PORT
               value: {{ $.Values.metrics.port | quote }}
             {{- end }}
-            {{- include "openclaw.startupEnv" $ | trim | nindent 12 }}
+            - name: OCC_CONFIG_PATH
+              value: /etc/openclaw/installation/installation.yaml
+            {{- include "openclaw.listenerEnv" $ | trim | nindent 12 }}
             {{- if $omitOperator }}
             - name: OCC_CHART_OPENSHELL_OPERATOR_MOUNTED
               value: "false"

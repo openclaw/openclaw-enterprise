@@ -117,7 +117,6 @@
     {
       "path": "tests/integration/production-kubernetes-packaging.test.mjs",
       "expectedTests": [
-        "stock model approval is independent of the Installation checksum",
         "OpenShell Envoy cleanup reports rejected deletes and continues remaining cleanup",
         "Helm rejects the retired OpenShell network audit exporter before installation or upgrade",
         "database CA mounts stay distinct from active production volume mounts",

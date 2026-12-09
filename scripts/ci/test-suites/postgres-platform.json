@@ -223,8 +223,7 @@
     {
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
-        "stock AMD64 Strands Box starts and recovers a saved model Agent across guarded admission",
-        "two authorized Agents share a guarded stock Box Namespace under one startup digest",
+        "two authorized Agents share a guarded stock Box Namespace with OpenAI, rotating credentials, independent Stop, and drift refusal",
         "Strands Box admitted credentials preserve exact Agent and Source authority",
         "the ARM64 receiver delivers the selected model only with development enabled",
         "the stock interceptor receives the selected model with development off",

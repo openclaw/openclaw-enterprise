@@ -16,6 +16,7 @@ import {
 
 import type {
   KubernetesObject,
+  KubernetesObjectApi,
   V1ConfigMap,
   V1Namespace,
   V1Secret,
@@ -32,6 +33,7 @@ import {
 } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
@@ -61,6 +63,7 @@ import {
   credsdClient,
   credsdLease,
   credsdSocketPath,
+  preparedHarnessFixture,
   stagedStockFixture,
 } from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -287,6 +290,30 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     data: { [transportRef.key]: Buffer.from(transportToken).toString("base64") },
   } as KubernetesObject);
   await assert.rejects(driver.provisionHarness(context), /held/);
+  await t.test(
+    "provisionStagedHarness refuses Namespace UID and PSA drift before writing",
+    async (t) => {
+      for (const change of ["UID", "PSA"] as const) {
+        const drifted = structuredClone(commissioned);
+        if (change === "UID") {
+          drifted.metadata!.uid = randomUUID();
+        } else {
+          drifted.metadata!.labels!["pod-security.kubernetes.io/enforce"] = "privileged";
+        }
+        resources.set(key(commissioned), drifted);
+        t.after(() => {
+          resources.set(key(commissioned), commissioned);
+        });
+        await assert.rejects(
+          driver.provisionStagedHarness(context),
+          (error: unknown) =>
+            error instanceof OwnershipFailure && /Stock tenant identity/.test(error.message),
+        );
+        assert.equal(resources.has("Deployment/" + name), false);
+        assert.equal(resources.has("ConfigMap/" + name), false);
+      }
+    },
+  );
   const targetRef = await driver.provisionStagedHarness(context);
   const expected = { targetRef, configurationId };
   const { sandboxId } = targetRef;
@@ -920,6 +947,35 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
   await checkNamespaceDrift(releaseKey, () => driver.activateStagedHarness(context));
   assert.deepEqual(nudges.splice(0), ["release:true"]);
+  await t.test("nudgeLauncher skips Pod patch when guarded Namespace drifts", async (t) => {
+    const drifted = structuredClone(commissioned);
+    drifted.metadata!.uid = randomUUID();
+    resources.set(key(commissioned), drifted);
+    t.after(() => {
+      resources.set(key(commissioned), commissioned);
+    });
+    const patchSpy = t.mock.method(kubernetes, "patch", async () => {
+      assert.fail("nudgeLauncher must not patch Pod after guarded Namespace drift");
+    });
+    await driver.nudgeLauncher(
+      {
+        client: kubernetes as unknown as KubernetesObjectApi,
+        namespace,
+        podName: pod.metadata.name,
+        verifyNamespace: async () => {
+          const observed = await kubernetes.read({
+            apiVersion: "v1",
+            kind: "Namespace",
+            metadata: { name: stockNamespace.namespaceName },
+          });
+          stockNamespace.verify(staged.namespace.id, observed);
+        },
+      },
+      "release",
+      context.signal,
+    );
+    assert.equal(patchSpy.mock.callCount(), 0);
+  });
   await t.test("a Pod patch that never answers ends at the request deadline", async (t) => {
     t.after(() => resources.delete(releaseKey));
     // Stand-in for the 10 s Kubernetes request timer, so the test need not wait for it.
@@ -1045,6 +1101,21 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         notify({ agentId: "agt_other", revisionId: "rev_other" }),
         /Stock tenant identity/,
       );
+    },
+  );
+  await t.test(
+    "stagedScope passes through sibling non-stock Namespaces even when guarded Namespace drifts",
+    async (t) => {
+      const drifted = structuredClone(commissioned);
+      drifted.metadata!.uid = randomUUID();
+      resources.set(key(commissioned), drifted);
+      t.after(() => {
+        resources.set(key(commissioned), commissioned);
+      });
+      const siblingId = "ns_99999999-9999-4999-8999-999999999999";
+      const siblingScope = await driver.stagedScope(siblingId, context.signal);
+      assert.equal(siblingScope.namespace, kubernetesNamespaceName(siblingId));
+      await siblingScope.verifyNamespace(context.signal);
     },
   );
   await t.test(
@@ -1376,14 +1447,170 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   assert.equal(resources.has("ConfigMap/" + name + "-listener"), false);
   await proxy.removeDeployment(context, { targetRef });
   await notify();
+  await t.test(
+    "dedicated-key stockNamespace enforces Namespace drift on provisionHarness and listenerCertificate",
+    async (t) => {
+      const dedicated = await preparedHarnessFixture();
+      const dedicatedOptions = {
+        ...stagedOptions,
+        kubernetes: {
+          ...stagedOptions.kubernetes,
+          stockLauncher: { namespace: dedicated.context.namespace.name },
+        },
+      };
+      const dedicatedDriver = new StrandsBoxSandboxDriver(dedicatedOptions, {
+        managed: false,
+        id: dedicated.context.revision.sandboxDriverId ?? deployment.driver.id,
+        authentication: { mode: "inCluster" },
+        routing: gatewayRouting,
+        dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+        stockNamespace,
+      });
+      const dedicatedStore = createStrandsBoxKubernetesStore();
+      dedicatedStore.resources.set(key(commissioned), commissioned);
+      const dedicatedName = dedicatedDriver.harnessResource(dedicated.context).resourceName;
+      const dedicatedPodUid = randomUUID();
+      const dedicatedDir = await temporaryDirectory(t, "oce-box-dedicated-");
+      const dedicatedTls = createListenerTls(
+        dedicatedDir,
+        dedicatedPodUid,
+        dedicatedName,
+        dedicated.context.namespace.name,
+      );
+      const dedicatedPort = await listen(
+        t,
+        createServer(dedicatedTls, (_req, res) => {
+          res.end(JSON.stringify({ state: "starting" }));
+        }),
+      );
+      const dedicatedServiceAddress = Reflect.get(dedicatedDriver, "harnessServiceAddress").bind(
+        dedicatedDriver,
+      );
+      Object.assign(dedicatedDriver, {
+        observer: Promise.resolve(dedicatedStore.client),
+        harnessServiceAddress: async (...args: unknown[]) => {
+          await dedicatedServiceAddress(...args);
+          return "localhost:" + dedicatedPort;
+        },
+        endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
+        gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
+      });
+      const dedicatedContext = {
+        ...dedicated.context,
+        kubernetes: dedicatedStore.client,
+        signal: new AbortController().signal,
+        transportToken,
+      };
+      const dedicatedTransport = dedicated.context.requirements.environment.find(
+        (entry) => entry.name === "APP_SERVER_TOKEN",
+      );
+      assert.ok(dedicatedTransport && "valueFrom" in dedicatedTransport);
+      dedicatedStore.create({
+        apiVersion: "v1",
+        kind: "Secret",
+        metadata: {
+          labels: {
+            "openclaw.dev/namespace": dedicated.context.namespace.id,
+            "openclaw.dev/agent": dedicated.context.revision.agentId,
+            "openclaw.dev/revision": dedicated.context.revision.id,
+          },
+          namespace: dedicated.context.namespace.name,
+          name: dedicatedTransport.valueFrom.secretKeyRef.name,
+        },
+        data: {
+          [dedicatedTransport.valueFrom.secretKeyRef.key]:
+            Buffer.from(transportToken).toString("base64"),
+        },
+      } as KubernetesObject);
+
+      const drifted = structuredClone(commissioned);
+      drifted.metadata!.uid = randomUUID();
+      dedicatedStore.resources.set(key(commissioned), drifted);
+      await assert.rejects(
+        dedicatedDriver.provisionHarness(dedicatedContext),
+        (error: unknown) =>
+          error instanceof OwnershipFailure && /Stock tenant identity/.test(error.message),
+      );
+      assert.equal(dedicatedStore.resources.has("Deployment/" + dedicatedName), false);
+
+      dedicatedStore.resources.set(key(commissioned), commissioned);
+      const dedicatedRef = await dedicatedDriver.provisionHarness(dedicatedContext);
+      const dedicatedDeployment = dedicatedStore.resources.get("Deployment/" + dedicatedName);
+      assert.ok(dedicatedDeployment?.metadata?.uid);
+      const dedicatedRs = {
+        apiVersion: "apps/v1",
+        kind: "ReplicaSet",
+        name: "dedicated-rs",
+        uid: randomUUID(),
+        controller: true,
+      };
+      dedicatedStore.resources.set("ReplicaSet/" + dedicatedRs.name, {
+        metadata: {
+          uid: dedicatedRs.uid,
+          ownerReferences: [
+            {
+              ...dedicatedRs,
+              kind: "Deployment",
+              name: dedicatedName,
+              uid: dedicatedDeployment.metadata.uid,
+            },
+          ],
+        },
+      });
+      const dedicatedPod = {
+        metadata: {
+          name: "dedicated-launcher",
+          uid: dedicatedPodUid,
+          ownerReferences: [dedicatedRs],
+        },
+        status: {
+          conditions: [{ type: "Ready", status: "True" }],
+          initContainerStatuses: [
+            {
+              name: "initialize-listener",
+              state: { terminated: { exitCode: 0, message: dedicatedTls.cert } },
+            },
+          ],
+        },
+      };
+      dedicatedStore.pods.push(dedicatedPod);
+      assert.equal(dedicatedRef.resourceName, dedicatedName);
+
+      dedicatedStore.resources.set(key(commissioned), drifted);
+      await assert.rejects(
+        dedicatedDriver.harnessStatus(dedicatedContext),
+        (error: unknown) =>
+          error instanceof OwnershipFailure && /Stock tenant identity/.test(error.message),
+      );
+      assert.equal(dedicatedStore.resources.has(`ConfigMap/${dedicatedName}-listener`), false);
+
+      dedicatedStore.resources.set(key(commissioned), commissioned);
+      assert.deepEqual(await dedicatedDriver.harnessStatus(dedicatedContext), {
+        state: "starting",
+      });
+      assert.equal(dedicatedStore.resources.has(`ConfigMap/${dedicatedName}-listener`), true);
+    },
+  );
 });
 
 test("staged Box renews rotating GitHub App tokens in-place via refresh Secret with CAS concurrency", async (t) => {
-  const { staged, stagedOptions, route, sourceId, configurationId, deployment } =
+  const { fixture, staged, stagedOptions, route, sourceId, configurationId, deployment } =
     await stagedStockFixture();
   const repoSourceId = "cs_" + randomUUID();
   const secondRotatingSourceId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
+  const namespaceUid = randomUUID();
+  const stockNamespace = StockKubernetesNamespace.from(
+    routedOptions({
+      stockTenantAdmission: {
+        namespaceId,
+        namespaceName: kubernetesNamespaceName(namespaceId),
+        namespaceUid,
+        policyVersion: "v1.36",
+      },
+    }),
+  );
+  assert.ok(stockNamespace);
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
   const multiOptions = {
@@ -1405,6 +1632,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     authentication: { mode: "inCluster" },
     routing: gatewayRouting,
     dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    stockNamespace,
   });
   driver.workspaceNodePeerLabels = async () => undefined;
   const proxy = new StrandsBoxCredentialProxyDriver(driver);
@@ -1520,6 +1748,18 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       },
     },
   });
+  const commissioned: V1Namespace = fixture.read("Namespace", namespace);
+  assert.ok(commissioned.metadata?.labels);
+  commissioned.metadata.uid = namespaceUid;
+  Object.assign(commissioned.metadata.labels, {
+    "kubernetes.io/metadata.name": namespace,
+    "pod-security.kubernetes.io/enforce": "baseline",
+    "pod-security.kubernetes.io/enforce-version": "v1.36",
+    "pod-security.kubernetes.io/audit-version": "v1.36",
+    "pod-security.kubernetes.io/warn-version": "v1.36",
+  });
+  const namespaceKey = `Namespace/${namespace}`;
+  resources.set(namespaceKey, commissioned);
   const serviceAddress = Reflect.get(driver, "harnessServiceAddress").bind(driver);
   Object.assign(driver, {
     observer: Promise.resolve(kubernetes),
@@ -1951,6 +2191,69 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     namespaceId,
     id: secondRotatingSourceId,
   };
+  await t.test(
+    "-refresh create refuses Namespace drift before resolve without minting",
+    async (t) => {
+      const drifted = structuredClone(commissioned);
+      drifted.metadata!.uid = randomUUID();
+      t.after(() => {
+        onRefreshRead = undefined;
+        resources.set(namespaceKey, commissioned);
+      });
+      onRefreshRead = async () => {
+        resources.set(namespaceKey, drifted);
+      };
+      let resolveCalls = 0;
+      await assert.rejects(
+        proxy.notifyCredentialUpdated(
+          { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+          async () => {
+            resolveCalls += 1;
+            return {
+              credential: "ghs_must_not_be_minted_1234",
+              version: repoVer,
+              expiresAt: sourceExpiry,
+            };
+          },
+          context.signal,
+        ),
+        (error: unknown) =>
+          error instanceof OwnershipFailure && /Stock tenant identity/.test(error.message),
+      );
+      assert.equal(resolveCalls, 0);
+      assert.equal(resources.has(refreshKey), false);
+    },
+  );
+  await t.test(
+    "-refresh create refuses Namespace drift between resolve and Secret create",
+    async (t) => {
+      const drifted = structuredClone(commissioned);
+      drifted.metadata!.labels!["pod-security.kubernetes.io/enforce"] = "privileged";
+      t.after(() => {
+        resources.set(namespaceKey, commissioned);
+      });
+      let resolveCalls = 0;
+      await assert.rejects(
+        proxy.notifyCredentialUpdated(
+          { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+          async () => {
+            resolveCalls += 1;
+            resources.set(namespaceKey, drifted);
+            return {
+              credential: "ghs_drifted_before_create_1234",
+              version: repoVer,
+              expiresAt: sourceExpiry,
+            };
+          },
+          context.signal,
+        ),
+        (error: unknown) =>
+          error instanceof OwnershipFailure && /Stock tenant identity/.test(error.message),
+      );
+      assert.equal(resolveCalls, 1);
+      assert.equal(resources.has(refreshKey), false);
+    },
+  );
   onRefreshRead = twoReaderBarrier();
   await Promise.all([
     proxy.notifyCredentialUpdated(
@@ -1987,6 +2290,34 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   });
   await expectCredentials(afterConcurrentCreate.tokens[repoSourceId].value);
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  await t.test(
+    "-refresh patch refuses Namespace drift between resolve and Secret patch",
+    async (t) => {
+      const beforePatch = structuredClone(resources.get(refreshKey) as V1Secret);
+      const drifted = structuredClone(commissioned);
+      drifted.metadata!.uid = randomUUID();
+      t.after(() => {
+        resources.set(namespaceKey, commissioned);
+      });
+      await assert.rejects(
+        proxy.notifyCredentialUpdated(
+          { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+          async () => {
+            resources.set(namespaceKey, drifted);
+            return {
+              credential: "ghs_drifted_before_patch_1234",
+              version: randomUUID(),
+              expiresAt: "2026-12-01T02:15:00.000Z",
+            };
+          },
+          context.signal,
+        ),
+        (error: unknown) =>
+          error instanceof OwnershipFailure && /Stock tenant identity/.test(error.message),
+      );
+      assert.deepEqual(resources.get(refreshKey), beforePatch);
+    },
+  );
 
   // Concurrent patch race: both read the same resourceVersion before either writes.
   sourceExpiry = "2026-12-01T02:30:00.000Z";

@@ -285,12 +285,11 @@ export function strandsBoxResourceInputs(
   labels: Readonly<Record<string, string>>,
   dns: Parameters<typeof resolverEgress>[0],
   routing: KubernetesGatewayRoutingOptions,
-  modelOnly = false,
 ) {
   const gateway = context.requirements.environment.some(
     ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
   );
-  const stock = stockModelDelivery(context, options, modelOnly);
+  const stock = stockModelDelivery(context, options);
   const networkPolicy = strandsBoxStaticNetworkPolicySpec(
     context,
     options,

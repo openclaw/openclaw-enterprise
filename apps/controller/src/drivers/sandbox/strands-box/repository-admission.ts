@@ -11,7 +11,7 @@ export function strandsBoxRepositoryRequestScope(
   sandbox: StrandsBoxSandboxDriver,
   enforceAdmissionOptOut = true,
 ): GitHubRepositoryRequestScope | undefined {
-  if (!sandbox.managedNamespace || sandbox.guardedModelOnly) {
+  if (!sandbox.managedNamespace) {
     return undefined;
   }
   const subject = { subject: "agent" } as const;

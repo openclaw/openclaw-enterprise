@@ -2705,51 +2705,6 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       allowed: [{ ...route, subject: "agent" as const }, stripeGet, stripePost],
     },
   };
-  // A second Source can share the approved host without overlapping Responses.
-  // The endpoint list alone cannot enforce the guarded single-model restriction.
-  const models = {
-    ...stripeGet,
-    host: "api.openai.com",
-    requestPolicy: { ...stripeGet.requestPolicy, path: "/v1/models" },
-  };
-  const sameHost = {
-    ...staticOnlyDeployment,
-    injectionPolicies: [
-      deployment.injectionPolicies[0]!,
-      {
-        bindingRef: staticDirectBinding.bindingRef,
-        allowedRequests: [{ ...models, presentation: authorization }],
-      },
-    ],
-    networkAccessPolicy: { allowed: [{ ...route, subject: "agent" as const }, models] },
-  };
-  assert.equal(supportsStockPolicy(sameHost), true);
-  assert.equal(supportsStockPolicy(sameHost, { modelOnly: true }), false);
-  const modelOnlyPolicy = {
-    ...staticOnlyDeployment,
-    bindings: [deployment.bindings[0]!],
-    injectionPolicies: [deployment.injectionPolicies[0]!],
-    networkAccessPolicy: { allowed: [{ ...route, subject: "agent" as const }] },
-  };
-  assert.equal(supportsStockPolicy(modelOnlyPolicy, { modelOnly: true }), true);
-  assert.equal(
-    supportsStockPolicy(modelOnlyPolicy, {
-      modelOnly: true,
-      deploymentGrants: [
-        {
-          id: "actions-downloads",
-          binary: "/**",
-          bindingRef: "repository",
-          subject: "agent",
-          host: "*.blob.core.windows.net",
-          ports: [{ from: 443, to: 443 }],
-          requestPolicy: { type: "http", method: "GET", path: "/**" },
-        },
-      ],
-    }),
-    false,
-  );
-
   const staticOnlyContext: Context = {
     ...staged,
     revision: {

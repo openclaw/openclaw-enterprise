@@ -671,45 +671,6 @@ check_stock_box_images() {
     die "The stock Strands Box baseline has separate Gateway and Agent images. A runtime upgrade would replace both with one image. Omit the runtime for a controller-only upgrade, or follow docs/guides/deploy/production-installation-changes.md to update the image pair and keep the admission policy in sync."
 }
 
-# Never rewrite controlPlane.stockModelConfigSHA256 during an upgrade; require
-# independent approval of the exact startup YAML bytes before stopping writers.
-check_stock_model_approval() {
-  local values_file=$1 installation_file=$2 live_installation_file=${3:-}
-  local approval target actual
-  if ! yaml_json "$values_file" 2>/dev/null || ! approval=$(jq -ser '
-    if length != 1 or (.[0] | type) != "object" then "error"
-    elif (.[0].controlPlane | type) != "object" or (.[0].controlPlane | has("stockModelConfigSHA256") | not) then "ok"
-    elif (.[0].controlPlane.stockModelConfigSHA256 | type) != "string" then "invalid"
-    elif .[0].controlPlane.stockModelConfigSHA256 == "" then "ok"
-    elif (.[0].controlPlane.stockModelConfigSHA256 | test("^[a-f0-9]{64}$")) then "sha256:" + .[0].controlPlane.stockModelConfigSHA256
-    else "invalid"
-    end
-  ' <<<"$yaml_text" 2>/dev/null); then
-    die "cannot inspect controlPlane.stockModelConfigSHA256 in candidate Helm values; no Agent or OCC writer was stopped."
-  fi
-  case "$approval" in
-    ok) return 0 ;;
-    invalid)
-      die "controlPlane.stockModelConfigSHA256 must be an empty string or a lowercase SHA-256 digest; no Agent or OCC writer was stopped and the Installation Secret was not modified."
-      ;;
-    sha256:*)
-      approval=${approval#sha256:}
-      ;;
-    *)
-      die "cannot verify controlPlane.stockModelConfigSHA256; no Agent or OCC writer was stopped."
-      ;;
-  esac
-  for target in "$installation_file" ${live_installation_file:+"$live_installation_file"}; do
-    actual=$(
-      python3 -c \
-        'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
-        "$target"
-    ) || die "cannot verify controlPlane.stockModelConfigSHA256; no Agent or OCC writer was stopped."
-    [[ "$approval" == "$actual" ]] ||
-      die "controlPlane.stockModelConfigSHA256 does not match the candidate Installation YAML SHA-256; no Agent or OCC writer was stopped and the Installation Secret was not modified. Independently approve the candidate startup YAML and set controlPlane.stockModelConfigSHA256 in --candidate-values."
-  done
-}
-
 require_mutable_installation_secret() {
   local next_step=$2
   jq -e '.immutable != true' "$1" >/dev/null ||
@@ -3051,12 +3012,6 @@ if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]] ||
   INSTALLATION_CHECKSUM="$installation_checksum" yq -i \
     '.controlPlane.installationChecksum = strenv(INSTALLATION_CHECKSUM)' "$candidate_values"
   printf '%s\n' "$installation_checksum" >"$evidence_dir/installation-checksum"
-fi
-if [[ -f "$evidence_dir/installation-changed" ]]; then
-  check_stock_model_approval "$candidate_values" "$candidate_installation"
-else
-  check_stock_model_approval "$candidate_values" "$candidate_installation" \
-    "$evidence_dir/before-live-installation.yaml"
 fi
 
 if [[ "$channel_egress_enabled" == true ]]; then

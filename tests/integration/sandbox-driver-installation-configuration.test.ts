@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { chmod, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -54,7 +53,7 @@ const IDENTITY =
 const FILESYSTEM_PATH =
   "Use an absolute path that is not the filesystem root and has no .. segment.";
 
-test("guarded stock tenant admission requires independent approval of the exact model-only installation", async (t) => {
+test("guarded stock tenant admission composes managed Strands Box with full capabilities and preserves tenant safety invariants", async (t) => {
   const installation = createStrandsCredentialProxyInstallationConfiguration();
   const namespaceId = "ns_11111111-1111-4111-8111-111111111111";
   const namespaceName = kubernetesNamespaceName(namespaceId);
@@ -69,8 +68,6 @@ test("guarded stock tenant admission requires independent approval of the exact 
   });
   await assert.rejects(loadInstallationFile(t, old), /Review Agent and Source permissions/);
 
-  // The same managed Source installation remains valid outside the dedicated-key pilot.
-  await loadInstallationFile(t, installation);
   Object.assign(installation.drivers.compute.configuration, {
     stockTenantAdmission: {
       namespaceId,
@@ -79,107 +76,11 @@ test("guarded stock tenant admission requires independent approval of the exact 
       policyVersion: "v1.36",
     },
   });
-  await assert.rejects(
-    loadInstallationFile(t, installation),
-    /dedicated key without Credential Proxy/,
-  );
 
-  const approve = (config: unknown) => ({
-    environment: {
-      OCC_STOCK_MODEL_CONFIG_SHA256: createHash("sha256")
-        .update(JSON.stringify(config))
-        .digest("hex"),
-    },
-  });
-  const approved = approve(installation);
-  const digest = approved.environment.OCC_STOCK_MODEL_CONFIG_SHA256;
-  for (const invalid of [
-    "",
-    digest.toUpperCase(),
-    `${digest}\n`,
-    ` ${digest}`,
-    `${digest} `,
-    digest.slice(1),
-    "not-a-digest",
-  ]) {
-    await assert.rejects(
-      loadInstallationFile(t, installation, {
-        environment: { OCC_STOCK_MODEL_CONFIG_SHA256: invalid },
-      }),
-      /OCC_STOCK_MODEL_CONFIG_SHA256 must be a lowercase 64-character SHA-256 digest\./,
-      `invalid digest ${JSON.stringify(invalid)}`,
-    );
-  }
-  const withoutDrivers = { occ: { cluster: "kind-local" } };
-  await assert.rejects(
-    loadInstallationFile(t, withoutDrivers, approve(withoutDrivers)),
-    /OCC_STOCK_MODEL_CONFIG_SHA256 requires a startup YAML with drivers\./,
-  );
-  await assert.rejects(
-    loadInstallationFile(t, installation, {
-      environment: {
-        ...approved.environment,
-        OCC_PREPROVISIONED_NAMESPACE: `${namespaceId}:22222222-2222-4222-8222-222222222222`,
-      },
-    }),
-    /matching stock Box launcher namespace/,
-  );
-  const drivers = await loadInstallationFile(t, installation, approved);
-  assert.ok(drivers?.sandboxDriver);
-  assert.equal(drivers.sandboxDriver.networkPolicy?.wildcards, false);
-  assert.throws(
-    () =>
-      drivers.sandboxDriver!.admitNetworkPolicy!(
-        [],
-        1,
-        {},
-        {
-          deploymentGrants: [
-            {
-              id: "actions-downloads",
-              binary: "/**",
-              bindingRef: "repository",
-              subject: "agent",
-              host: "*.blob.core.windows.net",
-              ports: [{ from: 443, to: 443 }],
-              requestPolicy: { type: "http", method: "GET", path: "/**" },
-            },
-          ],
-        },
-      ),
-    /only managed OpenAI inference/,
-  );
-
-  // A stale mount must not select the pilot or move approval to another Namespace.
-  const otherNamespaceId = "ns_33333333-3333-4333-8333-333333333333";
-  const otherNamespaceName = kubernetesNamespaceName(otherNamespaceId);
-  const changed = structuredClone(installation);
-  changed.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace = otherNamespaceName;
-  Object.assign(changed.drivers.compute.configuration, {
-    stockTenantAdmission: {
-      namespaceId: otherNamespaceId,
-      namespaceName: otherNamespaceName,
-      namespaceUid: "44444444-4444-4444-8444-444444444444",
-      policyVersion: "v1.36",
-    },
-  });
-  await assert.rejects(
-    loadInstallationFile(t, changed, approved),
-    /Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane\.stockModelConfigSHA256\./,
-  );
-  const pilot = structuredClone(installation);
-  Reflect.deleteProperty(pilot.drivers, "credential_proxy");
-  await assert.rejects(
-    loadInstallationFile(t, pilot, approved),
-    /Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane\.stockModelConfigSHA256\./,
-  );
-  await assert.rejects(
-    loadInstallationFile(t, pilot, approve(pilot)),
-    /requires stockTenantAdmission with the Strands Box Credential Proxy/,
-  );
-
-  // Even an independently approved file cannot widen this profile.
-  const git = {
+  // Managed Strands Box composes cleanly inside stockTenantAdmission with no extra env var,
+  // alongside GitHub repository delivery, extra endpoints, publicGithubRead, deployment grants,
+  // and the occ TokenService.
+  const fullManaged = {
     ...structuredClone(installation),
     repository: {
       id: "github-repo",
@@ -195,61 +96,134 @@ test("guarded stock tenant admission requires independent approval of the exact 
       },
     ],
   };
-  await assert.rejects(loadInstallationFile(t, git, approve(git)), /only managed OpenAI inference/);
-  const extra = structuredClone(installation);
-  const network = extra.drivers.sandbox.configuration.policy.network;
-  Object.assign(network, {
-    endpoints: [...network.endpoints, { host: "github.com", ports: [443] }],
+  Object.assign(fullManaged.drivers.sandbox.configuration.policy.network, {
+    endpoints: [
+      ...fullManaged.drivers.sandbox.configuration.policy.network.endpoints,
+      { host: "github.com", ports: [443] },
+      { host: "api.github.com", ports: [443] },
+    ],
   });
-  await assert.rejects(
-    loadInstallationFile(t, extra, approve(extra)),
-    /only managed OpenAI inference/,
-  );
-  const withPublicGithubRead = structuredClone(installation);
-  Object.assign(withPublicGithubRead.drivers.compute.configuration.network, {
+  Object.assign(fullManaged.drivers.compute.configuration.network, {
     publicGithubRead: {
       namespace: "openclaw-system",
       podLabels: { "app.kubernetes.io/component": "public-github-read" },
       address: "10.96.0.55",
     },
   });
-  await assert.rejects(
-    loadInstallationFile(t, withPublicGithubRead, approve(withPublicGithubRead)),
-    /only managed OpenAI inference/,
+
+  const drivers = await loadInstallationFile(t, fullManaged);
+  assert.ok(drivers?.sandboxDriver);
+  assert.equal(drivers.nativeCredentialDelivery?.kind, "strands-box");
+  assert.equal(drivers.sandboxDriver.networkPolicy?.wildcards, true);
+  const admitted = drivers.sandboxDriver.admitNetworkPolicy!(
+    [],
+    1,
+    {},
+    {
+      deploymentGrants: [
+        {
+          id: "actions-downloads",
+          binary: "/**",
+          bindingRef: "repository",
+          subject: "agent",
+          host: "*.blob.core.windows.net",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "GET", path: "/**" },
+        },
+      ],
+    },
   );
+  assert.equal(admitted.deploymentGrants?.length, 1);
+
+  // Static GitHub repository registry with repositoryNetworkPolicyCeiling also composes cleanly.
+  const registryDir = await temporaryDirectory(t, "oce-guarded-repo-registry-");
+  const registryPath = join(registryDir, "github-registry.json");
+  await writeFile(
+    registryPath,
+    JSON.stringify({
+      version: 1,
+      backendId: "github-backend",
+      providerInstanceId: "github-com",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 900,
+      repositories: [
+        {
+          repositoryRef: "project",
+          repository: "octocat/demo",
+          repositoryId: "123",
+          namespaces: [
+            {
+              namespaceId,
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { contents: "read", metadata: "read" },
+            },
+          ],
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+  await chmod(registryPath, 0o600);
   const withRepoCeiling = {
-    ...structuredClone(installation),
-    repositoryNetworkPolicyCeiling: [{ repository: "octocat/demo", accessLevel: "read" }],
+    ...structuredClone(fullManaged),
+    backend: [
+      {
+        id: "github-backend",
+        type: "github",
+        drivers: { repo: "github-repo" },
+        configuration: { registryPath },
+      },
+    ],
+    repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
   };
+  const ceilingDrivers = await loadInstallationFile(t, withRepoCeiling);
+  assert.ok(ceilingDrivers?.repositoryAdmission);
+
+  // Dedicated-key stockTenantAdmission remains supported when credential_proxy is omitted.
+  const dedicatedKey = structuredClone(installation);
+  Reflect.deleteProperty(dedicatedKey.drivers, "credential_proxy");
+  const dedicatedDrivers = await loadInstallationFile(t, dedicatedKey);
+  assert.ok(dedicatedDrivers?.sandboxDriver);
+  assert.equal(dedicatedDrivers.nativeCredentialDelivery, undefined);
+
+  // Existing tenant identity and cluster safety invariants remain enforced.
   await assert.rejects(
-    loadInstallationFile(t, withRepoCeiling, approve(withRepoCeiling)),
-    /only managed OpenAI inference/,
+    loadInstallationFile(t, installation, {
+      environment: {
+        OCC_PREPROVISIONED_NAMESPACE: `${namespaceId}:22222222-2222-4222-8222-222222222222`,
+      },
+    }),
+    /matching stock Box launcher namespace/,
   );
-  const withChannelEgress = structuredClone(installation);
-  Object.assign(withChannelEgress.drivers.compute.configuration.runtime, {
-    channelEgress: {
-      envoyNamespace: "envoy-gateway-system",
-      serviceName: "openclaw-channel-egress",
-      occListenerPort: 18080,
-      gatewayListenerPort: 18081,
+
+  const wrongLauncherNamespace = structuredClone(installation);
+  wrongLauncherNamespace.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace =
+    kubernetesNamespaceName("ns_33333333-3333-4333-8333-333333333333");
+  await assert.rejects(
+    loadInstallationFile(t, wrongLauncherNamespace),
+    /matching stock Box launcher namespace/,
+  );
+
+  const mismatchedAuth = structuredClone(installation);
+  Object.assign(mismatchedAuth.drivers.secret.configuration, {
+    authentication: {
+      mode: "kubeconfig",
+      kubeconfigPath: "/tmp/other-kubeconfig",
+      context: "other",
     },
   });
   await assert.rejects(
-    loadInstallationFile(t, withChannelEgress, approve(withChannelEgress)),
-    /only managed OpenAI inference/,
+    loadInstallationFile(t, mismatchedAuth),
+    /matching stock Box launcher namespace/,
   );
-  const withLegacyGrants = structuredClone(installation);
-  Object.assign(withLegacyGrants.drivers.sandbox.configuration.kubernetes.stockLauncher, {
-    agentGrants: [],
-  });
+
   await assert.rejects(
-    loadInstallationFile(t, withLegacyGrants, approve(withLegacyGrants)),
-    /stockLauncher\.agentGrants is no longer supported/,
-  );
-  Reflect.deleteProperty(installation.drivers.compute.configuration, "stockTenantAdmission");
-  await assert.rejects(
-    loadInstallationFile(t, installation, approve(installation)),
-    /requires stockTenantAdmission with the Strands Box Credential Proxy/,
+    loadInstallationFile(t, installation, {
+      environment: { OCC_INSTALLATION_SECRET_NAMESPACE: namespaceName },
+    }),
+    /Installation Secrets require a namespace outside the stock Box tenant\./,
   );
 });
 

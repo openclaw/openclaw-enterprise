@@ -72,7 +72,6 @@ import {
   effectiveStrandsBoxNetworkEgressMode,
   type StrandsBoxNetworkEgressMode,
   validateStockRevision,
-  validStockEndpoints,
 } from "./model.ts";
 import {
   configurationSchema,
@@ -169,23 +168,15 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
 
   get deploymentNetworkGrantsEnabled(): boolean {
     return (
-      !this.guardedModelOnly &&
       this.networkEgressMode === "public-https-443" &&
       this.options.policy.deploymentNetworkGrants !== false
     );
   }
 
-  get guardedModelOnly() {
-    return this.stockNamespace !== undefined && this.managedNamespace !== undefined;
-  }
-
   get stockPolicyCapabilities() {
-    const egressMode = this.networkEgressMode;
     return {
-      modelOnly: this.guardedModelOnly,
-      allowActionsDownloads: !this.guardedModelOnly && egressMode === "public-https-443",
-      egressMode,
       endpoints: this.configuredNetworkEndpoints,
+      egressMode: this.networkEgressMode,
     };
   }
 
@@ -220,20 +211,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
     this.managedNamespace = selection.managed ? launcher!.namespace : undefined;
     if (this.managedNamespace) {
-      if (this.guardedModelOnly && !validStockEndpoints(this.configuredNetworkEndpoints, false)) {
-        throw new Error("Guarded stock Box permits only managed OpenAI inference.");
-      }
-      this.networkPolicy = Object.freeze({
-        wildcards: !this.guardedModelOnly,
-        portRanges: false,
-        live: false,
-      });
+      this.networkPolicy = Object.freeze({ wildcards: true, portRanges: false, live: false });
       this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
         const deploymentGrants = scope?.deploymentGrants ?? [];
         validateSandboxDeploymentNetworkGrants(deploymentGrants);
-        if (deploymentGrants.length && this.guardedModelOnly) {
-          throw new Error("Guarded stock Box permits only managed OpenAI inference.");
-        }
         if (
           deploymentGrants.length &&
           (this.networkEgressMode !== "public-https-443" ||
@@ -270,9 +251,6 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         network: SandboxPolicySnapshot,
         scope,
       ) => {
-        if (this.guardedModelOnly) {
-          throw new Error("Guarded stock Box permits only managed OpenAI inference.");
-        }
         if (
           !Array.isArray(policy.grants) ||
           !isDeepStrictEqual(
@@ -395,20 +373,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
     const namespace = managedNamespaceName(namespaceId);
     const client = await this.observerClient();
-    if (this.stockNamespace?.matches(namespaceId, namespace)) {
+    const isStockNamespace = this.stockNamespace?.matches(namespaceId, namespace) ?? false;
+    if (isStockNamespace) {
       await this.verifyStagedNamespace(namespaceId, client, signal);
     }
     return {
       namespace,
       labels: { [MANAGED]: sha256Hex(this.id, 20), [OWNER]: namespaceId },
       client,
+      verifyNamespace: (sig: AbortSignal) =>
+        isStockNamespace ? this.verifyStagedNamespace(namespaceId, client, sig) : Promise.resolve(),
     };
   }
 
   async renewalPod(namespaceId: string, workload: KubernetesObject, signal: AbortSignal) {
-    if (this.guardedModelOnly) {
-      throw new Error("Guarded stock Box permits only managed OpenAI inference.");
-    }
     return resolveRenewalPod(this.id, () => this.observerClient(), namespaceId, workload, signal);
   }
 
@@ -500,7 +478,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (this.managedNamespace !== namespace.name) {
       throw new Error("Strands Box requires its configured managed Namespace.");
     }
-    validateStockRevision(revision, this.stockPolicyCapabilities);
+    validateStockRevision(revision, this.options);
   }
 
   private async stagedConfiguration(
@@ -708,7 +686,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         options: this.options,
         networkEgressMode: this.networkEgressMode,
         resolveEndpointAddresses: (signal) => this.endpointAddresses(signal),
-        verifyBeforeWrite: this.guardedModelOnly
+        verifyBeforeWrite: this.stockNamespace
           ? (writeContext) =>
               this.verifyStagedNamespace(
                 writeContext.namespace.id,
@@ -785,7 +763,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           : AbortSignal.any([ownerSignal, signal]);
     callerSignal?.throwIfAborted();
     try {
-      if (this.guardedModelOnly) {
+      if (this.stockNamespace) {
         if (!target.verifyNamespace) {
           throw new Error("Strands Box launcher nudge requires Namespace verification.");
         }
@@ -835,12 +813,11 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         driverId: this.id,
         options: this.options,
         networkEgressMode: this.networkEgressMode,
-        guardedModelOnly: this.guardedModelOnly,
         dns: this.dns,
         routing: this.routing,
         resolveEndpointAddresses: (signal) => this.endpointAddresses(signal),
         resolveGatewayRoute: (ctx) => this.gatewayRoute(ctx),
-        verifyBeforeWrite: this.guardedModelOnly
+        verifyBeforeWrite: this.stockNamespace
           ? (writeContext) =>
               this.verifyStagedNamespace(
                 writeContext.namespace.id,
@@ -877,7 +854,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       this.id,
       context,
       readOnly,
-      this.guardedModelOnly
+      this.stockNamespace
         ? () => this.verifyStagedNamespace(context.namespace.id, api(context), context.signal)
         : undefined,
     );

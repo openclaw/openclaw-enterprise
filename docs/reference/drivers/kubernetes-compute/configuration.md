@@ -196,9 +196,11 @@ cluster authentication. Use the canonical managed Namespace name and the live
 UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
-Installation-private Secrets in a separate Namespace. By default, use a
-dedicated API key and omit the Strands Box Credential Proxy. The
-[managed inference preview](#guarded-managed-inference) requires separate approval.
+Installation-private Secrets in a separate Namespace. `stockTenantAdmission`
+guards the Namespace independently of credential delivery: omit the Credential
+Proxy for a dedicated API key, or select the Strands Box Credential Proxy with
+the `occ` TokenService for managed multi-Agent delivery (OpenAI, Git, direct API
+Sources, and token renewal) without an extra opt-in flag.
 
 ```yaml
 stockTenantAdmission:
@@ -241,9 +243,11 @@ interval. Restricted audit and warn only report violations. Repeat qualification
 after a Kubernetes or policy version change.
 
 Compute checks policy and ownership before preparing
-the tenant, and leaves the Namespace metadata to the operator. A missing,
-replaced, or changed Namespace blocks access. Other managed Namespaces use
-Restricted enforcement.
+the tenant, and the Strands Box Sandbox and Credential Proxy Drivers recheck the
+pinned Namespace UID, Gateway membership, and Pod Security labels before
+sensitive Kubernetes writes (provisioning, listener receipts, credential
+material, launch release, and refresh Secrets). A missing, replaced, or changed
+Namespace blocks access. Other managed Namespaces use Restricted enforcement.
 
 To remove the binding, stop the tenant's workloads and remove their material
 while the guard is active. Stop the API and workers, restore Restricted on the
@@ -251,40 +255,6 @@ same UID, and verify enforcement before removing `stockTenantAdmission`.
 Restart the API and workers with the ordinary configuration. Namespace deletion
 is available after unbinding. Keep the guard active until you have prevented a
 return to Baseline.
-
-### Guarded managed inference
-
-The dedicated-key installer omits this preview. Keep the current release
-until both guards and recovery qualify. Retain a populated tenant only with
-verified empty commissioning and unchanged Installation and Namespace identities.
-
-Use the [managed OpenAI Source](../strands-box.md#use-a-managed-openai-source)
-with OCC TokenService and the paired Box Sandbox and Credential Proxy.
-Keep the Namespace binding. Permit only `api.openai.com:443`. Omit repository
-access. Direct API Sources and Git are outside this profile. Authorized
-Agents in the bound Namespace may use separate or shared saved static OpenAI
-Sources with per-Agent release approval without editing startup YAML or
-restarting.
-
-Set Helm `controlPlane.stockModelConfigSHA256` to the reviewed lowercase
-digest from `sha256sum approved.yaml`. When `controlPlane.installationChecksum`
-is also set, both digests must match. Helm supplies
-`OCC_STOCK_MODEL_CONFIG_SHA256` to the Installation check, API and Worker.
-Startup checks the exact bytes. Deployment checks saved selections and
-permissions. Reapprove file changes. Never derive approval from the running
-mount or rollout annotation.
-
-Protect the process settings independently. Prevent removal of the pin and
-replay of older process configurations. Without these controls, replacing
-both inputs can restore the pilot. Supply independent all-Pod
-and launcher guards. Require the Downward API Pod UID and read-only material
-and release mounts. Reject a dedicated key, refresh mount or extra identity.
-A Namespace read cannot prevent a later change by another writer.
-
-Follow the [controller handoff](../../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-in both directions. Even stopped managed revisions can prevent dedicated-key
-startup. Recover with the compatible managed predecessor. Keep guards and
-restrictions on uncertainty.
 
 ## Experimental execution cluster
 

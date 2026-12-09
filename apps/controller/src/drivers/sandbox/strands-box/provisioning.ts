@@ -70,7 +70,6 @@ export interface PolicyRefreshParams {
 }
 
 export interface ProvisionHarnessParams extends PolicyRefreshParams {
-  readonly guardedModelOnly: boolean;
   readonly dns: KubernetesWorkloadPeer;
   readonly routing: KubernetesGatewayRoutingOptions;
   readonly resolveGatewayRoute: (
@@ -508,7 +507,6 @@ export async function provisionHarnessResources(
     driverId,
     options,
     networkEgressMode,
-    guardedModelOnly,
     dns,
     routing,
     resolveEndpointAddresses,
@@ -541,7 +539,7 @@ export async function provisionHarnessResources(
   const acceptedHashes = legacyStockHash ? [hash, legacyStockHash] : [hash];
   const labels = revisionLabels(driverId, context);
   // Validate the revision and tenant before adopting or creating a deployment.
-  const inputs = strandsBoxResourceInputs(context, options, labels, dns, routing, guardedModelOnly);
+  const inputs = strandsBoxResourceInputs(context, options, labels, dns, routing);
   const { networkPolicy } = inputs;
   const metadata = { namespace: ref.namespaceName, name: ref.resourceName };
   // A completed preparation is immutable, including its exact input identity.

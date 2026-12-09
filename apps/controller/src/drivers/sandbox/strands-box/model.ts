@@ -86,15 +86,9 @@ export const STOCK_BOX_PROFILE = "oce-strands-box-v0.3.1";
 const STRICT_DNS_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 
-export function validStockEndpoints(
+function validStockEndpoints(
   endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
-  allowAdditionalEndpoints = true,
 ): boolean {
-  if (!allowAdditionalEndpoints) {
-    return isDeepStrictEqual(endpoints, [
-      { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
-    ]);
-  }
   if (!Array.isArray(endpoints) || endpoints.length === 0 || endpoints.length > 32) {
     return false;
   }
@@ -194,7 +188,6 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 } satisfies DeploymentRequestMatch);
 
 export interface StockPolicyCapabilities {
-  readonly modelOnly?: boolean;
   readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[] | undefined;
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
   /** Receives the reason for the refusals an Agent's owner can act on. */
@@ -320,8 +313,6 @@ export function supportsStockPolicy(
   );
   const model = models[0];
   if (
-    (capabilities.modelOnly &&
-      (policy.bindings.length !== 1 || (capabilities.deploymentGrants?.length ?? 0) !== 0)) ||
     models.length !== 1 ||
     !model ||
     !model.sourceRef.id ||
@@ -487,7 +478,7 @@ export function supportsStockPolicy(
       ceiling: policy.networkAccessPolicy.allowed,
       targetMayHoldPlaceholders: true,
       sandbox: {
-        wildcards: !capabilities.modelOnly,
+        wildcards: true,
         portRanges: false,
         supportsAgentSubject: true,
         supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),
@@ -576,17 +567,14 @@ export function validateStockRevision(
     credentialDeployment: policy,
   } = revision;
   const fromDriver = options !== undefined && "kubernetes" in options;
-  const modelOnly = !fromDriver && options?.modelOnly === true;
   const egressMode = fromDriver
     ? effectiveStrandsBoxNetworkEgressMode(options)
     : (options?.egressMode ?? "public-https-443");
   // Saved-revision execution preserves frozen Actions download grants even if
   // the admission-only opt-out (policy.deploymentNetworkGrants: false) is later toggled.
-  const allowActionsDownloads = modelOnly
-    ? false
-    : fromDriver
-      ? egressMode === "public-https-443"
-      : options?.allowActionsDownloads;
+  const allowActionsDownloads = fromDriver
+    ? egressMode === "public-https-443"
+    : options?.allowActionsDownloads;
   const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
@@ -596,7 +584,6 @@ export function validateStockRevision(
     !revision.configurationId ||
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
-    (hasRepository && modelOnly) ||
     (hasRepository && !isNativeStagedRepositoryRevision(revision)) ||
     revision.egressPlan !== undefined ||
     revision.networkProxy !== undefined ||
@@ -627,7 +614,6 @@ export function validateStockRevision(
     policy.driver.id !== sandboxDriverId ||
     policy.driver.implementation !== "strands-box" ||
     !supportsStockPolicy(policy, {
-      ...(modelOnly && { modelOnly }),
       deploymentGrants: sandboxPolicy.deploymentGrants,
       endpoints,
       ...(egressMode !== undefined && { egressMode }),
@@ -699,7 +685,6 @@ export function validateStockRevision(
 export function stockModelDelivery(
   { namespace, requirements, revision }: SandboxHarnessContext,
   options: StrandsBoxOptions,
-  modelOnly = false,
 ) {
   const launcher = options.kubernetes.stockLauncher;
   if (launcher === undefined) {
@@ -723,17 +708,7 @@ export function stockModelDelivery(
     refuse();
   }
   if (revision.credentialDeployment !== undefined) {
-    const staged = validateStockRevision(
-      revision,
-      modelOnly
-        ? {
-            modelOnly: true,
-            allowActionsDownloads: false,
-            egressMode: effectiveStrandsBoxNetworkEgressMode(options),
-            endpoints: options.policy.network.endpoints,
-          }
-        : options,
-    );
+    const staged = validateStockRevision(revision, options);
     requireResponsesRuntime(revision, requirements);
     const managedEnvs = new Set((staged.sources ?? []).map((source) => source.environment));
     requireModelEnvironment(requirements, undefined, managedEnvs);

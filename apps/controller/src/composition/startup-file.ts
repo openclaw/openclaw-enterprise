@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
@@ -13,7 +12,6 @@ import { closed, nonempty, object, type ConfigurationRecord } from "./installati
 export { closed, nonempty, object, type ConfigurationRecord } from "./installation-fields.ts";
 
 interface LoadedStartupConfiguration {
-  readonly fileSha256?: string;
   readonly configuration?: ConfigurationRecord;
   readonly path?: string;
 }
@@ -85,9 +83,9 @@ export async function startupConfiguration(
     throw new Error("OCC_CONFIG_PATH must identify an absolute Installation startup YAML path.");
   }
 
-  let contents: Buffer;
+  let contents: string;
   try {
-    contents = await readFile(path);
+    contents = await readFile(path, "utf8");
   } catch {
     throw new Error("The configured Installation startup YAML is unavailable.");
   }
@@ -97,7 +95,7 @@ export async function startupConfiguration(
   const { loadYaml } = await import("@kubernetes/client-node");
   let parsed: unknown;
   try {
-    parsed = loadYaml(contents.toString("utf8"));
+    parsed = loadYaml(contents);
   } catch {
     throw new Error("The configured Installation startup file must contain valid YAML.");
   }
@@ -125,13 +123,7 @@ export async function startupConfiguration(
     ],
     "Installation startup configuration",
   );
-  return {
-    configuration,
-    path,
-    ...(environment.OCC_STOCK_MODEL_CONFIG_SHA256 !== undefined && {
-      fileSha256: createHash("sha256").update(contents).digest("hex"),
-    }),
-  };
+  return { configuration, path };
 }
 
 export async function loadOperationalLoggingConfiguration(options: {

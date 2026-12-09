@@ -415,9 +415,6 @@ export async function installTokenServiceDriver(
           return refuseRenewal("revision_or_source_invalid", warningEvent);
         }
         const { agent, revision, deployment, source } = resolved;
-        if (sandbox.guardedModelOnly) {
-          return refuseRenewal("revision_or_source_invalid", warningEvent);
-        }
         try {
           validateStockRevision(revision, {
             ...sandbox.stockPolicyCapabilities,

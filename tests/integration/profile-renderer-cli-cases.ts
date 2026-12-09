@@ -941,30 +941,6 @@ export function registerCliCases(): void {
             /Mounted startup data does not match/,
           ],
           [
-            "managed guarded approval pin in Helm values",
-            (i) =>
-              void (objectAt(i.values, "controlPlane").stockModelConfigSHA256 = "a".repeat(64)),
-            /Expected the current stock release values/,
-          ],
-          [
-            "non-string falsy approval pin in Helm values",
-            (i) => void (objectAt(i.values, "controlPlane").stockModelConfigSHA256 = false),
-            /Expected the current stock release values/,
-          ],
-          [
-            "managed Credential Proxy in startup YAML",
-            (i) => {
-              const withProxy = (raw: string) =>
-                raw.replace(
-                  "  sandbox:\n",
-                  "  credential_proxy:\n    id: strands-box-sandbox\n    implementation: strands-box\n  sandbox:\n",
-                );
-              i.bootstrapInstallation = withProxy(i.bootstrapInstallation);
-              i.boundInstallation = withProxy(i.boundInstallation);
-            },
-            /Expected the stock Kubernetes profile for the control namespace/,
-          ],
-          [
             "different bytes even with matching external checksums",
             (i) => {
               const changed = prior + "\n";
