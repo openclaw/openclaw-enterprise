@@ -346,6 +346,37 @@ test("enabled upgrades, re-enablement and reinstall keep the same disk and rejec
   await assert.rejects(upgradeWithLookup([assigned], classless), /storageClass/);
 });
 
+test("active and retained archive sizes accept equivalent quantities without rounding", async () => {
+  for (const [requested, stored] of [
+    [".5Gi", "512Mi"],
+    ["+.5Gi", "512Mi"],
+    ["1.Gi", "1Gi"],
+    ["1.5Gi", "1536Mi"],
+  ] as const) {
+    const configured = { ...enabled, "auditArchive.size": requested };
+    const set = named(
+      await chart({ ...enabled, "auditArchive.size": stored }),
+      "StatefulSet",
+      archiveName,
+    )!;
+    const claim = managedClaim(set);
+    for (const records of [[set, claim], [claim]]) {
+      const rendered = named(
+        await upgradeWithLookup(records, configured),
+        "StatefulSet",
+        archiveName,
+      )!;
+      assert.equal(managedClaim(rendered).spec.resources.requests.storage, requested);
+    }
+  }
+  const claim = managedClaim(named(await chart(enabled), "StatefulSet", archiveName)!);
+  claim.spec.resources.requests.storage = "9007199254740992";
+  await assert.rejects(
+    upgradeWithLookup([claim], { ...enabled, "auditArchive.size": "9007199254740993" }),
+    /size cannot change a retained archive claim/,
+  );
+});
+
 test("active claim templates distinguish default, classless and explicit StorageClass selections", async () => {
   for (const [configured, changed] of [
     ["", "standard"],

@@ -36,6 +36,7 @@ export async function prepareArchiveVolume(
       }
       throw new Error(
         "Refusing to initialize a nonempty archive volume without a confirmed identity.",
+        { cause: error },
       );
     }
     await writer.writeImmutable(locationId, identityKey, identity);

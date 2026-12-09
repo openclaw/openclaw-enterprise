@@ -14,9 +14,10 @@
 {{- end -}}
 {{- /* Compare whole-byte PVC sizes exactly. Unsupported or overflowing spellings fail closed. */ -}}
 {{- define "openclaw.auditArchive.bytes" -}}
-{{- $q := trim (toString .) -}}
-{{- if regexMatch "^[+]?[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$" $q -}}
-{{- $number := regexFind "^[+]?[0-9]+(\\.[0-9]+)?" $q | trimPrefix "+" -}}{{- $suffix := trimPrefix (regexFind "^[+]?[0-9]+(\\.[0-9]+)?" $q) $q -}}
+{{- $q := trimPrefix "+" (trim (toString .)) -}}
+{{- if hasPrefix "." $q -}}{{- $q = printf "0%s" $q -}}{{- end -}}
+{{- if regexMatch "^[0-9]+([.][0-9]*)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$" $q -}}
+{{- $number := regexFind "^[0-9]+([.][0-9]*)?" $q -}}{{- $suffix := trimPrefix $number $q -}}
 {{- $parts := splitList "." $number -}}{{- $fraction := "" -}}{{- if eq (len $parts) 2 -}}{{- $fraction = index $parts 1 -}}{{- end -}}
 {{- $digits := regexReplaceAll "^0+" (printf "%s%s" (index $parts 0) $fraction) "" -}}
 {{- if not $digits -}}{{- $digits = "0" -}}{{- end -}}{{- $coefficient := int64 $digits -}}
