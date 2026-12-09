@@ -93,12 +93,22 @@ function verifySelection(access: RepositoryAccess, current: LiveRepositoryPolicy
   const permissions = new Set<string>();
   for (const item of access.repositories) {
     const option = current.options.get(item.repositoryRef);
+    // The saved review covers the access level too, so name a lowered level before it.
+    if (
+      item.access === "write" &&
+      option &&
+      option.repository === item.repository &&
+      option.access !== "write"
+    ) {
+      throw new ResourceStateConflictError(
+        "GitHub now allows only Read access to a repository this Agent selects with Write. Select Read for it, or restore Write in the Installation limit, the Namespace grant or the GitHub App permissions, then review the repositories.",
+      );
+    }
     if (
       !option ||
       !item.access ||
       option.review !== item.review ||
-      option.repository !== item.repository ||
-      (item.access === "write" && option.access !== "write")
+      option.repository !== item.repository
     ) {
       staleRepositoryPolicy();
     }

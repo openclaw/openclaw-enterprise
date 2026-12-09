@@ -516,7 +516,7 @@ test("network delegation covers every requested host label and port without broa
       [{ ...grant, host: "api..example.org" }],
       "/additions/0/host",
       "INVALID_VALUE",
-      "Use a valid DNS host or single-label wildcard.",
+      "Use a valid DNS hostname pattern supported by the selected Sandbox Driver.",
     ],
     [
       [{ ...grant, ports: [{ from: 445, to: 443 }] }],

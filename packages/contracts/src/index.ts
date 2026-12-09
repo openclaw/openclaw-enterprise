@@ -1,3 +1,4 @@
+export { isLabelGlob, hostPatternsMayOverlap } from "./host-pattern.ts";
 import type { Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
@@ -61,6 +62,7 @@ export type {
   CredentialProviderDefinition,
   CredentialSourceControl,
   CredentialUpdateNotification,
+  CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
@@ -1980,6 +1982,19 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export {
+  ScimConfigurationStatusSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimTokenResultSchema,
+} from "./api/scim.ts";
+export type {
+  ScimConfigurationStatus,
+  ScimConfigurationAvailability,
+  ScimConfigurationMutation,
+  ScimConfigurationMutationResult,
+  ScimTokenResult,
+} from "./api/scim.ts";
 
 export {
   embeddedModelSourceAuth,

@@ -102,6 +102,7 @@ test(
         core,
         gatewayClient,
       });
+      assert.ok(loaded.installation.drivers.secret);
       return {
         ...loaded,
         configurationDriver,

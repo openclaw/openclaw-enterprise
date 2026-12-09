@@ -23,6 +23,8 @@ import {
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
+  githubActionsReadRequests,
+  isGitHubActionsReadRequest,
   isGitHubIssueCreationRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
@@ -142,7 +144,16 @@ export function narrowOpenShellRepositoryRoutes(
       ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
     );
   }
-  const api = [...publication, ...issues, ...reads];
+  const actions = grants.flatMap(({ repository, apiLimits }) =>
+    apiLimits?.default === "none"
+      ? []
+      : githubActionsReadRequests(repository, "binary").filter((request) =>
+          admitted.some(
+            (allowed) => isGitHubActionsReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+          ),
+        ),
+  );
+  const api = [...publication, ...issues, ...reads, ...actions];
   const expected = canonicalizeRepositoryRequests([...git, ...api]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");

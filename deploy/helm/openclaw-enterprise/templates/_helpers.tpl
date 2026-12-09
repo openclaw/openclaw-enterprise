@@ -197,6 +197,7 @@ true
 {{- end -}}
 {{- if not .Values.installation.secretName -}}{{- fail "installation.secretName must name the operator-created installation startup Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "installation.key" "value" .Values.installation.key) -}}
+{{- if not (kindIs "bool" .Values.installation.provisionSecretStore) -}}{{- fail "installation.provisionSecretStore must be a boolean" -}}{{- end -}}
 {{- if not .Values.database.secretName -}}{{- fail "database.secretName must name the operator-created database URL Secret" -}}{{- end -}}
 {{- if or (not .Values.auth.secretName) (not .Values.auth.secretKey) -}}{{- fail "auth must reference an operator-created Better Auth signing Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "auth.secretKey" "value" .Values.auth.secretKey) -}}
@@ -208,10 +209,34 @@ true
 {{- $external := or (and $google $google.enabled) (and $oidc $oidc.enabled) -}}
 {{- if and $recoveryUserId (not $external) -}}{{- fail "auth.recoveryUserId requires auth.google.enabled or auth.oidc.enabled" -}}{{- end -}}
 {{- $passwordSignIn := toString (default "all" .Values.auth.passwordSignIn) -}}
+{{- $scim := default dict .Values.auth.scim -}}
+{{- if $scim.enabled -}}
+{{- if or (not $scim.source) (not $oidc.enabled) (not $recoveryUserId) (ne $passwordSignIn "recovery-only") -}}{{- fail "auth.scim requires a named source, guarded OIDC and recovery-only password sign-in" -}}{{- end -}}
+{{- if and (eq $scim.anchor "oid") (or (not (regexMatch "^https://login[.]microsoftonline[.]com/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/v2[.]0$" $oidc.issuer)) (contains "/00000000-0000-0000-0000-000000000000/" $oidc.issuer)) -}}{{- fail "auth.scim oid requires a tenant-specific Entra v2 issuer" -}}{{- end -}}
+{{- end -}}
 {{- if not (has $passwordSignIn (list "all" "recovery-only")) -}}{{- fail "auth.passwordSignIn must be all or recovery-only" -}}{{- end -}}
 {{- if and (eq $passwordSignIn "recovery-only") (not $external) -}}{{- fail "auth.passwordSignIn: recovery-only requires auth.google.enabled or auth.oidc.enabled" -}}{{- end -}}
 {{- /* JavaScript's trim for the allowlists below and the OIDC URLs: ASCII whitespace, Unicode Zs, U+2028, U+2029 and U+FEFF. Go's TrimSpace also drops U+0085, which the API keeps and then rejects, and keeps U+FEFF, which the API trims. The rendered env keeps the value as written. Go's lower maps U+0130 (İ) to i, but JavaScript's toLowerCase maps it to i and U+0307, which the API then refuses, so the allowlists below map it that way first. */ -}}
 {{- $jsTrim := "^[\\t\\n\\x0B\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+|[\\t\\n\\x0B\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+$" -}}
+{{- $oidcScopeConfig := default dict $oidc -}}
+{{- $oidcScopes := list -}}
+{{- $oidcScopeValue := "" -}}
+{{- if hasKey $oidcScopeConfig "scopes" -}}
+{{- include "openclaw.requireString" (dict "label" "auth.oidc.scopes" "value" $oidcScopeConfig.scopes) -}}
+{{- $oidcScopeValue = $oidcScopeConfig.scopes -}}
+{{- end -}}
+{{- if ne $oidcScopeValue "" -}}
+{{- if not $oidcScopeConfig.enabled -}}{{- fail "auth.oidc.scopes requires auth.oidc.enabled: true" -}}{{- end -}}
+{{- $trimmedScopes := regexReplaceAll $jsTrim $oidcScopeValue "" -}}
+{{- range $scope := splitList " " $trimmedScopes -}}
+{{- if $scope -}}
+{{- if not (regexMatch "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$" $scope) -}}{{- fail "auth.oidc.scopes must contain space-delimited OAuth scope tokens" -}}{{- end -}}
+{{- $oidcScopes = append $oidcScopes $scope -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has "openid" $oidcScopes) -}}{{- fail "auth.oidc.scopes must include openid" -}}{{- end -}}
+{{- end -}}
+{{- if and $scim.enabled (eq $scim.anchor "oid") $oidcScopes (not (has "profile" $oidcScopes)) -}}{{- fail "auth.scim oid requires the profile scope" -}}{{- end -}}
 {{- /* Allowlists are checked whether or not their provider is enabled, as the API does, and
 an allowlist without its provider is refused: the API treats it as a startup error. */ -}}
 {{- $googleLists := default dict $google -}}
@@ -875,6 +900,10 @@ capabilities:
 {{/* API and worker startup and the Installation check use the same chart listener
      settings when they compose the selected Drivers. */}}
 {{- define "openclaw.listenerEnv" -}}
+{{- if not .Values.installation.provisionSecretStore }}
+- name: OCC_CHART_SECRET_STORE
+  value: "false"
+{{- end }}
 - name: OCC_CHART_OPENSHELL_OPERATOR_DIR
   value: {{ if .Values.backend.openshell.operatorSecretName }}{{ include "openclaw.openShellOperatorDir" . | quote }}{{ else }}""{{ end }}
 - name: OCC_CHART_STRANDS_BOX_WORKER_READINESS

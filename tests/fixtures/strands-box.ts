@@ -17,6 +17,10 @@ import { apiKeyAuth, gatewayRouting } from "../helpers/kubernetes-routed-scenari
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
+type RevisionIdentity = Pick<
+  Context["revision"],
+  "id" | "agentId" | "revision" | "servicePrincipalId"
+>;
 
 export function boxWorkspaceProgram(command: readonly string[]) {
   return containerProgram({ args: command.slice(command.indexOf("-e") + 1) });
@@ -37,7 +41,7 @@ export async function preparedHarnessFixture(
     identity,
   }: {
     delivery?: "direct" | "interceptor";
-    identity?: Pick<Context["revision"], "id" | "agentId" | "revision" | "servicePrincipalId">;
+    identity?: RevisionIdentity;
   } = {},
 ) {
   // Capture the real Compute-generated launch description, including the
@@ -86,23 +90,29 @@ export function selection(namespace?: string, arch = "arm64"): StrandsBoxOptions
   };
 }
 
-export async function stagedStockFixture(issuer?: {
-  instanceId: string;
-  registerSource: (namespace: Context["namespace"]) => Promise<string>;
-}) {
-  const context = await preparedHarness();
-  const { agentId, namespaceId, configurationId } = context.revision;
+export async function stagedStockFixture(
+  issuer?: {
+    instanceId: string;
+    registerSource: (namespace: Context["namespace"]) => Promise<string>;
+  },
+  identity?: RevisionIdentity,
+) {
+  const { context } = await preparedHarnessFixture(
+    undefined,
+    undefined,
+    identity ? { identity } : {},
+  );
+  const { namespaceId, configurationId } = context.revision;
   const sourceId = issuer
     ? await issuer.registerSource(context.namespace)
     : "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
-  const grant = { agentId, sourceId, profile: "openai-responses" } as const;
   const options = selection();
   const stagedOptions = {
     ...options,
     kubernetes: {
       ...options.kubernetes,
-      stockLauncher: { namespace: context.namespace.name, agentGrants: [grant] },
+      stockLauncher: { namespace: context.namespace.name },
     },
   };
   const route = {
@@ -156,6 +166,7 @@ export async function stagedStockFixture(issuer?: {
   // Capture Compute's actual staged transport delivery and launch requirements.
   // Unprotected inputs can carry a different kind of credential projection.
   const sandbox = new StrandsBoxSandboxDriver(stagedOptions, {
+    managed: true,
     id: driverId,
     authentication: { mode: "inCluster" },
     routing: gatewayRouting,
@@ -164,6 +175,7 @@ export async function stagedStockFixture(issuer?: {
   const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
   const fixture = providerEndpointFixture({
     sandboxDriver: sandbox,
+    revisionOverrides: identity ?? {},
     servicePrincipalCredentials: { mode: "disabled" },
   });
   Object.assign(fixture.driver, {

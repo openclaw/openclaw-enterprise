@@ -22,6 +22,7 @@ import {
 import { githubActionsDownloadGrants } from "../drivers/repo/github/actions-downloads.ts";
 import {
   githubCredentialRule,
+  githubActionsReadRequests,
   githubRepositoryGitRequests,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
@@ -248,7 +249,7 @@ function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
-      readonly actionsDownloadsEligible: boolean;
+      readonly actionsRepositories: readonly string[];
     }
   | undefined {
   if (!registry || !input.grants.length) {
@@ -273,27 +274,33 @@ function resolveStagedRepositoryEligibility(
   }
   const sourceActions = source.scope.permissions.actions;
   const scopeActions = scope.permissions.actions;
-  const actionsDownloadsEligible =
+  const actionsRepositories =
     (sourceActions === "read" || sourceActions === "write") &&
-    (scopeActions === "read" || scopeActions === "write") &&
-    bindings.some(({ repositoryRef }) => {
-      const configured = registry.repositories.find(
-        (entry) => entry.repositoryRef === repositoryRef,
-      );
-      const policy = configured?.namespaces.find((entry) => entry.namespaceId === namespaceId);
-      if (!configured || !policy || policy.apiLimits?.default === "none") {
-        return false;
-      }
-      return source.scope.repositories.some(
-        (verified) =>
-          matchesConfiguredGitHubRepository(configured, verified) &&
-          grants.some(
-            (grant) =>
-              grant.repository.toLowerCase() === verified.repository.toLowerCase() &&
-              grant.apiLimits?.default !== "none",
-          ),
-      );
-    });
+    (scopeActions === "read" || scopeActions === "write")
+      ? grants.flatMap((grant) => {
+          const verified = source.scope.repositories.find(
+            ({ repository }) => repository.toLowerCase() === grant.repository.toLowerCase(),
+          );
+          if (!verified || grant.apiLimits?.default === "none") {
+            return [];
+          }
+          const eligible = bindings.some(({ repositoryRef }) => {
+            const configured = registry.repositories.find(
+              (entry) => entry.repositoryRef === repositoryRef,
+            );
+            const policy = configured?.namespaces.find(
+              (entry) => entry.namespaceId === namespaceId,
+            );
+            return (
+              configured !== undefined &&
+              policy !== undefined &&
+              policy.apiLimits?.default !== "none" &&
+              matchesConfiguredGitHubRepository(configured, verified)
+            );
+          });
+          return eligible ? [verified.repository.toLowerCase()] : [];
+        })
+      : [];
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -342,7 +349,7 @@ function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
-    actionsDownloadsEligible,
+    actionsRepositories,
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
   };
@@ -377,6 +384,7 @@ export function admitGitHubRepositoryCredentials(
       return undefined;
     }
     const api = scope.api;
+    const downloads = scope.downloads;
     const apiRequests = api
       ? [
           ...eligibility.pullRequestRepositories.map((repository) =>
@@ -391,11 +399,16 @@ export function admitGitHubRepositoryCredentials(
             ports,
             ...(requestPolicy && { requestPolicy }),
           })),
+          ...(downloads
+            ? eligibility.actionsRepositories.flatMap((repository) =>
+                githubActionsReadRequests(repository, downloads),
+              )
+            : []),
         ]
       : [];
     const deploymentNetworkGrants =
-      eligibility.actionsDownloadsEligible && scope.downloads
-        ? githubActionsDownloadGrants(scope.downloads)
+      eligibility.actionsRepositories.length && downloads
+        ? githubActionsDownloadGrants(downloads)
         : [];
     return {
       credentialRequests: [

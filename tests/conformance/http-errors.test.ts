@@ -1373,13 +1373,13 @@ test("driverOperation keeps the fixed static-update refusals and redacts other T
       },
     );
   for (const message of [
-    "Stop the approved Agent before replacing this static credential.",
+    "Stop all Agents using this static credential before replacing it.",
     "Retire the target before replacing its credential.",
   ]) {
     assert.equal(await refused(message), message);
   }
   assert.equal(
-    await refused(`Stop the approved Agent before replacing this static credential. ${INTERNAL}`),
+    await refused(`Stop all Agents using this static credential before replacing it. ${INTERNAL}`),
     "The TokenService cannot complete this source operation.",
   );
 });
