@@ -11,6 +11,70 @@ import { prepareQaConsoleTheme } from "./qa-installation.mjs";
 import { waitFor } from "./qa-wait.ts";
 import { submitChatTurnWithAssistantProof, waitForStockUi } from "./native-ui-chat.ts";
 
+// A missing Email field can mean the Console failed to load or is still checking
+// the session or sign-in policy. Record only fixed labels, statuses and counts.
+async function openQaConsoleLogin(page, f, themed) {
+  const origin = new URL(f.consoleUrl).origin;
+  const routes = new Map([
+    ["/console/", "document"],
+    ["/console/console.mjs", "entry"],
+    ["/api/auth/session", "session"],
+    ["/api/auth/providers", "providers"],
+  ]);
+  const requests = new Map();
+  const scripts = [];
+  let pageErrors = 0;
+  function track(request) {
+    const url = new URL(request.url());
+    if (url.origin !== origin) {
+      return;
+    }
+    const name = routes.get(url.pathname);
+    if (name) {
+      requests.set(name, request);
+    }
+    if (request.resourceType() === "script") {
+      scripts.push(request);
+    }
+  }
+  function pageError() {
+    pageErrors += 1;
+  }
+  page.on("request", track);
+  page.on("pageerror", pageError);
+  try {
+    await page.goto(f.consoleUrl + "/console/");
+    if (themed) {
+      assert.equal(await page.title(), "Example Agents");
+    }
+    await page.getByLabel("Email", { exact: true }).fill(f.credentials.email);
+  } catch (error) {
+    // Never wait for a stalled request or replace the original Playwright error.
+    try {
+      const evidence = {
+        pageErrors,
+        failedScripts: scripts.filter(
+          (request) => request.failure() || request.existingResponse()?.status() >= 400,
+        ).length,
+      };
+      for (const [name, request] of requests) {
+        evidence[name] = {
+          status: request.existingResponse()?.status() ?? null,
+          failed: request.failure() !== null,
+          ended: request.timing().responseEnd >= 0,
+        };
+      }
+      await f.record("console-login-failure", evidence);
+    } catch {
+      // Diagnostics are best effort.
+    }
+    throw error;
+  } finally {
+    page.off("request", track);
+    page.off("pageerror", pageError);
+  }
+}
+
 export async function createQaBrowser(f, { themed }) {
   if (themed) {
     await prepareQaConsoleTheme(f);
@@ -115,11 +179,7 @@ export async function createQaBrowser(f, { themed }) {
   });
   f.resources.after(() => browser.close());
   const page = await browser.newPage();
-  await page.goto(f.consoleUrl + "/console/");
-  if (themed) {
-    assert.equal(await page.title(), "Example Agents");
-  }
-  await page.getByLabel("Email", { exact: true }).fill(f.credentials.email);
+  await openQaConsoleLogin(page, f, themed);
   await page.getByLabel("Password").fill(f.credentials.password);
   const signedIn = page.waitForResponse(
     (response) =>
