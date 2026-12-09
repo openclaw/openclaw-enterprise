@@ -13,31 +13,44 @@
 {{- define "openclaw.auditArchive.claim" -}}
 {{- default "archive-openclaw-enterprise-audit-archive-0" .Values.auditArchive.existingClaim -}}
 {{- end -}}
-{{- /* Compare whole-byte PVC sizes exactly. Unsupported or overflowing spellings fail closed. */ -}}
-{{- define "openclaw.auditArchive.bytes" -}}
+{{- /* Kubernetes can store 1.1Gi as 1181116006400m. Compare positive quantities
+       as fixed-width decimal strings (19 digits of bytes and 9 fractional digits).
+       A float would lose single-byte differences above 2^53. */ -}}
+{{- define "openclaw.auditArchive.sizeKey" -}}
 {{- $q := trimPrefix "+" (trim (toString .)) -}}
-{{- if hasPrefix "." $q -}}{{- $q = printf "0%s" $q -}}{{- end -}}
-{{- if regexMatch "^[0-9]+([.][0-9]*)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$" $q -}}
-{{- $number := regexFind "^[0-9]+([.][0-9]*)?" $q -}}{{- $suffix := trimPrefix $number $q -}}
-{{- $parts := splitList "." $number -}}{{- $fraction := "" -}}{{- if eq (len $parts) 2 -}}{{- $fraction = index $parts 1 -}}{{- end -}}
-{{- $digits := regexReplaceAll "^0+" (printf "%s%s" (index $parts 0) $fraction) "" -}}
-{{- if not $digits -}}{{- $digits = "0" -}}{{- end -}}{{- $coefficient := int64 $digits -}}
-{{- if and (eq (toString $coefficient) $digits) (le (len $fraction) 18) -}}
-{{- $factor := int64 (index (dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "Pi" 1125899906842624 "Ei" 1152921504606846976 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "P" 1000000000000000 "E" 1000000000000000000) $suffix) -}}
-{{- $denominator := int64 1 -}}{{- range until (len $fraction) -}}{{- $denominator = mul $denominator 10 -}}{{- end -}}
-{{- $a := $factor -}}{{- $b := $denominator -}}{{- range until 64 -}}{{- if eq $b 0 -}}{{- break -}}{{- end -}}{{- $next := mod $a $b -}}{{- $a = $b -}}{{- $b = $next -}}{{- end -}}
-{{- $factor = div $factor $a -}}{{- $denominator = div $denominator $a -}}
-{{- if and (eq (mod $coefficient $denominator) 0) (le (div $coefficient $denominator) (div 9223372036854775807 $factor)) -}}{{- mul (div $coefficient $denominator) $factor -}}{{- end -}}
-{{- end -}}{{- end -}}
+{{- $unit := regexFind "(Ki|Mi|Gi|Ti|Pi|Ei|[numkMGTPE]|[eE][+-]?[0-9]+)$" $q -}}
+{{- $number := trimSuffix $unit $q -}}
+{{- $digits := regexReplaceAll "^0+" (replace "." "" $number) "" -}}
+{{- if and $digits (le (len $digits) 28) (regexMatch "^[0-9]*([.][0-9]*)?$" $number) -}}
+  {{- $places := len (trimPrefix "." (regexFind "[.][0-9]*$" $number)) -}}
+  {{- $exponent := get (dict "n" -9 "u" -6 "m" -3 "k" 3 "M" 6 "G" 9 "T" 12 "P" 15 "E" 18) $unit | default 0 -}}
+  {{- if regexMatch "^[eE][+-]?[0-9]+$" $unit -}}{{- $exponent = atoi (substr 1 -1 $unit) -}}{{- end -}}
+  {{- /* Multiply by 1024 per binary prefix step without overflowing int64. */ -}}
+  {{- range until (get (dict "Ki" 1 "Mi" 2 "Gi" 3 "Ti" 4 "Pi" 5 "Ei" 6) $unit | default 0) -}}
+    {{- $carry := 0 -}}
+    {{- $product := "" -}}
+    {{- range reverse (splitList "" $digits) -}}
+      {{- $n := add $carry (mul 1024 .) -}}
+      {{- $product = printf "%d%s" (mod $n 10) $product -}}
+      {{- $carry = div $n 10 -}}
+    {{- end -}}
+    {{- $digits = printf "%d%s" $carry $product -}}
+  {{- end -}}
+  {{- $width := add (len $digits) 9 (sub $exponent $places) -}}
+  {{- $digits = regexReplaceAll "0+$" $digits "" -}}
+  {{- if and (ge $width (len $digits)) (le $width 28) -}}
+    {{- printf "%s%s%s" (repeat (int (sub 28 $width)) "0") $digits (repeat (int (sub $width (len $digits))) "0") -}}
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 {{- /* The template is immutable. Only the PVC request may grow in place. */ -}}
 {{- define "openclaw.auditArchive.sizeMatches" -}}
 {{- if eq (toString .requested) (toString .observed) -}}
   true
 {{- else -}}
-  {{- $requested := include "openclaw.auditArchive.bytes" .requested -}}
-  {{- $observed := include "openclaw.auditArchive.bytes" .observed -}}
-  {{- if and $requested $observed (or (eq $requested $observed) (and .allowExpansion (gt (int64 $observed) (int64 $requested)))) -}}true{{- end -}}
+  {{- $requested := include "openclaw.auditArchive.sizeKey" .requested -}}
+  {{- $observed := include "openclaw.auditArchive.sizeKey" .observed -}}
+  {{- if and $requested $observed (or (eq $requested $observed) (and .allowExpansion (gt $observed $requested))) -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- /* Lookups can veto a conflicting mount. They never select or rewrite a claim. */ -}}

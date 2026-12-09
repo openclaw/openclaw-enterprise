@@ -349,18 +349,21 @@ test("enabled upgrades, re-enablement and reinstall keep the same disk and rejec
 });
 
 test("expanding the archive PVC leaves the original claim template usable", async () => {
-  const set = named(await chart(enabled), "StatefulSet", archiveName)!;
-  const claim = managedClaim(set);
-  claim.spec.resources.requests.storage = "20Gi";
-  // The same values must work on upgrade and when reattaching the retained claim.
-  for (const records of [[set, claim], [claim]]) {
-    const resources = await upgradeWithLookup(records, enabled);
-    assert.deepEqual(named(resources, "StatefulSet", archiveName), set);
+  for (const size of ["10Gi", "1e9"]) {
+    const settings = { ...enabled, "auditArchive.size": size };
+    const set = named(await chart(settings), "StatefulSet", archiveName)!;
+    const claim = managedClaim(set);
+    claim.spec.resources.requests.storage = "20Gi";
+    // The same values must work on upgrade and when reattaching the retained claim.
+    for (const records of [[set, claim], [claim]]) {
+      const resources = await upgradeWithLookup(records, settings);
+      assert.deepEqual(named(resources, "StatefulSet", archiveName), set);
+    }
+    await assert.rejects(
+      upgradeWithLookup([set, claim], { ...enabled, "auditArchive.size": "20Gi" }),
+      /immutable archive claim template/,
+    );
   }
-  await assert.rejects(
-    upgradeWithLookup([set, claim], { ...enabled, "auditArchive.size": "20Gi" }),
-    /immutable archive claim template/,
-  );
 });
 
 test("active and retained archive sizes accept equivalent quantities without rounding", async () => {
@@ -369,6 +372,8 @@ test("active and retained archive sizes accept equivalent quantities without rou
     ["+.5Gi", "512Mi"],
     ["1.Gi", "1Gi"],
     ["1.5Gi", "1536Mi"],
+    // Kubernetes stores fractional bytes as a decimal quantity.
+    ["1.1Gi", "1181116006400m"],
   ] as const) {
     const configured = { ...enabled, "auditArchive.size": requested };
     const set = named(

@@ -45,14 +45,20 @@ async function status(port) {
 async function childProcess(parent, command) {
   // Some kernels omit /proc/*/task/*/children. The test has a private PID namespace.
   for (const pid of await readdir("/proc")) {
-    if (!/^\d+$/u.test(pid)) continue;
+    if (!/^\d+$/u.test(pid)) {
+      continue;
+    }
     let argv;
     try {
       const status = await readFile(`/proc/${pid}/status`, "utf8");
-      if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== parent.pid) continue;
+      if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== parent.pid) {
+        continue;
+      }
       argv = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
     } catch (error) {
-      if (error.code === "ENOENT" || error.code === "ESRCH") continue;
+      if (error.code === "ENOENT" || error.code === "ESRCH") {
+        continue;
+      }
       throw error;
     }
     if (argv[0].split("/").at(-1) === command) {
