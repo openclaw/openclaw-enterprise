@@ -184,12 +184,13 @@ Before mutation, record the [baseline](upgrade-baseline.md) in a private directo
       [workspace hashes, modes and link targets](upgrade-baseline.md#record-agent-data),
       saved OpenClaw chat providers and models (including workers), session
       counts, and Gateway state.
-      For Agent recovery, back up whole volumes, including dedicated Harness
-      claims. Hidden directories like `.workspace.kubelet-created` can retain
-      unmounted files. Preserve and compare conflicting copies before
-      resuming writes.
-      For streams, require producer success and matching archive byte counts
-      and SHA-256 hashes at both ends.
+      Back up whole Agent volumes, including dedicated Harness claims.
+      From source volume roots, record both conflicting copies
+      (check `.workspace.kubelet-created`).
+      In the isolated restore, match each to its original before
+      accepting backups or resuming writes.
+      Streamed archives require producer success and matching byte counts
+      and SHA-256 at both ends.
       Retain partial output and diagnostics.
 - [ ] Capture required stores together, including the Configuration Driver’s
       current values and dedicated Codex
@@ -199,9 +200,9 @@ Before mutation, record the [baseline](upgrade-baseline.md) in a private directo
       in tenant storage namespaces with existing authorized access.
       Pause writers throughout or guarantee consistency across stores.
       Snapshots within one PostgreSQL recovery window can disagree.
-- [ ] At capture, sample one session per execution mode where available.
-      Choose one with completed turns if any. Record its last completed
-      turn and dedicated Codex native thread ID, or note what’s missing.
+- [ ] At capture, sample one session per populated execution mode,
+      with completed turns if available. Record its last completed turn
+      and dedicated Codex native thread ID, noting absences.
       Omit secrets and message bodies.
 - [ ] Before booking downtime, restore the database, Configuration, Gateway
       state, workspaces and Harness sessions together in isolation.
