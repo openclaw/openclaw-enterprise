@@ -261,37 +261,34 @@ test("archive chart isolates the retained claim and separates writer and reader 
   );
 });
 
-test(
-  "the archive render has no hooks, reads nothing from the cluster and matches plain helm template",
-  async () => {
-    for (const isUpgrade of [false, true]) {
-      const { plain, live, requests } = await renderWithCluster(enabled, isUpgrade);
-      assert.equal(live, plain);
-      // Only the initialization Job lookup on install reads the cluster; nothing for the archive.
-      assert.deepEqual(
-        requests.filter(
-          (path) =>
-            !/^\/apis\/batch\/v1(\/namespaces\/openclaw-system\/jobs\/oce-[a-z]+)?$/u.test(path),
-        ),
-        [],
-      );
-      const archive = (await parseProductionChart(plain))
-        .filter(Boolean)
-        .filter((resource) =>
-          (resource as Resource).metadata.name.startsWith(archiveName),
-        ) as Resource[];
-      assert.deepEqual(archive.map(({ kind }) => kind).sort(), [
-        "NetworkPolicy",
-        "Service",
-        "Service",
-        "StatefulSet",
-      ]);
-      for (const resource of archive) {
-        assert.equal(resource.metadata.annotations?.["helm.sh/hook"], undefined);
-      }
+test("the archive render has no hooks, reads nothing from the cluster and matches plain helm template", async () => {
+  for (const isUpgrade of [false, true]) {
+    const { plain, live, requests } = await renderWithCluster(enabled, isUpgrade);
+    assert.equal(live, plain);
+    // Only the initialization Job lookup on install reads the cluster; nothing for the archive.
+    assert.deepEqual(
+      requests.filter(
+        (path) =>
+          !/^\/apis\/batch\/v1(\/namespaces\/openclaw-system\/jobs\/oce-[a-z]+)?$/u.test(path),
+      ),
+      [],
+    );
+    const archive = (await parseProductionChart(plain))
+      .filter(Boolean)
+      .filter((resource) =>
+        (resource as Resource).metadata.name.startsWith(archiveName),
+      ) as Resource[];
+    assert.deepEqual(archive.map(({ kind }) => kind).sort(), [
+      "NetworkPolicy",
+      "Service",
+      "Service",
+      "StatefulSet",
+    ]);
+    for (const resource of archive) {
+      assert.equal(resource.metadata.annotations?.["helm.sh/hook"], undefined);
     }
-  },
-);
+  }
+});
 
 test("archive configuration rejects ambiguous enablement and malformed storage inputs", async () => {
   await assert.rejects(

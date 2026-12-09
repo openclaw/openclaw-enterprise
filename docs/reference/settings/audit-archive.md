@@ -5,12 +5,12 @@ Archive storage is off by default on installs and upgrades. Set
 worker have no archive mount or startup probe. This setting leaves audit
 collection unchanged. OCE does not move or remove PostgreSQL events in this release.
 
-| Helm value                   | Default   | Behavior                                                                                       |
-| ---------------------------- | --------- | ---------------------------------------------------------------------------------------------- |
-| `auditArchive.enabled`       | `false`   | Start the archive service and report its availability to administrators.                       |
-| `auditArchive.size`          | `10Gi`    | Initial storage request. Choose a size before provisioning. The chart cannot resize the claim. |
-| `auditArchive.storageClass`  | empty     | Use the cluster default, a named class, or `-` for no class.                                   |
-| `auditArchive.locationId`    | `primary` | Stable internal directory identifier. Keep it with the disk.                                   |
+| Helm value                  | Default   | Behavior                                                                                       |
+| --------------------------- | --------- | ---------------------------------------------------------------------------------------------- |
+| `auditArchive.enabled`      | `false`   | Start the archive service and report its availability to administrators.                       |
+| `auditArchive.size`         | `10Gi`    | Initial storage request. Choose a size before provisioning. The chart cannot resize the claim. |
+| `auditArchive.storageClass` | empty     | Use the cluster default, a named class, or `-` for no class.                                   |
+| `auditArchive.locationId`   | `primary` | Stable internal directory identifier. Keep it with the disk.                                   |
 
 ## Choose and keep a disk
 
