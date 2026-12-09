@@ -18811,7 +18811,14 @@
                         "archive": {
                           "availableBytes": 8589934592,
                           "locationId": "primary",
-                          "progress": null,
+                          "progress": {
+                            "completedEvents": 256,
+                            "lastFailureAt": null,
+                            "oldestPendingAt": "2026-10-01T12:00:00.000Z",
+                            "pendingEvents": 12,
+                            "reasonCode": null,
+                            "scope": "archive_worker_process"
+                          },
                           "state": "available",
                           "totalBytes": 10737418240,
                           "usedBytes": 2147483648
@@ -28183,6 +28190,7 @@
                         "blockedReason": {
                           "anyOf": [
                             { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "const": "AUDIT_ARCHIVE_NOT_SETTLED", "type": "string" },
                             { "type": "null" }
                           ]
                         },
@@ -28399,6 +28407,7 @@
                         "blockedReason": {
                           "anyOf": [
                             { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "const": "AUDIT_ARCHIVE_NOT_SETTLED", "type": "string" },
                             { "type": "null" }
                           ]
                         },

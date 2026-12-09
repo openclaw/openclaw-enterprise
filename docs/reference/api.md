@@ -4890,7 +4890,14 @@ Example response
     "archive": {
       "availableBytes": 8589934592,
       "locationId": "primary",
-      "progress": null,
+      "progress": {
+        "completedEvents": 256,
+        "lastFailureAt": null,
+        "oldestPendingAt": "2026-10-01T12:00:00.000Z",
+        "pendingEvents": 12,
+        "reasonCode": null,
+        "scope": "archive_worker_process"
+      },
       "state": "available",
       "totalBytes": 10737418240,
       "usedBytes": 2147483648
@@ -8527,7 +8534,7 @@ Read the status of a deleted Agent audit deletion request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or null` | Yes | — |
+| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or "AUDIT_ARCHIVE_NOT_SETTLED" or null` | Yes | — |
 | `data.completedAt` | `string (date-time) or null` | Yes | — |
 | `data.namespaceId` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
 | `data.policyVersion` | `string (uuid)` | Yes | — |
@@ -8597,7 +8604,7 @@ Request deletion of retained audit records for one deleted Agent
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or null` | Yes | — |
+| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or "AUDIT_ARCHIVE_NOT_SETTLED" or null` | Yes | — |
 | `data.completedAt` | `string (date-time) or null` | Yes | — |
 | `data.namespaceId` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
 | `data.policyVersion` | `string (uuid)` | Yes | — |
