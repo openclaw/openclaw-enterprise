@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { prepareNativeAdminConfiguration } from "../../apps/controller/src/gateway/native-admin.ts";
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
 import { availablePort } from "./available-port.ts";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { selectComposeSubnet } from "./compose-network.ts";
 import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
@@ -781,6 +782,15 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
     model,
   });
   const values = rendered.configuration.values;
+  // Standard OpenClaw defaults to embedded execution. OpenShell requires a
+  // dedicated worker and a complete model catalog for that worker.
+  if (!codex && f.sandbox === "openshell") {
+    rendered.agent.executionMode = "dedicated";
+    values.models.providers.openai.models = createHarnessConfiguration(
+      "openclaw",
+      model,
+    ).models.providers.openai.models;
+  }
   const pluginDriverId = codex ? "codex-plugin" : "occ-plugin";
   assert.ok(
     f.configuration.drivers.plugin?.some(({ id }) => id === pluginDriverId),

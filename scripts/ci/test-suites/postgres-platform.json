@@ -224,7 +224,9 @@
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
         "Strands Box admitted credentials preserve exact Agent and Source authority",
-        "only the approved saved Agent can deploy a whole-Agent Responses Source"
+        "the ARM64 receiver delivers the selected model only with development enabled",
+        "the stock interceptor receives the selected model with development off",
+        "two Agents share a protected Source and retain independent deployment and withdrawal"
       ]
     },
     {

@@ -48,7 +48,22 @@ OCC-owned metadata.
 
 ## TokenService private custody
 
-Helm provisions a Kubernetes namespace for private Source and credential Client material. Outside Helm, select a dedicated namespace with `OCC_INSTALLATION_SECRET_NAMESPACE`. The Driver defaults to `oce-installation-secrets`. Grant the API permission to get, create, update, and delete Secrets there. Grant the Worker get and delete. Keep tenant workloads and tenant RoleBindings out of this namespace.
+By default, Helm creates a private namespace for OCC TokenService and grants
+the API and Worker access. OCC uses this store for Source values and Client
+credentials, including OAuth client secrets and GitHub App signing keys.
+
+For a new [OpenShell TokenService](../credential-sources/openshell.md) Installation,
+you can omit `drivers.secret` from the Installation YAML and set
+`installation.provisionSecretStore` to `false` in Helm values. Helm then skips the
+private namespace and its access grants. Startup rejects a selected Secret Driver
+when provisioning is off. Kubernetes Compute still creates
+[revision copies](kubernetes-compute/storage-and-credentials.md#runtime-credentials)
+in workload namespaces.
+
+Outside Helm, set `OCC_INSTALLATION_SECRET_NAMESPACE` to a dedicated namespace
+for the Driver. It defaults to `oce-installation-secrets`. Grant the API permission
+to get, create, update, and delete Secrets there. Grant the Worker get and delete.
+Keep tenant workloads and tenant RoleBindings out of this namespace.
 
 The Driver creates one Opaque Secret per private address. A Source address identifies its Namespace and Source. A Client address identifies the Client in its registered scope. Before using or deleting a Secret, the Driver checks the Installation ID, private address and Driver identity. Kubernetes checks the resource version on replacement and deletion.
 

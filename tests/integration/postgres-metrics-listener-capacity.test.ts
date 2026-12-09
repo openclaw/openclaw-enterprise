@@ -14,6 +14,7 @@ import {
   PostgresPlatformState,
 } from "../../packages/occ/src/index.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const migrationUrl = process.env.OCC_METRICS_TEST_MIGRATION_DATABASE_URL;
 
@@ -287,6 +288,20 @@ test(
       wire.socket.once("close", () => active.delete(wire.socket));
       return wire;
     };
+    // HTTP admission can finish while the collector is still acquiring its connection.
+    // Observe the collector backend before its 1.5-second statement timeout expires.
+    const waitForCollectorLock = (pid: number) =>
+      waitFor(
+        "the metrics collector to block on the held PostgreSQL lock",
+        async () => {
+          const result = await owner.query<{ wait_event_type: string }>(
+            "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'",
+            [pid],
+          );
+          return result.rows[0]?.wait_event_type;
+        },
+        { timeoutMs: 1000, intervalMs: 10 },
+      );
     const withLock = async (work: (pid: number) => Promise<void>) => {
       const locker = await locks.connect();
       let heldAt: number | undefined;
@@ -334,15 +349,7 @@ test(
             responses.slice(before).some((response) => response.req.socket.destroyed),
           "implicit response pipeline is parsed or terminated",
         );
-        const wait = await owner.query<{ wait_event_type: string }>(
-          "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1",
-          [pid],
-        );
-        assert.equal(
-          wait.rows[0]?.wait_event_type,
-          "Lock",
-          "real PostgreSQL collection is pending",
-        );
+        await waitForCollectorLock(pid);
         const queued = responses.slice(before).filter((response) => response.headersSent);
         const statuses = queued.map((response) => response.statusCode);
         context.diagnostic(
@@ -389,11 +396,7 @@ test(
         const wire = pipeline(Array.from({ length: 4 }, () => requestText()));
         await wire.connected;
         await until(() => pending === 4, "four admitted scrapes are pending");
-        const wait = await owner.query<{ wait_event_type: string }>(
-          "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1",
-          [pid],
-        );
-        assert.equal(wait.rows[0]?.wait_event_type, "Lock", "the real collection is blocked");
+        await waitForCollectorLock(pid);
         recordRequests(1);
         wire.socket.write(kind === "connect" ? connectRequest : upgradeRequest());
         if (kind === "upgrade") {
@@ -427,20 +430,16 @@ test(
             responses.slice(beforeResponses).some((response) => response.headersSent),
           "concurrent recovery reaches admission or a refusal",
         );
-        const wait = await owner.query<{ wait_event_type: string }>(
-          "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1",
-          [pid],
-        );
+        const waitEventType = await waitForCollectorLock(pid);
         context.diagnostic(
           JSON.stringify({
             scenario: `${kind}-recovery`,
             admitted: admitted - beforeAdmitted,
             pending,
             snapshots: snapshots - beforeSnapshots,
-            waitEventType: wait.rows[0]?.wait_event_type,
+            waitEventType,
           }),
         );
-        assert.equal(wait.rows[0]?.wait_event_type, "Lock", "recovery uses blocked PostgreSQL");
         assert.equal(
           admitted - beforeAdmitted,
           16,
@@ -471,15 +470,7 @@ test(
         );
         await wire.connected;
         await until(() => pending >= 16, "pipeline reaches the admitted waiters");
-        const wait = await owner.query<{ wait_event_type: string }>(
-          "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1",
-          [pid],
-        );
-        assert.equal(
-          wait.rows[0]?.wait_event_type,
-          "Lock",
-          "the genuine collector waits on PostgreSQL",
-        );
+        await waitForCollectorLock(pid);
         context.diagnostic(
           JSON.stringify({
             scenario: "fixed24",

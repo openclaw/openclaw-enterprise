@@ -996,7 +996,7 @@ export async function checkProductionExamples(
   assert.equal(compute.gatewayRouting.gatewayName, "oce-agent-gateways");
   assert.equal(compute.gatewayRouting.gatewayNamespace, "openclaw-system");
   assert.equal(drivers.configurationDriver.id, "config-kubernetes");
-  assert.equal(drivers.secretDriver.id, "secret-kubernetes");
+  assert.equal(drivers.secretDriver?.id, "secret-kubernetes");
   assert.equal(Object.hasOwn(drivers.installation.drivers, "service_account"), false);
 
   const bootstrapValues = yamlMapping(values, "bootstrap");
