@@ -32,7 +32,7 @@ export function renderedRecord(value: unknown, description: string) {
   return record;
 }
 
-function renderedRecords(value: unknown, description: string) {
+export function renderedRecords(value: unknown, description: string) {
   assert.ok(Array.isArray(value), `expected ${description} array`);
   return value.map((item: unknown) => renderedRecord(item, description));
 }
@@ -42,7 +42,7 @@ function renderedString(value: unknown, description: string) {
   return value;
 }
 
-function commandStrings(value: unknown) {
+export function commandStrings(value: unknown) {
   assert.ok(Array.isArray(value), "expected command arguments");
   return value.map((item: unknown) => renderedString(item, "command argument"));
 }
