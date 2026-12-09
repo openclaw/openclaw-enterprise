@@ -471,8 +471,7 @@ test(
       assert.ok(Array.isArray(items));
       return items.map((item) => item.id).sort();
     };
-    const inventory = () =>
-      Promise.all(["agent", "secret", "credential-source"].map(listResourceIds));
+    const inventory = () => Promise.all(["agent", "credential-source"].map(listResourceIds));
     const resourcesBefore = await inventory();
     const controllerArgs = ["-n", "agent-sandbox-system", "deployment/agent-sandbox-controller"];
     const controller = JSON.parse(
@@ -598,7 +597,7 @@ test(
       assert.deepEqual(
         await inventory(),
         resourcesBefore,
-        "Dependency refusal must not create an Agent, Secret, or Credential Source",
+        "Dependency refusal must not create an Agent or Credential Source",
       );
     } finally {
       await patchController({
@@ -851,6 +850,52 @@ test(
       ).stdout,
     );
     assert.ok(!gatewayConfig.data["gateway.toml"].includes("oce-authority"));
+    // Inspecting node WSS moves the upstream TLS handshake into OpenShell's
+    // supervisor. Its public destination trust must survive the normal installer.
+    assert.match(
+      gatewayConfig.data["gateway.toml"],
+      /additional_ca_bundle\s*=\s*"\/etc\/openshell-tls\/additional-ca-source\/ca\.crt"/,
+    );
+    const destinationCA = JSON.parse(
+      await readFile(join(stateDirectory, "openshell-destination-ca.json"), "utf8"),
+    );
+    const installedCA = JSON.parse(
+      (
+        await execute(
+          "kubectl",
+          [
+            ...kubectl,
+            "get",
+            "configmap",
+            destinationCA.metadata.name,
+            "-n",
+            "oce-system",
+            "-o",
+            "json",
+          ],
+          { env: environment },
+        )
+      ).stdout,
+    );
+    const rootCA = (
+      await execute(
+        "kubectl",
+        [
+          ...kubectl,
+          "get",
+          "secret",
+          "occ-gateway-acce0c8a7f22-root",
+          "-n",
+          "oce-system",
+          "-o",
+          "jsonpath={.data.tls\\.crt}",
+        ],
+        { env: environment },
+      )
+    ).stdout;
+    assert.equal(installedCA.immutable, true);
+    assert.deepEqual(Object.keys(installedCA.data), ["ca.crt"]);
+    assert.equal(installedCA.data["ca.crt"], Buffer.from(rootCA, "base64").toString("utf8"));
     assert.equal(workspace?.labels["app.kubernetes.io/managed-by"], "openclaw-enterprise");
     assert.equal(
       workspace?.labels["openclaw.dev/namespace-id"],

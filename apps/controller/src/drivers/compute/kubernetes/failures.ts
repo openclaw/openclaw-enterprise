@@ -1,2 +1,2 @@
 export { ConfigurationFailure } from "../configuration-failure.ts";
-export { OwnershipFailure } from "../ownership-failure.ts";
+export { OwnershipFailure, RevisionSnapshotConflict } from "../ownership-failure.ts";

@@ -89,16 +89,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     `NODE_EXTRA_CA_CERTS` for the fixture CA. Configure fixture routing and
     trust separately for the installed controller, Gateway and Sandbox.
 
-- Run [`openshell-token-service-pull-request-agent`](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json) once per Dedicated Harness on an approved disposable Installation and GitHub repository. Use the selected Harness runtime image. Set the prefixed `PR_HARNESS` to `codex` with a ready Codex OAuth Source or `openclaw` with a ready static OpenAI Source. For Codex also set the prefixed `MODEL_BINARY` and `MODEL_HOST` from the native Git lane.
-
-  Enroll a ready shared Git Source for both approved private repositories with `contents: write` and `pull_requests: write`. Use `ALLOWED_REPOSITORY_REF` for the exact disposable write target and `DENIED_REPOSITORY_REF` for its Read-only sibling in this lane. Supply the GitHub observer input directory as `PR_OBSERVER_APP_INPUT_DIR`. Its private `registry.json` must identify only the disposable repository, and its `private-key.pem` stays on the test host.
-
-  The observer creates one throwaway branch and file change. The Agent receives only a request to open a draft PR with the specified title, body, head and base. The test checks a fresh allowed OpenShell request and the exact PR and link on GitHub. It stops the Agent, closes the owned PR, and removes the branch after verifying its commit.
-
-  ```sh
-  node scripts/ci/run-tests.ts run openshell-token-service-pull-request-agent --lifecycle complete \
-    --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
-  ```
+- Run [`openshell-token-service-pull-request-agent`](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json) once per Dedicated Harness. Reserve the disposable repository through cleanup. See [setup, draft checks and recovery](openshell.md#create-draft-pull-requests).
 
 - Run [`openshell-token-service-pat-agent`](../../scripts/ci/test-suites/openshell-token-service-pat-agent.json) against an active Dedicated Codex Agent bound to a ready `codex-pat` Source. With its Agent and Namespace IDs, a loopback OCC URL and an authorized service key, the test checks the model reply and a new allowed HTTPS request in that revision’s Supervisor log.
 - [`openshell-linear`](../../scripts/ci/test-suites/openshell-linear.json): starts a shipped OpenShell installation and verifies a Linear read through a normal Agent turn. It requires the connected-account file, model and read fixture from [Linear qualification](openshell.md#linear-tool-use-qualification).
@@ -183,6 +174,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
+- [`sandbox-github-actions`](sandbox-github-actions.md): real OpenShell and Strands Box Agents download logs and artifacts with managed credentials. The runner compares bytes with independent references.
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)
   with HTTP chat. Supply the loopback OCC URL (`127.0.0.1` or `[::1]`),
@@ -193,8 +185,10 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   can apply. To verify substitution, match the reported SHA-256 challenge
   to an authenticated Responses request at a controlled TLS origin with
   a synthetic key.
+
   - To test GitHub reads, use a dedicated, idle test Agent with a staged Source. Select **Read** on one private test repository. Leave a second test repository in the same App installation outside the selection. Verify both issues exist. Use real GitHub or a controlled HTTPS origin that requires the expected credential.
   - After deployment, give the selected issue a fresh title of `BOX_READ_` followed by 32 random lowercase hexadecimal digits. Keep it out of prompts, the workspace and prior conversations. Set `OCC_TEST_STRANDS_STOCK_WITNESS_SHA256` to the SHA-256 of those title bytes without a newline. Set `OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE` and `OCC_TEST_STRANDS_STOCK_DENIED_ISSUE` to the respective lowercase `https://github.com/owner/repo/issues/number` URLs.
   - Use an operator already authorized to read the Harness Pod and run `kubectl exec` in its trusted launcher on this disposable installation. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_PROVIDER_TENANT` (Kubernetes namespace) and `OCC_TEST_STRANDS_STOCK_POD`. Keep this access outside the Agent.
   - The test checks the installed skill against this checkout and asks the Agent to use it in two more chats. It checks the private title and fresh Box decisions for both GET requests in the same run. The journal stays in the Pod. Inspect the tool trace separately to verify which skill and client the Agent used. On a controlled origin, also verify authenticated arrival for the first issue and no request for the second.
+
 - [`provider-cutover`](../../scripts/ci/test-suites/provider-cutover.json) requires a disposable, active dedicated Agent with namespace-local Harness routing, its tenant on local k3d, and an authenticated loopback OCC CLI. The [test](../../tests/integration/provider-cutover-real.test.ts) deploys a new revision, temporarily denies its Harness Deployment, verifies that the Gateway has no candidate route, then releases the hold and checks the activated route.

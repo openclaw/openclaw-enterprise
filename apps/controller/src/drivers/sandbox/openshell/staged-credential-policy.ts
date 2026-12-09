@@ -1,3 +1,4 @@
+import { hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   validRequestPath,
   validateSandboxDeploymentNetworkGrants,
@@ -203,7 +204,7 @@ export function stagedCredentialPolicies(
           publicRoutes.some(
             (other) =>
               other !== route &&
-              other.host === route.host &&
+              hostPatternsMayOverlap(other.host, route.host) &&
               other.port === port &&
               openShellCredentialPathsOverlap(other.path, route.path),
           )

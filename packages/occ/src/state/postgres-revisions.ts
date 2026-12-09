@@ -5,6 +5,7 @@ import type {
   AgentRevisionRead,
   AgentRevisionSummary,
   CredentialSource,
+  CredentialSourceReference,
   RepositoryNetworkPolicy,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -53,6 +54,22 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 const TOKEN_SERVICE_INSTANCE_IDENTIFIER =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+// The Worker completes activation only after retiring all earlier revisions.
+// A superseded deployment or a Stop that skipped another Compute owner proves less.
+export const retiringSuccessors = `SELECT 1 FROM occ.agent_revisions AS retired_by
+  JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
+    AND completed.agent_id = retired_by.agent_id AND completed.revision_id = retired_by.id
+    AND completed.idempotency_key = 'agent_revision:' || retired_by.id || ':reconcile'
+    AND completed.state = 'succeeded'
+    AND completed.reason_code IN ('REVISION_ACTIVATED', 'REVISION_ALREADY_ACTIVE')
+  WHERE retired_by.namespace_id = predecessor.namespace_id
+    AND retired_by.agent_id = predecessor.agent_id
+    AND retired_by.revision_number > predecessor.revision_number`;
+
+function proxySourceBinding({ kind, namespaceId, id }: CredentialSourceReference): string {
+  return JSON.stringify({ bindings: [{ sourceRef: { kind, namespaceId, id } }] });
+}
 
 function revisionMetadataFromRow(row: PostgresRow): Readonly<AgentRevisionMetadata> {
   const rawNumber = row.revision_number;
@@ -425,21 +442,47 @@ export function postgresRevisions(
       ),
     listRevisionsForBrowsing: async (namespaceId, agentId) =>
       Object.freeze((await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow)),
+    staticReplacementTargets: async (source, includeProxy) => {
+      // An interceptor can retain its startup Secret even after an unpublished
+      // candidate fails. Compute checks those copies. The Proxy owns its own inventory.
+      const found = await client.query(
+        `WITH targets AS (
+           SELECT r.namespace_id, r.agent_id, r.revision_number, r.id, r.admitted_spec #>> '{compute,id}' AS compute_id,
+             (r.admitted_spec->'harness_auth') @> $3::jsonb AS interceptor,
+             (r.id IS NOT DISTINCT FROM a.active_revision_id OR EXISTS (
+               SELECT 1 FROM occ.controller_work AS w
+               WHERE w.idempotency_key = 'agent_revision:' || r.id || ':reconcile'
+                 AND (w.state = 'claimed' OR
+                   (w.state = 'queued' AND a.desired_runtime_state = 'running' AND r.id = (
+                     SELECT id FROM occ.agent_revisions
+                     WHERE namespace_id = a.namespace_id AND agent_id = a.id
+                     ORDER BY revision_number DESC LIMIT 1
+                   )))
+             )) AS in_use
+           FROM occ.agents AS a
+           JOIN occ.agent_revisions AS r ON r.namespace_id = a.namespace_id AND r.agent_id = a.id
+           WHERE a.namespace_id = $1 AND (
+             (r.admitted_spec->'harness_auth') @> $3::jsonb OR
+             ($4 AND (r.admitted_spec->'credential_deployment') @> $2::jsonb)
+           )
+         )
+         SELECT * FROM targets AS predecessor
+         WHERE in_use OR (interceptor AND NOT EXISTS (${retiringSuccessors}))`,
+        [
+          source.namespaceId,
+          proxySourceBinding(source),
+          JSON.stringify({ sourceId: source.id, startup: { delivery: "interceptor" } }),
+          includeProxy,
+        ],
+      );
+      return decodeQueryRows(found).map((row) => ({
+        agentId: text(row, "agent_id"),
+        revisionId: text(row, "id"),
+        computeId: text(row, "compute_id"),
+        inUse: boolean(row, "in_use"),
+      }));
+    },
     hasConflictingCredentialProxyRevision: async (selection, source) => {
-      const sourceBinding =
-        source === undefined
-          ? null
-          : JSON.stringify({
-              bindings: [
-                {
-                  sourceRef: {
-                    kind: source.kind,
-                    id: source.id,
-                    namespaceId: source.namespaceId,
-                  },
-                },
-              ],
-            });
       const found = await client.query(
         `SELECT EXISTS (
              SELECT 1
@@ -456,7 +499,7 @@ export function postgresRevisions(
           selection?.id ?? null,
           selection?.implementation ?? null,
           source?.namespaceId ?? null,
-          sourceBinding,
+          source === undefined ? null : proxySourceBinding(source),
         ],
       );
       return decodeQueryRows(found)[0]?.present === true;

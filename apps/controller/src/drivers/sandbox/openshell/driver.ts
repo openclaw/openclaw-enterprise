@@ -1,3 +1,4 @@
+import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
@@ -2941,6 +2942,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     validateSandboxDeploymentNetworkGrants(deploymentGrants);
     if (deploymentGrants.some((grant) => grant.subject !== undefined)) {
       throw new Error("OpenShell deployment grants require an executable subject.");
+    }
+    if (deploymentGrants.some((grant) => !isLabelGlob(grant.host))) {
+      throw new Error("OpenShell deployment grants require supported DNS-label globs.");
     }
     const rules =
       defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer);

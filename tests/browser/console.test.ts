@@ -1114,11 +1114,15 @@ test("an unchanged retained view without a Namespace selection selects the defau
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
 
   await openShellMenu(page);
+  const scimRead = page.waitForResponse(fixture.origin + "/api/auth/scim");
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page
     .locator("#main")
     .getByText(fixture.credentials.email.toLowerCase(), { exact: true })
     .waitFor();
+  // The fixture has no trusted Console origin and no readable Namespace to confirm access.
+  assert.equal((await scimRead).status(), 503);
+  await waitForSettledFetches(page, "/api/auth/scim", 1);
   fixture.policy.restrictions.splice(fixture.policy.restrictions.indexOf(denyAll), 1);
   // The retained Backends view revalidates unchanged, but its shell was built without a selection.
   await page.goBack();

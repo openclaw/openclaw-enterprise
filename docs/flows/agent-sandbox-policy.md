@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-07"
-last_updated_session: "authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f"
+last_updated_session: "authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18"
 ---
 
 # Agent sandbox policy flow
@@ -16,7 +16,7 @@ denials and recommendations.
 - Trigger: [Repositories](../guides/topics/agent-sandbox-policy.md#repository-access), Policy denials or `occ agent policy`.
 - Source: `apps/controller/src/http/sandbox-policy.ts:sandboxPolicyHandlers` and
   `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` / `applyAgentSandboxPolicy`.
-- Assumptions: ready Namespace, active Agent, exact grants, editing enabled for
+- Assumptions: ready Namespace, active Agent, admitted grants, editing enabled for
   mutations, shared API/worker Installation ceiling.
 
 ## Flow
@@ -240,6 +240,13 @@ suggestion reads and reports no denials, as does
 `RUNTIME_LOGS_SOURCE_UNAVAILABLE`. These states and drafts hide denial
 counters, controls and empty rows.
 
+Hostname patterns pass through existing grant fields. `host-pattern.ts` proves
+label-wise containment and conservative overlap. OpenShell emits native DNS-label
+globs. Box uses Cedar `like` with an extra-label denial because Cedar stars can
+otherwise cross dots. Both Drivers reject recursive globs. Credential injection
+retains exact-host Driver validation. Admission checks every public grant against
+credentialed hosts, ports and paths before persistence.
+
 ## Debugging and Verification
 
 - Before retrying, compare `occ agent policy get`, the active revision and its audit
@@ -268,8 +275,10 @@ counters, controls and empty rows.
 
 ## Changelog
 
-- 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
+- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
+
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
+- 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)

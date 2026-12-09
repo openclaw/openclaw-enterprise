@@ -5,6 +5,7 @@ const scenarioPresets = {
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
+  "sandbox-github-actions": ["Codex"],
   "namespace-lifecycle": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
   "scratch-volume": ["Codex"],
@@ -27,6 +28,38 @@ const scenarioPresets = {
 // Dependencies (installation, preset, Agent and cleanup) are always included.
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
+  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  // This target already exists. Never include it in "all" or provision Agent fixtures on it.
+  if (input === "scim-staging") {
+    assert.equal(installation, "staging", "scim-staging requires an explicit staging target");
+    assert.ok(!env.OCC_TEST_QA_PRESET, "scim-staging does not use an Agent preset");
+    return {
+      scimStaging: true,
+      installations: [installation],
+      presets: [],
+      scenarios: [input],
+      cells: [
+        {
+          cell: "staging/controller",
+          installation,
+          scenarios: [input],
+          unselected: [],
+          notApplicable: Object.keys(scenarioPresets),
+        },
+      ],
+      scope: "partial:selected",
+      exclusions: ["IdP delivery and signed sign-in require separate provider receipts"],
+      requiredEnv: [
+        "OCC_TEST_QA_SCIM_DISPOSABLE",
+        "OCC_TEST_QA_SCIM_ORIGIN",
+        "OCC_TEST_QA_SCIM_INSTALLATION_ID",
+        "OCC_TEST_QA_SCIM_SOURCE",
+        "OCC_TEST_QA_SCIM_PROVIDER_ID",
+        "OCC_TEST_QA_SCIM_ADMIN_EMAIL",
+        "OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE",
+      ],
+    };
+  }
   assert.ok(
     ["all", "compose", "kubernetes"].includes(installation),
     "invalid QA installation selection",
@@ -34,7 +67,6 @@ export function selectQaMatrix(env = process.env) {
   const preset = env.OCC_TEST_QA_PRESET ?? "all";
   assert.ok(["all", "OpenClaw", "Codex"].includes(preset), "invalid QA preset selection");
   const allScenarios = Object.keys(scenarioPresets);
-  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
@@ -47,6 +79,7 @@ export function selectQaMatrix(env = process.env) {
         "openshell-template-resources",
         "openshell-optional-plugin-withdrawal",
         "openshell-token-service-agent",
+        "sandbox-github-actions",
         "codex-search-config",
         "harness-overrides",
       ].includes(name),
@@ -75,6 +108,12 @@ export function selectQaMatrix(env = process.env) {
     assert.equal(scenarios.length, 1, "oidc-agent-chat requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "oidc-agent-chat requires Kubernetes");
     assert.equal(preset, "OpenClaw", "oidc-agent-chat requires the OpenClaw preset");
+  }
+  const sandboxGithubActions = scenarios.includes("sandbox-github-actions");
+  if (sandboxGithubActions) {
+    assert.equal(scenarios.length, 1, "sandbox-github-actions requires an exclusive selection");
+    assert.equal(installation, "kubernetes", "sandbox-github-actions requires Kubernetes");
+    assert.equal(preset, "Codex", "sandbox-github-actions requires dedicated Codex");
   }
   const tokenServiceAgent = scenarios.includes("openshell-token-service-agent");
   if (tokenServiceAgent) {
@@ -123,6 +162,7 @@ export function selectQaMatrix(env = process.env) {
             "oidc-agent-chat",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && applies(scenario, value, name),
       ),
       unselected: allScenarios.filter(
@@ -138,6 +178,7 @@ export function selectQaMatrix(env = process.env) {
             "oidc-agent-chat",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) &&
           applies(scenario, value, name) &&
           !scenarios.includes(scenario),
@@ -155,6 +196,7 @@ export function selectQaMatrix(env = process.env) {
             "oidc-agent-chat",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && !applies(scenario, value, name),
       ),
     })),
@@ -180,6 +222,9 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (sandboxGithubActions) {
+    requiredEnv.push("OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE");
+  }
   if (tokenServiceAgent) {
     requiredEnv.push(...tokenServiceAgentLane.requiredEnv);
   }
@@ -240,9 +285,6 @@ export function selectQaMatrix(env = process.env) {
   if (oidcAgentChat) {
     requiredEnv.push(
       "OPENCLAW_ENTERPRISE_CI_STATE",
-      "OCC_TEST_NATIVE_BASELINE_CONTROLLER_IMAGE",
-      "OCC_TEST_NATIVE_BASELINE_RUNTIME_IMAGE",
-      "OCC_TEST_NATIVE_BASELINE_SOURCE",
       "OCC_TEST_KUBERNETES_KUBECONFIG",
       "OCC_TEST_KUBERNETES_CONTEXT",
       "OCC_TEST_PRODUCTION_CONTROLLER_IMAGE",
@@ -409,6 +451,7 @@ export function selectQaMatrix(env = process.env) {
     presets,
     optionalPluginWithdrawal,
     tokenServiceAgent,
+    sandboxGithubActions,
     templateResources,
     cells,
     scenarios,
@@ -429,6 +472,17 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.scimStaging) {
+    assert.ok(env.OCC_TEST_QA_SCIM_DISPOSABLE === "1", "confirm a disposable SCIM Installation");
+    const origin = env.OCC_TEST_QA_SCIM_ORIGIN;
+    const url = URL.parse(origin);
+    assert.ok(
+      url?.protocol === "https:" &&
+        url.origin === origin &&
+        env.NODE_TLS_REJECT_UNAUTHORIZED !== "0",
+      "SCIM QA requires an exact HTTPS origin and certificate verification",
+    );
   }
   if (selection.repository) {
     assert.equal(

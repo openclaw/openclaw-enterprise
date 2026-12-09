@@ -68,7 +68,7 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 3. As an Installation administrator, open **Repositories** on a new or existing
    Agent draft. Choose the account and Client. To let an editor pick repositories
    later, check **Assign this account to the Agent** and save the draft. This
-   assignment alone gives the Agent no repository access.
+   assignment alone grants no access through that account.
 4. Select repositories by name or ask the authorized editor to select them.
    Use one account and the same access for every selection. Choose **Read-only Git**
    for read access. For **Read/write Git**, every repository must grant the
@@ -85,7 +85,7 @@ If saving repository access reports that the GitHub account assignment changed
 and choose repositories again before saving. The refused save leaves the current
 assignment and selection intact.
 
-To remove a grant, choose **No access** for the Namespace and save. If GitHub
+To remove a grant, choose **No grant** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue
 until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
 

@@ -224,7 +224,9 @@
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
         "Strands Box admitted credentials preserve exact Agent and Source authority",
-        "only the approved saved Agent can deploy a whole-Agent Responses Source"
+        "the ARM64 receiver delivers the selected model only with development enabled",
+        "the stock interceptor receives the selected model with development off",
+        "two Agents share a protected Source and retain independent deployment and withdrawal"
       ]
     },
     {
@@ -235,7 +237,9 @@
         "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery",
         "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions",
         "GitHub Actions deployment grants: Strands Box admission opt-out",
-        "GitHub Actions deployment grants: Strands Box pinned endpoints"
+        "GitHub Actions deployment grants: Strands Box pinned endpoints",
+        "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade",
+        "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade"
       ]
     },
     {

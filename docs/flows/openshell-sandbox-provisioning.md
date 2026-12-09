@@ -45,6 +45,13 @@ cluster. Both profiles manage the Harness through the OpenShell API. The
 launcher enables `enable_gateway_service_routing` in the OpenShell 0.1.11 chart
 so OCC and the Agent Gateway can connect to Harness HTTP and WebSocket services.
 
+After private routing is ready,
+[`configureOpenShellDestinationTrust`](../../internal/occdev/openshell_destination_trust.go)
+supplies its public CA through an immutable ConfigMap selected by
+`supervisor.network.additionalCaConfigMapName`. Supervisors need this CA for
+inspected upstream TLS; workload trust alone is insufficient. An invalid CA
+or failed chart upgrade stops startup.
+
 The documented local quickstart runs
 `docs/snippets/openshell-quickstart/configure-installation.mts` before the Helm
 reload. It selects the Console-managed GitHub Backend and Repo Driver and
@@ -208,6 +215,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:54: Trace development Gateway CA delivery to OpenShell supervisors with the accompanying setup fix. (authoring-run/ee959bb2-a3d1-4b9a-851a-338c8a4a642d - 6e4e92a45ef58bb2311154916d43089dc30d14ac)
 
 - 2026-12-03 11:02: Trace managed Workspace setup with the OpenShell 0.1.11 Gateway listener. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)

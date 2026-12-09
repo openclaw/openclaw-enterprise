@@ -185,7 +185,7 @@ export interface InstallationStartupConfiguration {
     readonly configuration: SelectedDriverConfiguration;
     readonly iam: SelectedDriverConfiguration<ConfigurationRecord>;
     readonly compute: SelectedDriverConfiguration;
-    readonly secret: SelectedDriverConfiguration;
+    readonly secret?: SelectedDriverConfiguration;
     readonly sandbox?: SelectedDriverConfiguration;
     readonly credential_proxy?: SelectedDriverConfiguration;
     readonly token_service?: SelectedDriverConfiguration;
@@ -300,8 +300,7 @@ export function installationControllerOptions(
       }
       if (
         pair.kind === "strands-box" &&
-        (!pair.grant.allowRepositoryAccess ||
-          harness.id !== "codex" ||
+        (harness.id !== "codex" ||
           harness.mode !== "dedicated" ||
           !pair.proxy.isPairedWith(pair.sandbox))
       ) {
@@ -349,7 +348,7 @@ export interface InstallationRuntimeDrivers {
   readonly computeDriver: ComputeDriver;
   readonly privateGatewayRuntimeAudit?: boolean;
   readonly configurationDriver: ConfigurationDriver;
-  readonly secretDriver: SecretDriver;
+  readonly secretDriver?: SecretDriver;
   readonly sandboxDriver?: SandboxDriver;
   readonly sandboxRegistration?: InstalledDriver;
   readonly credentialDeliveryRegistration?: InstalledDriver;
@@ -363,7 +362,6 @@ export interface InstallationRuntimeDrivers {
         readonly kind: "strands-box";
         readonly sandbox: StrandsBoxSandboxDriver;
         readonly proxy: StrandsBoxCredentialProxyDriver;
-        readonly grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
       };
   readonly openShellTokenServiceBackend?: Backend<OpenShellGateway>;
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[];
@@ -392,40 +390,13 @@ export interface InstallationRuntimeDrivers {
 // Admission-only opt-out toggles must not rotate the InstalledDriver registration digest,
 // so already-saved revisions keep reconciling and renewing under their frozen policies while
 // new admissions honor the toggle.
-function openShellRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
+function sandboxRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
   const policy = asRecord(configuration.policy);
   if (!policy || !Object.hasOwn(policy, "deploymentNetworkGrants")) {
     return configuration;
   }
   const { deploymentNetworkGrants: _optOut, ...restPolicy } = policy;
   return { ...configuration, policy: restPolicy };
-}
-
-function strandsBoxRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
-  const kubernetes = asRecord(configuration.kubernetes);
-  const stockLauncher = asRecord(kubernetes?.stockLauncher);
-  const agentGrants = stockLauncher?.agentGrants;
-  if (!kubernetes || !stockLauncher || !Array.isArray(agentGrants)) {
-    return configuration;
-  }
-  const normalizedGrants = agentGrants.map((entry) => {
-    const record = asRecord(entry);
-    if (!record || !Object.hasOwn(record, "allowActionsDownloads")) {
-      return entry;
-    }
-    const { allowActionsDownloads: _optOut, ...restGrant } = record;
-    return restGrant;
-  });
-  return {
-    ...configuration,
-    kubernetes: {
-      ...kubernetes,
-      stockLauncher: {
-        ...stockLauncher,
-        agentGrants: normalizedGrants,
-      },
-    },
-  };
 }
 
 /** Bind Source retirement to the concrete selected Proxy and its Sandbox placement. */
@@ -976,25 +947,27 @@ function loadRepositoryNetworkPolicyCeiling(
 function resolveStockKubernetesNamespace(input: {
   readonly compute: Readonly<Record<string, unknown>>;
   readonly configured: Readonly<Record<string, unknown>>;
-  readonly secret: Readonly<Record<string, unknown>>;
+  readonly secret: Readonly<Record<string, unknown>> | undefined;
   readonly kubernetesCompute: boolean;
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
   readonly launcher: StrandsBoxOptions["kubernetes"]["stockLauncher"];
+  readonly managedBox: boolean;
   readonly environment: NodeJS.ProcessEnv;
 }): StockKubernetesNamespace | undefined {
   const { compute, configured, secret, launcher, environment } = input;
   if (compute.stockTenantAdmission === undefined) {
     return undefined;
   }
-  if (launcher?.agentGrants !== undefined) {
-    throw new Error("Stock tenant admission requires a dedicated key without agentGrants.");
+  if (input.managedBox) {
+    throw new Error("Stock tenant admission requires a dedicated key without Credential Proxy.");
   }
   const stockNamespace = input.kubernetesCompute
     ? StockKubernetesNamespace.from(compute as unknown as KubernetesComputeDriverOptions)
     : undefined;
   const sameAuth =
     isDeepStrictEqual(compute.authentication, configured.authentication) &&
+    secret !== undefined &&
     isDeepStrictEqual(compute.authentication, secret.authentication);
   if (
     !stockNamespace ||
@@ -1188,7 +1161,6 @@ async function composeInstallationConfiguration(
   const configurationSelection = object(drivers.configuration, "drivers.configuration");
   const iamSelection = object(drivers.iam, "drivers.iam");
   const computeSelection = object(drivers.compute, "drivers.compute");
-  const secretSelection = object(drivers.secret, "drivers.secret");
   const pluginEntries = drivers.plugin === undefined ? [] : drivers.plugin;
   if (!Array.isArray(pluginEntries)) {
     throw new Error("drivers.plugin must be an array of Plugin Driver registrations.");
@@ -1216,14 +1188,9 @@ async function composeInstallationConfiguration(
     ["configuration", configurationSelection],
     ["iam", iamSelection],
     ["compute", computeSelection],
-    ["secret", secretSelection],
     ...(sandboxSelection === undefined ? [] : ([["sandbox", sandboxSelection]] as const)),
   ] as const) {
-    closed(
-      selection,
-      capability === "secret" ? ["id", "configuration"] : ["id", "package", "configuration"],
-      `drivers.${capability}`,
-    );
+    closed(selection, ["id", "package", "configuration"], `drivers.${capability}`);
   }
   const packageRoot = options.packageRoot ?? fileURLToPath(new URL("../../", import.meta.url));
   if (!isAbsolute(packageRoot)) {
@@ -1261,12 +1228,13 @@ async function composeInstallationConfiguration(
     sandboxSelection?.id === "strands-box-sandbox"
       ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
       : undefined;
-  const boxGrants = asRecord(boxLauncher)?.agentGrants;
-  const stagedStrandsBoxGit =
-    tokenServiceId === "occ" &&
-    credentialProxy?.implementation === "strands-box" &&
-    Array.isArray(boxGrants) &&
-    asRecord(boxGrants[0])?.allowRepositoryAccess === true;
+  if (Object.hasOwn(asRecord(boxLauncher) ?? {}, "agentGrants")) {
+    throw new Error(
+      "stockLauncher.agentGrants is no longer supported. Review Agent and Source permissions before removing it. Select the Strands Box Credential Proxy for managed delivery.",
+    );
+  }
+  const managedBox = boxLauncher !== undefined && credentialProxy?.implementation === "strands-box";
+  const stagedStrandsBoxGit = tokenServiceId === "occ" && managedBox;
   const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
     sandbox: sandboxSelection !== undefined,
     kubernetes: kubernetesCompute,
@@ -1322,8 +1290,8 @@ async function composeInstallationConfiguration(
     sandbox = Object.freeze({
       ...sandbox,
       configuredDriverId: sandbox.id,
-      id: launcher.agentGrants ? STRANDS_STAGED_MODEL_ID : STRANDS_STOCK_MODEL_ID,
-      ...(launcher.agentGrants && {
+      id: managedBox ? STRANDS_STAGED_MODEL_ID : STRANDS_STOCK_MODEL_ID,
+      ...(managedBox && {
         definition: {
           ...sandbox.definition,
           configurationContributions: [SandboxNetworkPolicyConfiguration],
@@ -1354,18 +1322,14 @@ async function composeInstallationConfiguration(
     }
   }
   if (
-    launcher?.agentGrants &&
+    managedBox &&
     (tokenServiceSelection?.implementation !== OCCTokenServiceDriver.implementation ||
       options.createSandboxDriver ||
-      sandboxNetworkPolicyCeiling?.length ||
-      (!launcher.agentGrants[0]?.allowRepositoryAccess && repositoryNetworkPolicyCeiling?.length))
+      sandboxNetworkPolicyCeiling?.length)
   ) {
     throw new Error(
       "Staged Strands Box requires the bundled Sandbox, OCC TokenService and no additional network grants.",
     );
-  }
-  if (launcher?.agentGrants && credentialProxy === undefined) {
-    throw new Error("Staged Strands Box requires an explicit drivers.credential_proxy selection.");
   }
   if (credentialProxy && (!sandbox || !tokenServiceSelection)) {
     throw new Error("drivers.credential_proxy requires drivers.sandbox and drivers.token_service.");
@@ -1427,20 +1391,30 @@ async function composeInstallationConfiguration(
       configuration as unknown as OpenShellSandboxDriverOptions,
       selection,
     );
-  const secret = selected(
-    secretSelection,
-    "secret",
-    "occ/kubernetes-secret",
-    KubernetesSecretDriver,
-  );
+  const selectsOpenShellTokenService =
+    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
+  let secret: SelectedDriverConfiguration | undefined;
+  if (drivers.secret !== undefined) {
+    if (environment.OCC_CHART_SECRET_STORE === "false") {
+      throw new Error(
+        "drivers.secret requires installation.provisionSecretStore in the Helm chart.",
+      );
+    }
+    const selection = object(drivers.secret, "drivers.secret");
+    closed(selection, ["id", "configuration"], "drivers.secret");
+    secret = selected(selection, "secret", "occ/kubernetes-secret", KubernetesSecretDriver);
+  } else if (!selectsOpenShellTokenService) {
+    throw new Error("drivers.secret is required unless OpenShell TokenService is selected.");
+  }
   const stockNamespace = resolveStockKubernetesNamespace({
     compute: compute.configuration,
     configured: configured.configuration,
-    secret: secret.configuration,
+    secret: secret?.configuration,
     kubernetesCompute,
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
     launcher,
+    managedBox,
     environment,
   });
   const namespaceBinding = environment.OCC_PREPROVISIONED_NAMESPACE;
@@ -1563,14 +1537,13 @@ async function composeInstallationConfiguration(
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
         createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
-  const secretDriver = new KubernetesSecretDriver(
-    secret.configuration as unknown as KubernetesSecretDriverOptions,
-    {
+  const secretDriver =
+    secret &&
+    new KubernetesSecretDriver(secret.configuration as unknown as KubernetesSecretDriverOptions, {
       id: secret.id,
       implementation: secret.implementation,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
-    },
-  );
+    });
   let sandboxRegistration: InstalledDriver | undefined;
   let credentialDeliveryRegistration: InstalledDriver | undefined;
   let nativeCredentialDelivery: InstallationRuntimeDrivers["nativeCredentialDelivery"];
@@ -1601,20 +1574,17 @@ async function composeInstallationConfiguration(
         sandbox.configuration as unknown as StrandsBoxOptions,
         {
           id: sandbox.id,
+          managed: managedBox,
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
         },
       );
       if (credentialProxy) {
-        const grant = driver.agentResponsesGrant;
-        if (!grant) {
-          throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
-        }
         const proxy = new StrandsBoxCredentialProxyDriver(driver);
-        nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy, grant };
+        nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy };
         sandboxRegistration = new InstalledDriver(
-          { ...sandbox, configuration: strandsBoxRegistrationConfiguration(sandbox.configuration) },
+          { ...sandbox, configuration: sandboxRegistrationConfiguration(sandbox.configuration) },
           {
             capabilities: { sandbox: driver, credential_proxy: proxy },
           },
@@ -1659,7 +1629,7 @@ async function composeInstallationConfiguration(
       });
       nativeCredentialDelivery = { kind: "openshell", sandbox: driver, proxy };
       const configuration = {
-        sandbox: openShellRegistrationConfiguration(sandbox.configuration),
+        sandbox: sandboxRegistrationConfiguration(sandbox.configuration),
         backend: openShellBackend,
       };
       const shared = proxy.id === driver.id;
@@ -1673,8 +1643,6 @@ async function composeInstallationConfiguration(
     }
     return driver;
   })();
-  const selectsOpenShellTokenService =
-    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
   if (
     openShellBackend?.drivers.token_service !==
     (selectsOpenShellTokenService ? tokenServiceSelection?.id : undefined)
@@ -1708,7 +1676,6 @@ async function composeInstallationConfiguration(
         tokenServiceId === "occ" &&
         (nativeCredentialDelivery?.kind === "openshell" ||
           (nativeCredentialDelivery?.kind === "strands-box" &&
-            nativeCredentialDelivery.grant.allowRepositoryAccess === true &&
             hasGitHubApiEndpoint(nativeCredentialDelivery.sandbox)));
       repositoryRuntime = composeLiveRepositoryPolicy(
         { backend: repositoryBackend, selection: repoSelection },
@@ -1766,7 +1733,7 @@ async function composeInstallationConfiguration(
       configuration: configured,
       iam,
       compute,
-      secret,
+      ...(secret && { secret }),
       ...(sandbox === undefined ? {} : { sandbox }),
       ...(credentialProxySelection === undefined
         ? {}
@@ -1929,7 +1896,7 @@ async function composeInstallationConfiguration(
     ...(privateGatewayRuntimeAudit ? { privateGatewayRuntimeAudit } : {}),
     namespaceLifecycleBindings,
     configurationDriver,
-    secretDriver,
+    ...(secretDriver && { secretDriver }),
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
     ...(sandboxRegistration === undefined ? {} : { sandboxRegistration }),
     ...(credentialDeliveryRegistration === undefined ? {} : { credentialDeliveryRegistration }),

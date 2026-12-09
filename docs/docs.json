@@ -722,6 +722,10 @@
                     "label": "OIDC Sign-in"
                   },
                   {
+                    "page": "guides/deploy/scim-users",
+                    "label": "SCIM Provisioning"
+                  },
+                  {
                     "page": "guides/deploy/oidc-keycloak",
                     "label": "Keycloak Sign-in"
                   },
@@ -1082,7 +1086,8 @@
               "testing/repository-credentials",
               "testing/static-egress",
               "testing/static-egress-upgrade",
-              "testing/protected-repository-custody"
+              "testing/protected-repository-custody",
+              "testing/sandbox-github-actions"
             ]
           },
           {
@@ -1371,6 +1376,7 @@
               "flows/configuration-driver/persistence-and-revisions",
               "flows/agent-configuration-schema",
               "flows/local-password-authentication",
+              "flows/scim-provisioning",
               "flows/namespace-iam-policy",
               "flows/native-service-account-credential-delivery",
               "flows/secret-storage-and-delivery",

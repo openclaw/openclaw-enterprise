@@ -70,6 +70,10 @@ The direct binding for an account created with the Installation administrator
 Group and other bindings can add access. See
 [Appoint an administrator](../../guides/topics/iam.md#appoint-an-administrator).
 
+[SCIM administration](../../guides/deploy/scim-users.md#check-administrator-permissions)
+requires `installation.administer`. A grant scoped to the current Installation ID
+covers all SCIM settings and token operations.
+
 ## Configured Roles
 
 The Installation `iam` configuration can declare Installation-level Roles with
