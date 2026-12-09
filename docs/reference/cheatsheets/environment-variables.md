@@ -164,9 +164,8 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_ID` — OIDC client ID for the external gateway.
 - `OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE` — Absolute path to a nonempty file with the OIDC client secret; copied into the private state directory.
 - `OCC_DEVELOPMENT_OPENSHELL_CA_FILE` — Optional absolute path to a PEM CA bundle for the external gateway and issuer TLS; mounted into the API and worker, with the system trust store applying when unset.
+- `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID` — Optional external gateway Kubernetes driver identity, a DNS-1123 label of at most 33 characters; the launcher admits its managed workspace namespaces in the supervisor policies. Defaults to the bundled gateway's ID.
 - `PODMAN_COMPOSE_PROVIDER` — Select `podman-compose` or `docker-compose` for Compose with Kubernetes Compute on Podman. Without a selection, the launcher looks for `docker-compose` first.
-
-> > > > > > > origin/main
 
 - `OCC_CONTAINER_ENGINE_SOCKET` — Podman API socket; the development helper supplies it automatically.
 - `DOCKER_HOST`, `DOCKER_CONTEXT` — Set only one. With both set, Docker probes the context but the Kubernetes launcher uses `DOCKER_HOST`. It requires a local `unix:///` socket and records the endpoint.
