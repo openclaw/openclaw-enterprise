@@ -13,7 +13,7 @@ import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
 import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vault.ts";
-import type { VaultSecretDriverConfiguration } from "../../apps/controller/src/drivers/secret/vault-configuration.ts";
+import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedCliInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
@@ -618,11 +618,7 @@ test(
     // Vault selection runs the same lifecycle through the selected Secret Driver.
     const vaultConfigurationFile = process.env.OCC_TEST_VAULT_CONFIGURATION_FILE;
     const secretDriver = vaultConfigurationFile
-      ? new VaultSecretDriver(
-          JSON.parse(
-            await readFile(vaultConfigurationFile, "utf8"),
-          ) as VaultSecretDriverConfiguration,
-        )
+      ? new VaultSecretDriver(await readTestVaultConfiguration(vaultConfigurationFile))
       : createTestSecretDriver();
     const serverUrl = "https://api.connections.test/mcp";
     let discoveredResource = serverUrl;

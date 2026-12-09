@@ -1,3 +1,4 @@
+import { readTestVaultConfiguration } from "./vault-configuration.ts";
 import { inferenceKeyDestination } from "../../packages/contracts/src/index.ts";
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
@@ -1038,7 +1039,7 @@ async function prepareProductionInstallation(
   if (vaultConfigurationFile !== undefined) {
     configuration.drivers.secret = {
       id: "vault-kv-v2",
-      configuration: JSON.parse(await readFile(vaultConfigurationFile, "utf8")),
+      configuration: await readTestVaultConfiguration(vaultConfigurationFile),
     };
   }
   // The test operator installs the per-tenant Gateway. OpenShell owns the

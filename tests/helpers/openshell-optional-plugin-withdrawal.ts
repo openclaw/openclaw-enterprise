@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -21,7 +21,7 @@ import { openShellCredentialProviderName } from "../../apps/controller/src/drive
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { initializeSecretDriver } from "../../apps/controller/src/drivers/secret/setup.ts";
 import { VaultHTTP } from "../../apps/controller/src/drivers/secret/vault-http.ts";
-import type { VaultSecretDriverConfiguration } from "../../apps/controller/src/drivers/secret/vault-configuration.ts";
+import { readTestVaultConfiguration } from "./vault-configuration.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -196,10 +196,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     codexImage,
     cluster: kubernetesContext.replace(/^k3d-/, ""),
   });
-  if (vaultConfigurationFile !== undefined) {
+  const vaultConfiguration =
+    vaultConfigurationFile === undefined
+      ? undefined
+      : await readTestVaultConfiguration(vaultConfigurationFile);
+  if (vaultConfiguration) {
     Reflect.set(configuration.drivers, "secret", {
       id: "vault-kv-v2",
-      configuration: JSON.parse(await readFile(vaultConfigurationFile, "utf8")),
+      configuration: vaultConfiguration,
     });
   }
   const startup = asRecord(configuration)!;
@@ -644,10 +648,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     await t.test("Vault-backed Slack MCP read succeeds in a native OpenClaw turn", async () => {
       let stage = "custody";
       try {
-        assert.ok(vaultConfigurationFile);
-        const vaultConfiguration = JSON.parse(
-          await readFile(vaultConfigurationFile, "utf8"),
-        ) as VaultSecretDriverConfiguration;
+        assert.ok(vaultConfiguration);
         const vault = await VaultHTTP.create(vaultConfiguration);
         for (const source of [model, slackSource]) {
           const privateId = JSON.stringify([

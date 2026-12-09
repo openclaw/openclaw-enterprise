@@ -8,7 +8,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { VaultSecretDriver } from "../../apps/controller/src/drivers/secret/vault.ts";
-import type { VaultSecretDriverConfiguration } from "../../apps/controller/src/drivers/secret/vault-configuration.ts";
+import { readTestVaultConfiguration } from "../helpers/vault-configuration.ts";
 import { withIndependentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
@@ -30,12 +30,8 @@ test(
         process.env.OCC_TEST_VAULT_ADMIN_TOKEN_FILE &&
         process.env.OCC_TEST_VAULT_MIGRATION_DATABASE_URL,
     );
-    const configuration: VaultSecretDriverConfiguration = JSON.parse(
-      await readFile(process.env.OCC_TEST_VAULT_CONFIGURATION_FILE, "utf8"),
-    );
-    assert.ok(
-      ["127.0.0.1", "localhost", "[::1]"].includes(new URL(configuration.origin).hostname),
-      "Use a disposable loopback Vault.",
+    const configuration = await readTestVaultConfiguration(
+      process.env.OCC_TEST_VAULT_CONFIGURATION_FILE,
     );
     const rootToken = (await readFile(process.env.OCC_TEST_VAULT_ADMIN_TOKEN_FILE, "utf8")).trim();
     const ca = configuration.caFile ? await readFile(configuration.caFile) : undefined;
