@@ -445,6 +445,7 @@ export type {
 } from "./controller-work.ts";
 export {
   CREDENTIAL_WITHDRAWAL_TARGET,
+  SNAPSHOT_CONFLICT_RUNTIME_RETAINED,
   credentialWithdrawalWorkKey,
   isCredentialWithdrawalWork,
   revisionAdmittedBeforeWork,

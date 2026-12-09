@@ -2,6 +2,7 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 
 import {
   controllerWorkLeaseActive,
+  SNAPSHOT_CONFLICT_RUNTIME_RETAINED,
   type ControllerWork,
   type ControllerWorkAttempt,
   type DeploymentStatus,
@@ -192,7 +193,10 @@ export function deploymentErrorForWork(
   if (work.state !== "failed_permanent" && !completedWithoutActivation(work)) {
     return null;
   }
-  const code = work.reasonCode ?? "UNKNOWN_FAILURE";
+  const code =
+    work.reasonCode === SNAPSHOT_CONFLICT_RUNTIME_RETAINED
+      ? "REVISION_SNAPSHOT_CONFLICT"
+      : (work.reasonCode ?? "UNKNOWN_FAILURE");
   const data =
     work.resultData === undefined
       ? undefined

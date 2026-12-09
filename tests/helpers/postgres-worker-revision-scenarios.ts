@@ -34,6 +34,7 @@ type PreparationFixture = FailureFixture &
 
 interface FailureExpectation {
   error: DeploymentStatusError;
+  reasonCode?: string;
   resultData?: WorkResultRow["result_data"];
 }
 
@@ -56,7 +57,7 @@ interface PreparationFailureCase {
 export async function assertFailedDeployment(
   fixture: FailureFixture,
   { owner, candidate }: AdmittedRevision,
-  { error, resultData = null }: FailureExpectation,
+  { error, reasonCode = error.code, resultData = null }: FailureExpectation,
   timeoutMs?: PollingOptions,
 ) {
   const failed: { attempt_count: number } = await fixture.work(
@@ -66,7 +67,7 @@ export async function assertFailedDeployment(
   );
   assert.equal(failed.attempt_count, 1);
   const result: { rows: WorkResultRow[] } = await fixture.workResult(candidate);
-  assert.deepEqual(result.rows, [{ reason_code: error.code, result_data: resultData }]);
+  assert.deepEqual(result.rows, [{ reason_code: reasonCode, result_data: resultData }]);
   const status = await fixture.deploymentStatus(owner, candidate);
   assert.equal(status.status, "failed");
   // Each case admits its own Agent, so an expected message names it as AGENT_ID.

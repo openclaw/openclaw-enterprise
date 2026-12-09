@@ -131,6 +131,7 @@ import {
   TransientDependencyError,
   WorkClaimLostError,
   CREDENTIAL_WITHDRAWAL_TARGET,
+  SNAPSHOT_CONFLICT_RUNTIME_RETAINED,
   controllerWorkDeploymentStatus,
   credentialWithdrawalCompanionRevisions,
   enabledChannelEntries,
@@ -314,8 +315,8 @@ const REVISION_READINESS_CODES: ReadonlySet<string> = new Set([
   ...Object.values(REVISION_PENDING_CODES),
 ]);
 
-// A failed deployment whose version continueRevisionWithoutGit kept running (owner decision
-// 2026-10-28): its maintenance chain continues. Every other failed deployment ends it.
+// An existing Agent's revision kept running without Git (owner decision 2026-10-28)
+// still needs maintenance.
 const REVISION_KEPT_WITHOUT_GIT_CODES: ReadonlySet<string> = new Set([
   "REPOSITORY_GIT_TOKEN_QUARANTINED",
   "REPOSITORY_GIT_TOKEN_PENDING",
@@ -5726,9 +5727,9 @@ export class ControllerWorker {
         }
         if (
           (original.state === "failed_permanent" &&
-            // An existing Agent's version kept running without Git (continueRevisionWithoutGit)
-            // is maintained: that failure queued this chain while the version was active.
+            // The deployment transaction recorded whether it kept this revision running.
             !REVISION_KEPT_WITHOUT_GIT_CODES.has(original.reasonCode ?? "") &&
+            original.reasonCode !== SNAPSHOT_CONFLICT_RUNTIME_RETAINED &&
             repositoryWithdrawal !== "removal" &&
             repositoryWithdrawal !== "retiring") ||
           original.reasonCode === "REVISION_SUPERSEDED"
@@ -9297,7 +9298,11 @@ export class ControllerWorker {
         ) {
           return false;
         }
-        await queue.fail(claim, { code }, { continuingRevision: true });
+        await queue.fail(
+          claim,
+          { code: SNAPSHOT_CONFLICT_RUNTIME_RETAINED },
+          { continuingRevision: true },
+        );
         await this.enqueueMaintenance(queue, claim, continuing.revision);
         return true;
       },

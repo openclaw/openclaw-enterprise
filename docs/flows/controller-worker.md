@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-09
-last_updated_session: authoring-run/a8483bc6-bdf6-4541-b8a4-2b62166a183f
+last_updated_session: authoring-run/b29865ee-be10-43e5-9aa2-91029ac348d0
 ---
 
 # Controller Worker Flow
@@ -305,11 +305,9 @@ If admission refuses the first claim before any effect, the Worker can record
 `candidateNotStarted`. Otherwise `stopRefusedCandidate` stops inactive exclusive
 versions and prepared shared versions with no active version. Pod waits yield.
 Held failures retain diagnostics. Startup copies can require cleanup at timeout
-or retry exhaustion. A `REVISION_SNAPSHOT_CONFLICT` on a version whose pointer
-already published fails its deployment without stopping the runtime:
-`continueFailedPublishedRevision` fails the work as a continuing revision and
-starts the version's maintenance chain, transferring no repository retirement. A
-pending staged credential withdrawal keeps the ordinary failure path.
+or retry exhaustion. `continueFailedPublishedRevision` records the failure reason
+that admits maintenance. Deployment status shows `REVISION_SNAPSHOT_CONFLICT`.
+Pending staged credential withdrawal follows ordinary failure handling.
 
 After stop and retirement, the queue records `candidateStopped` unless an
 earlier claim expired. That claimant could still write. For a shared successor without repository policy,
@@ -429,6 +427,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-09 10:50: Admit maintenance after retaining a published revision with a snapshot conflict. (authoring-run/b29865ee-be10-43e5-9aa2-91029ac348d0 - b253913374e6c51a1d9b504f4e9010baa6a1734e)
 - 2026-12-09 09:20: Preserve a published revision's runtime when a snapshot conflict fails its deployment. (authoring-run/a8483bc6-bdf6-4541-b8a4-2b62166a183f - 0ead0787386fc2e25f746bb1b9fe73b4e6c7ed0f)
 - 2026-12-08 20:47: Fail a changed immutable revision snapshot at once. (authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)

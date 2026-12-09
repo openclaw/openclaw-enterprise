@@ -1673,6 +1673,7 @@ for (const { label, holdAfterPublication } of [
         fixture,
         { owner, candidate },
         {
+          reasonCode: "REVISION_SNAPSHOT_CONFLICT_RUNTIME_RETAINED",
           error: {
             code: "REVISION_SNAPSHOT_CONFLICT",
             message:
@@ -1681,8 +1682,12 @@ for (const { label, holdAfterPublication } of [
         },
         30_000,
       );
-      // The failed deployment retired nothing: no repository cleanup work exists for the
-      // published revision, Compute was never asked to stop it, and it stays selected.
+      // A queued claim alone does not prove continuation. Process it while the conflict
+      // persists and check that the worker schedules another pass without retiring the version.
+      const maintenance = await fixture.advanceMaintenance(candidate);
+      assert.equal(maintenance.rowCount, 1);
+      const maintenanceKey = maintenance.rows[0].idempotency_key;
+      await fixture.work({ id: candidate.id, idempotencyKey: maintenanceKey }, "failed_permanent");
       const cleanup = await fixture.observerPool.query(
         "SELECT idempotency_key FROM occ.controller_work WHERE revision_id = $1 AND idempotency_key LIKE $2",
         [candidate.id, `agent_revision:${candidate.id}:repository_cleanup:%`],
@@ -1690,18 +1695,17 @@ for (const { label, holdAfterPublication } of [
       assert.deepEqual(cleanup.rows, []);
       assert.deepEqual(stopped, []);
       assert.equal((await fixture.currentAgent(owner)).activeRevisionId, candidate.id);
-      // The failure started this version's maintenance chain, which keeps observing it.
-      const maintenance = await fixture.observerPool.query(
-        "SELECT state FROM occ.controller_work WHERE revision_id = $1 AND idempotency_key LIKE $2",
-        [candidate.id, `agent_revision:${candidate.id}:maintenance:%`],
+      const nextMaintenance = await fixture.observerPool.query(
+        "SELECT state FROM occ.controller_work WHERE revision_id = $1 AND idempotency_key LIKE $2 AND idempotency_key <> $3",
+        [candidate.id, `agent_revision:${candidate.id}:maintenance:%`, maintenanceKey],
       );
-      assert.deepEqual(maintenance.rows, [{ state: "queued" }]);
+      assert.deepEqual(nextMaintenance.rows, [{ state: "queued" }]);
       const last = await completion(
         events,
         "the published revision's terminal completion",
         (event) =>
           event.event === "worker.completed" &&
-          event.revisionId === candidate.id &&
+          event.workId === candidate.idempotencyKey &&
           event.outcome === "permanent",
       );
       assert.deepEqual(
