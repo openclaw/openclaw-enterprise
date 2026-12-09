@@ -24,6 +24,11 @@ const server = await startArchiveService({
     : {}),
 });
 
-const shutdown = () => server.close();
+const shutdown = () => {
+  server.close();
+  // close() keeps connections that are silent or mid-request; drop them so such a
+  // client cannot hold the stop until the kubelet's SIGKILL.
+  server.closeAllConnections();
+};
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
