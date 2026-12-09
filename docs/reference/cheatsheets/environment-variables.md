@@ -46,9 +46,13 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_GOOGLE_CLIENT_SECRET` — Protected server-side client secret for the configured Google OAuth client.
 - `OCC_AUTH_GOOGLE_ALLOWED_DOMAINS` — Optional comma-separated Google Workspace hosted domains; when set, sign-in requires a matching `hd` claim and a verified email.
 - `OCC_AUTH_OIDC_ISSUER`, `OCC_AUTH_OIDC_AUTHORIZATION_URL`, `OCC_AUTH_OIDC_TOKEN_URL`, `OCC_AUTH_OIDC_JWKS_URL` — Optional generic OIDC issuer and its URLs, copied from the discovery document: each uses `https:` on port 443 with a DNS host and no query or fragment. The hosts can differ. Set all of them with the client ID, client secret and recovery user ID, or none; see [OIDC sign-in](../../guides/deploy/oidc-sign-in.md) and, for Keycloak, [Keycloak sign-in](../../guides/deploy/oidc-keycloak.md).
-- `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET` — The OIDC client; with the issuer, they select the provider instance.
+- `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET` — The OIDC client credentials. The issuer, client ID and identity claim select the provider instance.
 - `OCC_AUTH_OIDC_TOKEN_AUTH` — `client_secret_post` (default) or `client_secret_basic`.
 - `OCC_AUTH_OIDC_DISPLAY_NAME` — Optional Console button label, 1–40 printable characters; default `single sign-on`.
+- `OCC_AUTH_OIDC_SCOPES` — Optional space-delimited OAuth scopes including `openid`. The Entra `oid` anchor also requires `profile`. See [OIDC settings](../settings/oidc.md).
+- `OCC_SCIM_SOURCE` — Named directory source. Helm renders it when `auth.scim.enabled` selects the integration. See [SCIM setup](../../guides/deploy/scim-users.md).
+- `OCC_SCIM_ANCHOR` — Signed identity claim, `sub` (default) or Entra `oid`.
+- `OCC_SCIM_BASE_URL` — Optional [SCIM endpoint](../../guides/deploy/scim-users.md) for status and response links. Defaults to `/scim/v2` on the Console origin.
 - `OCC_AUTH_TRUSTED_PROXY_CIDRS` — Production-only, off by default: comma-separated ingress or load balancer CIDRs. IPv4-mapped IPv6 counts as IPv4 (prefix 1–32); entries covering every IPv4 or every IPv6 address are refused. Trusted peers may report client addresses for sign-in limits; see [trusted proxies](../settings/production.md#external-sign-in-and-trusted-proxies).
 - `OCC_AUTH_TRUSTED_PROXY_PRESET` — `ingress-nginx` (default) or `aws` (Application Load Balancer), both reading `X-Forwarded-For`, or `generic`. A Network Load Balancer that preserves client addresses needs no trusted proxy.
 - `OCC_AUTH_CLIENT_IP_HEADER` — Lowercase header carrying the client address, such as `x-real-ip`; required by `generic` only.
@@ -62,7 +66,8 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` — `shared-cookie` (default) or guarded OIDC `host-only-exchange`; see [native access](../agent-native-admin.md#host-only-session-exchange).
 - `OCC_AGENT_NATIVE_ADMIN_DOMAIN` — Agent hostname suffix; required for shared browser sessions even when native access is disabled.
 - `OCC_GATEWAY_API_KEY_PATH` — API/worker absolute path to the private gateway service-key file for operator RPCs and dedicated node enrollment.
-- `OCC_INSTALLATION_SECRET_NAMESPACE` — Kubernetes namespace for private TokenService Source and credential Client material on the selected Secret Driver. Helm provisions it and sets the name for the API and worker. For standalone Kubernetes, provision a dedicated namespace (default `oce-installation-secrets`) and grant the controller access to its Secrets.
+- `OCC_CHART_SECRET_STORE` — Helm sets this to `false` when it skips the [private Kubernetes store](../drivers/kubernetes-secret.md#tokenservice-private-custody). OCC rejects a selected Secret Driver in that case.
+- `OCC_INSTALLATION_SECRET_NAMESPACE` — Private namespace for the Kubernetes Secret Driver. Helm sets the name for the API and Worker when it provisions the store. Outside Helm, provision a dedicated namespace (default `oce-installation-secrets`) and grant the controller access to its Secrets.
 - `OCC_PREPROVISIONED_NAMESPACE` — API/worker JSON `{"namespaceId", "uid"}` binding one operator-created tenant namespace; set by Helm `preprovisionedNamespace`. See [preprovisioned namespace](../drivers/kubernetes-compute/preprovisioned-namespace.md).
 - `NODE_EXTRA_CA_CERTS` — Additional process-wide Node.js PEM trust, read at startup. The chart combines API roots ([OIDC CA settings](../settings/oidc.md)); Compute combines public [Sandbox endpoint](../drivers/sandbox.md#interface) and execution-cluster roots for the dedicated Gateway.
 - `OCC_GATEWAY_CA_PATH` — API-only path to the Gateway-only CA bundle that dedicated Harness nodes trust; empty means none. Unset, node enrollment uses `NODE_EXTRA_CA_CERTS`. Helm sets it with OIDC CA values.
@@ -81,7 +86,7 @@ for authentication modes and TLS requirements.
 
 - `OCC_DATABASE_URL` — Application-role URL for the API, worker, and bootstrap.
 - `OCC_AUDIT_ARCHIVE_DATABASE_URL` — Helm supplies the separate writer-role URL only to the opt-in [archive publisher](../settings/audit-archive.md).
-- `OCC_MIGRATION_DATABASE_URL` — Separate migrator-role URL for migrations and `pnpm auth:maintain`; never use it for the API or worker.
+- `OCC_MIGRATION_DATABASE_URL` — Separate migrator-role URL for migrations, the SCIM operator utility, and `pnpm auth:maintain`; never use it for the API or worker.
 - `OCC_DATABASE_POOL_MAX` — API pool size; client default: `10`.
 - `OCC_DATABASE_AUTH` — `password` (default) or `azure-workload-identity`.
 - `AZURE_TENANT_ID` — Workload identity tenant; required in Azure mode.

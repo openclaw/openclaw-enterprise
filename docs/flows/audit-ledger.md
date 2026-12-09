@@ -1,17 +1,16 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d"
 ---
 
 # Audit ledger flow
 
 ## Overview
 
-OCC records control-plane and runtime observations in PostgreSQL. Permission,
-claim, approval, and business-state checks determine whether work may proceed.
-Most audit delivery runs independently and may be delayed or lost. Historical events
-that describe durable admission retain their original meaning.
+OCC records control-plane and runtime observations in PostgreSQL. Permissions,
+claims, approvals and business state govern execution. Independent delivery can
+lag or lose events. Historical admission records retain their original meaning.
 
 ## Entry Points
 
@@ -70,7 +69,7 @@ graph TD
 
 ## Execution Trace
 
-### 1. The API attempts observations without admitting work through the ledger
+### 1. API admission runs independently of audit delivery
 
 `apps/controller/src/index.ts:requestAuditHooks` queues request admission and
 selected-result observations. `createFastifyApp` wraps sinks in bounded delivery
@@ -81,17 +80,15 @@ handlers and attempts a bounded delivery drain; `queued` does not mean durable.
 ### 2. State stages mutation observations separately from business rows
 
 `packages/occ/src/state/postgres-state.ts:stageAudit` snapshots bounded metadata
-in memory. A definite business rollback discards staged events; acknowledged
-COMMIT releases them to `BackgroundAuditDelivery`. Delivery failure leaves
-that mutation intact. Unknown business COMMIT outcomes remain unknown and must not
-be automatically replayed. `AuditEventFactory` sanitizes event details and
+in memory. Rollback discards staged events. Confirmed COMMIT releases them to
+`BackgroundAuditDelivery`. Delivery failure leaves the mutation intact.
+Never replay uncertain commits automatically. `AuditEventFactory` sanitizes event details and
 rejects invalid actor or scope data.
 
-The [installation Job](local-password-authentication.md) writes one required
-`bootstrap` success event with `PostgresPlatformState.appendAuditReceipt` on
-the grant transaction. An insert failure rolls back the grant even when optional
-audit collection is off. A lost reply leaves the Job uncertain. If PostgreSQL
-committed, the row is already present. The Job never queues a second copy.
+The [installation Job](local-password-authentication.md) calls
+`PostgresPlatformState.appendAuditReceipt` in the grant transaction. If the required
+`bootstrap` insert fails, the grant rolls back even with collection off. After a
+lost reply, the Job cannot confirm the commit and never queues a duplicate.
 
 ### 3. An independent writer persists available evidence
 
@@ -230,13 +227,12 @@ Namespace read and exact `read_audit`, respects retained denies and returns no c
 
 ### 8. Archive status does not gate Agent work
 
-Helm waits for the opt-in StatefulSet. Under lock, `apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume`
-checks disk identity. `createArchiveWriter` probes capacity and atomically
-links synced files. [Publication](audit-archive.md) isolates the read-only
-reader and preserves cleanup during pauses.
-`handleAuditPolicyOperation` reauthorizes after I/O. `fetchArchiveStatus`
-validates capacity and timestamps, preserving progress across local faults.
-`ArchiveCapacitySamples` keeps one sample.
+Helm waits for the reader's TCP listener. `archive-storage.mjs` closes it on termination.
+`apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume` checks identity under lock.
+`createArchiveWriter` links synced files atomically. [Publication](audit-archive.md) isolates
+the read-only reader and maintains cleanup during pauses. `fetchArchiveStatus` validates
+capacity and timestamps, preserving progress across faults. `ArchiveCapacitySamples`
+retains one sample. `handleAuditPolicyOperation` reauthorizes after I/O.
 
 ## Debugging and Verification
 
@@ -256,6 +252,12 @@ validates capacity and timestamps, preserving progress across local faults.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 10:02: Preserve reader readiness during publication. (authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d - 8328e85020494cb32cfd2e89ebe6a6aca37eb5f1)
+
+- 2026-12-09 09:59: Combine readiness and monitoring. (authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d - b5973ef1026f9e8dcde4ef1844c7a35f90a67832)
+
+- 2026-12-09 08:59: Trace reader readiness and shutdown. (authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d - 8bf214528544d2e0a575b6fa7bfcfccb607db74d)
 
 - 2026-12-08 20:54: Trace post-read authorization and the exact archive membership check. (authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0 - 6dad409a34f55f2a14471ec22ed9f6adf8abad56)
 

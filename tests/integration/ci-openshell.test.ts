@@ -623,15 +623,13 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     deployment: unknown,
     activeRevisionId: string | null = null,
     workerEvents: Parameters<typeof waitForOpenShellRevisionActivation>[1]["workerEvents"] = [],
-    checkDeploymentBeforeActivation = false,
-    deploymentStatus = 200,
     requireDeploymentSuccess = false,
+    deploymentStatus = 200,
   ) =>
     waitForOpenShellRevisionActivation(waitOnce, {
       agentPath,
       revisionId,
       workerEvents,
-      checkDeploymentBeforeActivation,
       requireDeploymentSuccess,
       request: async (method: string, path: string) => {
         assert.equal(method, "GET");
@@ -701,7 +699,12 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
   });
   // Replacement reconciliation can fail after publishing the active pointer.
   await assert.rejects(
-    activate({ status: "failed", error: { code: refusalCode } }, revisionId, [], true),
+    activate(
+      { deploymentId: revisionId, status: "failed", error: { code: refusalCode } },
+      revisionId,
+      [],
+      true,
+    ),
     {
       code: refusalCode,
       message: `OpenShell revision ${revisionId} deployment failed (${refusalCode}).`,
@@ -711,9 +714,6 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     name: "AssertionError",
     message: /OpenShell deployment status read failed/,
   });
-  assert.deepEqual(await activate({ status: "succeeded" }, revisionId, [], true), {
-    activeRevisionId: revisionId,
-  });
   assert.deepEqual(
     await activate(undefined, revisionId, [], false, 503),
     { activeRevisionId: revisionId },
@@ -721,7 +721,7 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
   );
 
   const chatReady = (status: string, active = revisionId, id = revisionId) =>
-    activate({ deploymentId: id, status }, active, [], false, 200, true);
+    activate({ deploymentId: id, status }, active, [], true);
   const pending = { message: `Timed out waiting for OpenShell revision ${revisionId} activation.` };
   await assert.rejects(chatReady("queued"), pending);
   await assert.rejects(chatReady("running"), pending);
@@ -999,14 +999,14 @@ test("the OpenShell policy replacement timeout reports only the last recognized 
           }
           assert.equal(path, `${agentPath}/deployments/${revisionId}`);
           if (++reads === 1) {
-            return { status: 200, data: { status: "running" } };
+            return { status: 200, data: { deploymentId: revisionId, status: "running" } };
           }
           t.mock.timers.setTime(deadline);
-          return { status: 200, data: { status } };
+          return { status: 200, data: { deploymentId: revisionId, status } };
         },
         agentPath,
         revisionId,
-        checkDeploymentBeforeActivation: true,
+        requireDeploymentSuccess: true,
         reportDeploymentStatusOnTimeout: true,
       }),
       {

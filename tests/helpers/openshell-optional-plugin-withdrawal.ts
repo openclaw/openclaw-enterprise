@@ -211,6 +211,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   sandboxKubernetes.serviceAccount = { mode: "gatewayConfigured" };
   const initial = await loadInstallationFile(t, configuration, { environment });
   assert.ok(initial);
+  assert.ok(initial.secretDriver);
   controller.registerDriver(initial.secretDriver);
   controller.selectDriver("secret", initial.secretDriver.id);
   await installTokenServiceDriver(controller, initial, state);

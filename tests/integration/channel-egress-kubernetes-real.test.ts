@@ -115,7 +115,11 @@ async function readDeploymentStatus(request: Request, agentPath: string, revisio
   );
   const status = work.status;
   if (status === "queued" || status === "running") {
-    return status;
+    const nextAttemptAt = asRecord(work.progress)?.nextAttemptAt;
+    return {
+      status,
+      nextAttemptAt: typeof nextAttemptAt === "string" ? Date.parse(nextAttemptAt) : null,
+    };
   }
   assert.ok(status === "succeeded", "Gateway deployment failed or returned an unknown status.");
   const current = await request("GET", agentPath).catch(() =>
@@ -129,7 +133,7 @@ async function readDeploymentStatus(request: Request, agentPath: string, revisio
       agent.activeRevisionId === revisionId,
     "The completed Gateway deployment must be active.",
   );
-  return status;
+  return { status, nextAttemptAt: null };
 }
 
 // The worker can replace a prepared Gateway after publishing the active revision.
@@ -139,16 +143,35 @@ async function waitForDeployment(
   revisionId: string,
   phase?: "Agent A's replacement" | "the queued candidate's retry",
 ) {
+  // The two deliberate refusals can leave the candidate in PostgreSQL backoff
+  // even after a listener is free. Allow at most one queue backoff in total.
+  const queuedCandidate = phase === "the queued candidate's retry";
+  const deploymentMs = 240_000;
+  const maxBackoffMs = 300_000;
+  const startedAt = Date.now();
+  let backoffMs = 0;
   let description = "Gateway deployment to finish";
   await waitFor(
     () => description,
     async () => {
-      const status = await readDeploymentStatus(request, agentPath, revisionId);
+      const { status, nextAttemptAt } = await readDeploymentStatus(request, agentPath, revisionId);
       if (phase) {
         description = `${phase} to finish (last Gateway deployment status was ${status})`;
       }
+      if (queuedCandidate && status !== "succeeded") {
+        const now = Date.now();
+        if (nextAttemptAt !== null && nextAttemptAt > now) {
+          backoffMs = Math.max(backoffMs, Math.min(nextAttemptAt - now, maxBackoffMs));
+          description += `, next attempt at ${new Date(nextAttemptAt).toISOString()}`;
+        }
+        assert.ok(
+          now - startedAt < deploymentMs + backoffMs,
+          `Timed out waiting for ${description}.`,
+        );
+      }
       return status === "succeeded";
     },
+    queuedCandidate ? deploymentMs + maxBackoffMs : undefined,
   );
 }
 
@@ -440,6 +463,7 @@ test(
           configurationId: record(created.data).id,
           executionMode: "dedicated",
           harnessAuth: agentA.harnessAuth,
+          credentialSources: agentA.credentialSources,
           ...(typeof agentA.gatewayManagedMode === "boolean"
             ? { gatewayManagedMode: agentA.gatewayManagedMode }
             : {}),
@@ -971,8 +995,8 @@ test(
     let details = "the retried Gateway";
     const observe = async () => {
       assert.ok(
-        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId)) ===
-          "succeeded",
+        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
+          .status === "succeeded",
         "The retried deployment must remain complete.",
       );
       assert.ok(
@@ -1754,6 +1778,7 @@ test(
       configurationId: peerConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: agent.harnessAuth,
+      credentialSources: agent.credentialSources,
       ...(typeof agent.gatewayManagedMode === "boolean"
         ? { gatewayManagedMode: agent.gatewayManagedMode }
         : {}),

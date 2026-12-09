@@ -17,6 +17,9 @@ import {
 import {
   PostgresCommitOutcomeUnknownError,
   PostgresHumanAuthentication,
+  PostgresScimUsers,
+  PostgresScimConfiguration,
+  PostgresScimGroups,
   CallerStateDeniedError,
   ScopeViolationError,
   type HumanAuthenticationActivation,
@@ -41,6 +44,7 @@ import {
 import type { ExternalProviderName } from "./human-login.ts";
 import { googleLoginConfiguration, type GoogleSignInConfiguration } from "./google.ts";
 import { oidcLoginConfiguration, oidcProviderId, type OidcSignInConfiguration } from "./oidc.ts";
+import { directoryObjectId } from "./directory-anchor.ts";
 import { resolveOidcEnrollmentPolicy } from "./oidc-enrollment.ts";
 import { sessionBindingKey, sessionKeyHeader, sessionKeyMatches } from "./session-binding.ts";
 import { sessionAuthority } from "./session-authority.ts";
@@ -183,6 +187,7 @@ import {
   betterAuthIssuer,
   deriveSharedCookieDomain,
   validateAuthSecret,
+  validateScimBaseURL,
   validHttpBaseURL,
 } from "./configuration.ts";
 
@@ -293,6 +298,8 @@ export interface PostgresControllerAuthOptions extends Omit<
   "database" | "memoryDatabase"
 > {
   readonly pool: SchemaAuthPoolV1;
+  readonly scimSource?: string;
+  readonly scimBaseURL?: string;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;
   readonly defaultUserGroupIds?: readonly string[];
@@ -375,6 +382,13 @@ export {
 } from "@openclaw-enterprise/iam";
 
 export interface ControllerAuth {
+  readonly scim?: {
+    readonly configuration: PostgresScimConfiguration;
+    readonly users: PostgresScimUsers;
+    readonly groups: PostgresScimGroups;
+    readonly baseUrl: string;
+    readonly memberBaseUrls: readonly string[];
+  };
   readonly nativeBrowser?: PostgresHumanAuthentication["nativeBrowser"];
   readonly auth: ControllerBetterAuth;
   readonly issuer: string;
@@ -2076,12 +2090,15 @@ export async function createPostgresControllerAuth(
     iamDriver,
     google,
     oidc: configuredOidc,
+    scimSource,
+    scimBaseURL,
     defaultUserGroupIds = [],
     passwordSignIn,
     onWarning,
     onUnmatchedCallback,
     ...controllerOptions
   } = options;
+  validateScimBaseURL(scimBaseURL);
   const oidc =
     configuredOidc === undefined
       ? undefined
@@ -2092,6 +2109,26 @@ export async function createPostgresControllerAuth(
               ? undefined
               : resolveOidcEnrollmentPolicy(configuredOidc.enrollment, defaultUserGroupIds),
         };
+  // Any external provider activates the guarded profile; all share its recovery user.
+  const recoveryUserId = google?.recoveryUserId ?? oidc?.recoveryUserId;
+  const guarded = recoveryUserId !== undefined;
+  if (oidc?.directoryAnchor !== undefined && scimSource === undefined) {
+    throw new Error("A directory anchor requires a configured SCIM source.");
+  }
+  if (
+    scimSource !== undefined &&
+    (!/^[a-z][a-z0-9-]{0,62}$/.test(scimSource) ||
+      !guarded ||
+      !oidc ||
+      !state ||
+      passwordSignIn !== "recovery-only" ||
+      !iamDriver ||
+      !NativeIAMDriver.usesStateForAuthorization(iamDriver, iamDriver.authorize, state))
+  ) {
+    throw new Error(
+      "SCIM requires a named source, guarded OIDC, recovery-only password sign-in and PostgreSQL native IAM.",
+    );
+  }
   // Sessions from an external provider instance outside this set (removed, or a changed
   // issuer or client ID) stop authenticating; password sessions are unaffected.
   const externalProviderIds = [
@@ -2108,11 +2145,68 @@ export async function createPostgresControllerAuth(
           {
             externalProviderIds,
             ...(passwordSignIn === undefined ? {} : { passwordSignIn }),
+            ...(scimSource !== undefined && oidc
+              ? {
+                  scimDirectory: {
+                    source: scimSource,
+                    provider: oidcProviderId(oidc),
+                  },
+                }
+              : {}),
           },
         );
-  // Any external provider activates the guarded profile; all share its recovery user.
-  const recoveryUserId = google?.recoveryUserId ?? oidc?.recoveryUserId;
-  const guarded = recoveryUserId !== undefined;
+  let scim: ControllerAuth["scim"];
+  if (
+    state &&
+    persistence &&
+    iamDriver &&
+    NativeIAMDriver.usesStateForAuthorization(iamDriver, iamDriver.authorize, state)
+  ) {
+    const consoleBase = new URL("/scim/v2", options.baseURL).href;
+    const baseUrl = scimBaseURL ?? consoleBase;
+    scim = {
+      configuration: new PostgresScimConfiguration(
+        state,
+        persistence,
+        options.installationId,
+        {
+          baseUrl,
+          ...(scimSource === undefined
+            ? {}
+            : {
+                source: {
+                  id: scimSource,
+                },
+              }),
+          ...(oidc === undefined
+            ? {}
+            : {
+                oidc: {
+                  providerId: oidcProviderId(oidc),
+                  displayName: oidc.displayName,
+                  issuer: oidc.issuer,
+                  clientId: oidc.clientId,
+                  enrollment: {
+                    createAccount: oidc.enrollment?.createAccount.enabled ?? false,
+                    assignGroups: (oidc.enrollment?.groupIds.length ?? 0) > 0,
+                  },
+                },
+              }),
+          recoveryOnly: guarded && passwordSignIn === "recovery-only",
+        },
+        iamDriver.id,
+      ),
+      users: new PostgresScimUsers(
+        state,
+        betterAuthIssuer(options.installationId),
+        oidc?.directoryAnchor === "oid" ? directoryObjectId : undefined,
+        defaultUserGroupIds,
+      ),
+      groups: new PostgresScimGroups(state),
+      baseUrl,
+      memberBaseUrls: [baseUrl, consoleBase],
+    };
+  }
   const providerLabel = google !== undefined ? "Google" : "OIDC";
   if (!guarded && passwordSignIn !== undefined) {
     throw new Error("Recovery-only password sign-in requires Google or OIDC sign-in.");
@@ -2154,6 +2248,7 @@ export async function createPostgresControllerAuth(
           recoveryUserId,
           ...(google === undefined ? {} : { google }),
           ...(oidc === undefined ? {} : { oidc }),
+          ...(scimSource === undefined ? {} : { scimSource }),
           ...(passwordSignIn === undefined ? {} : { passwordSignIn }),
         },
         options.baseURL,
@@ -2237,6 +2332,7 @@ export async function createPostgresControllerAuth(
   }
   return {
     ...auth,
+    ...(scim === undefined ? {} : { scim }),
     holdSession: async (unit, session) => {
       if (guarded) {
         await persistence!.holdSession(unit, session.userId, session.id);

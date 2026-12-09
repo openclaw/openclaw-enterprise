@@ -20,7 +20,7 @@ import {
   type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
-import type { FastifyInstance, FastifyRequest, RouteGenericInterface } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest, RouteGenericInterface } from "fastify";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
 import type { ControllerAuth, ProvisionAuthAccount } from "../auth/index.ts";
 import { createAuthRouteSchemas, installationAuthOperation } from "./auth-schemas.ts";
@@ -121,6 +121,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
 
   void app.register(async (routes) => {
     const authSchemas = createAuthRouteSchemas();
+    for (const schema of authSchemas.scimSchemas) {
+      routes.addSchema(schema);
+    }
     const { bodyErrors, envelope, error, responses } = authSchemas;
     // Refuse request text that cannot be stored unchanged, as on OCC API routes.
     const refuseUnstorableText = (request: FastifyRequest, body: unknown = request.body) => {
@@ -469,6 +472,158 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
           }
         },
       };
+    }
+    async function scimAdministrationActor(
+      request: FastifyRequest,
+      operation: RequestOperation,
+      context: RequestContext,
+    ) {
+      const admitted = deps.getAdmission(request);
+      if (admitted?.method !== "api_key") {
+        // A 403 here would make Settings treat a missing Console origin as revoked access.
+        if (publicOrigin === undefined) {
+          throw dependencyUnavailable();
+        }
+        return {
+          kind: "human" as const,
+          actor: await humanAccountActor(request, operation, context),
+        };
+      }
+      if (admitted.admittedScope.namespaceId !== undefined) {
+        throw failure(403, "FORBIDDEN", "A service key scoped to the Installation is required.");
+      }
+      const { selected } = await requireInstallationAdmin(request, operation, context);
+      if (!(selected instanceof NativeIAMDriver)) {
+        throw dependencyUnavailable();
+      }
+      return { kind: "service" as const, principalId: context.actorId };
+    }
+
+    function scimAdmission(operation: RequestOperation) {
+      const admission = accountAdmission(operation);
+      return {
+        ...requestAuditHooks(operation),
+        ...admission,
+        onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
+          reply.header("cache-control", "no-store");
+          await admission.onRequest(request);
+        },
+      };
+    }
+
+    const scimReadOperation = installationAuthOperation({
+      operationId: "getScimConfiguration",
+      method: "GET",
+      path: "/api/auth/scim",
+      action: "openclaw.auth.scim.read",
+      summary: "Inspect SCIM configuration and prerequisites",
+    });
+    routes.get(
+      scimReadOperation.path,
+      {
+        schema: authSchemas.readScim(scimReadOperation),
+        ...scimAdmission(scimReadOperation),
+      },
+      async (request, reply) => {
+        const context = deps.getContext(request);
+        if (!context) {
+          throw dependencyUnavailable();
+        }
+        const actor = await scimAdministrationActor(request, scimReadOperation, context);
+        if (!auth.scim) {
+          throw failure(
+            409,
+            "RESOURCE_CONFLICT",
+            "SCIM configuration requires PostgreSQL State and native IAM.",
+          );
+        }
+        const status = await auth.scim.configuration.read(actor);
+        reply.send({ data: status, meta: { requestId: request.id } });
+      },
+    );
+    const scimOperations = [
+      {
+        name: "groups.enable",
+        path: "/api/auth/scim/groups/enable",
+        operationId: "enableScimGroups",
+        summary: "Enable directory group synchronization",
+      },
+      {
+        name: "groups.disable",
+        path: "/api/auth/scim/groups/disable",
+        operationId: "disableScimGroups",
+        summary: "Pause group synchronization and retain memberships",
+      },
+      {
+        name: "enable",
+        path: "/api/auth/scim/enable",
+        operationId: "enableScim",
+        summary: "Enable SCIM provisioning",
+      },
+      {
+        name: "disable",
+        path: "/api/auth/scim/disable",
+        operationId: "disableScim",
+        summary: "Disable SCIM and resume the configured OIDC sign-in enrollment rules",
+      },
+      {
+        name: "issue",
+        path: "/api/auth/scim/token/issue",
+        operationId: "issueScimToken",
+        summary: "Issue the first SCIM bearer token",
+      },
+      {
+        name: "rotate",
+        path: "/api/auth/scim/token/rotate",
+        operationId: "rotateScimToken",
+        summary: "Rotate the SCIM bearer token",
+      },
+      {
+        name: "revoke",
+        path: "/api/auth/scim/token/revoke",
+        operationId: "revokeScimToken",
+        summary: "Revoke the SCIM bearer token",
+      },
+    ] as const;
+    for (const selected of scimOperations) {
+      const operation = installationAuthOperation({
+        operationId: selected.operationId,
+        method: "POST",
+        path: selected.path,
+        action: `openclaw.auth.scim.${selected.name}`,
+        summary: selected.summary,
+      });
+      routes.post(
+        operation.path,
+        {
+          schema: authSchemas.changeScim(
+            operation,
+            selected.name === "issue" || selected.name === "rotate",
+          ),
+          ...scimAdmission(operation),
+        },
+        async (request, reply) => {
+          const context = deps.getContext(request);
+          if (!context) {
+            throw dependencyUnavailable();
+          }
+          const actor = await scimAdministrationActor(request, operation, context);
+          if (!auth.scim) {
+            throw failure(
+              409,
+              "RESOURCE_CONFLICT",
+              "SCIM configuration requires PostgreSQL State and native IAM.",
+            );
+          }
+          const { expectedVersion } = request.body as { expectedVersion: number };
+          const result = await auth.scim.configuration.change(
+            selected.name,
+            expectedVersion,
+            actor,
+          );
+          reply.send({ data: result, meta: { requestId: request.id } });
+        },
+      );
     }
     routes.get(
       accountReadOperation.path,
@@ -895,7 +1050,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
           password,
           ...(name === undefined ? {} : { name }),
         });
-        // Each new account joins the configured `iam.defaultUserGroups` in its creating unit.
+        // The creating transaction assigns and audits the locally managed defaults.
         const groupIds = deps.getController()?.defaultUserGroupIds ?? [];
         const seed = {
           ...auth.principalSeed(prepared, roleId === undefined ? { grant: "none" } : { roleId }),
@@ -913,7 +1068,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         const accountDetails = {
           principalId: seed.principal.id,
           ...(roleId === undefined ? { grant: "none" } : { roleId }),
-          ...(groupIds.length === 0 ? {} : { groupIds }),
         };
         const auditEvent: AuditEvent = {
           ...baseAuditEvent,

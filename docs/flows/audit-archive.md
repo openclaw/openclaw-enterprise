@@ -1,7 +1,7 @@
 ---
 created: "2026-12-08"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d"
 ---
 
 # Audit archive publication and retrieval flow
@@ -18,8 +18,8 @@ When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer
 - Source: `apps/controller/src/archive-storage.mjs`
 - Source: `packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker`
 - Source: `packages/occ/src/state/audit-archive-segment.ts:encodeArchiveSegment`
-- Source: `migrations/0135_audit_archive.sql`
-- Source: `migrations/0136_audit_review_withholding.sql`
+- Source: `migrations/0138_audit_archive.sql`
+- Source: `migrations/0139_audit_review_withholding.sql`
 - Source: `packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit`
 - Assumptions: the operator has provisioned the `occ_archive_writer` role and its Secret, and the migrator has run `occ.provision_audit_archive_writer()`. See [archive settings](../reference/settings/audit-archive.md).
 
@@ -80,7 +80,7 @@ A pass publishes several segments until no work remains or its 15-second budget 
 
 ### 4. Deletion follows PostgreSQL
 
-Each archived event has a row in `occ.audit_archive_members` that references the event with `ON DELETE CASCADE`. Retention expiry and an Agent audit purge delete events as before. The same transaction deletes their member rows, and the trigger in `migrations/0135_audit_archive.sql:42` marks each affected segment `dirty`. The writer's next pass replaces it as described in step 2.
+Each archived event has a row in `occ.audit_archive_members` that references the event with `ON DELETE CASCADE`. Retention expiry and an Agent audit purge delete events as before. The same transaction deletes their member rows, and the trigger in `migrations/0138_audit_archive.sql:42` marks each affected segment `dirty`. The writer's next pass replaces it as described in step 2.
 
 `occ.purge_agent_audit_batch` completes a deletion job only when `occ.audit_archive_settled()` is true: no segment is `dirty` or `retired` and no file is being written. Until then it returns `-1` and retries, as it does for a busy job. A purge therefore waits for a running writer. If publication is enabled but the writer cannot run, for example because its volume is missing, purges stay pending until it can. Expiry is not held back.
 
@@ -90,7 +90,7 @@ On restart, `packages/occ/src/state/postgres-audit-archive.ts:discard` removes a
 
 ### 6. An authorized request reads published evidence
 
-`migrations/0136_audit_review_withholding.sql` indexes the historical Agent owner, event time, action and relation on every member, including segments published before the upgrade. The index follows membership through replacement and deletion. It contains no transcript or protected content.
+`migrations/0139_audit_review_withholding.sql` indexes the historical Agent owner, event time, action and relation on every member, including segments published before the upgrade. The index follows membership through replacement and deletion. It contains no transcript or protected content.
 
 `packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` combines unpublished events with indexed members by time and exact event ID. It filters by projection before paging and looks up turn and approval evidence outside the page window. A member excludes its PostgreSQL copy from the projection. The continuation cursor uses the last returned event when an extra visible event exists.
 
@@ -117,6 +117,8 @@ After I/O the API rechecks the session and exact grant. It takes short, nonblock
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 10:05: Align archive and reader migration references. (authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d - 1026dbb7b468de17ed8072c4f40a1a1885c2f021)
 
 - 2026-12-08 20:54: Trace indexed Agent reads, private evidence checks and concurrent deletion. (authoring-run/eeffb9a9-f293-4f88-bb79-a8a3e60e63e0 - 6dad409a34f55f2a14471ec22ed9f6adf8abad56)
 

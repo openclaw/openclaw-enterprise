@@ -1,17 +1,13 @@
 # Database entities cheat sheet
 
-Look up the SQL table and column names stored by OpenClaw Control Plane (OCC).
-The tables below are in the `occ` PostgreSQL schema; use `occ."user"` when
-querying the `user` table.
+OpenClaw Control Plane (OCC) stores these tables in PostgreSQL's `occ` schema.
+Use `occ."user"` in SQL. The [schema](../../../packages/occ/src/state/postgres-schema.ts)
+defines columns and constraints. The [repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
+adds repository bindings and session attempts.
 
-The [database schema](../../../packages/occ/src/state/postgres-schema.ts) defines
-columns and constraints. The
-[repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
-adds the repository binding and session-attempt storage below. The
-[Drizzle migration-history table](../../../drizzle.config.ts),
-`drizzle.__drizzle_migrations`, is excluded. See [migration history](../settings/operations.md#migration-history)
-for supported database states and [platform repositories](../platform-repositories.md)
-for how OCC reads and writes its data.
+For data access, see [platform repositories](../platform-repositories.md).
+[Migration history](../settings/operations.md#migration-history) covers supported states.
+This list excludes the [Drizzle history table](../../../drizzle.config.ts), `drizzle.__drizzle_migrations`.
 
 ## Platform resources
 
@@ -506,26 +502,26 @@ See the [audit guide](../../guides/topics/audit-log.md).
 
 ### `audit_archive_state`
 
-Keeps the archive writer's location, verified volume identity, scan and sweep positions, and the segment file being written, if any. It has one row per Installation. See [archive settings](../settings/audit-archive.md).
+Tracks each Installation's archive location, verified volume identity, scan and sweep positions, and current write. See [archive settings](../settings/audit-archive.md).
 
 - `installation_id`, `location_id`, `volume_id`, `volume_verified`
 - `scan_at`, `scan_id`, `sweep_at`, `sweep_id`, `job_id`
 
 ### `audit_archive_segments`
 
-Has one row per published archive segment file. A segment becomes `dirty` when one of its events is deleted and `retired` once replaced or emptied, until the writer removes its file. An Agent audit purge completes only when every segment is `live` and no file is being written.
+Tracks published files. Deleting an event marks its segment `dirty`. Replaced or empty segments stay `retired` until file removal. Agent audit purge requires all segments `live` and no writes in progress.
 
 - `id`, `sha256`, `bytes`, `row_count`, `state`
 
 ### `audit_archive_members`
 
-Places each archived audit event in its segment. The search indexes preserve the historical Agent owner, chronological order and related turn or approval identity. Deleting the event removes the row and marks its segment `dirty`. The API reads positions and volume identity through `audit_archive_read_members` and `audit_archive_read_volume`.
+Maps events to segment positions, indexed by historical Agent owner, time and related turn or approval. Event deletion removes the mapping and marks the segment `dirty`. The API uses `audit_archive_read_members` and `audit_archive_read_volume`.
 
 - `event_id`, `segment_id`, `ordinal`, `namespace_id`, `agent_id`, `occurred_at`, `action`, `relation`
 
 ### `audit_review_withholding`
 
-Keeps only the exact Agent scope and a SHA-256 digest of an automatic review identity when contradictory evidence requires withholding a reason. Authorized lifecycle deletion releases the digest once the last related evidence is gone.
+When evidence conflicts, stores only the Agent scope and automatic review identity's SHA-256 digest to withhold the reason. Authorized deletion of the last related evidence releases the digest.
 
 - `namespace_id`, `agent_id`, `identity_sha256`
 
@@ -832,6 +828,71 @@ provider token. Consumed attempts are deleted before exchange.
 - `code_verifier`
 - `created_at`
 - `expires_at`
+
+### `scim_sources`
+
+Stores [SCIM configuration](../../guides/deploy/scim-users.md#select-the-source-and-identity-mode).
+Only one source per Installation can be enabled. The application reads the
+`scim_source_status` view, which omits the digest.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `identity_mode` (`reserved`)
+- `enabled`
+- `groups_enabled`
+- `version`
+- `generation`
+- `token_digest`
+
+### `scim_users`
+
+Records each immutable User ID and its account. A deleted row keeps the
+original directory anchor and cannot be reactivated.
+
+- `user_id`
+- `resource_id`
+- `method_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `directory_anchor`
+- `profile`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_resource_ids`
+
+Records issued User and Group IDs to prevent reuse.
+
+### `scim_groups`
+
+Stores directory Group profiles, lifecycle state, and the database-maintained member count.
+
+- `group_id`
+- `iam_group_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `profile`
+- `member_count`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_group_memberships`
+
+Stores direct memberships within one directory. `user_id` references
+`scim_users.resource_id`. PostgreSQL mirrors linked memberships to native IAM.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `group_id`
+- `user_id`
 
 ### `native_browser_intents`
 

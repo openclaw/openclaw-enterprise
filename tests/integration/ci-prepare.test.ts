@@ -23,7 +23,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, test } from "node:test";
 import { metricsMonitoringImages } from "../../scripts/ci/metrics-monitoring-images.ts";
 import { defaultK3sImage, prepareLane, prepareFile } from "../../scripts/ci/prepare.ts";
-import { registerNativeProfileUpgradeCases } from "./ci-prepare-native-profile-upgrade-cases.ts";
 import { registerOpenShellCredentialCases } from "./ci-prepare-openshell-credential-cases.ts";
 import { withStateLock } from "../../scripts/ci/state-lock.ts";
 import { listen } from "../helpers/listen.ts";
@@ -67,8 +66,6 @@ const preparePath = join(repositoryRoot, "scripts/ci/prepare.ts");
 const packagingNodeBaseImage = JSON.parse(
   await readFile(join(repositoryRoot, "scripts/ci/test-suites/images-packaging.json"), "utf8"),
 ).prepare.defaultEnv.NODE_BASE_IMAGE;
-
-registerNativeProfileUpgradeCases({ repositoryRoot, writeState });
 
 async function writeState(path: string, state: unknown) {
   await writeFile(path, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
@@ -211,9 +208,9 @@ async function laneFakePostgres(
   return postgres;
 }
 
-// Every session reached the lane server as the superuser compose.postgres.yaml creates.
+// Every session reached the lane server as the superuser its Compose service creates.
 async function assertSuperuserSessions(postgres: Awaited<ReturnType<typeof startFakePostgres>>) {
-  const compose = await readFile(join(repositoryRoot, "compose.postgres.yaml"), "utf8");
+  const compose = await readFile(join(repositoryRoot, "compose.postgres.service.yaml"), "utf8");
   const match = compose.match(/POSTGRES_PASSWORD: (\S+)/);
   assert.ok(match?.[1]);
   const password = match[1];

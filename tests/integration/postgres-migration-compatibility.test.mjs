@@ -157,7 +157,7 @@ async function ownedPostgres() {
     /^openclaw_ci_pg_[a-z0-9_]+$/.test(server.name) && server.name.length <= 63,
     "The PostgreSQL Compose project must have a native CI name.",
   );
-  assert.equal(server.composeFile, join(repositoryRoot, "compose.postgres.yaml"));
+  assert.equal(server.composeFile, join(repositoryRoot, "compose.postgres.ci.yaml"));
   assert.equal(server.port, port);
   const databases = state.resources.filter(
     (resource) => resource.kind === "postgres-database" && resource.name === database,
@@ -188,7 +188,7 @@ async function runCommand(fixture, command, args) {
       ...process.env,
       pnpm_config_verify_deps_before_run: "false",
       OCC_MIGRATION_DATABASE_URL: fixture.migrationUrl,
-      OCC_POSTGRES_PORT: String(fixture.port),
+      OPENCLAW_CI_POSTGRES_PORT: String(fixture.port),
     },
     encoding: "utf8",
     timeout: 180_000,
@@ -1310,9 +1310,16 @@ async function assertCompletedHistory(
     WHERE n.nspname='occ' AND p.prosecdef ORDER BY identity`)
     ).rows,
     [
+      ["occ.admit_scim_source(text,text,text,bytea)", true, "search_path=pg_catalog, pg_temp"],
+      ["occ.apply_scim_group_membership_delta()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.audit_archive_settled()", false],
       ["occ.audit_content_release_capacity()", false],
       ["occ.audit_content_reserve_capacity()", false],
+      [
+        "occ.change_scim_source(text,text,text,integer,text)",
+        true,
+        "search_path=pg_catalog, pg_temp",
+      ],
       // The app records a standing execution; only the Agent lifecycle trigger can close it.
       ["occ.close_repository_standing_execution()", false],
       ["occ.create_agent_sandbox_policy()", false, "search_path=pg_catalog, occ"],
@@ -1321,6 +1328,7 @@ async function assertCompletedHistory(
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
       ["occ.guard_audit_review_withholding()", false],
+      ["occ.guard_scim_user_binding()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
       ["occ.hold_audit_archive_members(text[])", true],
@@ -1328,6 +1336,7 @@ async function assertCompletedHistory(
       ["occ.hold_deleted_agent(text,text)", true],
       ["occ.hold_deleted_agent_audit(text,text,text)", true],
       ["occ.index_audit_archive_member()", false],
+      ["occ.link_scim_group()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.mark_audit_archive_segment_dirty()", false],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
       ["occ.provision_audit_archive_writer()", false],
@@ -1338,6 +1347,7 @@ async function assertCompletedHistory(
       ["occ.release_audit_review_withholding()", false],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
       ["occ.request_agent_audit_deletion(text,text,text)", true],
+      ["occ.retire_scim_user()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.retry_failed_agent_deletion(text,text,text,text)", true],
       ["occ.retry_failed_namespace_deletion(text,text,text)", true],
       // The Agent trigger keeps the credential-source join table exact; occ_app cannot write it.
@@ -1863,7 +1873,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "review_dense", { prefix: 133 });
+    const db = await historyDatabase(context, fixture, "review_dense", { prefix: 136 });
     const namespace = `ns_${randomUUID()}`;
     const agent = `agt_${randomUUID()}`;
     const revision = `rev_${randomUUID()}`;
@@ -1987,8 +1997,11 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
-      [132, "preAuditArchive"],
-      [133, "preAuditReviewWithholding"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preAuditArchive"],
+      [136, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3952,8 +3965,11 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
-      [132, "preAuditArchive"],
-      [133, "preAuditReviewWithholding"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preAuditArchive"],
+      [136, "preAuditReviewWithholding"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6861,8 +6877,11 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
-      [132, "preAuditArchive"],
-      [133, "preAuditReviewWithholding"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preAuditArchive"],
+      [136, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -7031,8 +7050,8 @@ test(
       return worker.progress().reasonCode;
     };
 
-    // Publication can already be enabled when an Installation upgrades from 0135.
-    const predecessor = await historyDatabase(context, fixture, "archive_upgrade", { prefix: 133 });
+    // Publication can already be enabled when an Installation upgrades from 0138.
+    const predecessor = await historyDatabase(context, fixture, "archive_upgrade", { prefix: 136 });
     await predecessor.migrator.query("SELECT occ.provision_audit_archive_writer()");
     const directory = await temporaryDirectory(context, "oce-archive-upgrade-");
     const installationId = `ins_${randomUUID()}`;
@@ -7517,8 +7536,11 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
-      [132, "preAuditArchive"],
-      [133, "preAuditReviewWithholding"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preAuditArchive"],
+      [136, "preAuditReviewWithholding"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -8255,8 +8277,11 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
-      [132, "preAuditArchive"],
-      [133, "preAuditReviewWithholding"],
+      [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preAuditArchive"],
+      [136, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -8301,8 +8326,11 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [133, "GRANT"],
-                [132, "CREATE FUNCTION"],
+                [136, "GRANT"],
+                [135, "CREATE FUNCTION"],
+                [134, "CREATE FUNCTION"],
+                [133, "CREATE TRIGGER"],
+                [132, "CREATE TRIGGER"],
                 [131, "CREATE FUNCTION"],
                 [130, "CREATE FUNCTION"],
                 [129, "GRANT"],
@@ -8379,7 +8407,7 @@ test(
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (history === "preAuditReviewWithholding") {
-          // Fail the final grant after backfill and both read views, then retry from 0135.
+          // Fail the final grant after backfill and both read views, then retry from 0138.
           failAt = "IF to_regclass('occ.audit_archive_read_members') IS NULL THEN RETURN; END IF;";
         } else if (history === "preAuditArchive") {
           // Abort the purge replacement after the archive tables, trigger and functions exist.
@@ -8405,7 +8433,11 @@ test(
         } else if (history === "preAgentRevisionDevelopment") {
           // Fail after the only ALTER so rollback must remove the new column.
           rollbackEvent = "ddl_command_end";
-        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+        } else if (
+          history === "preStrandsBoxGitHubRepositoryReads" ||
+          history === "prePullRequestCreationAnyExecutable"
+        ) {
+          // Abort after replacing the validator so rollback must restore its definition.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
@@ -8425,6 +8457,16 @@ test(
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
           ) THEN RETURN; END IF;`;
+        } else if (history === "preScimGroupOwnership") {
+          // Abort the last guard so a failed upgrade cannot leave only one side protected.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_trigger WHERE tgrelid='occ.iam_group_memberships'::regclass
+              AND tgname='coordinate_local_group_delete'
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preScimDirectory") {
+          // Fail on the last trigger in 0135 after the SCIM grants have been applied.
+          failAt = "IF to_regprocedure('occ.retire_scim_user()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubRepositoryReads") {
           // Abort the second replacement after the numeric read validator is installed.
           failAt =

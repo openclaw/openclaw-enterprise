@@ -379,7 +379,10 @@ export async function checkAuditArchive(
         assert.deepEqual(await purge(), { n: 2, completed: false });
         assert.equal((await segmentRow(segment))?.state, "dirty");
         assert.deepEqual(await purge(), { n: -1, completed: false }, name);
-        assert.equal((await pass(removing)).reasonCode, reason, name);
+        const progress = await pass(removing);
+        assert.equal(progress.reasonCode, reason, name);
+        assert.equal(progress.pendingEvents, 1, `${name}: the waiting event is reported`);
+        assert.ok(progress.oldestPendingAt, name);
         assert.equal(await segmentRow(segment), undefined, name);
         assert.equal(await exists(join(directory, archiveSegmentKey(segment))), false, name);
         assert.equal(await segmentOf(pending!), undefined, `${name}: nothing new is published`);

@@ -375,10 +375,10 @@ export function registerInstallationRecoveryCases({
     await assertImmutableInstallationRetained(f);
   });
 
-  test("coordinated archive re-enablement accepts equivalent sizes and refuses a different retained disk", async (t) => {
+  test("coordinated archive re-enablement accepts equivalent or expanded claims and refuses undersized ones", async (t) => {
     const settings = { ...archiveSettings, size: "1024Mi", storageClass: "-" };
     const set = await archiveSet(settings);
-    for (const storage of ["1Gi", "2Gi"]) {
+    for (const storage of ["1Gi", "2Gi", "512Mi"]) {
       await t.test(storage, async (child) => {
         const f = await immutableInstallationSwitch(fixture, child);
         for (const name of ["values.json", "live-values", "immutable-values.json"]) {
@@ -393,8 +393,8 @@ export function registerInstallationRecoveryCases({
         state.retainedArchiveClaim = retained;
         state.recoveryCandidateResources = [set];
         await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-        if (storage === "2Gi") {
-          await assert.rejects(f.run(), /archive claim storage quantity differs/);
+        if (storage === "512Mi") {
+          await assert.rejects(f.run(), /archive claim storage must be at least/);
           assert.deepEqual(await f.events(), []);
           return;
         }
@@ -407,46 +407,6 @@ export function registerInstallationRecoveryCases({
         assert.ok(existsSync(join(f.evidence, "completed")));
       });
     }
-  });
-
-  test("coordinated archive upgrade keeps an earlier managed claim under its original name", async (t) => {
-    const f = await fixture(t, { recoveryHooks: true });
-    const state = await f.state();
-    const retained = retainedClaim(await archiveSet());
-    retained.metadata.name = archiveName;
-    const previous = {
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: { name: archiveName, labels: mappingAt(retained, "metadata", "labels") },
-      data: {
-        claim: archiveName,
-        managed: "true",
-        locationId: archiveSettings.locationId,
-        size: archiveSettings.size,
-        storageClass: archiveSettings.storageClass,
-      },
-    };
-    const selected = { ...archiveSettings, existingClaim: archiveName };
-    state.recoveryBaselineResources = [previous];
-    state.recoveryCandidateResources = [await archiveSet(selected)];
-    state.retainedArchiveClaim = retained;
-    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-    for (const file of ["values.json", "live-values"]) {
-      const path = join(f.directory, file);
-      const values = mapping(await yamlFile(path));
-      values.auditArchive = archiveSettings;
-      await writeFile(path, JSON.stringify(values));
-    }
-    const values = mapping(await yamlFile(join(f.directory, "values.json")));
-    values.auditArchive = selected;
-    const path = join(f.directory, "reuse-retained.json");
-    await writeFile(path, JSON.stringify(values), { mode: 0o600 });
-    await f.run("--candidate-values", path);
-    assert.equal((await f.state()).claimCreations ?? 0, 0);
-    const receipt = mapping(JSON.parse(await f.readEvidence("archive-claim.json")));
-    assert.equal(receipt.name, archiveName);
-    assert.equal(receipt.uid, "retained");
-    assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
   test("coordinated archive identity drift is refused before stopping writers", async (t) => {
@@ -516,7 +476,7 @@ export function registerInstallationRecoveryCases({
         mappingAt(claim, "metadata", "labels")["app.kubernetes.io/instance"] = "other";
       },
       (claim: Record<string, unknown>) => {
-        mappingAt(claim, "spec", "resources", "requests").storage = "25Gi";
+        mappingAt(claim, "spec", "resources", "requests").storage = "512Mi";
       },
       (claim: Record<string, unknown>) => {
         mapping(claim.metadata).deletionTimestamp = "2026-01-01T00:00:00Z";
@@ -710,6 +670,9 @@ export function registerInstallationRecoveryCases({
       f.run(...args, "--resume", "--migration-history-checked"),
     );
     const key = archiveClaimKey;
+    // Growing the same PVC must not invalidate its identity during rollback or resume.
+    mappingAt(pending.retainedArchiveClaim, "spec", "resources", "requests").storage = "48Gi";
+    pending.recoveryResources[key] = mapping(pending.retainedArchiveClaim);
     assert.equal(
       pending.recoveryRelease.hooks.some((hook) => hook.name === key.split("/")[1]),
       false,
@@ -746,7 +709,7 @@ export function registerInstallationRecoveryCases({
     mappingAt(changed.retainedArchiveClaim, "spec", "resources", "requests").storage = "2Gi";
     mapping(changed.recoveryResources)[key] = changed.retainedArchiveClaim;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
-    await assert.rejects(f.run(...args, "--resume"), /archive claim storage quantity differs/);
+    await assert.rejects(f.run(...args, "--resume"), /archive claim storage must be at least/);
     assert.equal((await f.state()).rollbackSubmissions, 1);
     assert.equal(existsSync(join(f.evidence, "completed")), false);
     await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));

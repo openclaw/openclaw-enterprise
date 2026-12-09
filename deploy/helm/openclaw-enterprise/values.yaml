@@ -48,6 +48,9 @@ installation:
   name: openclaw-enterprise
   secretName: occ-installation-startup
   key: installation.yaml
+  # Set to false when OpenShell owns the credentials and installation.yaml omits drivers.secret.
+  # This setting controls only the private storage Namespace and its access grants.
+  provisionSecretStore: true
 
 auth:
   baseUrl: ""
@@ -58,9 +61,13 @@ auth:
   recoveryUserId: ""
   # Who may sign in with a password once auth.google or auth.oidc is enabled:
   # "all" (every enrolled account) or "recovery-only" (only the recovery account; everyone
-  # else uses an external provider). Attach every ordinary account's external identity first:
-  # accounts without one cannot sign in until an administrator attaches it.
+  # else uses an external provider). Prepare manual identity attachments or OIDC enrollment before switching.
+  # For SCIM, verify recovery sign-in after the upgrade, then enable provisioning and synchronize directory users.
   passwordSignIn: all
+  scim:
+    enabled: false
+    source: ""
+    anchor: sub
   # Optional Google sign-in for existing accounts (API Pod only).
   # Requires HTTPS, a recovery account and a dedicated operator-created Secret.
   google:
@@ -97,6 +104,9 @@ auth:
     tokenAuth: client_secret_post
     # Console button label ("Continue with <displayName>"); empty means "single sign-on".
     displayName: ""
+    # Optional space-delimited scope override; empty preserves the default or enrollment scopes.
+    # Must include openid. An Entra oid anchor also requires profile.
+    scopes: ""
     # Optional enrollment: see docs/reference/authentication/team-enrollment.md.
     # createAccount.requireVerifiedEmail defaults to true; false permits an absent
     # or false email_verified claim without marking the email as verified.
@@ -141,6 +151,7 @@ auditArchive:
   # With storage enabled, Helm --wait also waits for the archive Pod.
   enabled: false
   locationId: primary
+  # Initial template size. To grow storage, expand the PVC and keep this value.
   size: 10Gi
   # Empty uses the cluster default; "-" requests no StorageClass.
   storageClass: ""

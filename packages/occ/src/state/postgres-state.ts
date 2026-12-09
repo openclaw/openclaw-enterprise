@@ -51,6 +51,7 @@ import { postgresServiceAccounts } from "./postgres-service-accounts.ts";
 import { IAM_CONFIGURATION_LOCK_KEY, postgresIAMPolicy } from "./postgres-iam-policy.ts";
 import {
   insertIAMState,
+  addLocalGroupMemberships,
   insertNativeIAMPrincipal,
   readNativeIAMState,
   type PersistedNativeIAMPrincipalSeed,
@@ -470,6 +471,18 @@ export class PostgresPlatformState implements PlatformStateStore {
     return insertNativeIAMPrincipal(context.client, () => this.currentInstallation(context), seed);
   }
 
+  async addLocalGroupMemberships(
+    unit: PlatformUnitOfWork,
+    principalId: string,
+    groupIds: readonly string[],
+  ): Promise<readonly string[]> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    return addLocalGroupMemberships(context.client, principalId, groupIds);
+  }
+
   async close(): Promise<void> {
     const deadline = Date.now() + 1_000;
     this.captureObserver.close();
@@ -785,6 +798,10 @@ export class PostgresPlatformState implements PlatformStateStore {
     await boundAgentAuditTransaction((statement, parameters) =>
       this.queryInTransaction(unit, statement, parameters),
     );
+  }
+
+  async holdNativeIAMPolicyForRead(unit: PlatformUnitOfWork, installationId: string) {
+    await this.queryInTransaction(unit, "SELECT occ.hold_agent_audit_policy($1)", [installationId]);
   }
 
   async holdAgentAuditResource(

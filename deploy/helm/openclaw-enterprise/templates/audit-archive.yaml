@@ -81,6 +81,11 @@ containers:
     ports:
       - name: status
         containerPort: 8080
+    # The reader must serve status even when the writer or disk is unavailable.
+    readinessProbe:
+      tcpSocket:
+        port: status
+      periodSeconds: 2
     {{- else if $publication }}
     ports:
       - name: writer-status
