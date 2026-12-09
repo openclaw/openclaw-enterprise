@@ -274,6 +274,10 @@ function clusterRoleRules(objects: ChartResource[], name: string): RoleRule[] {
   return rules;
 }
 
+function isRouteRule({ resources = [] }: RoleRule): boolean {
+  return resources.some((resource) => resource === "httproutes");
+}
+
 function isLogRule({ resources = [] }: RoleRule): boolean {
   return resources.some((resource) => resource === "pods/log" || resource === "events");
 }
@@ -420,6 +424,11 @@ export function registerNativeAdminAndRuntimeLogCases(
       );
       assert.ok(!workerEnvironment.some(({ name }) => name.startsWith("OCC_AGENT_NATIVE_ADMIN_")));
       assert.ok(!workerEnvironment.some(({ name }) => name === "OCC_AUTH_COOKIE_DOMAIN"));
+      // The API reads the Agent's route before it resolves browser access. Only the worker
+      // writes it, and the API gets no route access while browser access is disabled.
+      assert.deepEqual(clusterRoleRules(objects, "oce-openclaw-tenant-api").filter(isRouteRule), [
+        { apiGroups: ["gateway.networking.k8s.io"], resources: ["httproutes"], verbs: ["get"] },
+      ]);
       assert.deepEqual(
         apiEnvironment.filter(({ name }) => name === "OCC_GATEWAY_API_KEY_PATH"),
         [{ name: "OCC_GATEWAY_API_KEY_PATH", value: "/etc/openclaw/gateway-api-key/key" }],
@@ -467,6 +476,10 @@ export function registerNativeAdminAndRuntimeLogCases(
         ],
       );
       assert.ok(!disabledApiEnvironment.some(({ name }) => name === "OCC_AUTH_COOKIE_DOMAIN"));
+      assert.deepEqual(
+        clusterRoleRules(disabledObjects, "oce-openclaw-tenant-api").filter(isRouteRule),
+        [],
+      );
     },
   );
 
