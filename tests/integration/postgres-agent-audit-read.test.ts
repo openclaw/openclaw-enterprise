@@ -852,7 +852,7 @@ test(
       } finally {
         state.startAuditLifecycle();
       }
-      const status = await monitored("/installation/audit-storage-status");
+      const status = await inject("GET", "/installation/audit-storage-status");
       assert.equal(status.statusCode, 200, status.body);
       assert.equal(status.json().data.archive.progress.scope, "archive_worker_process");
       assert.equal((await inject("GET", agentPath)).statusCode, 200);
