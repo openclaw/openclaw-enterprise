@@ -262,7 +262,7 @@ export function registerAdvisoryCases(repo: string) {
         prEnv,
         "qa-matrix",
         "tests/integration/qa-matrix-real.test.mjs",
-        "${{ matrix.installation }}-${{ matrix.preset }}",
+        "${{ matrix.installation }}-${{ matrix.preset }}-${{ matrix.scenarios }}",
       ],
     ] as const) {
       assert.equal(job["runs-on"], runner);
@@ -275,6 +275,14 @@ export function registerAdvisoryCases(repo: string) {
         "test-file": testFile,
         "artifact-prefix": prefix,
       });
+      if (job === qa) {
+        // The regular and Vault profiles share an installation and preset.
+        const outcome = getSteps(job).find((step) => step.name === "Retain QA outcomes");
+        assert.equal(
+          asRecord(outcome?.with)?.name,
+          prefix + "-${{ github.run_id }}-${{ github.run_attempt }}",
+        );
+      }
     }
     const root = await fixture(t);
     const { base, head, sha, checkout, full, openshellFiles } = await createPrMerge(repo, root);

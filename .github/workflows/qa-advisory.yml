@@ -221,7 +221,7 @@ jobs:
         run: bash scripts/ci/docker-hub-mirror.sh report
 
   qa:
-    name: QA advisory (${{ matrix.installation }} / ${{ matrix.preset }})
+    name: QA advisory (${{ matrix.installation }} / ${{ matrix.preset }} / ${{ matrix.scenarios }})
     needs: eligibility
     if: needs.eligibility.outputs.qa == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
@@ -278,7 +278,7 @@ jobs:
           test-file: tests/integration/qa-matrix-real.test.mjs
           profile: full
           node-version: "24.22.1"
-          artifact-prefix: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}
+          artifact-prefix: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}-${{ matrix.scenarios }}
           job-timeout-minutes: 120
       - name: Summarize selected scenarios
         if: always()
@@ -287,7 +287,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: qa-advisory-${{ matrix.installation }}-${{ matrix.preset }}-${{ matrix.scenarios }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qa-matrix-evidence/*.json
           if-no-files-found: warn
           retention-days: 7
