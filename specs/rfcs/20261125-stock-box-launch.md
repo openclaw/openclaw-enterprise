@@ -8,10 +8,9 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-12-07
-- **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106)
-- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721)
-- **Proposed EKS implementation:** [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)
+- **Last updated:** 2026-12-09
+- **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106), [Managed extension #8402](https://github.com/openclaw/openclaw-enterprise/pull/8402)
+- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721), [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)
 - **Implementation plan:** [Strands Box](../plans/20261118-strands-box.md) ([#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505))
 
 ## Summary
@@ -262,7 +261,9 @@ Restricted. Record production upgrades and additional node images separately.
 
 Allow one saved Agent to use [managed inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
 and optional [Git](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
-in the guarded tenant. Preserve pilot and unbound defaults.
+in the guarded tenant. Preserve pilot and unbound defaults. Removing
+`agentGrants` for multi-Agent Box is proposed separately in
+[RFC-20261208-strands-deployment-policy](20261208-strands-deployment-policy.md).
 
 ### Verify the intended mode at startup
 
