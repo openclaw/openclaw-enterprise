@@ -236,7 +236,7 @@ closes the listener on termination. Under lock,
 `apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume` checks identity.
 `createArchiveWriter` publishes synced files without replacement.
 `fetchArchiveStatus` validates capacity and timestamps,
-preserving progress across local faults. `ArchiveCapacitySamples` keeps one sample.
+preserving progress across local faults.
 `handleAuditPolicyOperation` reauthorizes after I/O.
 
 ## Debugging and Verification

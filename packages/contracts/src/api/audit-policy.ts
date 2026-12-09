@@ -137,8 +137,6 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
             availableBytes: byteCount,
             totalBytes: byteCount,
             usedBytes: byteCount,
-            estimatedDaysLeft: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
-            sampleWindowSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
             progress: Type.Union([
               Type.Object(
                 {

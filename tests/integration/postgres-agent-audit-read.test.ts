@@ -166,12 +166,11 @@ test(
     assert.equal(archiveStatus.json().data.archive.state, "available");
     const usedBytes: unknown = archiveStatus.json().data.archive.usedBytes;
     assert.ok(Number.isSafeInteger(usedBytes) && (usedBytes as number) >= 0, String(usedBytes));
-    assert.equal(archiveStatus.json().data.archive.estimatedDaysLeft, null);
     assert.equal(archiveStatus.json().data.archive.progress, null);
     assert.ok(!archiveStatus.body.includes(archiveDirectory));
     const baseline = archiveStatus.json().data;
     t.diagnostic(
-      `Storage baseline: database=${baseline.databaseBytes} audit_relations=${baseline.metadata.totalRelationBytes} metadata_limit=${baseline.metadata.maxBytes} filesystem_used=${baseline.archive.usedBytes} filesystem_available=${baseline.archive.availableBytes}; installation throughput and remaining days unknown.`,
+      `Storage baseline: database=${baseline.databaseBytes} audit_relations=${baseline.metadata.totalRelationBytes} metadata_limit=${baseline.metadata.maxBytes} filesystem_used=${baseline.archive.usedBytes} filesystem_available=${baseline.archive.availableBytes}`,
     );
     // During a rolling upgrade the archive service can still return the preceding wire shape.
     const currentUrl = archiveUrl;

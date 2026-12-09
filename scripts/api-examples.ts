@@ -711,8 +711,6 @@ export const responseExamples = {
       availableBytes: 8589934592,
       totalBytes: 10737418240,
       usedBytes: 2147483648,
-      estimatedDaysLeft: null,
-      sampleWindowSeconds: null,
       progress: null,
     },
     metadata: {

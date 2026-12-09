@@ -26,7 +26,6 @@ import {
   fetchArchiveStatus,
   startArchiveService,
 } from "../../apps/controller/src/audit-archive/service.ts";
-import { ArchiveCapacitySamples } from "../../apps/controller/src/audit-archive/status.ts";
 import { cpuScaledImageTimeoutMs } from "../helpers/image-smoke-timeout.ts";
 import {
   parseProductionChart,
@@ -839,33 +838,6 @@ test("archive status preserves legacy full replies but rejects malformed new fie
     (await fetchArchiveStatus(url, "primary")).state,
     "available",
     "unknown legacy capacity remains valid",
-  );
-});
-
-test("archive estimates require comparable, spaced capacity samples", () => {
-  const samples = new ArchiveCapacitySamples();
-  const status = {
-    state: "available",
-    locationId: "primary",
-    totalBytes: 1000,
-    usedBytes: 100,
-    availableBytes: 900,
-    progress: null,
-  } as const;
-  assert.equal(samples.observe(status, 0).estimatedDaysLeft, null);
-  assert.equal(samples.observe({ ...status, availableBytes: 800 }, 59_999).estimatedDaysLeft, null);
-  const measured = samples.observe({ ...status, availableBytes: 800 }, 60_000);
-  assert.equal(measured.sampleWindowSeconds, 60);
-  assert.ok(Math.abs(measured.estimatedDaysLeft! - (800 * 60) / 100 / 86400) < 1e-12);
-  assert.ok(samples.observe({ ...status, availableBytes: 799 }, 61_000).estimatedDaysLeft! > 0);
-  assert.equal(
-    samples.observe({ ...status, availableBytes: 850 }, 120_000).estimatedDaysLeft,
-    null,
-  );
-  assert.equal(samples.observe({ ...status, totalBytes: 2000 }, 180_000).estimatedDaysLeft, null);
-  assert.equal(
-    samples.observe({ ...status, state: "full", availableBytes: 0 }, 240_000).estimatedDaysLeft,
-    null,
   );
 });
 

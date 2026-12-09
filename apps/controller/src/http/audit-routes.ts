@@ -14,7 +14,7 @@ import type {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
-import { ArchiveCapacitySamples, archiveStatus } from "../audit-archive/status.ts";
+import { archiveStatus } from "../audit-archive/status.ts";
 import type { ControllerAuth } from "../auth/index.ts";
 import {
   createAgentAuditReader,
@@ -159,7 +159,6 @@ function capturePolicyAuditDetails(
 }
 
 export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
-  const archiveSamples = new ArchiveCapacitySamples();
   const { app, auth, factory } = options;
   const auditContentSecret = options.auditContentSecret ?? options.agentAuditCursorSecret;
 
@@ -221,16 +220,13 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
         if (operation.operationId === "getInstallationAuditStorageStatus") {
           if (options.auditArchiveStatus === undefined) {
             const initial = await controller.installationAuditStorageStatus(context.actorId, fence);
-            return {
-              ...initial,
-              archive: archiveSamples.observe(await archiveStatus(undefined), Date.now()),
-            };
+            return { ...initial, archive: await archiveStatus(undefined) };
           }
           await controller.authorizeInstallationAuditStatus(context.actorId, fence);
           const archive = await options.auditArchiveStatus();
           // Status I/O crosses the service boundary; check the session and exact grant again.
           const current = await controller.installationAuditStorageStatus(context.actorId, fence);
-          return { ...current, archive: archiveSamples.observe(archive, Date.now()) };
+          return { ...current, archive };
         }
         if (operation.operationId === "getInstallationAuditDeliveryHealth") {
           return controller.installationAuditDeliveryHealth(
