@@ -860,21 +860,29 @@ test(
       );
     }
 
-    async function readyGatewayPod(
+    async function readyWorkloadPod(
       namespaceId: string,
       agentId: string,
       revisionId: string,
+      role: "agent" | "gateway",
+      replacedUid?: string,
     ): Promise<Pod> {
-      return waitFor(`Gateway ${agentId} revision ${revisionId} Pod`, async () =>
-        (await resources("pods", placementOf(namespaceId))).find(
-          ({ metadata, status }) =>
-            metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-            metadata.labels?.["openclaw.dev/agent"] === agentId &&
-            metadata.labels?.["openclaw.dev/revision"] === revisionId &&
-            status.conditions?.some(
-              ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-            ),
-        ),
+      return waitFor(
+        `Ready ${role} Pod for Agent ${agentId} revision ${revisionId}`,
+        async () =>
+          (await resources("pods", placementOf(namespaceId))).find(
+            ({ metadata, status }) =>
+              metadata.deletionTimestamp == null &&
+              metadata.uid !== replacedUid &&
+              metadata.labels?.["openclaw.dev/workload-role"] === role &&
+              metadata.labels?.["openclaw.dev/agent"] === agentId &&
+              metadata.labels?.["openclaw.dev/revision"] === revisionId &&
+              status.conditions?.some(
+                ({ type, status: conditionStatus }) =>
+                  type === "Ready" && conditionStatus === "True",
+              ),
+          ),
+        replacedUid === undefined ? undefined : 180_000,
       );
     }
     async function startupEnvironmentDigest(
@@ -1159,14 +1167,14 @@ test(
                 assert.equal(denied.trim(), "no", `${account} must not ${verb} ${resourceName}`);
               }
             }
-            const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+            const pod = await readyWorkloadPod(namespaceId, agent.id, candidate.id, "gateway");
             assert.equal(
               await startupEnvironmentDigest(namespaceId, pod, "GATEWAY_SENTINEL"),
               digest(agent.gatewaySourceValue!),
             );
           }
         } else {
-          const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+          const pod = await readyWorkloadPod(namespaceId, agent.id, candidate.id, "gateway");
           assert.equal(
             await startupEnvironmentDigest(namespaceId, pod, "OPENAI_API_KEY"),
             agent.modelDigest,
@@ -1206,7 +1214,12 @@ test(
     // A Source update does not change the running Gateway. Revoke the exact Agent grant
     // after admission, then prove the Worker cannot stage or mutate a replacement Gateway.
     const original = admitted[5];
-    const originalPod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id);
+    const originalPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      original.id,
+      "gateway",
+    );
     const originalGateway = await resource(
       "deployment",
       gatewayName(sourceBoundAgent.id),
@@ -1243,13 +1256,12 @@ test(
       placementOf(primaryNamespaceId),
       "--wait=false",
     );
-    const replacementPod = await waitFor(
-      "bare replacement of the Source-bound Gateway Pod",
-      async () => {
-        const pod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id);
-        return pod.metadata.uid !== originalPod.metadata.uid ? pod : undefined;
-      },
-      180_000,
+    const replacementPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      original.id,
+      "gateway",
+      originalPod.metadata.uid,
     );
     assert.equal(
       (await resource("secret", originalSourceRef.name!, placementOf(primaryNamespaceId))).metadata
@@ -1300,7 +1312,8 @@ test(
       original.id,
     );
     assert.equal(
-      (await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id)).metadata.uid,
+      (await readyWorkloadPod(primaryNamespaceId, sourceBoundAgent.id, original.id, "gateway"))
+        .metadata.uid,
       replacementPod.metadata.uid,
     );
 
@@ -1376,7 +1389,12 @@ test(
       newStage.metadata.annotations?.["openclaw.dev/gateway-source-versions"] ?? "{}",
     ).GATEWAY_SENTINEL;
     assert.ok(newVersion && newVersion !== originalVersion);
-    const newPod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id);
+    const newPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      redeployed.id,
+      "gateway",
+    );
     assert.equal(
       await startupEnvironmentDigest(primaryNamespaceId, newPod, "GATEWAY_SENTINEL"),
       digest(replacementValue),
@@ -1736,23 +1754,19 @@ test(
 
     const retainedFile = `stop-state-${randomUUID()}.txt`;
     const retainedValue = `retained-${randomUUID()}`;
-    const adoptedRevisionPod = await waitFor(
-      "adopted Agent revision Pod to become ready",
-      async () =>
-        (await resources("pods", existingName)).find(
-          ({ metadata, status }) =>
-            metadata.labels?.["openclaw.dev/agent"] === adoptedTenant.id &&
-            metadata.labels?.["openclaw.dev/revision"] === admitted[4].id &&
-            status.conditions?.some(
-              ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-            ),
-        ),
+    const adoptedRevisionPod = await readyWorkloadPod(
+      adoptedNamespaceId,
+      adoptedTenant.id,
+      admitted[4].id,
+      "agent",
     );
     await kubectl(
       "exec",
       adoptedRevisionPod.metadata.name,
       "--namespace",
       existingName,
+      "-c",
+      "agent",
       "--",
       "node",
       "-e",
@@ -1835,15 +1849,11 @@ test(
         restarted,
       );
     }
-    const restartedPod = await waitFor("redeployed Agent revision Pod to become ready", async () =>
-      (await resources("pods", existingName)).find(
-        ({ metadata, status }) =>
-          metadata.labels?.["openclaw.dev/agent"] === adoptedTenant.id &&
-          metadata.labels?.["openclaw.dev/revision"] === restarted.id &&
-          status.conditions?.some(
-            ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-          ),
-      ),
+    const restartedPod = await readyWorkloadPod(
+      adoptedNamespaceId,
+      adoptedTenant.id,
+      restarted.id,
+      "agent",
     );
     assert.equal(
       await kubectlRead(
@@ -1851,6 +1861,8 @@ test(
         restartedPod.metadata.name,
         "--namespace",
         existingName,
+        "-c",
+        "agent",
         "--",
         "node",
         "-e",
@@ -2009,7 +2021,8 @@ test(
     );
     assert.equal(pendingWithdrawal.state, "pending");
     assert.equal(
-      (await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id)).metadata.uid,
+      (await readyWorkloadPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id, "gateway"))
+        .metadata.uid,
       newPod.metadata.uid,
     );
     assert.equal(
@@ -2038,16 +2051,23 @@ test(
       },
     );
     assert.equal(confirmedWithdrawal.revisionId, redeployed.id);
-    const confirmation = await observerPool.query<{ actor_id: string; revision_id: string }>(
-      "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success' AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb",
-      [
-        primaryNamespaceId,
-        sourceBoundAgent.id,
-        redeployed.id,
-        JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
-      ],
-    );
-    assert.deepEqual(confirmation.rows, [
+    // Stop commits the revocation before the background writer delivers its audit event.
+    const confirmation = await waitFor("Gateway withdrawal audit delivery", async () => {
+      const { rows } = await observerPool.query<{ actor_id: string; revision_id: string }>(
+        `SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events
+         WHERE namespace_id=$1 AND resource_id=$2
+           AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'
+           AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb`,
+        [
+          primaryNamespaceId,
+          sourceBoundAgent.id,
+          redeployed.id,
+          JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
+        ],
+      );
+      return rows.length > 0 ? rows : undefined;
+    });
+    assert.deepEqual(confirmation, [
       { actor_id: pendingWithdrawal.requestedBy, revision_id: redeployed.id },
     ]);
     const survivingOwner = await request<CredentialSourceResponse>(

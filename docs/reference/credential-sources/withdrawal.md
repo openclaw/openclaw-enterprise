@@ -49,7 +49,9 @@ deliveries can finish.
 The Worker cannot remove one binding from a running Box Pod. It can
 [queue retirement](../../flows/strands-box-companion.md#credential-failure-and-retirement)
 after a terminal credential failure or when withdrawal blocks first activation.
-If that revision remains selected, [stop the Agent](../agents/deployment.md#stop-and-resume).
+Stop affects the whole Agent. Coordinate with deployers.
+[Stop the Agent](../agents/deployment.md#stop-and-resume) only if that revision
+remains selected and no replacement is pending.
 Even after deployment failure, confirm removal of the Pod and credential copies.
 
 Without a selected revision, withdrawal status returns `404`. Ask an authorized
