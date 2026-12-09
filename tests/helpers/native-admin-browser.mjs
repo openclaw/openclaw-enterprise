@@ -27,6 +27,7 @@ import { nativeAdminTarget } from "../../apps/controller/src/gateway/native-admi
 import {
   arrangeProductionTopology,
   assertActualModelTurn,
+  assertTenantApiRouteAccess,
   kubectl,
   resource,
   waitFor,
@@ -1358,6 +1359,75 @@ async function assertRevisionDelegationBoundaries(context, topology) {
   return key;
 }
 
+// An activation that never completes leaves the active revision's route without its browser
+// rules, and Envoy then answers 404. Reproduce that state on the real route: OCC must refuse
+// access instead of reporting it available, and recover when the same rules return. The API
+// reads the route with its scoped tenant role, so this also proves that grant.
+async function assertBrowserRouteRecovery(context, topology, nativePage) {
+  const route = await resource("httproute", topology.gatewayServiceName, topology.gatewayPlacement);
+  const isBrowserRule = (rule) =>
+    rule.matches?.some((match) => match.path?.value?.startsWith("/native-browser/")) === true;
+  const published = route.spec.rules;
+  assert.equal(
+    published.filter(isBrowserRule).length,
+    2,
+    "activation publishes the exact and prefix browser rules",
+  );
+  const replaceRules = (rules) =>
+    kubectl(
+      "patch",
+      "httproute",
+      route.metadata.name,
+      "--namespace",
+      topology.gatewayPlacement,
+      "--type=json",
+      "--patch",
+      JSON.stringify([{ op: "replace", path: "/spec/rules", value: rules }]),
+    );
+  const access = () =>
+    topology.adminRequest(
+      "GET",
+      `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/native-admin`,
+    );
+  const health = () =>
+    nativePage.evaluate(async () => {
+      const response = await fetch("/healthz");
+      return {
+        status: response.status,
+        error: response.ok ? undefined : (await response.json()).error,
+      };
+    });
+  assert.equal((await health()).status, 200, "the signed-in native health request is authorized");
+  // Only the two browser rules of this test-owned route are withdrawn; restore the same rules.
+  try {
+    await replaceRules(published.filter((rule) => !isBrowserRule(rule)));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const refusedAccess = await access();
+      assert.equal(refusedAccess.status, 503, "unpublished browser rules must refuse access");
+      assert.equal(refusedAccess.error?.code, "DEPENDENCY_UNAVAILABLE");
+      // The proxy must refuse before it reaches a route that would answer 404.
+      const refused = await health();
+      assert.equal(refused.status, 503, "the native proxy must refuse an unpublished route");
+      assert.equal(refused.error?.code, "DEPENDENCY_UNAVAILABLE");
+      context.diagnostic(
+        `browser rules withdrawn: status API ${refusedAccess.status} ${refusedAccess.error?.code}, Agent host ${refused.status} ${refused.error?.code}`,
+      );
+    }
+  } finally {
+    await replaceRules(published);
+  }
+  await waitFor("native access after the browser rules return", async () => {
+    const restored = await access();
+    return restored.status === 200 && restored.data.status === "available";
+  });
+  // Envoy programs the restored rules after the API can read them.
+  await waitFor(
+    "native health through the restored browser rules",
+    async () => (await health()).status === 200,
+  );
+  context.diagnostic("browser rules restored: status API available, Agent host 200");
+}
+
 async function assertDelegationSecretRecovery(topology, nativePage, profileId) {
   const { secret, key } = await delegationSecret(topology);
   const { applyManifest } = createKubernetesClient({ selection: explicitK3dSelection() });
@@ -1512,6 +1582,7 @@ export async function runNativeAdminScenario(context) {
     includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
+  await assertTenantApiRouteAccess(topology, { canReadRoutes: true });
   assert.equal(topology.revision.gatewayManagedMode, true);
   await assertActualModelTurn(topology);
 
@@ -1581,6 +1652,7 @@ export async function runNativeAdminScenario(context) {
   const nativePerson = await nativeProfile(nativePage, "operator.admin");
   const previousDelegationKey = await assertRevisionDelegationBoundaries(context, topology);
   await assertDelegationSecretRecovery(topology, nativePage, nativePerson.id);
+  await assertBrowserRouteRecovery(context, topology, nativePage);
 
   const deepLink = new URL("/settings/advanced", status.origin);
   const deepLinkResponse = await nativePage.goto(deepLink.href);

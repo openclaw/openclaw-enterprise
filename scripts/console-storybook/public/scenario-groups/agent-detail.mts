@@ -1645,6 +1645,7 @@ export function createAgentDetailScenarios({
           "The permission answer denies Agent and Configuration update and deploy. The draft says it is read-only with this access, the Configuration tab shows the saved JSON with no editor, and the draft card has no editor's checklist. The API still decides.",
         steps: [
           "Read the notice: Version draft · read-only with your access.",
+          "Open Repositories. Check that the empty draft distinguishes repository selections from public Git reads. Return to Configuration.",
           "Find no Edit Configuration button; View native Configuration opens the saved JSON.",
           "The draft card reads Version draft, with Deploy unavailable and its reason, and no Prepare this version steps. Tab reaches Deploy new version: it looks unavailable, its description is the reason, and Enter or Space does nothing.",
         ],
@@ -2320,7 +2321,7 @@ export function createAgentDetailScenarios({
         description:
           "The Installation has no Repo Driver: for an Installation administrator the tab links the setup guide and offers no Retry. Save repository access stays hidden while the stale binding remains.",
         steps: [
-          "Remove application. Save repository access appears, and the status says to save to continue without repository access.",
+          "Remove application. Save repository access appears, and the status says to save to continue without repository grants.",
         ],
         gap: "Simulated UI proof only; this preview does not configure a Repo Driver.",
       },
@@ -3179,6 +3180,27 @@ export function createAgentDetailScenarios({
           "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
         ],
         gap: "The failure is simulated; this story does not verify a live deployment.",
+      },
+      // Issue 8494.
+      deploymentFailedSnapshotConflict: {
+        group: "Pages/Agent detail",
+        name: "New version failed, immutable configuration changed",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "REVISION_SNAPSHOT_CONFLICT",
+          message:
+            "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+        },
+        description:
+          "v7 failed because Compute refused its immutable configuration after an Installation setting changed. OCC's step table says deploying again helps, because a new version gets a new configuration, so the recovery offers Deploy again first.",
+        steps: [
+          "At 1440 and 390 wide, read the message ending with 'Deploy a new version.', with no 'check the failed version's logs' sentence after it. Its first sentence ends with REVISION_SNAPSHOT_CONFLICT in code.",
+          "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
+          "Select Deploy again: the draft opens with its Deploy new version in view and focused, without deploying.",
+        ],
+        gap: "The failure is simulated; this story does not verify a live deployment or the cluster's ConfigMap.",
       },
       deploymentFailedCodexPolicy: {
         group: "Pages/Agent detail",

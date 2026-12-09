@@ -6,11 +6,15 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -275,12 +279,41 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 			fmt.Fprintln(r.opts.Out, runtimeFirstBuildNote)
 		}
 		r.progress("runtime-build")
-		if err := r.run(ctx, r.engine, args...); err != nil {
+		if err := r.buildRuntimeFromSource(ctx, args); err != nil {
 			return "", err
 		}
 	}
 	r.progress("runtime-import")
 	return r.importDevelopmentImage(ctx, s, image)
+}
+
+func (r *runner) buildRuntimeFromSource(ctx context.Context, args []string) error {
+	if r.engine != "podman" {
+		return r.run(ctx, r.engine, args...)
+	}
+
+	// Buildah can lose a layer between listing cached images and inspecting
+	// one of them (podman-container-tools/buildah#6688). Keep only enough
+	// stderr to match the final line, including its boundary and CRLF.
+	const missingLayer = "Error: checking if cached image exists from a previous build: getting top layer info: layer not known"
+	tail := &tailBuffer{limit: len(missingLayer) + 3}
+	first := *r
+	// Tee stderr without letting the two pipes race on a shared log writer.
+	var mu sync.Mutex
+	first.opts.Out = lockedOutput(r.opts.Out, &mu)
+	first.opts.Err = io.MultiWriter(lockedOutput(r.opts.Err, &mu), tail)
+	err := first.run(ctx, r.engine, args...)
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 125 {
+		return err
+	}
+	last := strings.TrimSuffix(strings.TrimSuffix(string(tail.Bytes()), "\n"), "\r")
+	if last != missingLayer && !strings.HasSuffix(last, "\n"+missingLayer) {
+		return err
+	}
+
+	fmt.Fprintln(r.opts.Out, "Podman lost a cached layer. Retrying the runtime build once.")
+	return r.run(ctx, r.engine, args...)
 }
 
 func (r *runner) appendBuildCAArgs(args []string) ([]string, error) {

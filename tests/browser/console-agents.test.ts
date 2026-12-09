@@ -338,7 +338,7 @@ test("Agent creation distinguishes unavailable repository choices from denied Ag
         hasText: REPOSITORY_ACCESS_NOT_CONFIGURED,
       })
       .innerText(),
-    /You can continue without repository access/,
+    /You can continue without repository grants/,
   );
   // Without repository access the intro offers only what the form has (finding 2423).
   await unavailablePage
@@ -958,6 +958,10 @@ test("Agent repository recovery with empty current policy requires an explicit n
   const startDraft = page.getByRole("button", { name: "Start a new draft" });
   await reload.click();
   await page.getByText(/Repository choices reloaded/).waitFor();
+  await openCreateTab(page, "repositories");
+  const empty = page.getByText(/No approved repositories are available/);
+  await empty.waitFor();
+  assert.doesNotMatch(await empty.innerText(), /You can continue/);
   assert.equal(await page.locator(".repository-options input").count(), 0);
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
   await page
@@ -991,7 +995,8 @@ test("Agent repository recovery with empty current policy requires an explicit n
   await startDraft.click();
   await useDefaultPreset(page);
   await openCreateTab(page, "repositories");
-  await page.getByText(/No approved repositories are available/).waitFor();
+  await empty.waitFor();
+  assert.match(await empty.innerText(), /You can continue without repository grants/);
   await openCreateTab(page, "basics");
   const attempt = submittedBody<CreateAgentBody>(agentPostRequests(requests, namespace.id)[0]);
   assert.ok(attempt.harnessAuth?.method === "credential_source");

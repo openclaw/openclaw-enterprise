@@ -1,4 +1,11 @@
-import { ErrorDetail as ErrorDetailSchema } from "@openclaw-enterprise/contracts";
+import { STATUS_CODES } from "node:http";
+import {
+  ErrorDetail as ErrorDetailSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationStatusSchema,
+  ScimTokenResultSchema,
+} from "@openclaw-enterprise/contracts";
 import { SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
 import type { RequestOperation } from "./types.ts";
 
@@ -174,6 +181,50 @@ export function createAuthRouteSchemas() {
     };
   }
 
+  const scimSchemas = [
+    { $id: "ScimAdministrationError", ...error },
+    { $id: "ScimConfigurationStatus", ...ScimConfigurationStatusSchema },
+  ];
+  const scimStatus = { $ref: "ScimConfigurationStatus#" };
+  function scimResponses(data: Record<string, unknown>, ...extraErrors: number[]) {
+    return {
+      200: { description: "OK", ...envelope(data) },
+      ...Object.fromEntries(
+        [400, 401, 403, 409, 503, ...extraErrors].map((code) => [
+          code,
+          { description: STATUS_CODES[code], $ref: "ScimAdministrationError#" },
+        ]),
+      ),
+    };
+  }
+  function readScim(operation: AuthOperation) {
+    return {
+      ...installationAdminMetadata(
+        operation,
+        "Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.",
+        "session_or_service_key",
+      ),
+      response: scimResponses(scimStatus),
+    };
+  }
+
+  function changeScim(operation: AuthOperation, returnsToken: boolean) {
+    const result = returnsToken ? ScimTokenResultSchema : ScimConfigurationMutationResultSchema;
+    return {
+      ...installationAdminMetadata(
+        operation,
+        "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "session_or_service_key",
+      ),
+      body: ScimConfigurationMutationSchema,
+      response: scimResponses(
+        { ...result, properties: { ...result.properties, status: scimStatus } },
+        413,
+        415,
+      ),
+    };
+  }
+
   function readAccount(operation: AuthOperation) {
     return {
       ...installationAdminMetadata(
@@ -311,6 +362,9 @@ export function createAuthRouteSchemas() {
   return {
     serviceKey,
     createAccount,
+    scimSchemas,
+    readScim,
+    changeScim,
     readAccount,
     changeAccount,
     readRecovery,

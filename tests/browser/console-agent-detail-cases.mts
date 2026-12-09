@@ -3253,7 +3253,7 @@ export function registerSharingCredentialsAndChannelsCases(
     // Repositories: the saved selection, read-only, with no choices read and no Retry or Save.
     await page
       .getByText(
-        "The version draft selects no repositories. The Agent runs without repository access.",
+        "This draft selects no repositories. Network policy may still allow the Agent to clone and fetch public repositories.",
       )
       .waitFor();
     await expectNoText(

@@ -2915,6 +2915,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "REPOSITORY_REVISION_STOPPED",
       "REPOSITORY_SESSION_NO_LONGER_CURRENT",
       "REPOSITORY_SESSION_RECOVERY_UNSAFE",
+      "REVISION_SNAPSHOT_CONFLICT",
       "SANDBOX_ADMISSION_LIMIT_REACHED",
       "SANDBOX_GATEWAY_UNAVAILABLE",
     ],
