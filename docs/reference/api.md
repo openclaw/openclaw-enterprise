@@ -5507,7 +5507,7 @@ Example request
 | `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.description` | `string` | No | — |
 | `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude"` | Yes | — |
+| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
 | `data.mcpServers` | `array<object>` | Yes | — |
 | `data.mcpServers[].bearerEnv` | `string` | No | — |
 | `data.mcpServers[].name` | `string` | Yes | — |
@@ -5605,7 +5605,7 @@ Example request
 | `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.description` | `string` | No | — |
 | `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude"` | Yes | — |
+| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
 | `data.mcpServers` | `array<object>` | Yes | — |
 | `data.mcpServers[].bearerEnv` | `string` | No | — |
 | `data.mcpServers[].name` | `string` | Yes | — |
