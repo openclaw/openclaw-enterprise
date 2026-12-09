@@ -358,11 +358,10 @@ function inspectMaterial(
   const modelSourceId = context.revision.credentialDeployment!.bindings.find(
     ({ consumer }) => consumer.kind === "model",
   )?.sourceRef.id;
-  const modelDelivery = deliveries.find((entry) => entry.sourceId === modelSourceId);
   const staticDeliveries = deliveries.filter(
     (entry) => !isRotatingSourceType(bindingSourceType(context, entry.sourceId)),
   );
-  if (!modelDelivery || !staticDeliveries.some((entry) => entry.sourceId === modelSourceId)) {
+  if (!staticDeliveries.some((entry) => entry.sourceId === modelSourceId)) {
     return undefined;
   }
   if (target.status && !matchesLauncher(target.status, versions, proofKey, staticDeliveries)) {
@@ -466,6 +465,16 @@ function observedRefreshTokens(target: Target, secret: V1Secret | undefined) {
   return readRefreshTokens(secret);
 }
 
+function effectiveExpiryMs(
+  deliveredExpiresAt: string | undefined,
+  statusExpiresAt: string | undefined,
+): number {
+  return Math.min(
+    Date.parse(deliveredExpiresAt ?? ""),
+    statusExpiresAt === undefined ? Infinity : Date.parse(statusExpiresAt),
+  );
+}
+
 function rotationState(
   context: CredentialDeploymentContext,
   { sourceRef, delivery, before }: Rotation,
@@ -492,11 +501,12 @@ function rotationState(
     }
   }
   // A missed delivery leaves this Pod on its previous token until retry or expiry.
+  // Honor any earlier custody deadline (e.g. a shortened or closed GitHub App token).
   const expiresAt = (refreshed ?? delivery).expiresAt;
   if (expiresAt === undefined) {
     return "changed";
   }
-  if (Date.parse(expiresAt) > Date.now()) {
+  if (effectiveExpiryMs(expiresAt, status.expiresAt) > Date.now()) {
     return "pending";
   }
   return status.current ? "changed" : "expired";
@@ -695,10 +705,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       const rotating = isRotatingSourceType(bindingSourceType(context, delivery.sourceId));
       // Custody that still holds this token gives its own deadline, which a shortened
       // or closed token has moved earlier.
-      const seedExpiry = Math.min(
-        Date.parse(delivery.expiresAt ?? ""),
-        status.expiresAt === undefined ? Infinity : Date.parse(status.expiresAt),
-      );
+      const seedExpiry = effectiveExpiryMs(delivery.expiresAt, status.expiresAt);
       if (rotating && target.status?.released === true) {
         rotations.push({ sourceRef, delivery, before: status.gitDelivery });
       } else if (rotating && seedExpiry > Date.now()) {
@@ -1115,10 +1122,12 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (existing && !matchesPodOwner(existing.metadata, target)) {
         refuse();
       }
+      if (existing?.metadata?.deletionTimestamp) {
+        throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
+      }
       // Read the Secret and verify the pinned Pod before resolving. A competing delivery then
       // conflicts on create or resourceVersion, and a missing, terminating, replaced, or unowned
-      // Pod never mints or decrypts credential material.
-      await this.assertRenewalAuthorized(source, copy, signal);
+      // Pod or terminating Secret never mints or decrypts credential material.
       const resolved = await resolve();
       signal.throwIfAborted();
       if (
@@ -1135,14 +1144,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         expiresAt: resolved.expiresAt,
       };
       await this.assertRenewalAuthorized(source, copy, signal);
-      if (isDeepStrictEqual(tokens[source.id], next) && !existing?.metadata?.deletionTimestamp) {
+      if (isDeepStrictEqual(tokens[source.id], next)) {
         return;
       }
       const data = projectionData("tokens.json", { tokens: { ...tokens, [source.id]: next } });
       if (existing) {
-        if (existing.metadata?.deletionTimestamp) {
-          throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
-        }
         const resourceVersion = existing.metadata?.resourceVersion;
         if (!resourceVersion) {
           throw new DependencyUnavailableError(

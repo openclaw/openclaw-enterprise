@@ -15,6 +15,9 @@ import {
 
 type GrantInput = Parameters<NonNullable<ControllerOptions["agentModelGrant"]>>[0];
 
+const STAGED_MODEL_GRANT_ERROR =
+  "Staged Strands Box requires an approved OpenAI Source in its configured Namespace on a dedicated Codex Harness without unapproved consumers.";
+
 /** Box can enforce only whole-Agent routes. OCC checks Source grants for each deployment. */
 export function strandsBoxAgentModelGrant({
   agent,
@@ -41,17 +44,13 @@ export function strandsBoxAgentModelGrant({
     (!("agentId" in agent) &&
       (Object.keys(agent.plugins ?? {}).length !== 0 || agent.networkProxy !== undefined))
   ) {
-    throw new ResourceStateConflictError(
-      "Staged Strands Box requires an approved OpenAI Source in its configured Namespace on a dedicated Codex Harness without unapproved consumers.",
-    );
+    throw new ResourceStateConflictError(STAGED_MODEL_GRANT_ERROR);
   }
   if ("agentId" in agent) {
     try {
       validateStockRevision(agent, sandbox.stockPolicyCapabilities);
     } catch {
-      throw new ResourceStateConflictError(
-        "Staged Strands Box requires an approved OpenAI Source in its configured Namespace on a dedicated Codex Harness without unapproved consumers.",
-      );
+      throw new ResourceStateConflictError(STAGED_MODEL_GRANT_ERROR);
     }
   }
   return STOCK_RESPONSES_MATCH;

@@ -1893,7 +1893,11 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   configMap.data!["workload.json"] = JSON.stringify(manifestWithSecondRotating);
 
   let renewalAllowed = true;
-  proxy.bindRenewalAuthorizer(async () => renewalAllowed);
+  let renewalAuthChecks = 0;
+  proxy.bindRenewalAuthorizer(async () => {
+    renewalAuthChecks += 1;
+    return renewalAllowed;
+  });
   const twoReaderBarrier = () => {
     let arrived = 0;
     let release!: () => void;
@@ -2137,11 +2141,16 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   }
 
   // An expired held GitHub App token behind deliveryPending = true must report changed
-  // rather than remaining pending indefinitely.
+  // rather than remaining pending indefinitely — including when custody shortened or closed
+  // status.expiresAt earlier than the Pod's delivered expiresAt.
   const previousRepoVer = repoVer;
   repoVer = randomUUID();
   currentVersions[repoSourceId] = repoVer;
   deliveryPending = true;
+  assert.deepEqual(await status(), { state: "pending" });
+  custodyDeadline = new Date(now - 1_000).toISOString();
+  assert.deepEqual(await status(), changed);
+  custodyDeadline = undefined;
   assert.deepEqual(await status(), { state: "pending" });
   now = expiry;
   assert.deepEqual(await status(), changed);
@@ -2151,8 +2160,21 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   currentVersions[repoSourceId] = previousRepoVer;
   assert.deepEqual(await status(), { state: "ready" });
 
-  // A missing Pod or unreadable listener receipt must fail with DependencyUnavailableError
-  // before resolve() decrypts or mints credential material.
+  // A single-attempt renewal runs two authorization checks (pre-resolve and pre-write), not three.
+  renewalAuthChecks = 0;
+  await proxy.notifyCredentialUpdated(
+    { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+    async () => ({
+      credential: finalToken,
+      version: repoVer,
+      expiresAt: sourceExpiry,
+    }),
+    context.signal,
+  );
+  assert.equal(renewalAuthChecks, 2);
+
+  // A missing Pod, unreadable listener receipt, or terminating refresh Secret must fail with
+  // DependencyUnavailableError before resolve() decrypts or mints credential material.
   const savedPods = pods.splice(0, pods.length);
   try {
     await assert.rejects(
@@ -2180,6 +2202,20 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     );
   } finally {
     resources.set(listenerKey, savedListener);
+  }
+  const refreshSecret = resources.get(refreshKey) as V1Secret;
+  refreshSecret.metadata!.deletionTimestamp = new Date();
+  try {
+    await assert.rejects(
+      proxy.notifyCredentialUpdated(
+        { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+        async () => assert.fail("Terminating refresh Secret must refuse before resolve()"),
+        context.signal,
+      ),
+      { name: "DependencyUnavailableError" },
+    );
+  } finally {
+    delete refreshSecret.metadata!.deletionTimestamp;
   }
 
   // A stopped, withdrawn, or IAM-revoked target refuses renewal before resolve().
@@ -4127,47 +4163,25 @@ test("strandsBoxAgentModelGrant refuses draft plugins or networkProxy and maps r
     await createBoxRenewalAuthorizerFixture(t);
   const draftAgent = await store.read((view) => view.agents.findAgent(namespaceId, agentId));
   assert.ok(draftAgent);
-
-  assert.deepEqual(
+  const check = (agent: Parameters<typeof strandsBoxAgentModelGrant>[0]["agent"]) =>
     strandsBoxAgentModelGrant({
-      agent: draftAgent,
+      agent,
       sandbox: grantDriver,
       source: modelSource,
       harness: combinedRevision.harness,
-    }),
-    STOCK_RESPONSES_MATCH,
-  );
+    });
+
+  assert.deepEqual(check(draftAgent), STOCK_RESPONSES_MATCH);
   assert.throws(
-    () =>
-      strandsBoxAgentModelGrant({
-        agent: { ...draftAgent, plugins: { diffs: { enabled: true } } },
-        sandbox: grantDriver,
-        source: modelSource,
-        harness: combinedRevision.harness,
-      }),
+    () => check({ ...draftAgent, plugins: { diffs: { enabled: true } } }),
     ResourceStateConflictError,
   );
   assert.throws(
-    () =>
-      strandsBoxAgentModelGrant({
-        agent: { ...draftAgent, networkProxy: { url: "http://proxy.internal:3128" } },
-        sandbox: grantDriver,
-        source: modelSource,
-        harness: combinedRevision.harness,
-      }),
+    () => check({ ...draftAgent, networkProxy: { url: "http://proxy.internal:3128" } }),
     ResourceStateConflictError,
   );
   assert.throws(
-    () =>
-      strandsBoxAgentModelGrant({
-        agent: {
-          ...combinedRevision,
-          networkProxy: { url: "http://proxy.internal:3128" },
-        },
-        sandbox: grantDriver,
-        source: modelSource,
-        harness: combinedRevision.harness,
-      }),
-    (error: unknown) => error instanceof ResourceStateConflictError,
+    () => check({ ...combinedRevision, networkProxy: { url: "http://proxy.internal:3128" } }),
+    ResourceStateConflictError,
   );
 });
