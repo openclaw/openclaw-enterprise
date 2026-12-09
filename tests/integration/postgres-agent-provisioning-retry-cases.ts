@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import pg from "pg";
+import { AgentAuditResponse } from "../../packages/contracts/src/api/agent-audit.ts";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
@@ -27,6 +28,7 @@ import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transp
 
 import {
   createFixture,
+  grantProvisioningAuditRead,
   createProvisioningConfigurationDriver,
   createModelSource,
   identifier,
@@ -235,12 +237,15 @@ export function registerRetryCases() {
       assert.equal(retried.data.phase, "admitted");
 
       const workId = admitted.data.provisioning.workId;
-      const requeued = await fixture.pool.query<{ request_id: string | null }>(
-        `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
+      const requeued = await waitFor("both provisioning requests", async () => {
+        const observed = await fixture.pool.query<{ request_id: string | null }>(
+          `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
          FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
            AND details->>'workId' = $1 ORDER BY occurred_at, id`,
-        [workId],
-      );
+          [workId],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(requeued.rows, [
         { request_id: admitted.body.meta.requestId },
         { request_id: retried.body.meta.requestId },
@@ -261,19 +266,22 @@ export function registerRetryCases() {
       fixture.cancelProvisioningAtTeardown(namespace.id, succeeded.agentId);
 
       // Success names the persisted Agent and the worker claim that closed provisioning.
-      const evidence = await fixture.pool.query<{
-        resource_kind: string | null;
-        resource_id: string | null;
-        work_state: string | null;
-      }>(
-        `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
+      const evidence = await waitFor("completed provisioning linked to its claim", async () => {
+        const observed = await fixture.pool.query<{
+          resource_kind: string | null;
+          resource_id: string | null;
+          work_state: string | null;
+        }>(
+          `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
          FROM occ.audit_events AS result
          JOIN occ.audit_events AS claim ON claim.id = result.details->>'attemptId'
          WHERE result.action = 'openclaw.controller_work.completed'
            AND result.details->>'workId' = $1 AND claim.details->>'workId' = $1
            AND claim.action = 'openclaw.controller_work.claimed'`,
-        [workId],
-      );
+          [workId],
+        );
+        return observed.rows.length >= 1 ? observed : undefined;
+      });
       assert.deepEqual(evidence.rows, [
         { resource_kind: "agent", resource_id: succeeded.agentId, work_state: "succeeded" },
       ]);
@@ -1072,6 +1080,57 @@ export function registerRetainedPlanCase() {
         [namespace.id, failed.agentId],
       );
       assert.equal(revisions.rowCount, 1);
+
+      // A claim before Agent creation belongs to the Namespace. Once the checkpoint
+      // names the Agent, its failed attempt and the retry belong on that Agent alone.
+      const workId = admitted.data.provisioning.workId;
+      const attempts = await waitFor("provisioning claim and settlement records", async () => {
+        const { rows } = await fixture.pool.query<{
+          id: string;
+          resource_kind: string;
+          resource_id: string;
+          action: string;
+          attempt_id: string;
+        }>(
+          `SELECT id, resource_kind, resource_id, action, details->>'attemptId' AS attempt_id
+           FROM occ.audit_events WHERE details->>'workId' = $1
+             AND action IN ('openclaw.controller_work.claimed', 'reconcile', 'openclaw.controller_work.completed')
+           ORDER BY occurred_at, id`,
+          [workId],
+        );
+        const first = rows.find((row) => row.action === "openclaw.controller_work.claimed");
+        const failure = rows.find((row) => row.action === "reconcile");
+        const completed = rows.find((row) => row.action === "openclaw.controller_work.completed");
+        const retry = rows.find((row) => row.id === completed?.attempt_id);
+        return first && failure && retry && completed
+          ? { first, failure, retry, completed }
+          : undefined;
+      });
+      assert.equal(attempts.first.resource_kind, "namespace");
+      assert.equal(attempts.first.resource_id, namespace.id);
+      assert.notEqual(attempts.retry.id, attempts.first.id);
+
+      await grantProvisioningAuditRead(fixture, namespace.id, [succeeded.agentId, other.data.id]);
+      const read = async (agentId: string) => {
+        const audit = await fixture.requestChecked(
+          AgentAuditResponse,
+          "GET",
+          `/namespaces/${namespace.id}/agents/${agentId}/audit-events`,
+        );
+        assert.equal(audit.status, 200);
+        return audit.data.events;
+      };
+      const own = await read(succeeded.agentId);
+      const peer = await read(other.data.id);
+      assert.ok(!own.some(({ id }) => id === attempts.first.id));
+      for (const [record, event] of [
+        [attempts.retry, "work_claimed"],
+        [attempts.failure, "work_result"],
+        [attempts.completed, "work_completed"],
+      ] as const) {
+        assert.equal(own.find(({ id }) => id === record.id)?.event, event);
+        assert.ok(!peer.some(({ id }) => id === record.id));
+      }
     },
   );
 }

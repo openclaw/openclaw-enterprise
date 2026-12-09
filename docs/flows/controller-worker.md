@@ -28,17 +28,16 @@ See the [controller reference](../reference/controller.md) and
 ```mermaid
 graph TD
     subgraph Admission["HTTP API and PostgreSQL"]
-        A["Authenticate and authorize the mutation"] --> B["Commit state, audit, and work together"]
+        A["Authenticate and authorize the mutation"] --> B["Commit business state and work"]
     end
     subgraph Worker["Independent controller worker"]
         C["Validate startup and attach lifecycle Drivers"] --> D["Recover expired claims and claim eligible work"]
         B --> D
         D -->|claim saved| E["Reload exact resources and current IAM state"]
-        D -->|claim audit insert fails| D
         E --> F{"Authorized and valid?"}
         F -->|scoped deployment| S{"Dispatch fence passes?"}
         S -->|yes| G["Invoke Compute under the claim"]
-        S -->|no| H["Persist refusal and audit"]
+        S -->|no| H["Persist refusal; queue observation"]
         F -->|other work| G
         F -->|no| H
         G --> I{"Observed result"}
@@ -116,9 +115,7 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. With auditing, PostgreSQL commits
-the claim and `controller_work.claimed` together before processing. Audit failure
-leaves work queued. Attempt IDs remain unique across refunds. Lease tokens stay private.
+`FOR UPDATE SKIP LOCKED` protects claims. PostgreSQL commits the claim before processing and attempts `controller_work.claimed` independently. Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds. Lease tokens stay private.
 
 If shutdown starts during `claim()`, the worker defers the unprocessed claim
 under its lease, restoring the attempt. Audited claims record `WORKER_STOPPING`

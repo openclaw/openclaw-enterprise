@@ -5,7 +5,9 @@ and [switching to named providers](#upgrade-from-single-provider-to-multiple-oid
 
 Follow this procedure before installing a release that replaces direct GitHub
 sign-in with [OIDC enrollment](../../reference/authentication/team-enrollment.md).
-Qualify the selected broker before reopening access.
+Qualify the selected broker before reopening access. If you plan to enable
+[SCIM](scim-users.md#enable-directory-provisioning), verify the recovery administrator
+and the mapping between directory users and signed identities first.
 
 The outcome is one OCE account per existing person, with the same user ID,
 Principal, resource ownership, and grants. OIDC sign-in must work before removing
@@ -187,6 +189,7 @@ separately from new sign-ins.
 Check for dollar signs before upgrading, even if you keep the single provider
 under `auth.oidc`. In Helm values or the installation profile, enter the exact
 issuer, endpoint URLs, button label and enrollment values the API should use.
+For a flat Helm scope override, enter the exact scopes in `auth.oidc.scopes`.
 The chart now preserves dollar signs for both single and named providers.
 
 If the old chart needed `team$$ops` to give the API `team$ops`, enter `team$ops`
@@ -229,6 +232,11 @@ refuses an ineligible one.
 Use a chart and controller that support named providers. Install a Console
 that reads `oidcProviders`. Make this configuration change separately from
 an image upgrade.
+
+Keep flat OIDC settings if you use SCIM. Named Helm providers do not accept
+an explicit `auth.oidc.scopes` override. Removing it can change the claims
+your provider returns. Verify that the default scopes supply the claims
+you need before switching.
 
 Follow [Change or restore providers](oidc-operations.md#change-or-restore-providers)
 for every switch, including rollback. Prepare these settings before stopping writers.

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: 2026-12-06
-last_updated_session: authoring-run/39c43220-0259-4a69-a4dc-46ebca196479
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Agent Presets flow
@@ -152,8 +152,7 @@ explicitly request this isolation level. On PostgreSQL, `holdAuthority`
 locks the request session when present, then takes the shared IAM configuration
 lock. OCC checks `preset:delete` before lookup and locks the Namespace.
 `deletePresetInState` rechecks permission, locks the target and deletes its
-AccessBindings and the Preset. The handler commits the deletion and audit
-together. Locks last until the transaction ends.
+AccessBindings and the Preset. The handler stages an observation for [delivery after commit](audit-ledger.md). Locks last until the transaction ends.
 
 AccessBinding deletion takes the same Namespace lock. With Native IAM on
 PostgreSQL at `READ COMMITTED`, the recheck sees withdrawals committed during
@@ -299,6 +298,8 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-06 15:10: Trace Preset choice before token storage. (authoring-run/39c43220-0259-4a69-a4dc-46ebca196479 - e55715e7642463a2a4016b53477c81640d4d34f4)
 - 2026-12-05 05:29: Trace model selection from a Preset method or Source ID through the shared editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - f26d600cf597f7d9f9cbe7ca5acceb60c48d25ef)

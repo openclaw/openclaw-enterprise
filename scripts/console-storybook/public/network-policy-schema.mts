@@ -22,10 +22,10 @@ export default {
             type: "string",
             title: "Destination hostname",
             description:
-              "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+              "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
             minLength: 1,
             maxLength: 253,
-            pattern: "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+            pattern: "^[a-z0-9*.-]+$",
           },
           ports: {
             type: "array",

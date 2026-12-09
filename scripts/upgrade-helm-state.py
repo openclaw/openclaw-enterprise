@@ -215,7 +215,8 @@ def flat_oidc_literals(resources, namespace, *, live=False):
         name = entry["name"]
         if name not in ("OCC_AUTH_OIDC_ISSUER", "OCC_AUTH_OIDC_AUTHORIZATION_URL",
                         "OCC_AUTH_OIDC_TOKEN_URL", "OCC_AUTH_OIDC_JWKS_URL",
-                        "OCC_AUTH_OIDC_DISPLAY_NAME", "OCC_AUTH_OIDC_ENROLLMENT"):
+                        "OCC_AUTH_OIDC_DISPLAY_NAME", "OCC_AUTH_OIDC_ENROLLMENT",
+                        "OCC_AUTH_OIDC_SCOPES"):
             continue
         value = entry["value"]
         require(name not in result and isinstance(value, str) and "valueFrom" not in entry,

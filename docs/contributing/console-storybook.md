@@ -197,7 +197,9 @@ In **Pages/Settings → Nested Driver values**, expand a Driver and switch betwe
 stay intact and the open groups remain open. Scroll the long page to verify that
 the account control stays at the viewport bottom. Open its menu at both ends of
 the page, with Debug mode off and on. Repeat on a phone and open the
-navigation drawer; the page must not scroll horizontally.
+navigation drawer; the page must not scroll horizontally. The OpenShell Sandbox's
+JSON shows the managed workspace mount at `/sandbox/oce/workspace`, with no
+integration selector or operator Workspace resources.
 
 When changing the Settings Driver access stories, build and serve the preview
 and open each indexed story in a fresh browser context. Inspect the embedded

@@ -6,7 +6,8 @@ current behavior from remaining design work.
 
 ## Implementation status
 
-OCC authorizes use of each bound Credential Source. TokenService owns its
+OCC authorizes use of each bound Credential Source with
+[asynchronous mutation audit](../flows/audit-ledger.md). TokenService owns its
 credentials. Compute manages copies for approved workloads. Credential Proxy
 can authenticate a request while keeping the upstream value outside the Harness.
 General model

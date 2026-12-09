@@ -3,11 +3,13 @@ import type { codexRpc, list, parseJson, record, text } from "./wire.ts";
 export async function probePackagedCodex(
   {
     historicalCodex,
+    codexArtifactBinaries,
     verifyPackagedRepositoryRestSkill,
     stagingCodexVersion,
     deadlineMs,
   }: {
     historicalCodex: boolean;
+    codexArtifactBinaries: readonly string[];
     verifyPackagedRepositoryRestSkill: boolean;
     stagingCodexVersion: string;
     deadlineMs: number;
@@ -170,14 +172,19 @@ export async function probePackagedCodex(
     harnessCodex.startsWith("/"),
     "codexExecutable() fell back to " + harnessCodex + " on PATH " + process.env.PATH,
   );
-  assert.equal(realpathSync(harnessCodex), realpathSync(platformBinary));
+  const executable = realpathSync(harnessCodex);
+  assert.equal(executable, realpathSync(platformBinary));
+  // The historical controller predates OpenShell's binary-scoped artifact rules.
+  if (!historicalCodex) {
+    assert.ok(
+      codexArtifactBinaries.includes(executable),
+      "OpenShell artifact policy does not authorize the packaged Codex executable " + executable,
+    );
+  }
   const platformBinarySha256 = createHash("sha256")
     .update(readFileSync(platformBinary))
     .digest("hex");
-  const platformInventoryPath = relative(
-    "/app/node_modules/openclaw",
-    realpathSync(platformBinary),
-  );
+  const platformInventoryPath = relative("/app/node_modules/openclaw", executable);
   assert.ok(
     !platformInventoryPath.startsWith(".."),
     "Codex platform binary must live under the inventoried OpenClaw package root.",

@@ -2140,6 +2140,13 @@ exec "$0.fixture" "$@"
           const drivers = evidenceObject(selected.drivers, "OpenShell Drivers");
           installation.backend = selected.backend;
           installation.drivers.sandbox = drivers.sandbox;
+          const compute = evidenceObject(installation.drivers.compute, "Compute Driver");
+          evidenceObject(
+            compute.configuration,
+            "Compute configuration",
+          ).servicePrincipalCredentials = {
+            mode: "disabled",
+          };
           installation.drivers.credential_gateway = drivers.credential_gateway;
           return installation;
         },
@@ -3103,6 +3110,9 @@ exec "$0.fixture" "$@"
     // The real upgrade command renders the candidate independently.
     for (const [scenario, input, installed, live, refusal] of [
       ["legacy group", group, group, group, changed],
+      ["scopes legacy dollar", group, group, group, changed],
+      ["scopes reference", reference, reference, reference, uncertain],
+      ["scopes already escaped", group, escaped, escaped, null],
       ["only Helm differs", group, group, escaped, changed],
       ["only live differs", group, escaped, group, changed],
       ["missing live enrollment", group, escaped, null, changed],
@@ -3117,6 +3127,8 @@ exec "$0.fixture" "$@"
     ] as const) {
       await t.test(scenario, async (t) => {
         const issuer = scenario === "issuer reference";
+        const scopes = scenario.startsWith("scopes ");
+        const scopeList = (token: string) => `openid ${token}`;
         const base = "https://sso.example.test";
         const enrollment = (value: string) => ({
           admission: { anyOf: [value], groupsClaim: "groups" },
@@ -3138,7 +3150,8 @@ exec "$0.fixture" "$@"
                   authorizationUrl: base + "/authorize",
                   tokenUrl: base + "/token",
                   jwksUrl: base + "/keys",
-                  enrollment: enrollment(issuer ? "team" : input),
+                  enrollment: enrollment(issuer || scopes ? "team" : input),
+                  ...(scopes ? { scopes: scopeList(input) } : {}),
                 },
               },
             }),
@@ -3165,11 +3178,20 @@ exec "$0.fixture" "$@"
         const container = podContainers(pod.spec).find((item) => item.name === "api");
         assert.ok(container);
         const env = containerEnvironment(container);
-        const name = issuer ? "OCC_AUTH_OIDC_ISSUER" : "OCC_AUTH_OIDC_ENROLLMENT";
+        let name = "OCC_AUTH_OIDC_ENROLLMENT";
+        if (issuer) {
+          name = "OCC_AUTH_OIDC_ISSUER";
+        } else if (scopes) {
+          name = "OCC_AUTH_OIDC_SCOPES";
+        }
         const entry = env.find((item) => item.name === name);
         assert.ok(entry);
-        const setting = (value: string) =>
-          issuer ? base + "/" + value : JSON.stringify(enrollment(value));
+        const setting = (value: string) => {
+          if (scopes) {
+            return scopeList(value);
+          }
+          return issuer ? base + "/" + value : JSON.stringify(enrollment(value));
+        };
 
         const state = await f.state();
         const literals: Record<string, string> = {};
@@ -3413,11 +3435,7 @@ exec "$0.fixture" "$@"
         const inactiveExecution = scenario === "inactive-execution" || inactiveManagedExecution;
         const executionName = managedExecution ? kubernetesNamespaceName("ns_test") : namespace;
         const twoCluster =
-          scenario === "foreign" ||
-          collision ||
-          inactiveExecution ||
-          foreignExecution ||
-          missingExecution;
+          scenario === "foreign" || inactiveExecution || foreignExecution || missingExecution;
         const foreign = scenario === "foreign" || scenario === "foreign-single";
         const missing = scenario === "missing";
         const inactive =
@@ -3860,6 +3878,16 @@ exec "$0.fixture" "$@"
             ),
             failure.stderr,
           );
+          await assertStoppedBeforeWriters(f);
+        } else if (missingExecution) {
+          // The Worker can check the Gateway even though this two-cluster candidate
+          // has no execution Sandbox for the API's automatic redeployment check.
+          assert.match(
+            await f.readEvidence("preflight-worker.log"),
+            /^channel-direct-egress-guard-no-refusal$/m,
+          );
+          assert.match(failure.stderr, /Agent agt_test .*runs without an execution Sandbox/);
+          assert.deepEqual(f.stopRequests, []);
           await assertStoppedBeforeWriters(f);
         } else if (legacyProxyUnsettled) {
           assert.equal(failure.code, 1);

@@ -14,6 +14,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { RemovedAccessBinding } from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { BINDING_SUBJECT_INELIGIBLE } from "../helpers/refusal-text.mjs";
 
@@ -53,7 +54,7 @@ interface DeletionAuditRow {
 }
 
 test(
-  "Agent delete audit lists every AccessBinding and Restriction the deletion finalizer removes",
+  "Agent deletion request does not predict finalizer removals or wait for audit enrichment",
   requiresPostgres,
   async (t) => {
     const { pool, principal, inject, deployAgent } = await createPostgresAgentApp(t, {
@@ -203,17 +204,18 @@ test(
 
     const deleting = await inject("DELETE", `/namespaces/${namespace.id}/agents/${agent.id}`);
     assert.equal(deleting.statusCode, 202, deleting.body);
-    const event = await pool.query<DeletionAuditRow>(
-      `SELECT details FROM occ.audit_events
+    const event = await waitFor("Agent deletion request record", async () => {
+      const observed = await pool.query<DeletionAuditRow>(
+        `SELECT details FROM occ.audit_events
        WHERE action = 'openclaw.agents.delete' AND resource_id = $1`,
-      [agent.id],
-    );
+        [agent.id],
+      );
+      return observed.rows.length >= 1 ? observed : undefined;
+    });
     assert.equal(event.rowCount, 1);
     const details = event.rows[0]?.details;
-    assert.ok(details?.accessBindingsRemovedOnCompletion);
-    assert.ok(details.restrictionsRemovedOnCompletion);
-    assert.deepEqual([...details.accessBindingsRemovedOnCompletion].sort(byId), expected);
-    assert.deepEqual([...details.restrictionsRemovedOnCompletion].sort(byId), expectedRestrictions);
+    assert.equal(details?.accessBindingsRemovedOnCompletion, undefined);
+    assert.equal(details?.restrictionsRemovedOnCompletion, undefined);
 
     // The deleting Agent admits no new binding the list would miss.
     const deletedTarget: Refusal = [

@@ -2426,6 +2426,7 @@ async function createNativeModelConsoleFixture(
     gatewayClient: workspaceGatewayClient(),
   });
   // Kubernetes API is controlled; the actual selected Drivers and admission route are used.
+  assert.ok(runtime.secretDriver);
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {

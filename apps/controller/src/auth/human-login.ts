@@ -48,6 +48,7 @@ export interface HumanLoginProviders {
   readonly recoveryUserId: string;
   readonly google?: GoogleLoginConfiguration;
   readonly oidcProviders?: readonly ConfiguredOidcProvider<ResolvedOidcLoginConfiguration>[];
+  readonly scimSource?: string;
   /** `recovery-only` admits only the recovery account's password; absent admits every one. */
   readonly passwordSignIn?: "recovery-only";
 }
@@ -133,13 +134,25 @@ function oidcProvider(
   configured: ConfiguredOidcProvider<ResolvedOidcLoginConfiguration>,
   baseURL: string,
   deadlineMs: number | undefined,
+  scimSource: string | undefined,
 ): ExternalProvider {
   const { config, route } = configured;
   const providerId = oidcProviderId(config);
   const callbackURL = new URL(`/api/auth/providers/${route}/callback`, baseURL).href;
+  const configurationId =
+    scimSource === undefined && config.scopes === undefined
+      ? (config.enrollment?.policyId ?? digest("null"))
+      : digest(
+          JSON.stringify({
+            enrollment: config.enrollment?.policyId ?? null,
+            source: scimSource ?? null,
+            anchor: scimSource === undefined ? null : (config.directoryAnchor ?? "sub"),
+            scopes: config.scopes ?? null,
+          }),
+        );
   return {
     providerId,
-    attemptProviderId: `${providerId}:${digest(config.clientSecret)}:${config.enrollment?.policyId ?? digest("null")}`,
+    attemptProviderId: `${providerId}:${digest(config.clientSecret)}:${configurationId}`,
     callbackURL,
     authorizationURL: (secret, state, codeVerifier) =>
       oidcAuthorizationURL(config, state, codeVerifier, callbackURL, oidcNonce(secret, state)),
@@ -229,7 +242,7 @@ export function createHumanLogin(
     route: configured.route,
     label: configured.config.displayName,
     authorizationUrl: configured.config.authorizationUrl,
-    provider: oidcProvider(configured, baseURL, providerDeadlineMs),
+    provider: oidcProvider(configured, baseURL, providerDeadlineMs, config.scimSource),
   }));
   const secure = new URL(baseURL).protocol === "https:";
   const bindingCookie = secure ? "__Host-occ_login_attempt" : "occ_login_attempt";
@@ -593,11 +606,21 @@ export function createHumanLogin(
                 }
                 return rejectExternal(name, exchange.denial, audit);
               }
-              let snapshot = await state.snapshotExternal(
-                provider.providerId,
-                exchange.subject,
-                attempt.createdAt,
-              );
+              let snapshot: Awaited<ReturnType<PostgresHumanAuthentication["snapshotExternal"]>>;
+              try {
+                snapshot = await state.snapshotExternal(
+                  provider.providerId,
+                  exchange.subject,
+                  attempt.createdAt,
+                );
+              } catch (error) {
+                if (error instanceof ResourceConflictError) {
+                  return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
+                    subject: exchange.subject,
+                  });
+                }
+                throw error;
+              }
               if (snapshot === undefined) {
                 return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                   subject: exchange.subject,

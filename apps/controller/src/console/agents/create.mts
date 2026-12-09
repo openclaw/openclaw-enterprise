@@ -2325,7 +2325,7 @@ function renderAgentForm(
       return `Repository-scoped Agent creation returned a known rejection. Configuration ${configurationId} remains saved. Reload repository choices to retry, or start a new draft.`;
     }
     if (repositories.missingRequiredSelection()) {
-      return "Choose at least one approved repository on the Repositories tab to retry. To continue without one, select Start a new draft.";
+      return "Choose at least one approved repository on the Repositories tab to retry. To continue without repository grants, select Start a new draft.";
     }
     return repositories.scoped()
       ? "Review the selected GitHub repositories against the current limits before retrying."
@@ -3507,7 +3507,7 @@ function renderAgentForm(
         } else {
           nextStatus = repositories.bindings().length
             ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
-            : "Save this account on the draft. The Agent has no GitHub access until an editor selects repositories and the draft is deployed.";
+            : "Save this account on the draft. To grant access through this account, select repositories and deploy the draft.";
         }
       } else if (!modeUnavailable && directCredentialSources.hasRows()) {
         // Direct rows take the draft path even where the Installation provisions on create.

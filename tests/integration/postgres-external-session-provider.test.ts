@@ -10,6 +10,7 @@ import {
   fakeOidc,
   fixtureOidcIssuer,
   googleUpgradeSettings,
+  memoryLogger,
   oidcUpgradeSettings,
 } from "../helpers/production-sign-in.mjs";
 import { fakeGoogle, googleSignIn } from "../helpers/google-sign-in.ts";
@@ -24,6 +25,7 @@ import {
 import {
   accountPrincipalId,
   attachOidc,
+  events,
   first,
   namedOidcProviders,
   oidcSignIn,
@@ -32,6 +34,7 @@ import {
   signedInHeaders,
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import type { SignInSettings } from "../helpers/sign-in-chart.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 
 const googleClientId = "session-provider.apps.googleusercontent.com";
 const oidcClientId = "session-provider-oidc-client";
@@ -127,12 +130,19 @@ test(
       return app;
     }
 
+    const log = memoryLogger();
     async function restart(options: ProviderOptions = {}, overrides: SecretOverrides = {}) {
       await app?.close();
       app = undefined;
+      // close() drains this app's writer, but a shutdown timeout can lose observations.
+      const gap = events(log.events.splice(0)).some(
+        ({ event, state }) => event === "audit.delivery_health" && state === "gap",
+      );
       app = await composeApp(settingsFor(admin.id, options), {
         secrets: { ...secrets, ...overrides },
+        logger: log.logger,
       });
+      assert.equal(gap, false, "session audits must finish delivery without gaps");
     }
     // One session of the member per sign-in method, all under the full configuration.
     async function signInEverywhere(): Promise<SessionCookies> {
@@ -164,9 +174,10 @@ test(
       (await state.transact((unit) => unit.audit.list())).filter(
         ({ action }) => action === "authentication.session.end",
       );
+    const endedIds = async () => new Set((await ended()).map(({ id }) => id));
     const memberPrincipal = () => accountPrincipalId(pool, member.id);
-    async function assertSessionEnded(before: number, providerId: string) {
-      const audits = (await ended()).slice(before);
+    async function assertSessionEnded(before: ReadonlySet<string>, providerId: string) {
+      const audits = (await ended()).filter(({ id }) => !before.has(id));
       assert.equal(audits.length, 1, `one audit for the ${providerId} session`);
       const audit = first(audits);
       assert.equal(audit.kind, "mutation");
@@ -191,15 +202,25 @@ test(
       overrides: SecretOverrides,
       gone: ExternalProvider,
     ) {
-      const before = (await ended()).length;
-      await restart(options, overrides);
+      const before = await endedIds();
       const expected = Object.fromEntries(kinds.map((kind) => [kind, kind !== gone]));
-      assert.deepEqual(await live(cookies), expected);
-      // A second read neither revives the session nor audits it again.
-      assert.deepEqual(await live(cookies), expected);
+      try {
+        await restart(options, overrides);
+        // The previous writer has stopped. Only reading the session should end it.
+        assert.deepEqual(await endedIds(), before);
+        assert.deepEqual(await live(cookies), expected);
+        // A second read neither revives the session nor audits it again.
+        assert.deepEqual(await live(cookies), expected);
+        await waitUntil(`the ${gone} session end audit`, async () =>
+          (await ended()).some(
+            ({ id, details }) => !before.has(id) && details?.providerId === instances[gone],
+          ),
+        );
+      } finally {
+        await restart();
+      }
       await assertSessionEnded(before, instances[gone]);
       // Restoring the configuration does not revive an ended session.
-      await restart();
       assert.deepEqual(await live(cookies), expected);
     }
 
@@ -220,14 +241,15 @@ test(
 
     await t.test("an unchanged configuration keeps every session", async () => {
       const cookies = await signInEverywhere();
-      const before = (await ended()).length;
+      const before = await endedIds();
       await restart();
       assert.deepEqual(await live(cookies), {
         password: true,
         google: true,
         oidc: true,
       });
-      assert.equal((await ended()).length, before);
+      await restart();
+      assert.deepEqual(await endedIds(), before);
     });
 
     await t.test("an OIDC issuer change ends only OIDC sessions", async () => {
@@ -377,9 +399,9 @@ test(
         assert.equal(await user(callbackCookie("oidc", validPartner)), member.id);
 
         // Removing a provider ends its session on first read, with one audit even after a second read.
-        const beforeRemoval = (await ended()).length;
+        const beforeRemoval = await endedIds();
         await restartNamed("partner");
-        assert.equal((await ended()).length, beforeRemoval, "no session-end audit at startup");
+        assert.deepEqual(await endedIds(), beforeRemoval, "no session-end audit at startup");
         await assertOtherSessions();
         assert.equal(
           (await passwordSignIn(runningApp(), origin, admin, address())).statusCode,
@@ -387,6 +409,7 @@ test(
         );
         assert.equal(await currentSession(runningApp(), corpCookie), null);
         assert.equal(await currentSession(runningApp(), corpCookie), null);
+        await restartNamed("partner");
         await assertSessionEnded(beforeRemoval, corpProviderId);
         await assertOtherSessions();
 
@@ -395,13 +418,14 @@ test(
         const freshCorp = await startCorp();
         const freshCookie = callbackCookie("oidc", await freshCorp.callback(runningApp()));
         assert.equal(await user(freshCookie), member.id);
-        const beforeChange = (await ended()).length;
+        const beforeChange = await endedIds();
         await restartNamed("corp,partner", {
           "occ-oidc-corp/client-id": "session-corp-client-rotated",
         });
-        assert.equal((await ended()).length, beforeChange, "no session-end audit at startup");
+        assert.deepEqual(await endedIds(), beforeChange, "no session-end audit at startup");
         assert.equal(await currentSession(runningApp(), freshCookie), null);
         await assertOtherSessions();
+        await restartNamed("corp,partner");
         await assertSessionEnded(beforeChange, corpProviderId);
       },
     );

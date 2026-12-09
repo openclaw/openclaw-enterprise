@@ -213,9 +213,8 @@ node route without Kubernetes namespace or Pod selectors for its Sandboxes.
 `networkPolicy` declares `wildcards`, `portRanges`, and `live` support. Register
 `{ scope: "agent", key: "sandbox-network-policy" }` for `{ additions }` using the
 [shared definition contract](selection.md#configuration-definitions-and-discovery).
-OCC resolves it before admission. For invalid settings, throw
-`ConfigurationValidationError` with rejected field paths in `error.details`.
-Omit secret values.
+OCC resolves it before admission. Reject invalid settings with `ConfigurationValidationError`, field paths in
+`error.details`, and no secret values.
 
 `admitNetworkPolicy(additions, version, defaults?, scope?)` validates requested
 constraints and returns a detached snapshot of Driver identity, version, defaults,
@@ -231,7 +230,7 @@ OCC can supply verified integration grants in `scope.deploymentGrants`. Each
 `SandboxDeploymentNetworkGrant` reuses the network grant fields, adds a typed HTTP
 constraint and names its credential `bindingRef`. A whole-Agent grant also sets
 `subject: "agent"` and `binary: "/**"`. This separate input permits at most 256
-grants to exact hosts. Ordinary Agent additions retain their 16,384-grant limit and
+grants to Driver-supported hostname patterns. Ordinary Agent additions retain their 16,384-grant limit and
 protected execution restrictions.
 
 A supporting Driver validates the complete input and returns it unchanged in
@@ -241,6 +240,10 @@ must enforce the request constraints without credential injection, omit these
 routes while idle and remove them with their owning binding. A Driver that cannot
 enforce the subject, method or path must refuse admission. The SandboxPolicy API
 cannot supply deployment grants.
+
+OpenShell and Box admit one `*` per label, matching zero or more non-dot
+characters. Other globs fail. Ceilings require full containment; credential
+overlaps fail. Box refuses ordinary additions.
 
 `observeNetworkPolicy(context, snapshot)` returns provider resource version,
 policy version, load state, and whether the complete policy matches.
