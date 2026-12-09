@@ -208,10 +208,9 @@ administrator can provision space, raise `occ.control_plane_audit_max_bytes`
 re-run the query.
 
 With collection enabled, administrators can call `GET /installation/audit-storage-status` for audit usage and
-[archive capacity](../../reference/settings/audit-archive.md#check-availability). Send
-`Prefer: audit-monitoring=extended` for database size and archive metrics.
-The header adds queue age and delivery rate to `GET /installation/audit-delivery-health`.
-Default health reports queue depth, failures, drops, and unconfirmed writes, which may have committed.
+[archive capacity](../../reference/settings/audit-archive.md#check-availability), including database size.
+`GET /installation/audit-delivery-health` reports queue depth and age, delivery rate, failures, drops,
+and unconfirmed writes, which may have committed. The last failure time and reason remain after an incident ends.
 Installation throughput and database free space remain unknown. Neither endpoint waits for audit delivery.
 
 For private archive claims and availability checks, see [audit archive storage](../../reference/settings/audit-archive.md).

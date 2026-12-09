@@ -231,9 +231,9 @@ async function verifyAgentAudit(f, agent) {
       fetch: transport.fetchThroughLoopback,
       headers: { origin: f.consoleUrl },
     });
-  const request = async (session, method, path, expectedStatus, body, headers = {}) => {
+  const request = async (session, method, path, expectedStatus, body) => {
     const result = await transport.rawRequest(method, path, {
-      headers: { ...authenticatedHeaders(session), ...headers },
+      headers: authenticatedHeaders(session),
       body,
       timeout: 30_000,
     });
@@ -247,11 +247,7 @@ async function verifyAgentAudit(f, agent) {
   const credentials = { email: `qa-audit-${randomUUID()}@example.test`, password: randomUUID() };
   const { data: reader } = await request(admin, "POST", "/api/auth/accounts", 201, credentials);
   const session = await signIn(credentials);
-  const storage = (
-    await request(admin, "GET", "/installation/audit-storage-status", 200, undefined, {
-      prefer: "audit-monitoring=extended",
-    })
-  ).data;
+  const storage = (await request(admin, "GET", "/installation/audit-storage-status", 200)).data;
   const health = (await request(admin, "GET", "/installation/audit-delivery-health", 200)).data;
   assert.ok(storage.databaseBytes > 0);
   assert.equal(health.scope, "controller_process");

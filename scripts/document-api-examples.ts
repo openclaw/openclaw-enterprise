@@ -4,7 +4,6 @@ import {
   repositoryOptionsExamples,
   requestExamples,
   responseExamples,
-  monitoringResponseExamples,
   errorExamples,
   meta,
 } from "./api-examples.ts";
@@ -187,13 +186,6 @@ export function documentApiExamples<T>(document: T): T {
               name === "chatWithAgent" ? data : { data, meta: responseMeta },
               "Example response",
             );
-            const monitoring = lookup(monitoringResponseExamples, name);
-            if (monitoring !== undefined) {
-              examples.monitoring = {
-                summary: "Response with Prefer: audit-monitoring=extended",
-                value: { data: monitoring, meta: responseMeta },
-              };
-            }
             if (Array.isArray(data) && data.length) {
               examples.empty = {
                 summary: "No readable resources",

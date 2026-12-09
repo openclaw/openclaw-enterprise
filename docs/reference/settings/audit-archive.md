@@ -85,13 +85,8 @@ backoff. A ready reader can report unavailable storage. Helm supplies
 `OCC_CHART_AUDIT_ARCHIVE` to the API for on-demand checks.
 
 When Control Plane audit is enabled, an authorized administrator can call
-`GET /installation/audit-storage-status`. Its default response retains the legacy shape.
-Send `Prefer: audit-monitoring=extended` for database size, archive usage,
-forecast and progress. The same preference enables delivery metrics on
-`GET /installation/audit-delivery-health`. An older controller ignores the header
-and returns the legacy response; clients must accept both shapes and treat omitted
-metrics as unknown. An upgraded controller confirms the preference with
-`Preference-Applied: audit-monitoring=extended`.
+`GET /installation/audit-storage-status` for database size, archive capacity and usage,
+forecast and progress. `GET /installation/audit-delivery-health` reports delivery metrics.
 
 With archive storage off, `archive.state` is `disabled`. The API skips the archive
 probe and still reports database usage and delivery health. The archive location,
