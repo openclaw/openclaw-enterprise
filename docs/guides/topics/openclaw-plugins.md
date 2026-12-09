@@ -79,6 +79,20 @@ Clients. Listing tools needs no Workspace Secret reveal.
 
 The worker advertises the selected names. With a compatible Credential Proxy and Sandbox, the deployed MCP policy also rejects unselected direct requests from scripts. See [managed MCP support](../../reference/agent-plugins.md#current-support) for implementation limits.
 
+<a id="update-a-plugin-after-a-package-refresh"></a>
+
+## Update a Plugin after a package refresh
+
+OCE publishes changed release bytes under a new package version, such as
+`occ-plugin:google@1.1.0`. A saved Agent selection keeps the versioned ID it
+was saved with, so it no longer resolves after a package refresh.
+
+1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**.
+2. Under **Configured plugins**, open the superseded entry, named by its versioned ID (such as `occ-plugin:google@1.0.0`), and choose **More actions** → **Remove**. The superseded selection must be removed: save rejects every selection the current catalog does not offer, and disabling the plugin is not enough.
+3. Add the current Google Workspace package. The picker offers only the current version.
+4. Select the eligible Source in the account slot again. The saved release digest does not carry over to the new package version.
+5. Save the selection and deploy the draft. The Source, its grants, and the Connection Template stay valid; only the selection moves.
+
 ## Deploy and verify
 
 If an active revision exists and either it or the saved draft uses managed credential delivery, Stop the Agent and wait until it has no active revision. Deploy the draft to apply the account and tool selection. Edits to the draft do not change the running Agent. Follow

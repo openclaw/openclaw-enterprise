@@ -593,78 +593,86 @@ test("a TLS failure at the OIDC token endpoint logs cause tls", async (t) => {
 
 test("three named OIDC providers isolate callback concurrency while sharing the start budget", async (t) => {
   const providersEnv: Record<string, string> = { OCC_AUTH_OIDC_PROVIDERS: "a,b,c" };
-  for (const key of ["a", "b", "c"]) {
-    const prefix = `OCC_AUTH_OIDC_${key.toUpperCase()}`;
-    const issuer = `https://${key}.idp.example.test/`;
-    providersEnv[`${prefix}_ISSUER`] = issuer;
-    providersEnv[`${prefix}_AUTHORIZATION_URL`] = `${issuer}${key}/authorize`;
-    providersEnv[`${prefix}_TOKEN_URL`] = `${issuer}${key}/token`;
-    providersEnv[`${prefix}_JWKS_URL`] = `${issuer}${key}/jwks`;
-    providersEnv[`${prefix}_CLIENT_ID`] = `client-${key}`;
-    providersEnv[`${prefix}_CLIENT_SECRET`] = `secret-${key}`;
+  for (const k of ["a", "b", "c"]) {
+    const p = `OCC_AUTH_OIDC_${k.toUpperCase()}`;
+    const u = `https://${k}.idp.example.test/`;
+    providersEnv[`${p}_ISSUER`] = u;
+    providersEnv[`${p}_AUTHORIZATION_URL`] = `${u}${k}/authorize`;
+    providersEnv[`${p}_TOKEN_URL`] = `${u}${k}/token`;
+    providersEnv[`${p}_JWKS_URL`] = `${u}${k}/jwks`;
+    providersEnv[`${p}_CLIENT_ID`] = `client-${k}`;
+    providersEnv[`${p}_CLIENT_SECRET`] = `secret-${k}`;
   }
   const configured = oidcLoginConfigurations(providersEnv).map((entry) => {
-    const { enrollment: configuredEnrollment, ...config } = entry.config;
-    assert.equal(configuredEnrollment, undefined);
+    const { enrollment, ...config } = entry.config;
+    assert.equal(enrollment, undefined);
     return { ...entry, config };
   });
-  const providerC = configured.find((entry) => entry.key === "c");
+  const providerC = configured.find((e) => e.key === "c");
   assert.ok(providerC, "expected named provider c");
   const providerCId = providerInstanceId("oidc", providerC.config);
-  const multiPinned = new Set(
-    configured.flatMap(({ config }) => [config.tokenUrl, config.jwksUrl]),
-  );
 
-  // Count open token exchanges so an expired callback cannot free a slot unnoticed.
   const held = { a: new Set<ServerResponse>(), b: new Set<ServerResponse>() };
-  function releaseHeld() {
-    for (const response of [...held.a, ...held.b]) {
-      response.writeHead(503, { "content-type": "application/json" }).end("{}");
+  const releaseHeld = () => {
+    for (const r of [...held.a, ...held.b]) {
+      r.writeHead(503, { "content-type": "application/json" }).end("{}");
     }
     held.a.clear();
     held.b.clear();
-  }
+  };
   t.after(releaseHeld);
 
-  const { port } = await startProviderServer(t, async (request, response) => {
-    if (request.url === "/a/token" || request.url === "/b/token") {
-      await readProviderRequestBody(request);
-      if (response.destroyed) {
+  const sendJson = (res: ServerResponse, body: unknown) =>
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+  const { port } = await startProviderServer(t, async (req, res) => {
+    if (req.url === "/a/token" || req.url === "/b/token") {
+      await readProviderRequestBody(req);
+      if (res.destroyed) {
         return;
       }
-      const open = request.url === "/a/token" ? held.a : held.b;
-      open.add(response);
-      response.once("close", () => open.delete(response));
+      const open = req.url === "/a/token" ? held.a : held.b;
+      open.add(res);
+      res.once("close", () => open.delete(res));
       return;
     }
-    if (request.url === "/c/token") {
-      await readProviderRequestBody(request);
-      const tokenC = idToken(callbackState, {
+    if (req.url === "/c/token") {
+      await readProviderRequestBody(req);
+      const tok = idToken(callbackState, {
         iss: providerC.config.issuer,
         aud: providerC.config.clientId,
       });
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ access_token: "fixture-access-c", id_token: tokenC }));
+      sendJson(res, { access_token: "fixture-access-c", id_token: tok });
       return;
     }
-    if (request.url === "/c/jwks") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify(signer.jwks));
+    if (req.url === "/c/jwks") {
+      sendJson(res, signer.jwks);
       return;
     }
-    response.writeHead(404).end();
+    res.writeHead(404).end();
   });
-  redirectProviderFetch(t, multiPinned, `http://127.0.0.1:${port}`);
+  redirectProviderFetch(
+    t,
+    new Set(configured.flatMap(({ config }) => [config.tokenUrl, config.jwksUrl])),
+    `http://127.0.0.1:${port}`,
+  );
 
-  const createdAt = new Date();
+  const now = new Date();
   const user = {
     id: "healthy-provider-c-user",
     name: "Healthy User",
     email: "healthy-c@example.test",
     emailVerified: true,
     image: null,
-    createdAt,
-    updatedAt: createdAt,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const proofBase = {
+    userId: user.id,
+    principalId: "fixture-principal-c",
+    methodId: "fixture-method-c",
+    version: 1,
+    methodVersion: 1,
+    providerId: providerCId,
   };
   const createMultiFixture = () =>
     createLoginFixture({
@@ -673,62 +681,40 @@ test("three named OIDC providers isolate callback concurrency while sharing the 
       trustedClientAddress: true,
       providerDeadlineMs: 5_000,
       state: {
-        snapshotExternal: async (snapshotProviderId, snapshotSubject) => {
-          if (snapshotProviderId !== providerCId) {
-            return undefined;
-          }
-          return {
-            user,
-            proof: {
-              userId: user.id,
-              principalId: "fixture-principal-c",
-              methodId: "fixture-method-c",
-              version: 1,
-              methodVersion: 1,
-              providerId: providerCId,
-              subject: snapshotSubject,
-            },
-          };
-        },
-        issueSession: async (_proof, session) => ({
-          ...session,
-          resultExpiresAt: createdAt.getTime() + 120_000,
-          createdAt,
-          updatedAt: createdAt,
-          expiresAt: new Date(createdAt.getTime() + 28_800_000),
+        snapshotExternal: async (id, subject) =>
+          id === providerCId ? { user, proof: { ...proofBase, subject } } : undefined,
+        issueSession: async (_proof, s) => ({
+          ...s,
+          resultExpiresAt: now.getTime() + 120_000,
+          createdAt: now,
+          updatedAt: now,
+          expiresAt: new Date(now.getTime() + 28_800_000),
         }),
       },
     });
 
   async function checkIsolation(limit: number, sharedIp?: string) {
     const fixture = createMultiFixture();
-    const query = `state=${callbackState}&code=fixture-code`;
-    let client = 0;
-    function callback(key: string) {
-      client += 1;
-      const url = `${origin}/api/auth/oce/providers/oidc/${key}/callback?${query}`;
-      return fixture.auth.handler(
-        new Request(url, {
-          headers: {
-            cookie: `__Host-occ_login_attempt=${attemptBinding}`,
-            "x-occ-client-ip": sharedIp ?? `10.0.10.${client}`,
-          },
-        }),
-      );
-    }
-
+    let n = 0;
+    const cb = (k: string) => {
+      const url = `${origin}/api/auth/oce/providers/oidc/${k}/callback?state=${callbackState}&code=fixture-code`;
+      const headers = {
+        cookie: `__Host-occ_login_attempt=${attemptBinding}`,
+        "x-occ-client-ip": sharedIp ?? `10.0.10.${++n}`,
+      };
+      return fixture.auth.handler(new Request(url, { headers }));
+    };
     const pending: Promise<Response>[] = [];
     try {
       for (let i = 0; i < limit; i += 1) {
-        pending.push(callback("a"), callback("b"));
+        pending.push(cb("a"), cb("b"));
       }
       await until(() => held.a.size === limit && held.b.size === limit);
-      assert.equal((await callback("a")).status, 429);
-      assert.equal((await callback("b")).status, 429);
-
-      const healthy = await callback("c");
-      assert.equal(healthy.status, 200);
-      assertSafeEqual(await healthy.json(), { authenticated: true }, "healthy c callback body");
+      assert.equal((await cb("a")).status, 429);
+      assert.equal((await cb("b")).status, 429);
+      const ok = await cb("c");
+      assert.equal(ok.status, 200);
+      assertSafeEqual(await ok.json(), { authenticated: true }, "healthy c callback body");
       assert.equal(held.a.size, limit);
       assert.equal(held.b.size, limit);
     } finally {
@@ -743,17 +729,16 @@ test("three named OIDC providers isolate callback concurrency while sharing the 
   await t.test("c signs in from the same IP that holds two callbacks each on a and b", () =>
     checkIsolation(2, "10.0.11.1"),
   );
-
   await t.test("named providers share the 30/min start budget per trusted-proxy IP", async () => {
     const fixture = createMultiFixture();
-    const sharedIp = "10.0.12.1";
+    const routes = ["oidc/a", "oidc/b", "oidc/c"];
     for (let i = 0; i < 10; i += 1) {
-      for (const route of ["oidc/a", "oidc/b", "oidc/c"]) {
-        assert.equal((await fixture.start(sharedIp, route)).status, 200);
+      for (const r of routes) {
+        assert.equal((await fixture.start("10.0.12.1", r)).status, 200);
       }
     }
-    for (const route of ["oidc/a", "oidc/b", "oidc/c"]) {
-      assert.equal((await fixture.start(sharedIp, route)).status, 429);
+    for (const r of routes) {
+      assert.equal((await fixture.start("10.0.12.1", r)).status, 429);
     }
     assert.equal((await fixture.start("10.0.12.2", "oidc/c")).status, 200);
   });

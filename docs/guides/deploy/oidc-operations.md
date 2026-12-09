@@ -6,78 +6,53 @@ The examples use `openclaw-system` and `openclaw-enterprise-api`.
 ## Check settings before an image upgrade
 
 [Run preflight](production-upgrade.md#rehearse-before-the-maintenance-window)
-with the selected controller image. Rendering alone cannot check Secret values.
-The API Job parses its own environment and disables Kubernetes Service links.
-Before stopping writers, check variable names added only to the serving API
-by Service links, admission policies or local overrides. For example, a Service
-named `occ-auth-oidc-proxy` can add `OCC_AUTH_OIDC_PROXY_SERVICE_HOST`.
-The API rejects that unknown name even if OIDC is off. Resolve collisions
-before upgrading. Keep inputs unchanged through recovery. Resume skips this check.
+with the candidate image (Helm rendering alone cannot check Secret values, and
+resume skips this check). Because the preflight Job disables Kubernetes Service
+links, also check any `OCC_AUTH_OIDC_*` names injected only into the serving API
+by Service links, admission policies or local overrides—unknown names fail
+startup even when OIDC is off.
 
-For `API sign-in check failed`, confirm cleanup and check that the image
-includes the sign-in parser. Review chart settings and referenced Secrets
-privately against the [startup rules](../../reference/settings/oidc.md#startup-checks-for-both-configurations).
-For example, rename an OIDC button labeled Google if Google sign-in is enabled.
-
-Correct authentication settings outside the image upgrade. Follow the
-[provider change](#change-or-restore-providers) or [secret rotation](#rotate-the-client-secret)
-procedure. Repeat preflight with fresh evidence. After rollout, verify sign-in
-and account access.
+On `API sign-in check failed`, confirm cleanup, verify the image includes the
+parser, and review chart values and Secrets privately against the
+[startup rules](../../reference/settings/oidc.md#startup-checks-for-both-configurations).
+Fix auth settings outside the image upgrade via
+[provider change](#change-or-restore-providers) or
+[secret rotation](#rotate-the-client-secret), then repeat preflight with fresh
+evidence.
 
 ## Change or restore providers
 
-A provider key or callback change preserves attachments if the issuer and client ID
-stay the same. Changing the issuer or client ID creates a new instance.
-Removing settings leaves old methods in place. Restoring the same pair can
-allow fresh sign-in and [restore access with an unexpired cookie](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+Key or callback changes preserve attachments while issuer and client ID stay
+fixed; changing either creates a new instance. Removing settings leaves old
+methods attached, so restoring the same pair re-enables sign-in and
+[unexpired cookies](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+See [Multiple OIDC providers](../../reference/settings/oidc.md#multiple-oidc-providers)
+for `OCC_AUTH_OIDC_<KEY>_*` prefixing, `DISPLAY_NAME`, and `LEGACY_CALLBACK`
+rules.
 
-For example, to name your existing provider `primary`, move its settings to
-the `OCC_AUTH_OIDC_PRIMARY_` prefix and set `OCC_AUTH_OIDC_PROVIDERS=primary`
-during the stopped change below. Keep the issuer and client ID. Omit a blank
-label or set `OCC_AUTH_OIDC_PRIMARY_DISPLAY_NAME` to `single sign-on` to keep
-the old default. To keep the browser URL, set `OCC_AUTH_OIDC_PRIMARY_LEGACY_CALLBACK=true`.
-Either way, update provisioning to use `providers/oidc/primary` with
-`expectedIssuer` and `expectedClientId`.
+1. Verify recovery password access, save current settings/mappings privately,
+   [identify existing methods](#identify-an-attached-method), register new
+   callbacks, and plan a working sign-in per user (stage two trusted instances
+   as named providers with a [compatible Console](oidc-sign-in.md) if needed;
+   for Helm, [prepare the complete values](#manage-multiple-oidc-providers) now).
+2. Restrict ingress, pause provisioning, settle in-flight writes (discard
+   queued ones), and drain/stop the old controller per the
+   [stopped change procedure](production-installation.md#enable-external-browser-sign-in).
+3. Start one controller, inspect `GET /api/auth/providers`, update scripts to
+   [attach by key, issuer and client ID](oidc-sign-in.md#attach-and-detach)
+   for named providers, and attach verified subjects for new instances.
+4. Have affected users verify fresh sign-in with a retained method, detach
+   retired methods, and remove obsolete settings/callbacks (removing the last
+   external provider requires [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in)).
+5. Recheck recovery, access, disabled accounts, admission refusals and
+   enrollment rules before reopening ingress and provisioning.
 
-1. Verify recovery password access. Save the settings and account mappings
-   privately. [Identify the old methods](#identify-an-attached-method) while
-   you can verify them. Register new callbacks first. Plan a working sign-in
-   for each user. To keep both trusted instances available, you can stage
-   them as named providers with a [compatible Console](oidc-sign-in.md).
-   For Helm, [check the complete values](#manage-multiple-oidc-providers) now.
-2. Restrict ingress and pause provisioning. Resolve writes already sent and
-   discard queued requests. A current account read alone cannot settle an
-   uncertain write. At each switch, follow the [stopped change procedure](production-installation.md#enable-external-browser-sign-in).
-   Drain and stop the old controller. It can accept a named request that
-   matches its old settings. Keep ingress restricted throughout.
-   Apply the prepared settings while writers are stopped.
-3. Start one controller. Check the routes in `GET /api/auth/providers`.
-   Update scripts to [attach by key, issuer and client ID](oidc-sign-in.md#attach-and-detach)
-   for every named provider. Attach verified subjects for new instances.
-4. Have each affected active user verify a fresh sign-in to the original
-   account with a method they will keep. Stop if that fails. Detach retired
-   methods and repeat sign-in. Use the same stopped procedure to remove
-   obsolete settings. Remove unused callbacks from the IdP.
-   Removing the last external provider requires [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in).
-5. Check recovery, expected access and admission refusals before reopening.
-   Keep disabled accounts disabled. Review enrollment because a detached
-   identity can still qualify for a new account. Resume provisioning with new requests.
-
-For **rollback**, repeat these steps with the previous settings. Before
-restoring a provider, detach methods that must stay retired. If only sessions
-must end, [revoke account sessions](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
-Revocation permits fresh sign-in. Restoring settings cannot undo account
-changes. Verify identity and access again before reattaching any method.
-
-An unconsumed sign-in attempt can match again if you restore its issuer,
-client ID, secret, enrollment policy and callback URL within five minutes
-of starting it. To rule out earlier attempts, keep callbacks closed until
-five minutes after the last old start.
-
-For **any switch to flat settings**, including replacement of one flat
-provider with another, verify the sole issuer and client before rebuilding
-requests. An old request can attach the same subject under the wrong client.
-Keep ingress restricted if you cannot verify access.
+For **rollback**, repeat these steps after detaching methods that must stay
+retired (to end sessions only,
+[revoke account sessions](../../reference/authentication/external-sign-in.md#session-and-recovery-controls)).
+To rule out earlier unconsumed attempts, keep callbacks closed for 5 minutes
+after the last old start. Before any **switch to flat settings**, verify the
+sole issuer and client ID before rebuilding provisioning requests.
 
 ## Manage multiple OIDC providers
 
@@ -109,50 +84,31 @@ Prepare these values for the removal step.
 
 ## Identify an attached method
 
-Compare `data.methods` from `GET /api/auth/accounts/:userId` before and after
-one [confirmed attachment](oidc-sign-in.md#attach-and-detach) with no other
-changes. For a new attachment, expect one added method with the exact subject
-and an account version increase of one. Record its `methodId`, full `providerId`
-and `subject` privately with the verified issuer, client ID and user ID.
-
-If the identity is already attached, success adds no method or attachment
-audit. Identify the existing method in one of these ways.
-
-- Match the full provider ID, subject, user ID and method ID to your verified record.
-- With approved database access, use `authentication.method.attach` only if
-  you can trace it to the verified request. Match `details.userId` and `details.methodId`
-  to the current account and check the subject. The event omits the issuer,
-  client, provider ID and subject.
-- [Trace a successful sign-in](../topics/audit-log.md#investigate-an-external-sign-in)
-  through a verified route while its mapping is stable.
-
-Stop if you cannot identify exactly one method or the evidence conflicts.
-A label, provider ID prefix or subject alone can match multiple methods.
+Diff `data.methods` from `GET /api/auth/accounts/:userId` before and after a
+single [confirmed attachment](oidc-sign-in.md#attach-and-detach) (expect one
+added method and version `+1`), and record `methodId`, full `providerId`,
+`subject`, issuer, client ID and user ID privately. If already attached, match
+your record, trace `authentication.method.attach` (`details.userId` and
+`details.methodId`—issuer, client, provider ID and subject are omitted), or
+[trace a successful sign-in](../topics/audit-log.md#investigate-an-external-sign-in).
+Stop if evidence conflicts; a label, provider ID prefix or subject alone is
+ambiguous.
 
 ## Rotate the client secret
 
-For an in-place Secret update, restart the API once. Workers and ingress can keep
-running. Existing sessions and attachments survive because the issuer and client ID
-stay the same. PostgreSQL retains pending attempts across the restart. Each attempt
-is bound to the secret used at sign-in start, so users of the rotated provider must
-start again. Unexpired attempts for unchanged providers can finish as usual.
+Restart the API once to load the new client secret (workers and ingress keep
+running). Existing sessions and attachments survive; pending attempts for the
+rotated provider must restart while other providers' attempts continue.
 
-1. Create the new secret in the IdP. If the IdP can keep the previous secret valid for a
-   grace period, as Keycloak's client-secret rotation policy can, sign-in keeps working
-   until step 3. Otherwise, do steps 2 and 3 together. If the IdP rejects the
-   old secret, the API reports `PROVIDER_UNAVAILABLE` and logs `client_rejected`
-   for that provider.
-2. Save the new secret as UTF-8 in a protected file without an extra newline.
-   Find the provider under `auth.oidc` or `auth.oidc.providers.<key>`. Replace
-   `name` and `key` below with its `secretName` and `clientSecretKey`. Set
-   `file` to the protected file for that provider. The example shows the defaults
-   for flat settings.
-
-   If a tool manages the Secret, update its source and wait for confirmation.
-   For a mutable Secret you manage directly, use a private terminal and
-   replace only the client secret.
-   This leaves the client ID under `clientIdKey` (default `client-id`) and other
-   keys intact. Stop if the update fails or its outcome is uncertain.
+1. Create the new secret in the IdP (use a grace period if supported, or run
+   steps 2–3 together; a rejected secret reports `PROVIDER_UNAVAILABLE` and logs
+   `client_rejected`).
+2. Save the new secret to the protected file without a trailing newline (for a
+   named provider, use its `secretName` and `clientSecretKey` under
+   `auth.oidc.providers.<key>`) and patch the mutable Secret in place (for an
+   immutable Secret, create a replacement with the same client ID and update
+   `secretName` through the [stopped change procedure](#change-or-restore-providers),
+   skipping step 3):
 
    ```bash
    set -o pipefail
@@ -166,27 +122,19 @@ start again. Unexpired attempts for unchanged providers can finish as usual.
          --type=json --patch-file=/dev/stdin
    ```
 
-   For an immutable Secret, create a replacement with the same client ID.
-   Update `secretName` through the [stopped change procedure](#change-or-restore-providers).
-   Skip step 3 after that rollout. Keep the old Secret while
-   another consumer or rollback needs it.
-
-3. After confirming an in-place update, restart the API and wait for it.
+3. Restart the API and wait for rollout (brief `503` during `Recreate`):
 
    ```bash
    kubectl -n openclaw-system rollout restart deployment/openclaw-enterprise-api
    kubectl -n openclaw-system rollout status deployment/openclaw-enterprise-api --timeout=5m
    ```
 
-   The API Deployment uses `Recreate`, so it answers `503` while the old Pod stops and
-   the new one starts. The worker keeps running.
+4. Verify fresh IdP sign-in and recovery password sign-in, then retire the old
+   secret in the IdP.
 
-4. Verify fresh sign-in through the rotated provider and check the recovery
-   password. Retire the previous client secret at the IdP when rollback no
-   longer needs it.
-
-On the production qualification install, sign-in was unavailable for about 14 seconds
-end to end, about 7 of them as API `503`s.
+On the production qualification install, sign-in was unavailable for ~14s end to
+end (~7s of API `503`s). Changing the issuer or client ID creates a new provider
+instance; see [Changes, rotation and outages](oidc-sign-in.md#changes-rotation-and-outages).
 
 ## Rotate the IdP signing key
 
@@ -218,15 +166,11 @@ the allowlist in your deployment configuration. Check TLS to each address with
 the configured hostname and the API's trusted CAs. With valid settings, restored
 connectivity needs no API restart.
 
-If the IdP offers stable private HTTPS endpoints, you can set
-[`tokenUrl` and `jwksUrl` for that provider](../../reference/settings/oidc.md)
-to those URLs. Verify both endpoints before switching. The API sends the client
-secret to the token URL. Keep the browser's authorization URL, issuer and client
-ID unchanged. The signed `iss` must match the issuer exactly. Use the
-[stopped change procedure](#change-or-restore-providers).
-
-After either repair, verify a fresh browser sign-in to the expected account and
-check the recovery administrator's password sign-in.
+For stable private IdP endpoints, point
+[`tokenUrl` and `jwksUrl`](../../reference/settings/oidc.md) for that provider
+to them while keeping the authorization URL, issuer and client ID fixed, then
+apply the change through the [stopped change procedure](#change-or-restore-providers).
+After either repair, verify fresh browser sign-in and recovery password sign-in.
 
 For `client_rejected`, check the client ID, secret, authentication method and
 authorization-code grant. If only the secret changed,

@@ -26,7 +26,11 @@ import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import type { WorkerEvent } from "../helpers/postgres-worker-refused-candidate.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
-import { completion, expireWorkLease } from "../helpers/postgres-worker-revision-queue.ts";
+import {
+  completedPasses,
+  completion,
+  expireWorkLease,
+} from "../helpers/postgres-worker-revision-queue.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 type WorkIdentity = { id: string; idempotencyKey: string };
@@ -573,13 +577,17 @@ revisionTest(
     // so the admission must be too. Ahead, the running revision would read as admitted after the
     // stop, which would finish STOP_SUPERSEDED and leave the runtime running (finding 1195).
     const stopped: string[] = [];
-    await fixture.start({
-      ...fixture.compute,
-      async stopRevision(revision) {
-        stopped.push(revision.id);
-        return fixture.compute.stopRevision(revision);
+    const events: WorkerEvent[] = [];
+    await fixture.start(
+      {
+        ...fixture.compute,
+        async stopRevision(revision) {
+          stopped.push(revision.id);
+          return fixture.compute.stopRevision(revision);
+        },
       },
-    });
+      { emit: (event) => events.push(event) },
+    );
     for (const [label, controllerSkewMs] of [
       ["ahead", 300_000],
       ["behind", -300_000],
@@ -603,6 +611,7 @@ revisionTest(
 
       const stop = await fixture.requestStop(owner);
       await fixture.work(stop, "succeeded");
+      await completedPasses(events, stop);
       await fixture.waitForAudit();
       const audit = await fixture.observerPool.query<AuditReasonRow, [string, string]>(
         `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events

@@ -21,8 +21,8 @@ import {
   signedInHeaders,
   text,
   type InjectedResponse,
-  type SignInApp,
   type SessionHeaders,
+  type SignInApp,
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import {
   authRowCounts,
@@ -37,37 +37,26 @@ import {
 } from "../helpers/production-sign-in.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 
-const corpIssuer = Object.freeze({
-  issuer: "https://corp.idp.example.test/",
-  authorizationUrl: "https://corp.idp.example.test/authorize",
-  tokenUrl: "https://corp.idp.example.test/oauth/token",
-  jwksUrl: "https://corp.idp.example.test/.well-known/jwks.json",
-});
-const partnerIssuer = Object.freeze({
-  issuer: "https://partner.idp.example.test",
-  authorizationUrl: "https://partner.idp.example.test/authorize",
-  tokenUrl: "https://partner.idp.example.test/token",
-  jwksUrl: "https://partner.idp.example.test/jwks",
-});
+const endpoints = (issuer: string, token = "oauth/token", jwks = ".well-known/jwks.json") => {
+  const base = issuer.endsWith("/") ? issuer : `${issuer}/`;
+  return Object.freeze({
+    issuer,
+    authorizationUrl: `${base}authorize`,
+    tokenUrl: `${base}${token}`,
+    jwksUrl: `${base}${jwks}`,
+  });
+};
+const corpIssuer = endpoints("https://corp.idp.example.test/");
+const partnerIssuer = endpoints("https://partner.idp.example.test", "token", "jwks");
+const hostCookie = "__Host-openclaw_occ.session_token";
+const jsonData = (label: string, res: Pick<InjectedResponse, "json">) =>
+  recordData(parseAuthResponse(label, res));
 
-const hostSessionCookieName = "__Host-openclaw_occ.session_token";
-
-function setCookieValues(res: InjectedResponse): string[] {
-  return [res.headers["set-cookie"] ?? []].flat();
-}
-
-function assertRefused(callback: InjectedResponse, route: string, label = route) {
-  assert.equal(callback.statusCode, 302, label);
-  assert.equal(callback.headers.location, `/console/?authError=${route}`, label);
-  const cookies = String(callback.headers["set-cookie"] ?? "");
-  assert.ok(
-    !cookies.includes(sessionCookieName) && !cookies.includes(hostSessionCookieName),
-    label,
-  );
-}
-
-function responseData(label: string, res: Pick<InjectedResponse, "json">) {
-  return recordData(parseAuthResponse(label, res));
+function assertRefused(cb: InjectedResponse, route: string, label = route) {
+  assert.equal(cb.statusCode, 302, label);
+  assert.equal(cb.headers.location, `/console/?authError=${route}`, label);
+  const cookies = String(cb.headers["set-cookie"] ?? "");
+  assert.ok(!cookies.includes(sessionCookieName) && !cookies.includes(hostCookie), label);
 }
 
 test(
@@ -75,23 +64,23 @@ test(
   requiresPostgres,
   async (t) => {
     let app: SignInApp | undefined;
-    const activeApp = () => {
+    const ctrl = () => {
       assert.ok(app, "the controller is running");
       return app;
     };
-    const corpClientSecret = "multi-corp-secret";
+    const corpSecret = "multi-corp-secret";
     const { corp, partner } = namedOidcProviders(t, {
-      corp: { issuer: corpIssuer, clientId: "multi-corp-client", clientSecret: corpClientSecret },
+      corp: { issuer: corpIssuer, clientId: "multi-corp-client", clientSecret: corpSecret },
       partner: {
         issuer: partnerIssuer,
         clientId: "multi-partner-client",
         clientSecret: "multi-partner-secret",
       },
     });
-    const corpBinding = { key: "corp", ...corp.expected };
-    const partnerBinding = { key: "partner", ...partner.expected };
-    const corpProviderId = providerInstanceId("oidc", corp.identity);
-    const partnerProviderId = providerInstanceId("oidc", partner.identity);
+    const corpBind = { key: "corp", ...corp.expected };
+    const partnerBind = { key: "partner", ...partner.expected };
+    const corpId = providerInstanceId("oidc", corp.identity);
+    const partnerId = providerInstanceId("oidc", partner.identity);
     const secrets = {
       "occ-auth/secret": "multi-oidc-auth-test-secret-at-least-32-bytes",
       ...corp.secrets,
@@ -144,82 +133,71 @@ test(
 
     async function stateCounts() {
       const auth = record(await authRowCounts(pool));
-      const counts = (
-        await pool.query<{ attempts: unknown; bindings: unknown }>(
-          `SELECT (SELECT count(*)::int FROM occ.human_authentication_attempts) AS attempts,
-                (SELECT count(*)::int FROM occ.iam_access_bindings) AS bindings`,
-        )
-      ).rows[0];
+      const {
+        rows: [r],
+      } = await pool.query<{ a: unknown; b: unknown }>(
+        `SELECT (SELECT count(*)::int FROM occ.human_authentication_attempts) AS a,
+                (SELECT count(*)::int FROM occ.iam_access_bindings) AS b`,
+      );
+      return [
+        integer(auth.users),
+        integer(auth.methods),
+        integer(auth.sessions),
+        integer(r?.a),
+        integer(r?.b),
+      ];
+    }
+
+    const denials = () => loginDenialCount(state, "EXTERNAL_IDENTITY_REJECTED", "oidc");
+    const waitAudits = (desc: string, ids: readonly string[]) =>
+      waitFor(desc, async () => {
+        const list = await state.transact((u) => u.audit.list());
+        const has = (id: string) =>
+          list.some((e) => e.action === "authentication.login" && e.details?.attemptId === id);
+        return ids.every(has) ? list : undefined;
+      });
+    const adminHdrs = () => signedInHeaders(ctrl(), origin, admin, address());
+    const attachOk = async (h: SessionHeaders, uid: string, sub: string, bind: typeof corpBind) => {
+      const res = await attachOidc(ctrl(), h, uid, sub, bind);
+      assert.equal(res.statusCode, 200, res.body);
+    };
+    const signIn = async (
+      route: string,
+      idp: typeof corp,
+      authz: { subject: string; claims?: Record<string, unknown> },
+    ) => {
+      const attempt = await idp.start(ctrl(), route, authz, address());
+      return { attemptId: attempt.attemptId, callback: await attempt.callback(ctrl()) };
+    };
+    const createNs = async (headers: SessionHeaders, name: string) => {
+      const res = await injectLocalhost(ctrl(), "POST", "/namespaces", { headers, body: { name } });
+      assert.equal(res.statusCode, 201, res.body);
+      return text(jsonData("create namespace", res).id);
+    };
+    async function sessionFor(cb: InjectedResponse) {
+      assert.equal(cb.statusCode, 302);
+      assert.equal(cb.headers.location, "/console/");
+      const cookie = cookieHeaderFromSetCookie(cb.headers["set-cookie"]);
+      assert.ok(cookie.length > 0, "callback issued cookies");
+      const s = record(await currentSession(ctrl(), cookie));
       return {
-        users: integer(auth.users),
-        methods: integer(auth.methods),
-        sessions: integer(auth.sessions),
-        attempts: integer(counts?.attempts),
-        bindings: integer(counts?.bindings),
+        userId: text(record(s.user).id),
+        headers: { cookie, origin, "x-occ-session-key": text(s.sessionKey) },
       };
     }
-    const denials = () => loginDenialCount(state, "EXTERNAL_IDENTITY_REJECTED", "oidc");
-    async function waitForLoginAudits(description: string, attemptIds: readonly string[]) {
-      return waitFor(description, async () => {
-        const events = await state.transact((unit) => unit.audit.list());
-        return attemptIds.every((attemptId) =>
-          events.some(
-            (event) =>
-              event.action === "authentication.login" && event.details?.attemptId === attemptId,
-          ),
-        )
-          ? events
-          : undefined;
-      });
-    }
-
-    async function signIn(
-      route: string,
-      provider: typeof corp,
-      authorization: { subject: string; claims?: Record<string, unknown> },
-    ) {
-      const attempt = await provider.start(activeApp(), route, authorization, address());
-      return { attemptId: attempt.attemptId, callback: await attempt.callback(activeApp()) };
-    }
-
-    async function createNamespace(headers: SessionHeaders, name: string) {
-      const created = await injectLocalhost(activeApp(), "POST", "/namespaces", {
-        headers,
-        body: { name },
-      });
-      assert.equal(created.statusCode, 201, created.body);
-      return text(responseData("create namespace", created).id);
-    }
-
-    async function sessionFor(callback: InjectedResponse) {
-      assert.equal(callback.statusCode, 302);
-      assert.equal(callback.headers.location, "/console/");
-      const cookie = cookieHeaderFromSetCookie(callback.headers["set-cookie"]);
-      assert.ok(cookie.length > 0, "callback issued cookies");
-      const session = record(await currentSession(activeApp(), cookie));
-      const userId = text(record(session.user).id);
-      const headers = { cookie, origin, "x-occ-session-key": text(session.sessionKey) };
-      return { userId, headers };
-    }
-
-    async function assertNamespaceAccess(
-      headers: Record<string, string>,
-      allowed: string,
-      sibling: string,
-    ) {
-      const read = (id: string) => activeApp().inject({ url: `/namespaces/${id}`, headers });
-      assert.equal((await read(allowed)).statusCode, 200, "allowed Namespace");
-      assert.equal((await read(sibling)).statusCode, 403, "sibling Namespace");
+    async function assertNsAccess(headers: Record<string, string>, ok: string, denied: string) {
+      assert.equal((await ctrl().inject({ url: `/namespaces/${ok}`, headers })).statusCode, 200);
+      assert.equal(
+        (await ctrl().inject({ url: `/namespaces/${denied}`, headers })).statusCode,
+        403,
+      );
     }
 
     await t.test(
       "discovery, routing, unknown/legacy-route refusals, and all-named host-only-exchange",
       async () => {
         const discover = async () =>
-          responseData(
-            "provider discovery",
-            response(await activeApp().inject({ url: "/api/auth/providers" })),
-          );
+          jsonData("discovery", response(await ctrl().inject({ url: "/api/auth/providers" })));
         const corpSignIn = { label: "Corp SSO", authorizationUrl: corpIssuer.authorizationUrl };
         const partnerEntry = {
           key: "partner",
@@ -227,29 +205,30 @@ test(
           label: "partner",
           authorizationUrl: partnerIssuer.authorizationUrl,
         };
-        async function assertRouteClosed(route: string) {
-          const path = `/api/auth/providers/${route}`;
-          const start = await injectLocalhost(activeApp(), "POST", `${path}/start`, {
+        const postAuth = (path: string, body?: Record<string, unknown>) =>
+          injectLocalhost(ctrl(), "POST", path, {
             remoteAddress: address(),
             headers: { origin },
+            body,
           });
-          assert.equal(start.statusCode, 403, `start ${route}`);
-          const callback = await injectLocalhost(
-            activeApp(),
+        async function assertRouteClosed(route: string) {
+          const base = `/api/auth/providers/${route}`;
+          assert.equal((await postAuth(`${base}/start`)).statusCode, 403, `start ${route}`);
+          const cb = await injectLocalhost(
+            ctrl(),
             "GET",
-            `${path}/callback?state=${"s".repeat(43)}&code=bad-code`,
+            `${base}/callback?state=${"s".repeat(43)}&code=bad-code`,
             {
               remoteAddress: address(),
               headers: { cookie: `__Host-occ_login_attempt=${"b".repeat(43)}` },
             },
           );
-          assertRefused(callback, route);
-          const result = await injectLocalhost(activeApp(), "POST", `${path}/result`, {
-            remoteAddress: address(),
-            headers: { origin },
-            body: { attemptId: "a".repeat(43) },
-          });
-          assert.equal(result.statusCode, 403, `result ${route}`);
+          assertRefused(cb, route);
+          assert.equal(
+            (await postAuth(`${base}/result`, { attemptId: "a".repeat(43) })).statusCode,
+            403,
+            `result ${route}`,
+          );
         }
 
         await restart();
@@ -262,31 +241,31 @@ test(
           sessionBinding: true,
         });
 
-        const adminHeaders = await signedInHeaders(activeApp(), origin, admin, address());
+        const hdrs = await adminHdrs();
         const before = await stateCounts();
-        // Neither an unknown key nor the named alias of a legacy callback accepts sign-in.
         await assertRouteClosed("oidc/unknown");
         await assertRouteClosed("oidc/corp");
-        const unknownAttach = await attachOidc(activeApp(), adminHeaders, alice.id, "sub-x", {
-          ...partner.expected,
-          key: "unknown",
-        });
-        assertApiError(unknownAttach, 409, "RESOURCE_CONFLICT");
+        const badBind = { ...partner.expected, key: "unknown" };
+        assertApiError(
+          await attachOidc(ctrl(), hdrs, alice.id, "sub-x", badBind),
+          409,
+          "RESOURCE_CONFLICT",
+        );
         assert.deepEqual(await stateCounts(), before, "refused routes wrote zero state");
 
-        // Switch to all-named mode (no legacyCallback) with host-only-exchange enabled.
-        await activeApp().close();
+        // All-named mode (no legacyCallback) with host-only-exchange enabled.
+        await ctrl().close();
         app = undefined;
         const hostOnly = {
           domain: "agents.oce.example.internal",
           sessionMode: "host-only-exchange",
         } as const;
-        const config = await productionSignInConfiguration(t, {
+        const cfg = await productionSignInConfiguration(t, {
           databaseUrl,
           settings: allNamed,
           secrets,
         });
-        app = await composeProduction({ ...config, nativeAdmin: { ...hostOnly, enabled: true } });
+        app = await composeProduction({ ...cfg, nativeAdmin: { ...hostOnly, enabled: true } });
         assert.deepEqual(await discover(), {
           google: false,
           oidc: false,
@@ -295,40 +274,25 @@ test(
           sessionBinding: true,
         });
 
-        // In all-named mode, legacy /oidc routes and legacy attach fail closed with zero state written.
-        const allNamedAdminHeaders = await signedInHeaders(activeApp(), origin, admin, address());
-        const beforeLegacyRefusal = await stateCounts();
+        const namedHdrs = await adminHdrs();
+        const beforeLegacy = await stateCounts();
         await assertRouteClosed("oidc");
         assertApiError(
-          await attachOidc(activeApp(), allNamedAdminHeaders, alice.id, "legacy-refused"),
+          await attachOidc(ctrl(), namedHdrs, alice.id, "legacy-refused"),
           409,
           "RESOURCE_CONFLICT",
         );
-        assert.deepEqual(await stateCounts(), beforeLegacyRefusal);
+        assert.deepEqual(await stateCounts(), beforeLegacy);
 
-        // Signing in via named provider under host-only-exchange issues a host-only session cookie.
-        assert.equal(
-          (
-            await attachOidc(
-              activeApp(),
-              allNamedAdminHeaders,
-              bob.id,
-              "shared-sub-001",
-              partnerBinding,
-            )
-          ).statusCode,
-          200,
-        );
+        await attachOk(namedHdrs, bob.id, "shared-sub-001", partnerBind);
         const { callback } = await signIn("oidc/partner", partner, { subject: "shared-sub-001" });
-        const hostOnlyCookie = setCookieValues(callback).find(
-          (cookie) =>
-            cookie.startsWith(`${hostSessionCookieName}=`) && !/Max-Age=0(?:;|$)/i.test(cookie),
-        );
-        assert.ok(hostOnlyCookie, "host-only-exchange issues a host-only session cookie");
-        assert.doesNotMatch(hostOnlyCookie, /; Domain=/i);
+        const cookie = [callback.headers["set-cookie"] ?? []]
+          .flat()
+          .find((c) => c.startsWith(`${hostCookie}=`) && !/Max-Age=0(?:;|$)/i.test(c));
+        assert.ok(cookie, "host-only-exchange issues a host-only session cookie");
+        assert.doesNotMatch(cookie, /; Domain=/i);
         assert.equal((await sessionFor(callback)).userId, bob.id);
 
-        // Host-only exchange must reject Google even when native admin access is disabled.
         const withGoogle = await productionSignInConfiguration(t, {
           databaseUrl,
           settings: { ...allNamed, ...googleUpgradeSettings(admin.id) },
@@ -345,57 +309,55 @@ test(
       "same sub across providers stays isolated and explicit multi-attachment yields identical RBAC",
       async () => {
         await restart();
-        const adminHeaders = await signedInHeaders(activeApp(), origin, admin, address());
+        const hdrs = await adminHdrs();
+        await attachOk(hdrs, alice.id, "shared-sub-001", corpBind);
 
-        // Attach the exact same subject string to alice (corp) and bob (already attached on partner).
-        assert.equal(
-          (await attachOidc(activeApp(), adminHeaders, alice.id, "shared-sub-001", corpBinding))
-            .statusCode,
-          200,
-        );
-        const aliceSignIn = await signIn("oidc", corp, { subject: "shared-sub-001" });
-        assert.equal((await sessionFor(aliceSignIn.callback)).userId, alice.id);
-        const bobSignIn = await signIn("oidc/partner", partner, { subject: "shared-sub-001" });
-        assert.equal((await sessionFor(bobSignIn.callback)).userId, bob.id);
+        const aliceLogin = await signIn("oidc", corp, { subject: "shared-sub-001" });
+        assert.equal((await sessionFor(aliceLogin.callback)).userId, alice.id);
+        const bobLogin = await signIn("oidc/partner", partner, { subject: "shared-sub-001" });
+        assert.equal((await sessionFor(bobLogin.callback)).userId, bob.id);
 
-        // Both success and denial must identify the issuer and client when subjects coincide.
-        const deniedSubject = "shared-unattached-sub";
-        const corpDenied = await signIn("oidc", corp, { subject: deniedSubject });
-        const partnerDenied = await signIn("oidc/partner", partner, { subject: deniedSubject });
+        const deniedSub = "shared-unattached-sub";
+        const corpDenied = await signIn("oidc", corp, { subject: deniedSub });
+        const partnerDenied = await signIn("oidc/partner", partner, { subject: deniedSub });
         assertRefused(corpDenied.callback, "oidc");
         assertRefused(partnerDenied.callback, "oidc/partner");
-        const expectedLogins = [
-          [aliceSignIn, "success", "shared-sub-001", corpProviderId],
-          [bobSignIn, "success", "shared-sub-001", partnerProviderId],
-          [corpDenied, "denied", deniedSubject, corpProviderId],
-          [partnerDenied, "denied", deniedSubject, partnerProviderId],
+
+        const expected = [
+          [aliceLogin, "success", "shared-sub-001", corpId],
+          [bobLogin, "success", "shared-sub-001", partnerId],
+          [corpDenied, "denied", deniedSub, corpId],
+          [partnerDenied, "denied", deniedSub, partnerId],
         ] as const;
-        const audit = await waitForLoginAudits(
-          "multi-provider login audit events",
-          expectedLogins.map(([attempt]) => attempt.attemptId),
+        const audit = await waitAudits(
+          "multi-provider login audits",
+          expected.map(([a]) => a.attemptId),
         );
-        for (const [attempt, outcome, subject, providerId] of expectedLogins) {
-          const matches = audit.filter(
-            (event) =>
-              event.action === "authentication.login" &&
-              event.details?.attemptId === attempt.attemptId,
+        for (const [a, outcome, sub, pid] of expected) {
+          const rows = audit.filter(
+            (e) => e.action === "authentication.login" && e.details?.attemptId === a.attemptId,
           );
-          assert.equal(matches.length, 1);
-          const [event] = matches;
-          assert.equal(event?.outcome, outcome);
-          assert.equal(event?.details?.provider, "oidc");
-          assert.equal(event?.details?.providerId, providerId);
-          assert.equal(event?.details?.subject, subject);
+          assert.equal(rows.length, 1);
+          assert.deepEqual(
+            [
+              rows[0]?.outcome,
+              rows[0]?.details?.provider,
+              rows[0]?.details?.providerId,
+              rows[0]?.details?.subject,
+            ],
+            [outcome, "oidc", pid, sub],
+          );
         }
 
-        const alicePrincipal = await accountPrincipalId(pool, alice.id);
-        const bobPrincipal = await accountPrincipalId(pool, bob.id);
         assert.notEqual(alice.id, bob.id);
-        assert.notEqual(alicePrincipal, bobPrincipal);
+        assert.notEqual(
+          await accountPrincipalId(pool, alice.id),
+          await accountPrincipalId(pool, bob.id),
+        );
 
-        // Explicit admin multi-attachment: attach both corp and partner to dual with a scoped read grant.
-        const nsAllowed = await createNamespace(adminHeaders, "Multi OIDC allowed");
-        const nsSibling = await createNamespace(adminHeaders, "Multi OIDC sibling");
+        // Explicit admin multi-attachment with a scoped read grant on dual.
+        const nsAllowed = await createNs(hdrs, "Multi OIDC allowed");
+        const nsSibling = await createNs(hdrs, "Multi OIDC sibling");
         const dualPrincipal = await accountPrincipalId(pool, dual.id);
         const nsReaderRole = `role_multi_ns_read_${randomUUID()}`;
         await pool.query(
@@ -411,57 +373,45 @@ test(
           [randomUUID(), nsAllowed, dualPrincipal, nsReaderRole],
         );
 
-        assert.equal(
-          (await attachOidc(activeApp(), adminHeaders, dual.id, "dual-corp-sub", corpBinding))
-            .statusCode,
-          200,
+        await attachOk(hdrs, dual.id, "dual-corp-sub", corpBind);
+        await attachOk(hdrs, dual.id, "dual-partner-sub", partnerBind);
+        const { rows: methodRows } = await pool.query<{
+          provider_id: unknown;
+          account_id: unknown;
+        }>(
+          "SELECT provider_id, account_id FROM occ.account WHERE user_id = $1 AND identity_only ORDER BY provider_id",
+          [dual.id],
         );
-        assert.equal(
-          (await attachOidc(activeApp(), adminHeaders, dual.id, "dual-partner-sub", partnerBinding))
-            .statusCode,
-          200,
-        );
-
-        const dualMethods = (
-          await pool.query<{ provider_id: unknown; account_id: unknown }>(
-            "SELECT provider_id, account_id FROM occ.account WHERE user_id = $1 AND identity_only ORDER BY provider_id",
-            [dual.id],
-          )
-        ).rows.map((row) => [text(row.provider_id), text(row.account_id)]);
         const expectedDualMethods: [string, string][] = [
-          [corpProviderId, "dual-corp-sub"],
-          [partnerProviderId, "dual-partner-sub"],
+          [corpId, "dual-corp-sub"],
+          [partnerId, "dual-partner-sub"],
         ];
-        expectedDualMethods.sort(([left], [right]) => left.localeCompare(right));
-        assert.deepEqual(dualMethods, expectedDualMethods);
+        expectedDualMethods.sort(([a], [b]) => a.localeCompare(b));
+        assert.deepEqual(
+          methodRows.map((r) => [text(r.provider_id), text(r.account_id)]),
+          expectedDualMethods,
+        );
 
-        for (const [route, provider, subject] of [
+        for (const [route, idp, sub] of [
           ["oidc", corp, "dual-corp-sub"],
           ["oidc/partner", partner, "dual-partner-sub"],
         ] as const) {
-          const { callback } = await signIn(route, provider, { subject });
-          const { userId, headers } = await sessionFor(callback);
+          const { userId, headers } = await sessionFor(
+            (await signIn(route, idp, { subject: sub })).callback,
+          );
           assert.equal(userId, dual.id, route);
           assert.equal(await accountPrincipalId(pool, userId), dualPrincipal, route);
-          await assertNamespaceAccess(headers, nsAllowed, nsSibling);
-
-          // Neither sign-in method grants Installation administration.
+          await assertNsAccess(headers, nsAllowed, nsSibling);
+          const createRes = await ctrl().inject({
+            method: "POST",
+            url: "/namespaces",
+            headers,
+            payload: { name: "Denied admin create" },
+          });
+          assert.equal(createRes.statusCode, 403, `${route} admin create denied`);
           assert.equal(
-            (
-              await activeApp().inject({
-                method: "POST",
-                url: "/namespaces",
-                headers,
-                payload: { name: "Denied admin create" },
-              })
-            ).statusCode,
+            (await ctrl().inject({ url: "/api/auth/recovery", headers })).statusCode,
             403,
-            `${route} admin create denied`,
-          );
-          assert.equal(
-            (await activeApp().inject({ url: "/api/auth/recovery", headers })).statusCode,
-            403,
-            `${route} admin recovery denied`,
           );
         }
       },
@@ -470,9 +420,9 @@ test(
     await t.test(
       "independent per-provider enrollment isolates claims, roles, groups, and email collisions",
       async () => {
-        const adminHeaders = await signedInHeaders(activeApp(), origin, admin, address());
-        const nsCorp = await createNamespace(adminHeaders, "Corp enrollment scope");
-        const nsPartner = await createNamespace(adminHeaders, "Partner enrollment scope");
+        const hdrs = await adminHdrs();
+        const nsCorp = await createNs(hdrs, "Corp enrollment scope");
+        const nsPartner = await createNs(hdrs, "Partner enrollment scope");
         const groupCorp = "multi-oidc-corp-group";
         const groupPartner = "multi-oidc-partner-group";
         await pool.query("INSERT INTO occ.iam_groups (id, name) VALUES ($1, $2), ($3, $4)", [
@@ -481,37 +431,31 @@ test(
           groupPartner,
           "Partner Teams",
         ]);
-        const corpEnrollment = {
-          OCC_AUTH_OIDC_CORP_ENROLLMENT: JSON.stringify({
-            admission: { groupsClaim: "groups", anyOf: ["employees"] },
+        const policy = (claim: string, val: string, nsId: string, gid: string) =>
+          JSON.stringify({
+            admission: { groupsClaim: claim, anyOf: [val] },
             createAccount: {
               enabled: true,
-              role: { id: roles.admin.id, scope: { namespaceId: nsCorp } },
+              role: { id: roles.admin.id, scope: { namespaceId: nsId } },
             },
-            groupIds: [groupCorp],
-          }),
+            groupIds: [gid],
+          });
+        const corpPolicy = {
+          OCC_AUTH_OIDC_CORP_ENROLLMENT: policy("groups", "employees", nsCorp, groupCorp),
         };
         await restart({
-          ...corpEnrollment,
-          OCC_AUTH_OIDC_PARTNER_ENROLLMENT: JSON.stringify({
-            admission: { groupsClaim: "teams", anyOf: ["partners"] },
-            createAccount: {
-              enabled: true,
-              role: { id: roles.admin.id, scope: { namespaceId: nsPartner } },
-            },
-            groupIds: [groupPartner],
-          }),
+          ...corpPolicy,
+          OCC_AUTH_OIDC_PARTNER_ENROLLMENT: policy("teams", "partners", nsPartner, groupPartner),
         });
 
-        const memberships = async (principalId: string) =>
+        const groupsOf = async (pid: string) =>
           (
             await pool.query<{ group_id: unknown }>(
               "SELECT group_id FROM occ.iam_group_memberships WHERE principal_id = $1 ORDER BY group_id",
-              [principalId],
+              [pid],
             )
-          ).rows.map((row) => text(row.group_id));
+          ).rows.map((r) => text(r.group_id));
 
-        // Each provider admits a distinct claim and grants only its own Group and Namespace.
         const corpClaims = {
           groups: ["employees"],
           email: "shared-email@example.test",
@@ -524,70 +468,65 @@ test(
           email_verified: true,
           name: "Partner Member",
         };
-        async function assertEnrolled(
-          callback: InjectedResponse,
-          group: string,
-          allowed: string,
-          sibling: string,
-        ) {
-          const { userId, headers } = await sessionFor(callback);
-          assert.deepEqual(await memberships(await accountPrincipalId(pool, userId)), [group]);
-          await assertNamespaceAccess(headers, allowed, sibling);
+        for (const [route, idp, sub, claims, grp, okNs, badNs] of [
+          ["oidc", corp, "corp-enrolled-sub", corpClaims, groupCorp, nsCorp, nsPartner],
+          [
+            "oidc/partner",
+            partner,
+            "partner-enrolled-sub",
+            partnerClaims,
+            groupPartner,
+            nsPartner,
+            nsCorp,
+          ],
+        ] as const) {
+          const { userId, headers } = await sessionFor(
+            (await signIn(route, idp, { subject: sub, claims })).callback,
+          );
+          assert.deepEqual(await groupsOf(await accountPrincipalId(pool, userId)), [grp]);
+          await assertNsAccess(headers, okNs, badNs);
         }
-        const employee = await signIn("oidc", corp, {
-          subject: "corp-enrolled-sub",
-          claims: corpClaims,
-        });
-        await assertEnrolled(employee.callback, groupCorp, nsCorp, nsPartner);
-        const member = await signIn("oidc/partner", partner, {
-          subject: "partner-enrolled-sub",
-          claims: partnerClaims,
-        });
-        await assertEnrolled(member.callback, groupPartner, nsPartner, nsCorp);
 
-        async function assertNoEnrollment(
+        const assertNoEnroll = async (
           route: string,
-          provider: typeof corp,
-          subject: string,
+          idp: typeof corp,
+          sub: string,
           claims: Record<string, unknown>,
-        ) {
+        ) => {
           const before = await stateCounts();
-          const result = await signIn(route, provider, { subject, claims });
-          assertRefused(result.callback, route);
-          assert.deepEqual(await stateCounts(), before, subject);
-          return result;
+          const res = await signIn(route, idp, { subject: sub, claims });
+          assertRefused(res.callback, route);
+          assert.deepEqual(await stateCounts(), before, sub);
+          return res;
+        };
+
+        const beforeCol = await denials();
+        const col = await assertNoEnroll("oidc/partner", partner, "partner-email-collider", {
+          ...partnerClaims,
+          email: corpClaims.email,
+          name: "Colliding Partner",
+        });
+        await waitAudits("email collision login denial audit", [col.attemptId]);
+        assert.equal(await denials(), beforeCol + 1);
+
+        for (const [route, idp, sub, claims] of [
+          [
+            "oidc",
+            corp,
+            "corp-wrong-claims",
+            { teams: ["partners"], email: "wrong-corp@example.test", email_verified: true },
+          ],
+          [
+            "oidc/partner",
+            partner,
+            "partner-wrong-claims",
+            { groups: ["employees"], email: "wrong-partner@example.test", email_verified: true },
+          ],
+        ] as const) {
+          await assertNoEnroll(route, idp, sub, claims);
         }
-
-        // A verified email from another provider must not link an existing account.
-        const beforeCollision = await denials();
-        const collision = await assertNoEnrollment(
-          "oidc/partner",
-          partner,
-          "partner-email-collider",
-          {
-            ...partnerClaims,
-            email: corpClaims.email,
-            name: "Colliding Partner",
-          },
-        );
-        await waitForLoginAudits("email collision login denial audit", [collision.attemptId]);
-        assert.equal(await denials(), beforeCollision + 1);
-
-        // Valid claims for one provider cannot admit a subject at the other.
-        await assertNoEnrollment("oidc", corp, "corp-wrong-claims", {
-          teams: ["partners"],
-          email: "wrong-corp@example.test",
-          email_verified: true,
-        });
-        await assertNoEnrollment("oidc/partner", partner, "partner-wrong-claims", {
-          groups: ["employees"],
-          email: "wrong-partner@example.test",
-          email_verified: true,
-        });
-
-        // Removing only the partner policy closes enrollment there even for matching claims.
-        await restart(corpEnrollment);
-        await assertNoEnrollment("oidc/partner", partner, "partner-no-enrollment-sub", {
+        await restart(corpPolicy);
+        await assertNoEnroll("oidc/partner", partner, "partner-no-enrollment-sub", {
           teams: ["partners"],
           email: "partner-no-enroll@example.test",
           email_verified: true,
@@ -599,49 +538,49 @@ test(
       "cross-provider callback, receipt, and ID token replays are rejected without consuming valid state",
       async () => {
         await restart();
-
-        // Deliver the same code, state and browser binding twice. Only the original route
-        // can consume the attempt and issue Alice's session.
-        const attempt = await corp.start(
-          activeApp(),
-          "oidc",
-          { subject: "shared-sub-001" },
-          address(),
-        );
-        const beforeCrossCallback = await stateCounts();
-        assertRefused(await attempt.callback(activeApp(), "oidc/partner"), "oidc/partner");
-        assert.deepEqual(await stateCounts(), beforeCrossCallback);
-        const { userId, headers } = await sessionFor(await attempt.callback(activeApp()));
-        assert.equal(userId, alice.id);
-
-        // The wrong route must leave the receipt intact. The right route can redeem it once.
         const confirm = (route: string, attemptId: string, cookie: string) =>
-          injectLocalhost(activeApp(), "POST", `/api/auth/providers/${route}/result`, {
+          injectLocalhost(ctrl(), "POST", `/api/auth/providers/${route}/result`, {
             remoteAddress: address(),
             session: { cookie, origin },
             body: { attemptId },
           });
-        const crossResult = await confirm("oidc/partner", attempt.attemptId, headers.cookie);
-        assert.equal(crossResult.statusCode, 401);
-        assert.equal(crossResult.headers["set-cookie"], undefined, "refusal keeps corp receipt");
-        const validCorpResult = await confirm("oidc", attempt.attemptId, headers.cookie);
-        assert.equal(validCorpResult.statusCode, 200);
-        const returnedKey = text(responseData("corp result", validCorpResult).sessionKey);
-        assert.ok(
-          returnedKey === headers["x-occ-session-key"],
-          "receipt identifies Alice's session",
+        async function assertRedeemOnce(
+          route: string,
+          attemptId: string,
+          s: Awaited<ReturnType<typeof sessionFor>>,
+        ) {
+          const res = await confirm(route, attemptId, s.headers.cookie);
+          assert.equal(res.statusCode, 200);
+          const key = text(jsonData(`${route} result`, res).sessionKey);
+          assert.ok(key.length > 0 && key === s.headers["x-occ-session-key"]);
+          assert.equal((await confirm(route, attemptId, s.headers.cookie)).statusCode, 401);
+        }
+
+        // Cross-provider callback and receipt refusal leave valid attempt/receipt intact.
+        const attempt = await corp.start(ctrl(), "oidc", { subject: "shared-sub-001" }, address());
+        const beforeCross = await stateCounts();
+        assertRefused(await attempt.callback(ctrl(), "oidc/partner"), "oidc/partner");
+        assert.deepEqual(await stateCounts(), beforeCross);
+        const aliceSession = await sessionFor(await attempt.callback(ctrl()));
+        assert.equal(aliceSession.userId, alice.id);
+
+        const crossRes = await confirm(
+          "oidc/partner",
+          attempt.attemptId,
+          aliceSession.headers.cookie,
         );
-        assert.equal((await confirm("oidc", attempt.attemptId, headers.cookie)).statusCode, 401);
+        assert.equal(crossRes.statusCode, 401);
+        assert.equal(crossRes.headers["set-cookie"], undefined, "refusal keeps corp receipt");
+        await assertRedeemOnce("oidc", attempt.attemptId, aliceSession);
 
         type TokenClaims = { iss?: string; aud?: string };
-        async function partnerCallbackWithCorpToken(claimOverrides: TokenClaims) {
+        async function partnerCbWithCorpToken(overrides: TokenClaims) {
           const pending = await partner.start(
-            activeApp(),
+            ctrl(),
             "oidc/partner",
             { subject: "shared-sub-001" },
             address(),
           );
-          // Carry the partner attempt's nonce and PKCE challenge into a corp grant.
           const nonce = pending.url.searchParams.get("nonce");
           assert.ok(nonce);
           const grant = new URL(corpIssuer.authorizationUrl);
@@ -649,21 +588,17 @@ test(
           const redirect = `${origin}/api/auth/providers/oidc/callback`;
           grant.searchParams.set("client_id", corp.identity.clientId);
           grant.searchParams.set("redirect_uri", redirect);
-          const code = corp.idp.authorize(grant, {
-            subject: "shared-sub-001",
-            claims: claimOverrides,
-          });
+          const code = corp.idp.authorize(grant, { subject: "shared-sub-001", claims: overrides });
 
-          const answer = partner.idp.answer;
+          const origAnswer = partner.idp.answer;
           let delivered: unknown;
-          partner.idp.answer = async (request) => {
-            if (request.url !== partnerIssuer.tokenUrl) {
-              return answer(request);
+          partner.idp.answer = async (req) => {
+            if (req.url !== partnerIssuer.tokenUrl) {
+              return origAnswer(req);
             }
-            // Substitute only the token response. The controller fetches the configured JWKS.
-            const body = new URLSearchParams(await request.text());
+            const body = new URLSearchParams(await req.text());
             body.set("client_id", corp.identity.clientId);
-            body.set("client_secret", corpClientSecret);
+            body.set("client_secret", corpSecret);
             body.set("redirect_uri", redirect);
             body.set("code", code);
             const issued = await corp.idp.answer(
@@ -675,96 +610,66 @@ test(
             return issued;
           };
           try {
-            const callback = await pending.callback(activeApp());
-            // Check the exact response against the signing issuer's keys and the
-            // requested claims. An invalid token could otherwise hide a routing bug.
+            const callback = await pending.callback(ctrl());
             assert.ok(typeof delivered === "string");
-            const claims = verifyIdToken(delivered, {
-              issuers: new Set([claimOverrides.iss ?? corpIssuer.issuer]),
-              clientId: claimOverrides.aud ?? corp.identity.clientId,
+            const verified = verifyIdToken(delivered, {
+              issuers: new Set([overrides.iss ?? corpIssuer.issuer]),
+              clientId: overrides.aud ?? corp.identity.clientId,
               nonce,
               jwks: corp.idp.jwks,
               now: Date.now(),
             });
-            assert.equal(claims?.sub, "shared-sub-001");
+            assert.equal(verified?.sub, "shared-sub-001");
             return { callback, attemptId: pending.attemptId };
           } finally {
-            partner.idp.answer = answer;
+            partner.idp.answer = origAnswer;
           }
         }
 
-        async function assertTokenRefused(
-          label: string,
-          claims: TokenClaims,
-          providerId = partnerProviderId,
-        ) {
+        async function assertTokenRefused(label: string, claims: TokenClaims, pid = partnerId) {
           const before = await authRowCounts(pool);
           const denied = await denials();
-          const refusal = await partnerCallbackWithCorpToken(claims);
-          assertRefused(refusal.callback, "oidc/partner", label);
-          const audit = await waitForLoginAudits(`${label} login denial audit`, [
-            refusal.attemptId,
-          ]);
-          const matches = audit.filter(
-            (event) =>
-              event.action === "authentication.login" &&
-              event.details?.attemptId === refusal.attemptId,
+          const ref = await partnerCbWithCorpToken(claims);
+          assertRefused(ref.callback, "oidc/partner", label);
+          const audit = await waitAudits(`${label} denial audit`, [ref.attemptId]);
+          const rows = audit.filter(
+            (e) => e.action === "authentication.login" && e.details?.attemptId === ref.attemptId,
           );
-          assert.equal(matches.length, 1);
-          assert.equal(matches[0]?.outcome, "denied");
-          assert.equal(matches[0]?.details?.providerId, providerId);
-          assert.equal(
-            matches[0]?.details?.subject,
-            undefined,
-            "never attribute an unverified subject",
+          assert.equal(rows.length, 1);
+          assert.deepEqual(
+            [rows[0]?.outcome, rows[0]?.details?.providerId, rows[0]?.details?.subject],
+            ["denied", pid, undefined],
           );
           assert.deepEqual(await authRowCounts(pool), before, label);
           assert.equal(await denials(), denied + 1, label);
         }
 
-        // Even matching partner claims cannot authorize a signature outside its JWKS.
         await assertTokenRefused("foreign issuer, audience and signing key", {});
         await assertTokenRefused("foreign signing key", {
           iss: partnerIssuer.issuer,
           aud: partner.identity.clientId,
         });
 
-        // A genuine partner token for the same subject still signs Bob in.
         const normalPartner = await signIn("oidc/partner", partner, { subject: "shared-sub-001" });
         const partnerSession = await sessionFor(normalPartner.callback);
         assert.equal(partnerSession.userId, bob.id);
-        const redeemPartner = () =>
-          confirm("oidc/partner", normalPartner.attemptId, partnerSession.headers.cookie);
-        const partnerResult = await redeemPartner();
-        assert.equal(partnerResult.statusCode, 200);
-        const partnerKey = text(responseData("partner result", partnerResult).sessionKey);
-        assert.ok(
-          partnerKey.length > 0 && partnerKey === partnerSession.headers["x-occ-session-key"],
-        );
-        assert.equal((await redeemPartner()).statusCode, 401);
+        await assertRedeemOnce("oidc/partner", normalPartner.attemptId, partnerSession);
 
-        // Now both clients trust the same issuer and JWKS. The same subject
-        // belongs to Alice at corp and Bob at partner. Only the intended client
-        // may accept a token, even with a valid signature and callback nonce.
+        // Shared issuer & JWKS: only the intended client audience may accept the signed token.
         await restart({
           OCC_AUTH_OIDC_PARTNER_ISSUER: corpIssuer.issuer,
           OCC_AUTH_OIDC_PARTNER_JWKS_URL: corpIssuer.jwksUrl,
         });
-        const adminHeaders = await signedInHeaders(activeApp(), origin, admin, address());
-        const attached = await attachOidc(activeApp(), adminHeaders, bob.id, "shared-sub-001", {
-          ...partnerBinding,
+        await attachOk(await adminHdrs(), bob.id, "shared-sub-001", {
+          ...partnerBind,
           expectedIssuer: corpIssuer.issuer,
         });
-        assert.equal(attached.statusCode, 200, attached.body);
-        await assertTokenRefused(
-          "the other configured client's audience",
-          {},
-          providerInstanceId("oidc", {
-            issuer: corpIssuer.issuer,
-            clientId: partner.identity.clientId,
-          }),
-        );
-        const accepted = await partnerCallbackWithCorpToken({ aud: partner.identity.clientId });
+        const sharedPid = providerInstanceId("oidc", {
+          issuer: corpIssuer.issuer,
+          clientId: partner.identity.clientId,
+        });
+        await assertTokenRefused("the other configured client's audience", {}, sharedPid);
+        const accepted = await partnerCbWithCorpToken({ aud: partner.identity.clientId });
         assert.equal((await sessionFor(accepted.callback)).userId, bob.id);
       },
     );

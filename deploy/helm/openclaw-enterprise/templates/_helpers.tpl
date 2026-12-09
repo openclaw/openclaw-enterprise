@@ -205,8 +205,8 @@ true
 {{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
 {{- /* A misspelled restriction would give the API the operator key. */ -}}
-{{- if omit .Values.backend.openshell "clientSecretName" "operatorSecretName" "operatorWorkerOnly" -}}
-{{- fail "Unknown backend.openshell setting. Use clientSecretName, operatorSecretName and operatorWorkerOnly." -}}
+{{- if omit .Values.backend.openshell "clientSecretName" "oidcSecretName" "oidcSecretKey" "oidcFilePath" "caSecretName" "caSecretKey" "caFilePath" "operatorSecretName" "operatorWorkerOnly" -}}
+{{- fail "Unknown backend.openshell setting. Use clientSecretName, oidcSecretName, oidcSecretKey, oidcFilePath, caSecretName, caSecretKey, caFilePath, operatorSecretName and operatorWorkerOnly." -}}
 {{- end -}}
 {{- if not (kindIs "bool" .Values.backend.openshell.operatorWorkerOnly) -}}{{- fail "backend.openshell.operatorWorkerOnly must be a boolean" -}}{{- end -}}
 {{- if and .Values.backend.openshell.operatorWorkerOnly (not .Values.backend.openshell.operatorSecretName) -}}{{- fail "backend.openshell.operatorWorkerOnly requires backend.openshell.operatorSecretName" -}}{{- end -}}
@@ -625,6 +625,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/chatgpt" -}}
+{{- end -}}
+{{- if .Values.backend.openshell.caSecretName -}}
+{{- $reservedCaMounts = append $reservedCaMounts (dir .Values.backend.openshell.caFilePath) -}}
 {{- end -}}
 {{- if and $oidcEnabled $oidc.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/api-extra-ca" -}}
