@@ -166,8 +166,7 @@ refused. Events can expire, and other admission checks can still reject creation
 
 ## Record the starting state
 
-Create a private evidence directory and record these values before mutation.
-[The pre-upgrade baseline](upgrade-baseline.md) gives commands for many:
+Before mutation, record the [baseline](upgrade-baseline.md) in a private directory.
 
 - [ ] OCC Installation ID, cluster/context, Helm release or Compose project,
       source commit, chart revision, and all running image digests.
@@ -185,9 +184,12 @@ Create a private evidence directory and record these values before mutation.
       [workspace hashes, modes and link targets](upgrade-baseline.md#record-agent-data),
       saved OpenClaw chat providers and models (including workers), session
       counts, and Gateway state.
-      Back up volumes if recovery might need Agent data.
-      Accept streams only if the producer succeeds and both ends agree
-      on archive byte count and SHA-256.
+      For Agent recovery, back up whole volumes, including dedicated Harness
+      claims. Hidden directories like `.workspace.kubelet-created` can retain
+      unmounted files. Preserve and compare conflicting copies before
+      resuming writes.
+      For streams, require producer success and matching archive byte counts
+      and SHA-256 hashes at both ends.
       Retain partial output and diagnostics.
 - [ ] Capture required stores together, including the Configuration Driver’s
       current values and dedicated Codex
@@ -197,9 +199,9 @@ Create a private evidence directory and record these values before mutation.
       in tenant storage namespaces with existing authorized access.
       Pause writers throughout or guarantee consistency across stores.
       Snapshots within one PostgreSQL recovery window can disagree.
-- [ ] At capture, sample one session per execution mode, if present.
-      If any have completed turns, choose one and note its last completed turn.
-      Record the dedicated Codex native thread ID or confirm none exists yet.
+- [ ] At capture, sample one session per execution mode where available.
+      Choose one with completed turns if any. Record its last completed
+      turn and dedicated Codex native thread ID, or note what’s missing.
       Omit secrets and message bodies.
 - [ ] Before booking downtime, restore the database, Configuration, Gateway
       state, workspaces and Harness sessions together in isolation.
