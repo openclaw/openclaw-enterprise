@@ -1107,7 +1107,10 @@ async function prepareProductionInstallation(
   delete configuration.drivers.compute.configuration.network.gatewayClients;
   // The Sandbox Driver adds each Harness's workspace-node enrollment rule;
   // a second rule for the same host and port is ambiguous.
-  configuration.drivers.secret.configuration.authentication = controller.authentication;
+  // Only Kubernetes custody uses different API and Worker kubeconfigs.
+  if (vaultConfigurationFile === undefined) {
+    configuration.drivers.secret.configuration.authentication = controller.authentication;
+  }
   const gatewayApiKeyPath = join(directory, "workspace-gateway-api-key");
   await writeFile(gatewayApiKeyPath, workspaceGateway.apiKey, { mode: 0o600 });
   const driverEnvironment = {
@@ -1120,8 +1123,10 @@ async function prepareProductionInstallation(
   const workerStartupPath = join(directory, "worker-installation.json");
   await writeFile(workerStartupPath, JSON.stringify(configuration), { mode: 0o600 });
   const apiConfiguration = structuredClone(configuration);
-  apiConfiguration.drivers.secret.configuration.authentication =
-    controller.apiIdentity.authentication;
+  if (vaultConfigurationFile === undefined) {
+    apiConfiguration.drivers.secret.configuration.authentication =
+      controller.apiIdentity.authentication;
+  }
   await writeFile(startupPath, JSON.stringify(apiConfiguration), { mode: 0o600 });
   // Observe calls at the real preparation and provider boundaries, before delegation.
   // Keeping one ledger across worker compositions also catches transient effects that
@@ -1157,6 +1162,7 @@ async function prepareProductionInstallation(
   const loadDrivers = async (path) => {
     const loaded = await loadInstallationConfiguration({
       mode: "production",
+      processRole: path === workerStartupPath ? "worker" : "api",
       environment: { ...driverEnvironment, OCC_CONFIG_PATH: path },
       createOpenShellBackend: createSandboxDriver.createBackend,
       ...(withTokenService ? {} : { createSandboxDriver }),
