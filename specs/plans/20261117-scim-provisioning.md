@@ -56,6 +56,7 @@ The controller authenticates SCIM requests and verifies signed OIDC claims at si
 - **Administrator API (AC-3 and AC-4).** Verify that administrators can revoke sessions but cannot disable, reactivate, or reassign a SCIM-managed account. Test through the administrator API after provisioning, after deactivation, and while the IdP updates the account.
 - **Identity and access (AC-2, AC-3, and AC-9).** Use signed test tokens with distinct subjects and Entra object IDs. Inspect the Principal, effective permissions, and sessions before and after reprovisioning and group updates. Confirm that an existing account retains its permissions when SCIM first takes over provisioning.
 - **Concurrent writes (AC-2 and AC-4).** Provision 1,000 synthetic users. Race duplicate creates, enumerate IDs, and update, deactivate, reactivate, and delete users at bounded concurrency. Report first-attempt success counts and p50/p95 latency separately from retries. Account for every user and unexpected skip.
+- **Ordered updates (AC-4 and AC-6).** Simulate a lost response to reactivation followed by deactivation. Verify that the IdP discards the outdated activation retry, `GET /Users/{id}` returns `active: false`, and sign-in fails.
 - **Recovery (AC-5).** Race administrator transfer with SCIM enablement. Confirm that unrelated offboarding succeeds even if the recovery administrator is unavailable.
 
 Every criterion remains open until its corresponding evidence is recorded.
