@@ -231,7 +231,7 @@ the native Credential Proxy does not issue those receipts.
 
 ### 8. Archive status does not gate Agent work
 
-`audit-archive.yaml` probes the opt-in StatefulSet's reader over TCP independently of writer health. The reader mounts storage read-only. `archive-storage.mjs` closes the listener on termination. Under lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
+`audit-archive.yaml` probes the opt-in StatefulSet's reader over TCP independently of writer health. The reader mounts storage read-only. `archive-storage.mjs` closes the listener on termination. On start, `removeArchiveScratch` reaps scratch. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
 
 ## Debugging and Verification
 
