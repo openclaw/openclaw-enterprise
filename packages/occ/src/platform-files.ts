@@ -8,7 +8,7 @@ import { CREDENTIAL_WITHDRAWAL_TARGET } from "./controller-work.ts";
 import {
   DependencyUnavailableError,
   ResourceStateConflictError,
-  ScopeViolationError,
+  ConfigurationHarnessError,
 } from "./errors.ts";
 
 export interface FileImport {
@@ -25,7 +25,7 @@ export interface PlatformAgentState {
 }
 
 function invalid(): never {
-  throw new ScopeViolationError("Invalid private Platform file or subject.");
+  throw new ConfigurationHarnessError("Invalid private Platform file or subject.");
 }
 function conflict(): never {
   throw new ResourceStateConflictError("Platform assignment changed or is unavailable.");
@@ -41,12 +41,19 @@ function validateKeytab(bytes: Buffer, subject: string) {
   for (let offset = 2; offset < bytes.length;) {
     const length = bytes.readInt32BE(offset);
     offset += 4;
+    if (length === 0 && offset === bytes.length) {
+      break;
+    }
     if (!length || Math.abs(length) > bytes.length - offset) {
       invalid();
     }
     const entry = bytes.subarray(offset, offset + Math.abs(length));
     offset += Math.abs(length);
     if (length < 0) {
+      // MIT permits zero-filled holes. Never project stale keys from deleted slots.
+      if (entry.some((byte) => byte !== 0)) {
+        invalid();
+      }
       continue;
     }
     const components = entry.readUInt16BE(0);
@@ -71,7 +78,8 @@ function validateKeytab(bytes: Buffer, subject: string) {
     pos += 9;
     const enctype = entry.readUInt16BE(pos);
     const size = entry.readUInt16BE(pos + 2);
-    if (!enctype || !size || ![0, 4].includes(length - pos - 4 - size)) {
+    // MIT 1.14 added kvno32. Heimdal can append flags after kvno32.
+    if (!enctype || !size || ![0, 4, 8].includes(length - pos - 4 - size)) {
       invalid();
     }
     count++;
@@ -167,8 +175,7 @@ export function createPlatformFiles(
       | { method: "PUT"; subject: string; file: string; expectedVersion?: string },
     event: () => AuditEvent,
   ) {
-    const lock = async (state: PlatformUnitOfWork) => {
-      await authority.holdAuthority(state);
+    const authorize = async () => {
       await authority.authorize(actorId, "administer", {
         kind: "installation",
         id: installationId,
@@ -179,6 +186,10 @@ export function createPlatformFiles(
         namespaceId,
       });
       await authority.authorize(actorId, "read", { kind: "agent", id: agentId, namespaceId });
+    };
+    const lock = async (state: PlatformUnitOfWork) => {
+      await authority.holdAuthority(state);
+      await authorize();
       await state.namespaces.lockNamespace(namespaceId);
       const agent = await state.agents.lockAgent(namespaceId, agentId);
       if (agent?.status !== "active") {
@@ -225,21 +236,26 @@ export function createPlatformFiles(
       await state.agents.savePlatformState(namespaceId, agentId, { ...saved, imports, withdrawn });
       await state.audit.append(event());
     };
+    let identity: string | undefined;
+    if (input.method === "PUT") {
+      await authorize();
+      identity = await platformStoreIdentity(store(), installationId, true);
+    }
     const reserved = await transactions.transact(async (state) => {
       const saved = await lock(state);
       const registration = drivers.platformDrivers([driverId])[0]!;
       const credential = registration.manifest.credential;
       const current = saved.imports.find((i) => i.driverId === driverId && i.status === "current");
-      if (saved.imports.some((i) => i.driverId === driverId && i.status === "pending")) {
-        throw new ResourceStateConflictError(
-          "A private import is pending. Retry after the reservation resolves.",
-        );
-      }
       if (input.method === "GET") {
         if (!credential && !current) {
           conflict();
         }
         return current?.file;
+      }
+      if (saved.imports.some((i) => i.driverId === driverId && i.status === "pending")) {
+        throw new ResourceStateConflictError(
+          "A private import is pending. Retry after the reservation resolves.",
+        );
       }
       if (current?.file.version !== input.expectedVersion) {
         conflict();
@@ -270,7 +286,7 @@ export function createPlatformFiles(
         subject: input.subject,
         version,
         digest,
-        store: await platformStoreIdentity(store(), installationId, true),
+        store: identity!,
         ref: { installationId, id: address(namespaceId, agentId, driverId, version) },
       };
       await state.agents.savePlatformState(namespaceId, agentId, {
@@ -280,27 +296,50 @@ export function createPlatformFiles(
       return file;
     });
     if (input.method === "PUT" && reserved) {
-      await transactions.transact(async (state) => {
-        const saved = await lock(state);
-        if (
-          !saved.imports.some(
-            (i) => i.file.version === reserved.version && i.status === "pending",
-          ) ||
-          saved.imports.find((i) => i.driverId === driverId && i.status === "current")?.file
-            .version !== input.expectedVersion
-        ) {
-          conflict();
-        }
-        try {
-          await store()
-            .create(reserved.ref, input.file)
-            .catch(() => undefined);
-          await readPlatformFile(store(), installationId, namespaceId, agentId, driverId, reserved);
-        } catch {
-          throw new DependencyUnavailableError("Private Platform import could not be confirmed.");
-        }
-        await publish(state, saved, reserved);
-      });
+      await transactions.transact(
+        async (state) => {
+          // Serialize only this unique reservation with collection. Do not
+          // hold IAM, Namespace or Agent row locks over Secret Driver I/O.
+          if (!(await state.agents.tryHoldPlatformEffect(reserved.version))) {
+            conflict();
+          }
+          const pending = await state.agents.platformState(namespaceId, agentId);
+          if (
+            !pending.imports.some(
+              (i) => i.status === "pending" && i.file.version === reserved.version,
+            )
+          ) {
+            conflict();
+          }
+          try {
+            await store()
+              .create(reserved.ref, input.file)
+              .catch(() => undefined);
+            await readPlatformFile(
+              store(),
+              installationId,
+              namespaceId,
+              agentId,
+              driverId,
+              reserved,
+            );
+          } catch {
+            throw new DependencyUnavailableError("Private Platform import could not be confirmed.");
+          }
+          const saved = await lock(state);
+          if (
+            !saved.imports.some(
+              (i) => i.file.version === reserved.version && i.status === "pending",
+            ) ||
+            saved.imports.find((i) => i.driverId === driverId && i.status === "current")?.file
+              .version !== input.expectedVersion
+          ) {
+            conflict();
+          }
+          await publish(state, saved, reserved);
+        },
+        { readCommitted: true },
+      );
     }
     return reserved ? { version: reserved.version } : null;
   };

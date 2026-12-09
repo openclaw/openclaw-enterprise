@@ -153,7 +153,9 @@ workload bindings.
 
 For [Platform Drivers](../reference/drivers/platform.md),
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` saves
-selected manifests, routing rules and file identities under the Agent lock.
+selected manifests, routing rules and file identities. It reads external assets
+before taking row locks, then compares the current selection and assignments
+under the Agent lock. Compute checks reserved inputs before replacement.
 `apps/controller/src/worker.ts:preparePlatformContext` checks current authority
 and invokes the saved registrations. Kubernetes Compute checks their
 contributions, applies revision grants and projects an absolute deadline.
@@ -179,8 +181,11 @@ after the remaining resources. The worker settles deletion only from the resulti
 `namespaceDeleted` observation.
 
 `packages/occ/src/platform-files.ts:createPlatformFiles` records withdrawals
-and queues release when an assignment changes. Worker `releasePlatform`
-stops the exact revision. Compute deletes its copies and NetworkPolicy.
+and queues release when an assignment changes. A reservation lock serializes
+Secret writes and collection. Publication rechecks authority and the current
+version under the Agent lock. Worker `commitRevisionTransition` queues release
+on terminal candidate failure. `releasePlatform` closes credentials and stops
+the exact revision. Compute deletes its copies and NetworkPolicy.
 Worker `cleanupPlatform` calls the saved registrations in reverse order.
 Retired imports remain until their consumers drain.
 
@@ -213,6 +218,8 @@ Retired imports remain until their consumers drain.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 09:50: Trace Platform preflight, reservation locking and failed candidate release. (01a2585b-a432-7670-aa3f-b280ae628f9e - 68229c47e)
 
 - 2026-12-08 18:10: Trace Platform setup, projection and release. (01a2585b-a432-7670-aa3f-b280ae628f9e - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 

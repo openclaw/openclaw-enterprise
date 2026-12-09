@@ -257,12 +257,16 @@ export interface CredentialAttachmentStatus {
 }
 
 export interface ComputeDriver extends Driver {
+  /** Validate against the completed revision under admission locks. No external I/O. */
+  validatePlatform?(revision: AgentRevision): void;
+  /** Resolve operator assets before row locks, or check retained copies before repair. */
   admitPlatform?(
-    revision: AgentRevision,
+    namespaceId: string,
     inputs: readonly Omit<
       import("../platform/index.ts").PlatformSnapshot,
       "digest" | "configMaps"
     >[],
+    existing?: AgentRevision,
   ): Promise<readonly import("../platform/index.ts").PlatformSnapshot[]>;
 
   /** Read existing owner evidence without adopting, refreshing, or verifying a live execution. */

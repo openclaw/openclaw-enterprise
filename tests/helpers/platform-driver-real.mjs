@@ -150,6 +150,7 @@ export async function verifyPlatformDriver(t) {
     volumes: [{ name: "private", secretRef: { input: "file", file: "data" } }, shared],
     sidecars: [
       {
+        startupProbe: probe('test "$FILE_SUBJECT" != blocked', 120),
         name: "reader",
         image,
         command: [
@@ -166,6 +167,12 @@ export async function verifyPlatformDriver(t) {
     "test-credentials": credentials,
     data,
     imported,
+    "conflicting-env": { version: 1, harness: { env: [{ name: "RUST_LOG", value: "debug" }] } },
+    "conflicting-mount": {
+      ...data,
+      harness: { volumeMounts: [mount("config", "/run/workspace-setup/child")] },
+    },
+    keytab: { ...imported, credential: { ...imported.credential, format: "kerberos-keytab" } },
     forbidden: { ...data, destinations: [{ ...destinations[0], ports: [8081] }] },
     dns: {
       ...data,
@@ -392,7 +399,7 @@ export async function verifyPlatformDriver(t) {
   await shell(pod, "agent", 'test ! -e "$SERVICE_FILE"');
   await setMode("allow");
   await until("identity restored", async () => ready(await running()));
-  for (const id of ["forbidden", "dns"]) {
+  for (const id of ["forbidden", "dns", "conflicting-env", "conflicting-mount"]) {
     await select(agent, [id]);
     const rejected = await f.request("POST", path(agent) + "/deploy", { development: true });
     assert.equal(rejected.status, 400);
@@ -400,6 +407,12 @@ export async function verifyPlatformDriver(t) {
   }
   await select(agent, ["data"]);
   await api("POST", path(agent) + "/deploy", {}, 409);
+  await select(agent, []);
+  // Retiring the source must block new deployments without interrupting
+  // maintenance or recovery from the verified immutable revision copy.
+  await k("delete", "configmap", "platform-test", "-n", tenant);
+  await select(agent, ["data"]);
+  await api("POST", path(agent) + "/deploy", { development: true }, 400);
   await select(agent, []);
   await until("kubelet token rotation", async () => (await status()).identities.length >= 2, 650);
   assert.equal((await running()).metadata.uid, pod.metadata.uid);
@@ -513,7 +526,18 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
     return result.data;
   };
   await scoped("PUT", credential, body, 403);
-  const { version } = await api("PUT", credential, body);
+  // Forwarding alone cannot establish trusted HTTPS termination.
+  for (const [peer, proto, expected] of [
+    ["192.0.2.2", "https", 403],
+    ["192.0.2.2", undefined, 400],
+    ["192.0.2.1", "http", 400],
+    ["192.0.2.1", "https,http", 400],
+  ]) {
+    assert.equal((await f.request("PUT", credential, body, { peer, proto })).status, expected);
+  }
+  const trusted = await f.request("PUT", credential, body, { peer: "192.0.2.1", proto: "https" });
+  assert.equal(trusted.status, 200, JSON.stringify(trusted.error));
+  const { version } = trusted.data;
   assert.deepEqual(await api("GET", credential), { version });
   await api("PUT", credential, body, 409);
   await f.provisionTransport(a.id);
@@ -608,7 +632,40 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
     f.namespaceId,
   ]);
   assert.ok(!JSON.stringify(audit.rows).includes(body.file));
-  await api("PUT", credential, body);
+  await verifyImportRecovery(f, api, path(a) + "/platform-drivers/keytab/credential");
+  // A permanently unready candidate must drain even with a current assignment.
+  await api("PUT", credential, { ...body, subject: "blocked" });
+  await select(a, ["imported"]);
+  await f.stopWorker();
+  await f.restartWorker(registrations, 45000);
+  const failed = await api("POST", path(a) + "/deploy", { development: true }, 202);
+  await until("blocked sidecar placed", async () =>
+    (await pods(a)).some((p) => p.metadata.labels["openclaw.dev/revision"] === failed.id),
+  );
+  await until("failed candidate cleanup", async () => {
+    const state = await f.pool.query(
+      "SELECT platform_state->'cleaned' AS cleaned FROM occ.agents WHERE id=$1",
+      [a.id],
+    );
+    return (
+      state.rows[0].cleaned.includes(failed.id) &&
+      (await f.getDeploymentStatus(a.id, failed.id)).status === "failed"
+    );
+  });
+  assert.equal((await pods(a)).length, 0);
+  const copies = await f.kubectl(
+    "get",
+    "secret,configmap,networkpolicy",
+    "-n",
+    f.tenantNamespace,
+    "-l",
+    "openclaw.dev/revision=" + failed.id,
+    "-o",
+    "name",
+  );
+  assert.ok(!copies.includes("/platform-"));
+  await f.stopWorker();
+  await f.restartWorker();
   await api("DELETE", path(a), undefined, 202);
   await until(
     "private Agent deletion",
@@ -624,4 +681,52 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
     'go-template={{range .items}}{{index .metadata.annotations "openclaw.dev/private-secret-id"}}{{"\\n"}}{{end}}',
   );
   assert.ok(!addresses.includes(":" + a.id + ":"));
+}
+
+// Build a synthetic v2 keytab with one principal and Heimdal flags.
+async function verifyImportRecovery(f, api, path) {
+  const entry = Buffer.concat([
+    Buffer.from([0, 1, 0, 1, 82, 0, 1, 85]),
+    Buffer.alloc(9),
+    Buffer.from([0, 17, 0, 16]),
+    Buffer.alloc(16, 42),
+    Buffer.from([0, 0, 0, 1, 0, 0, 0, 1]),
+  ]);
+  const record = Buffer.concat([Buffer.from([5, 2, 0, 0, 0, entry.length]), entry]);
+  const body = { subject: "U@R", file: record.toString("base64") };
+  for (const invalid of [
+    { ...body, subject: "other@R" },
+    {
+      ...body,
+      file: Buffer.concat([record, Buffer.from([255, 255, 255, 255, 1])]).toString("base64"),
+    },
+    { ...body, file: record.subarray(0, -1).toString("base64") },
+  ]) {
+    assert.equal((await f.request("PUT", path, invalid)).status, 400);
+  }
+  const current = await api("PUT", path, body);
+  // Force a Kubernetes failure after reservation. GET must return the committed
+  // version while a new write is blocked by unresolved publication.
+  await f.kubectl(
+    "create",
+    "quota",
+    "hold-import",
+    "-n",
+    f.platformNamespace,
+    "--hard=count/secrets=0",
+  );
+  try {
+    await until(
+      "Secret quota",
+      async () =>
+        JSON.parse(
+          await f.kubectl("get", "quota", "hold-import", "-n", f.platformNamespace, "-o", "json"),
+        ).status?.hard,
+    );
+    await api("PUT", path, { ...body, expectedVersion: current.version }, 503);
+    assert.deepEqual(await api("GET", path), current);
+    await api("PUT", path, { ...body, expectedVersion: current.version }, 409);
+  } finally {
+    await f.kubectl("delete", "quota", "hold-import", "-n", f.platformNamespace);
+  }
 }

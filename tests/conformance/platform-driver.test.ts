@@ -8,7 +8,10 @@ import {
   KubernetesManifestPlatformDriver,
   validateManifest,
 } from "../../apps/controller/src/drivers/platform/manifest.ts";
-import { KubernetesPlatformSandbox } from "../../apps/controller/src/drivers/platform/sandbox.ts";
+import {
+  KubernetesPlatformSandbox,
+  projectedDeadline,
+} from "../../apps/controller/src/drivers/platform/sandbox.ts";
 
 const image = "registry.test/reader@sha256:" + "a".repeat(64);
 const identity = {
@@ -128,4 +131,16 @@ test("combined Harness inputs and targets must fit the Installation ceiling", ()
     () => sandbox.validate(dedicated, [data("/run/data"), data("/run/data/child")]),
     /Invalid Platform manifest/,
   );
+});
+
+test("a fresh lease admits bounded skew without extending execution past 150 seconds", () => {
+  for (const fraction of [0, 999]) {
+    const workerNow = 1000000 + fraction;
+    const projected = projectedDeadline(workerNow + 150000) * 1000;
+    for (const offset of [-5000, 0, 5000]) {
+      const remaining = projected - (workerNow + offset);
+      assert.ok(remaining > 120000, "two healthy checks fit before expiry");
+      assert.ok(remaining + 250 <= 150000, "the next supervisor poll fits inside the grant");
+    }
+  }
 });

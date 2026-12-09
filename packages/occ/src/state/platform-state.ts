@@ -3552,7 +3552,7 @@ function repositories(
       snapshot.predecessorReplacements.set(key, saved);
       return saved;
     },
-    platformPending: async (ids, cursor) => ({
+    platformPending: async (ids, cursor, limit) => ({
       namespaces: Array.from(snapshot.namespaces.values())
         .filter(
           (n) =>
@@ -3561,7 +3561,7 @@ function repositories(
             ids.some((id) => !n.platformReady?.includes(id)),
         )
         .sort((a, b) => a.id.localeCompare(b.id))
-        .slice(0, 16)
+        .slice(0, limit)
         .map(publicNamespace),
       agents: Array.from(snapshot.agents.values())
         .filter(
@@ -3572,10 +3572,11 @@ function repositories(
               ?.imports.some((i) => i.status !== "current"),
         )
         .sort((a, b) => a.id.localeCompare(b.id))
-        .slice(0, 16),
+        .slice(0, limit),
     }),
     platformState: async (ns, id) =>
       snapshot.platformStates.get(agentKey(ns, id)) ?? { imports: [], withdrawn: [], cleaned: [] },
+    tryHoldPlatformEffect: async () => true,
     savePlatformState: async (ns, id, saved) => {
       snapshot.platformStates.set(agentKey(ns, id), immutableCopy(saved));
     },

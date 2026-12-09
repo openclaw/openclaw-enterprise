@@ -404,18 +404,18 @@ export function postgresAgentRepositories(
           [namespaceId, agentId],
         )
       ).rowCount === 1,
-    platformPending: async (ids, cursor) => {
+    platformPending: async (ids, cursor, limit) => {
       const tenants = decodeQueryRows(
         await client.query(
-          "SELECT id FROM occ.namespaces WHERE deleted_at IS NULL AND status='ready' AND id>$1 AND NOT platform_ready @> $2::text[] ORDER BY id LIMIT 16",
-          [cursor.namespace, ids],
+          "SELECT id FROM occ.namespaces WHERE deleted_at IS NULL AND status='ready' AND id>$1 AND NOT platform_ready @> $2::text[] ORDER BY id LIMIT $3",
+          [cursor.namespace, ids, limit],
         ),
       );
       const namespaces = tenants.map((n) => ({ id: text(n, "id") }));
       const agents = decodeQueryRows(
         await client.query(
-          `SELECT id,namespace_id FROM occ.agents WHERE id>$1 AND platform_state @? '$.imports[*] ? (@.status != "current")' ORDER BY id LIMIT 16`,
-          [cursor.agent],
+          `SELECT id,namespace_id FROM occ.agents WHERE id>$1 AND platform_state @? '$.imports[*] ? (@.status != "current")' ORDER BY id LIMIT $2`,
+          [cursor.agent, limit],
         ),
       );
       return {
@@ -434,6 +434,14 @@ export function postgresAgentRepositories(
         throw new ScopeViolationError("Agent unavailable.");
       }
       return immutableCopy(row.platform_state as import("../platform-files.ts").PlatformAgentState);
+    },
+    tryHoldPlatformEffect: async (key) => {
+      const result = decodeQueryRows(
+        await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS held", [
+          "platform:" + key,
+        ]),
+      );
+      return result[0]?.held === true;
     },
     savePlatformState: async (ns, id, saved) => {
       const rows = decodeQueryRows(

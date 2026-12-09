@@ -587,6 +587,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       publicOrigin,
       installationId,
       resolveHarness: options.resolveHarness,
+      requireProtectedImport: requestAdmission.requireProtectedImport,
       requireCredentialCsrf: (request) => requestAdmission.requireWorkspaceFileCsrf(request, true),
       rejectDeployment: (request, context) =>
         requestAudit.rejectedMutation(context.operation, request, context, "NAMESPACE_NOT_READY"),

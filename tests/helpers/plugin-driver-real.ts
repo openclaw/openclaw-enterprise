@@ -163,11 +163,17 @@ function createServiceKeyControllerRequest(app: ControllerApp, serviceKey: strin
     method: NonNullable<InjectOptions["method"]>,
     url: string,
     payload?: InjectOptions["payload"],
+    ingress?: { peer: string; proto?: string },
   ): Promise<ResponseEnvelope> => {
     const response = await app.inject({
       method,
       url,
-      headers: { "x-api-key": serviceKey, host: "127.0.0.1" },
+      ...(ingress && { remoteAddress: ingress.peer }),
+      headers: {
+        "x-api-key": serviceKey,
+        host: ingress ? new URL(authBaseURL).host : "127.0.0.1",
+        ...(ingress?.proto && { "x-forwarded-proto": ingress.proto }),
+      },
       ...(payload === undefined ? {} : { payload }),
     });
     const body: unknown = response.body.length === 0 ? undefined : response.json<unknown>();
@@ -863,7 +869,7 @@ export async function createPluginDriverRealFixture(
 
   const [
     { PostgresPlatformState },
-    { createPostgresControllerAuth },
+    { createPostgresControllerAuth, clientAddressConfiguration },
     { loadInstallationConfiguration },
     { composeProduction },
     { createControllerWorker },
@@ -945,17 +951,21 @@ export async function createPluginDriverRealFixture(
     authSecret,
     authBaseURL,
     nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
+    ...(platform && {
+      clientAddress: clientAddressConfiguration({ OCC_AUTH_TRUSTED_PROXY_CIDRS: "192.0.2.1/32" })!,
+    }),
     drivers: apiDrivers,
     ...(serviceAccountDriverFactory === undefined ? {} : { serviceAccountDriverFactory }),
   });
   cleanupState.app = app;
   const request = createServiceKeyControllerRequest(app, serviceKey);
   const events: WorkerEvent[] = [];
-  const makeWorker = (drivers = workerDrivers) =>
+  const makeWorker = (drivers = workerDrivers, convergenceTimeoutMs?: number) =>
     createControllerWorker({
       mode: "production",
       pool: new pg.Pool({ connectionString: selectedDatabaseUrl, max: 6 }),
       drivers,
+      ...(convergenceTimeoutMs && { convergenceTimeoutMs }),
       pollIntervalMs: 50,
       leaseDurationMs: 60_000,
       maxAttempts: 30,
@@ -1453,7 +1463,10 @@ export async function createPluginDriverRealFixture(
     waitFor,
     requestAs: (key: string) => createServiceKeyControllerRequest(app, key),
     stopWorker: () => cleanupState.worker!.stop(),
-    restartWorker: async (registrations = platform?.registrations) => {
+    restartWorker: async (
+      registrations = platform?.registrations,
+      convergenceTimeoutMs?: number,
+    ) => {
       if (registrations) {
         const { readFile, writeFile } = await import("node:fs/promises");
         const config = JSON.parse(await readFile(workerConfigurationPath, "utf8"));
@@ -1465,7 +1478,7 @@ export async function createPluginDriverRealFixture(
         environment: { ...driverEnvironment, OCC_CONFIG_PATH: workerConfigurationPath },
       });
       assert.ok(reloaded);
-      cleanupState.worker = makeWorker(reloaded);
+      cleanupState.worker = makeWorker(reloaded, convergenceTimeoutMs);
       await cleanupState.worker.start();
     },
     provisionTransport: async (id: string) => {

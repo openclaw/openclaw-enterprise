@@ -1071,34 +1071,44 @@ export function createControllerComposition(
     driver: import("@openclaw-enterprise/contracts").PlatformBinding,
     signal: AbortSignal,
   ) {
-    await transactions.transact(async (unit) => {
-      const current = await unit.namespaces.lockNamespace(namespace.id);
-      if (!current || !["ready", "provisioning"].includes(current.status)) {
-        throw new Error("Namespace is unavailable.");
-      }
-      if (current.platformReady?.includes(driver.id)) {
-        return;
-      }
-      if (driver.manifest.credential) {
-        await platformStoreIdentity(
-          drivers.selectedDriver("secret"),
-          admittedInstallation.id,
-          true,
-        );
-      }
-      await driver.ensureNamespace({
-        installationId: admittedInstallation.id,
-        namespace,
-        signal,
-        registration: driver.registration,
-        settings: driver.manifest,
-        secrets: drivers.hasSelection("secret")
-          ? publicController.selectedDriver("secret")
-          : undefined,
-      });
-      signal.throwIfAborted();
-      await unit.namespaces.markPlatformReady(namespace.id, driver.id);
-    });
+    await transactions.transact(
+      async (unit) => {
+        if (!(await unit.agents.tryHoldPlatformEffect(namespace.id + ":" + driver.id))) {
+          throw new Error("Platform setup is pending.");
+        }
+        const current = await unit.namespaces.findNamespaceRecord(namespace.id);
+        if (!current || !["ready", "provisioning"].includes(current.status)) {
+          throw new Error("Namespace is unavailable.");
+        }
+        if (current.platformReady?.includes(driver.id)) {
+          return;
+        }
+        if (driver.manifest.credential) {
+          await platformStoreIdentity(
+            drivers.selectedDriver("secret"),
+            admittedInstallation.id,
+            true,
+          );
+        }
+        await driver.ensureNamespace({
+          installationId: admittedInstallation.id,
+          namespace,
+          signal,
+          registration: driver.registration,
+          settings: driver.manifest,
+          secrets: drivers.hasSelection("secret")
+            ? publicController.selectedDriver("secret")
+            : undefined,
+        });
+        signal.throwIfAborted();
+        const latest = await unit.namespaces.lockNamespace(namespace.id);
+        if (!latest || !["ready", "provisioning"].includes(latest.status)) {
+          throw new Error("Namespace is unavailable.");
+        }
+        await unit.namespaces.markPlatformReady(namespace.id, driver.id);
+      },
+      { readCommitted: true },
+    );
   }
 
   function observeNamespaceLifecycle(

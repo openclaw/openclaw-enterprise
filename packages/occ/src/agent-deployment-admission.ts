@@ -261,7 +261,7 @@ export interface DeploymentAdmissionDependencies {
     file: PlatformFile,
   ) => Promise<void>;
   readonly platformDrivers: (
-    ids: readonly string[],
+    ids?: readonly string[],
   ) => readonly import("@openclaw-enterprise/contracts").PlatformBinding[];
   readonly selectedCompute: () => ComputeDriver;
   readonly sandboxDriver: () => SandboxDriver | undefined;
@@ -1193,7 +1193,20 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       first && "error" in first.preparation
         ? undefined
         : await prepareGitHubRepository(principalId, input);
+    let preparedPlatform: AdmissionRequest["preparedPlatform"];
+    if (!first || !("error" in first.preparation)) {
+      try {
+        preparedPlatform = await preparePlatform(principalId, input);
+      } catch (error) {
+        if (!first) {
+          throw error;
+        }
+        // A concurrently committed first receipt still wins inside the Agent lock.
+        first = { ...first, preparation: { error } };
+      }
+    }
     const request = {
+      preparedPlatform,
       principalId,
       input,
       resolveHarness,
@@ -1338,7 +1351,98 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return { access, resolveGrants: registration.resolveGrants, sourceId, live };
   }
 
+  async function platformInputs(
+    state: PlatformReadView,
+    namespaceId: string,
+    agentId: string,
+    ids: readonly string[],
+  ) {
+    const selected = dependencies.platformDrivers(ids);
+    const inputs: Omit<PlatformSnapshot, "digest" | "configMaps">[] = [];
+    const saved = selected.length
+      ? await state.agents.platformState(namespaceId, agentId)
+      : undefined;
+    const ready = selected.length
+      ? (await state.namespaces.findNamespaceRecord(namespaceId))?.platformReady
+      : undefined;
+    if (selected.some((d) => !ready?.includes(d.id))) {
+      throw new ResourceStateConflictError("Platform Namespace setup pending.");
+    }
+    for (const driver of selected) {
+      const file =
+        driver.manifest.credential &&
+        saved?.imports.find((i) => i.driverId === driver.id && i.status === "current")?.file;
+      if (driver.manifest.credential && driver.manifest.credential.format !== file?.format) {
+        throw new ResourceStateConflictError("Platform assignment required.");
+      }
+      try {
+        const destinations = normalizeNetworkDestinationRules(driver.enableRouting());
+        inputs.push({
+          id: driver.id,
+          registration: driver.registration,
+          implementation: driver.implementation,
+          manifest: { ...driver.manifest, destinations },
+          ...(file && { file }),
+        });
+      } catch {
+        throw new ConfigurationHarnessError("Invalid Platform routing declaration.");
+      }
+    }
+    return immutableCopy(inputs);
+  }
+
+  async function preparePlatform(principalId: string, input: NormalizedDeploymentInput) {
+    if (!dependencies.platformDrivers().length) {
+      return undefined;
+    }
+    const { namespaceId, agentId } = input;
+    const inputs = await dependencies.transactions.read(async (state) => {
+      const agent = await state.agents.findAgent(namespaceId, agentId);
+      if (!agent?.platformDrivers?.length) {
+        return undefined;
+      }
+      await dependencies.authority.authorize(principalId, "deploy", {
+        kind: "agent",
+        id: agentId,
+        namespaceId,
+      });
+      await dependencies.authority.authorize(principalId, "read", {
+        kind: "configuration",
+        id: agent.configurationId,
+        namespaceId,
+      });
+      return platformInputs(state, namespaceId, agentId, agent.platformDrivers);
+    });
+    if (!inputs) {
+      return undefined;
+    }
+    const compute = dependencies.selectedCompute();
+    if (!compute.admitPlatform || !compute.validatePlatform) {
+      throw new ConfigurationHarnessError("Compute cannot enforce Platform contributions.");
+    }
+    for (const { file, id } of inputs) {
+      if (file) {
+        await dependencies.verifyPlatformFile(namespaceId, agentId, id, file);
+      }
+    }
+    try {
+      const snapshots = immutableCopy(await compute.admitPlatform(namespaceId, inputs));
+      if (
+        !isDeepStrictEqual(
+          snapshots.map(({ digest: _digest, configMaps: _maps, ...input }) => input),
+          inputs,
+        )
+      ) {
+        throw new Error("Platform inputs changed.");
+      }
+      return { inputs, snapshots, compute };
+    } catch {
+      throw new ConfigurationHarnessError("Platform inputs are unavailable or incompatible.");
+    }
+  }
+
   type AdmissionRequest = {
+    preparedPlatform: Awaited<ReturnType<typeof preparePlatform>>;
     principalId: string;
     input: NormalizedDeploymentInput;
     resolveHarness: HarnessResolver;
@@ -1358,6 +1462,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       input,
       resolveHarness,
       ordinaryPreparation,
+      preparedPlatform,
       repository,
       first,
       auditEvent,
@@ -2094,40 +2199,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
 
-      const selected = dependencies.platformDrivers(lockedAgent.platformDrivers ?? []);
-      const inputs: Omit<PlatformSnapshot, "digest" | "configMaps">[] = [];
-      const saved = selected.length
-        ? await state.agents.platformState(namespace.id, lockedAgent.id)
-        : undefined;
-      const ready = selected.length
-        ? (await state.namespaces.findNamespaceRecord(namespace.id))?.platformReady
-        : undefined;
-      if (selected.some((d) => !ready?.includes(d.id))) {
-        throw new ResourceStateConflictError("Platform Namespace setup pending.");
-      }
-      for (const driver of selected) {
-        const file =
-          driver.manifest.credential &&
-          saved?.imports.find((i) => i.driverId === driver.id && i.status === "current")?.file;
-        if (driver.manifest.credential && driver.manifest.credential.format !== file?.format) {
-          throw new ResourceStateConflictError("Platform assignment required.");
-        }
-        if (file) {
-          await dependencies.verifyPlatformFile(namespace.id, lockedAgent.id, driver.id, file);
-        }
-        try {
-          const destinations = normalizeNetworkDestinationRules(driver.enableRouting());
-          inputs.push({
-            id: driver.id,
-            registration: driver.registration,
-            implementation: driver.implementation,
-            manifest: { ...driver.manifest, destinations },
-            ...(file && { file }),
-          });
-        } catch {
-          throw new ConfigurationHarnessError("Invalid Platform routing declaration.");
-        }
-      }
+      const inputs = await platformInputs(
+        state,
+        namespace.id,
+        lockedAgent.id,
+        lockedAgent.platformDrivers ?? [],
+      );
       if (
         first &&
         (!isDeepStrictEqual(
@@ -2141,15 +2218,19 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       ) {
         throw new ResourceStateConflictError("Expected Platform selection or assignment changed.");
       }
-      let platform: readonly PlatformSnapshot[] | undefined;
-      if (inputs.length) {
-        if (!compute.admitPlatform) {
+      if (
+        !isDeepStrictEqual(inputs, preparedPlatform?.inputs ?? []) ||
+        (preparedPlatform && preparedPlatform.compute !== compute)
+      ) {
+        throw new ResourceStateConflictError("Platform inputs changed during admission.");
+      }
+      const platform = preparedPlatform?.snapshots;
+      if (platform) {
+        if (!compute.validatePlatform) {
           throw new ConfigurationHarnessError("Compute cannot enforce Platform contributions.");
         }
         try {
-          platform = immutableCopy(
-            await compute.admitPlatform(revisionDraft, immutableCopy(inputs)),
-          );
+          compute.validatePlatform({ ...revisionDraft, platform });
         } catch {
           throw new ConfigurationHarnessError(
             "Platform policy, inputs or Harness are incompatible.",

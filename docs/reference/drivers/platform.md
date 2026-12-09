@@ -84,9 +84,11 @@ installed until their Agents and Namespaces are gone.
 
 Admission saves the implementation, manifest, destinations, ConfigMap UIDs
 and digests, and private file references. A file edit takes effect after
-controller restart and redeployment. Retries use the saved inputs. A changed
-ConfigMap identity blocks preparation. Compute copies immutable data before
-launch. It removes revision copies and grants after stopping consumers.
+controller restart and redeployment. Compute checks Harness variable and mount
+conflicts before replacement. It verifies the source ConfigMap UID and digest
+when it makes a revision copy. Maintenance checks the owned immutable copy.
+If that copy is missing, repair requires the original source. New deployments
+always need a live source. Compute removes copies and grants after consumers stop.
 
 ## Configuration
 
@@ -160,10 +162,20 @@ can mount it. The mode is `0440`.
 
 Use HTTPS for
 `/namespaces/{namespaceId}/agents/{agentId}/platform-drivers/{driverId}/credential`.
+For TLS termination, configure an HTTPS public origin and the ingress peer in
+Helm `api.trustedProxy`. The ingress must replace `X-Forwarded-Proto` with the
+single value `https`. Direct loopback imports also work.
 PUT accepts `subject` and canonical base64 `file` up to 256 KiB decoded.
 Omit `expectedVersion` for the first import. Send the current version on
-rotation or DELETE. GET returns only the version or null. After an uncertain
-write, read the assignment and stop if ownership of the result is unclear.
+rotation or DELETE. GET returns the committed version or null during a pending
+write. An unchanged result cannot rule out later publication. Stop if the
+outcome is unclear. Pending reservations block conflicting writes until
+publication or collection.
+
+The keytab validator accepts [MIT v2 records](https://web.mit.edu/kerberos/krb5-latest/doc/formats/keytab_file_format.html)
+and [Heimdal flags](https://manpages.debian.org/testing/heimdal-dev/krb5_fileformats.3.en.html)
+after the 32-bit key version. Each live key must match the subject.
+Deleted slots must contain only zero bytes.
 
 For `deploy-first`, send `expectedPlatformDrivers` in draft order and
 `expectedPlatformAssignments` as an object keyed by registration ID. Supply
@@ -181,9 +193,11 @@ Harnesses are unsupported.
 Every selected process image must include Linux `/usr/bin/python3` with
 `ctypes`. The supervisor runs as PID 1 in a private process namespace.
 The Worker rechecks authority at 60-second intervals during healthy operation.
-The supervisor checks the projected 150-second deadline at startup and while
-the process runs. Expiry stops execution. Renewal requires current authority.
-Synchronize node and Worker clocks. Outages can delay cleanup.
+Keep the node and Worker clocks within five seconds of each other. Compute
+subtracts five seconds and one 250 ms poll interval from the 150-second grant,
+then rounds down to a whole second. The supervisor checks at startup and on
+each poll. Expiry stops execution. Renewal requires current authority.
+Outages can delay cleanup.
 
 ## Troubleshooting
 

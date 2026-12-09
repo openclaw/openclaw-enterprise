@@ -20,6 +20,7 @@ export interface AgentReadRepository {
   platformPending(
     ids: readonly string[],
     cursor: { namespace: string; agent: string },
+    limit: number,
   ): Promise<{
     namespaces: readonly { id: string }[];
     agents: readonly Pick<Agent, "id" | "namespaceId">[];

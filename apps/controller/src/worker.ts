@@ -1929,17 +1929,20 @@ export class ControllerWorker {
   }
   private platformCursor = { namespace: "", agent: "" };
   private async sweepPlatform() {
+    // Look ahead once so an exactly full final page also wraps immediately.
+    const size = 16;
     const { namespaces, agents } = await this.state.read((v) =>
       v.agents.platformPending(
         this.platformDrivers.map((d) => d.id),
         this.platformCursor,
+        size + 1,
       ),
     );
     this.platformCursor = {
-      namespace: namespaces.at(-1)?.id ?? "",
-      agent: agents.at(-1)?.id ?? "",
+      namespace: namespaces.length > size ? namespaces[size - 1]!.id : "",
+      agent: agents.length > size ? agents[size - 1]!.id : "",
     };
-    for (const { id } of namespaces) {
+    for (const { id } of namespaces.slice(0, size)) {
       const namespace = await this.state.read((v) => v.namespaces.findNamespace(id));
       if (namespace?.status !== "ready") {
         continue;
@@ -1969,7 +1972,7 @@ export class ControllerWorker {
         }
       }
     }
-    for (const { id, namespaceId } of agents) {
+    for (const { id, namespaceId } of agents.slice(0, size)) {
       if (this.stopping) {
         return;
       }
@@ -2819,23 +2822,31 @@ export class ControllerWorker {
     await this.state.transactWithQueue(async (unit, queue) => {
       await this.lockClaimScope(unit, claim);
       requireClaimRenewal(await queue.heartbeat(claim));
-      const saved = await unit.agents.platformState(revision.namespaceId, revision.agentId);
-      if (saved.withdrawn.includes(revision.id)) {
-        return;
-      }
-      await unit.agents.savePlatformState(revision.namespaceId, revision.agentId, {
-        ...saved,
-        withdrawn: [...saved.withdrawn, revision.id],
-      });
-      await unit.operations.append({
-        action: "reconcile",
-        kind: "agent_revision",
-        namespaceId: revision.namespaceId,
-        resourceId: revision.id,
-        actorId: claim.actorId,
-        target: CREDENTIAL_WITHDRAWAL_TARGET,
-        operationId: "platform-" + randomUUID(),
-      });
+      await this.recordPlatformWithdrawal(unit, claim, revision);
+    });
+  }
+
+  private async recordPlatformWithdrawal(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    revision: AgentRevision,
+  ) {
+    const saved = await unit.agents.platformState(revision.namespaceId, revision.agentId);
+    if (saved.withdrawn.includes(revision.id) || saved.cleaned.includes(revision.id)) {
+      return;
+    }
+    await unit.agents.savePlatformState(revision.namespaceId, revision.agentId, {
+      ...saved,
+      withdrawn: [...saved.withdrawn, revision.id],
+    });
+    await unit.operations.append({
+      action: "reconcile",
+      kind: "agent_revision",
+      namespaceId: revision.namespaceId,
+      resourceId: revision.id,
+      actorId: claim.actorId,
+      target: CREDENTIAL_WITHDRAWAL_TARGET,
+      operationId: "platform-" + randomUUID(),
     });
   }
 
@@ -2956,55 +2967,73 @@ export class ControllerWorker {
   }
 
   private async collectPlatformImports(namespaceId: string, agentId: string, deleting = false) {
-    await this.state.transact(async (unit) => {
-      const agent = await unit.agents.lockAgent(namespaceId, agentId);
-      if (!agent || (deleting && agent.status !== "deleting")) {
-        return;
-      }
-      const saved = await unit.agents.platformState(namespaceId, agentId);
-      const candidates = saved.imports.filter(
-        (i) =>
-          deleting ||
-          i.status === "retired" ||
-          (i.status === "pending" && i.reservedAt + 300000 < Date.now()),
-      );
-      if (!candidates.length) {
-        return;
-      }
-      const revisions = await unit.revisions.listRevisions(namespaceId, agentId);
-      const removed = new Set<string>();
-      for (const { driverId, file } of candidates) {
-        if (
-          revisions.some(
-            (r) =>
-              !saved.cleaned.includes(r.id) &&
-              r.platform?.some((d) => d.file?.version === file.version),
-          )
-        ) {
-          if (deleting) {
-            throw new DependencyUnavailableError("Platform consumers have not drained.");
-          }
-          continue;
+    await this.state.transact(
+      async (unit) => {
+        const agent = await unit.agents.findAgentForBrowsing(namespaceId, agentId);
+        if (!agent || (deleting && agent.status !== "deleting")) {
+          return;
         }
-        if (!this.secretDriver) {
-          throw new DependencyUnavailableError("Platform store unavailable.");
-        }
-        await verifyPlatformStore(
-          this.secretDriver,
-          this.installation!.id,
-          namespaceId,
-          agentId,
-          driverId,
-          file,
+        const saved = await unit.agents.platformState(namespaceId, agentId);
+        const candidates = saved.imports.filter(
+          (i) =>
+            deleting ||
+            i.status === "retired" ||
+            (i.status === "pending" && i.reservedAt + 300000 < Date.now()),
         );
-        await this.secretDriver.delete(file.ref);
-        removed.add(file.version);
-      }
-      await unit.agents.savePlatformState(namespaceId, agentId, {
-        ...saved,
-        imports: saved.imports.filter((i) => !removed.has(i.file.version)),
-      });
-    });
+        if (!candidates.length) {
+          return;
+        }
+        const revisions = await unit.revisions.listRevisions(namespaceId, agentId);
+        const removed = new Set<string>();
+        for (const { driverId, file, status } of candidates) {
+          if (!(await unit.agents.tryHoldPlatformEffect(file.version))) {
+            if (deleting) {
+              throw new DependencyUnavailableError("Platform import is busy.");
+            }
+            continue;
+          }
+          // A publisher could have won the reservation since the scan.
+          const latest = await unit.agents.platformState(namespaceId, agentId);
+          if (!latest.imports.some((i) => i.file.version === file.version && i.status === status)) {
+            continue;
+          }
+          if (
+            revisions.some(
+              (r) =>
+                !saved.cleaned.includes(r.id) &&
+                r.platform?.some((d) => d.file?.version === file.version),
+            )
+          ) {
+            if (deleting) {
+              throw new DependencyUnavailableError("Platform consumers have not drained.");
+            }
+            continue;
+          }
+          if (!this.secretDriver) {
+            throw new DependencyUnavailableError("Platform store unavailable.");
+          }
+          await verifyPlatformStore(
+            this.secretDriver,
+            this.installation!.id,
+            namespaceId,
+            agentId,
+            driverId,
+            file,
+          );
+          await this.secretDriver.delete(file.ref);
+          removed.add(file.version);
+        }
+        if (!removed.size || !(await unit.agents.lockAgent(namespaceId, agentId))) {
+          return;
+        }
+        const current = await unit.agents.platformState(namespaceId, agentId);
+        await unit.agents.savePlatformState(namespaceId, agentId, {
+          ...current,
+          imports: current.imports.filter((i) => !removed.has(i.file.version)),
+        });
+      },
+      { readCommitted: true },
+    );
   }
 
   private async releasePlatform(claim: ClaimedWork) {
@@ -3012,15 +3041,24 @@ export class ControllerWorker {
     const id = claim.agentId!;
     try {
       const revision = await this.state.read(async (view) => {
+        if (!(await view.agents.findAgentForBrowsing(ns, id))) {
+          return null;
+        }
         const saved = await view.agents.platformState(ns, id);
         if (!saved.withdrawn.includes(claim.revisionId!)) {
           throw new Error("Missing withdrawal.");
         }
         return view.revisions.findRevision(ns, id, claim.revisionId!);
       });
+      if (revision === null) {
+        requireClaimRenewal(await this.queue.heartbeat(claim));
+        await this.queue.complete(claim, { code: "AGENT_DELETED" });
+        return;
+      }
       if (!revision?.platform?.length) {
         throw new Error("Invalid withdrawal.");
       }
+      await this.closeRevisionCredentials(claim, revision);
       await this.withClaimHeartbeat(claim, () => this.compute.stopRevision(revision));
       await this.retireRevisionCredentials(claim, revision);
       await this.state.transactWithQueue(async (unit, queue) => {
@@ -3036,7 +3074,10 @@ export class ControllerWorker {
         }
         await queue.complete(claim, { code: "PLATFORM_WITHDRAWN" });
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof WorkClaimLostError) {
+        throw error;
+      }
       await this.queue.defer(claim, { code: "PLATFORM_RELEASE_PENDING" }, { delayMs: 5000 });
     }
   }
@@ -3052,7 +3093,11 @@ export class ControllerWorker {
   }> {
     if (revision.platform?.length) {
       context = { ...context, ...(await this.preparePlatformContext(claim, revision)) };
-      const pins = await this.compute.admitPlatform?.(revision, revision.platform);
+      const pins = await this.compute.admitPlatform?.(
+        revision.namespaceId,
+        revision.platform,
+        revision,
+      );
       if (!isDeepStrictEqual(pins, revision.platform)) {
         throw new DependencyUnavailableError("Platform inputs changed.");
       }
@@ -8760,6 +8805,13 @@ export class ControllerWorker {
         }
         if (resolved.retirement !== undefined) {
           await this.enqueueFailedRevisionRetirement(queue, claim);
+        } else if (isCandidateDeployment(claim)) {
+          // Commit a durable release obligation with every terminal Platform
+          // failure, including held startups, timeouts and exhausted retries.
+          const candidate = await this.lockCandidateWithdrawalRevision(unit, queue, claim);
+          if (candidate?.platform?.length) {
+            await this.recordPlatformWithdrawal(unit, claim, candidate);
+          }
         }
         await queue.fail(
           claim,

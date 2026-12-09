@@ -35,6 +35,15 @@ function denied(): never {
   throw new Error("Platform contribution exceeds Installation policy or cannot be isolated.");
 }
 
+// Reserve the maximum relative Worker/node clock error and one supervisor
+// poll. Even a node five seconds behind cannot extend the 150-second grant.
+const maxClockSkewMs = 5000;
+const pollMs = 250;
+
+export function projectedDeadline(expires: number) {
+  return Math.floor((expires - maxClockSkewMs - pollMs) / 1000);
+}
+
 // PID 1 exits on lease expiry, destroying the private PID namespace. Every start
 // checks the projected absolute deadline again. Probes cannot extend this deadline.
 const supervisor = `import ctypes, os, signal, sys, time
@@ -60,7 +69,7 @@ while True:
     if pid == child:
         os._exit(os.waitstatus_to_exitcode(status) % 256)
     if pid == 0:
-        time.sleep(0.25)
+        time.sleep(${pollMs / 1000})
 `;
 
 type Container = {

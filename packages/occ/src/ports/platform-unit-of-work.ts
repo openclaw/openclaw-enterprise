@@ -208,6 +208,7 @@ export function bindPlatformUnitOfWork(
       ...(typeof repositories.agents.hasDeletedAgent === "function"
         ? ["hasDeletedAgent" as const]
         : []),
+      "tryHoldPlatformEffect",
       "savePlatformState",
       "recordPredecessorReplacement",
       "createAgent",

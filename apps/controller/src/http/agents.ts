@@ -40,6 +40,7 @@ interface AgentHandlerOptions {
   readonly publicOrigin: string | undefined;
   readonly installationId: string;
   readonly resolveHarness: HarnessResolver;
+  readonly requireProtectedImport: (request: FastifyRequest) => void;
   readonly requireCredentialCsrf: (request: FastifyRequest) => void;
   readonly rejectDeployment: (request: FastifyRequest, context: RequestContext) => Promise<void>;
 }
@@ -278,12 +279,8 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
     if (request.method !== "GET") {
       options.requireCredentialCsrf(request);
     }
-    if (
-      request.method === "PUT" &&
-      request.protocol !== "https" &&
-      !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip)
-    ) {
-      throw failure(400, "INVALID_REQUEST", "Private imports require HTTPS.");
+    if (request.method === "PUT") {
+      options.requireProtectedImport(request);
     }
     const driverId = params.driverId!;
     const id = params.agentId!;

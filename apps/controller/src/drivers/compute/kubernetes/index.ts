@@ -1,5 +1,9 @@
-import { KubernetesPlatformSandbox, platformResource } from "../../platform/sandbox.ts";
-import { digest as platformDigest } from "../../platform/manifest.ts";
+import {
+  KubernetesPlatformSandbox,
+  platformResource,
+  projectedDeadline,
+} from "../../platform/sandbox.ts";
+import { checkConsumer, digest as platformDigest } from "../../platform/manifest.ts";
 import type { PlatformSnapshot } from "@openclaw-enterprise/contracts";
 import {
   bindingUsesHeader,
@@ -254,7 +258,7 @@ import {
 } from "../workspace-setup-runtime.ts";
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
 import { startChannelTimer } from "../channel-preparation-timing.ts";
-import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
+import { ComputeLifecycleDispatcher, RESERVED_ENVIRONMENT_NAME } from "../lifecycle-hooks.ts";
 import {
   importedMcpInstall,
   managedInstalls,
@@ -1640,6 +1644,7 @@ const NODE_STATE_PATH = "/home/node/.openclaw-node";
 // A Deployment-backed Codex Harness reads its one-shot node setup code from an
 // optional Secret volume, so the Harness can start before the Secret exists.
 const NODE_SETUP_VOLUME = "openclaw-node-setup";
+const WORKSPACE_SETUP_DIRECTORY = "/run/workspace-setup";
 const NODE_SETUP_DIRECTORY = "/run/openclaw-node-setup";
 const NODE_SETUP_FILE = "setup-code";
 // Changing this Pod annotation is a Pod update event: the kubelet syncs the Pod
@@ -7408,6 +7413,30 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (!this.options.runtime || this.sandboxDriver || this.options.executionCluster) {
       throw new ConfigurationFailure("Platform Drivers require a native single-cluster Harness.");
     }
+    const modelVariable = harnessModelAuthentication(revision.configuration).environmentName;
+    // Use the same reserved names as workload hooks and the native mount
+    // owners. Conditional setup paths stay reserved across repair.
+    for (const { manifest } of inputs) {
+      if (
+        manifest.harness?.env?.some(
+          (e) => e.name === modelVariable || RESERVED_ENVIRONMENT_NAME.test(e.name),
+        )
+      ) {
+        throw new ConfigurationFailure("Platform variable conflicts with Compute.");
+      }
+      for (const mount of manifest.harness?.volumeMounts ?? []) {
+        for (const mountPath of [
+          WORKSPACE_SETUP_DIRECTORY,
+          NODE_SETUP_DIRECTORY,
+          HARNESS_TRUST_DIRECTORY,
+          PLUGIN_RUNTIME_DIRECTORY,
+          TOKEN_PATH,
+          ...HARNESS_RETAINED_DIRECTORIES.map((d) => d.path),
+        ]) {
+          checkConsumer({ volumeMounts: [mount, { name: "compute", mountPath }] });
+        }
+      }
+    }
     return this.platformSandbox.validate(
       revision,
       inputs.map((i) => i.manifest),
@@ -7424,23 +7453,69 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return { pin: { name, uid: cm.metadata.uid, digest: platformDigest(contents) }, contents };
   }
 
-  async admitPlatform(
+  validatePlatform(revision: AgentRevision) {
+    this.platformRoutes(revision, revision.platform ?? []);
+  }
+
+  private async hasPlatformCopy(
     revision: AgentRevision,
-    inputs: readonly Omit<PlatformSnapshot, "digest" | "configMaps">[],
+    id: string,
+    pin: PlatformSnapshot["configMaps"][number],
+    namespace: KubernetesNamespaceAddress,
   ) {
-    this.platformRoutes(revision, inputs);
-    const { name, external } = await this.resolveNamespace(revision.namespaceId);
+    const copy = await this.getOwned(
+      "ConfigMap",
+      platformResource(revision.id, id, pin.name),
+      namespace,
+      this.harnessOwnership(revision),
+    );
+    if (!copy) {
+      return false;
+    }
+    if (
+      copy.metadata.deletionTimestamp ||
+      !copy.immutable ||
+      platformDigest({ data: copy.data ?? {}, binaryData: copy.binaryData ?? {} }) !== pin.digest
+    ) {
+      throw new ConfigurationFailure("Platform ConfigMap copy changed.");
+    }
+    return true;
+  }
+
+  async admitPlatform(
+    namespaceId: string,
+    inputs: readonly Omit<PlatformSnapshot, "digest" | "configMaps">[],
+    existing?: AgentRevision,
+  ) {
+    if (existing) {
+      if (existing.namespaceId !== namespaceId) {
+        throw new ConfigurationFailure("Platform Namespace changed.");
+      }
+      this.validatePlatform(existing);
+    }
+    const { name, external } = await this.resolveNamespace(namespaceId);
     const tenant = await this.getNamespace(name);
     if (!tenant) {
       throw new ConfigurationFailure("Platform Namespace is unavailable.");
     }
-    this.verifyNamespaceOwnership(tenant, { namespaceId: revision.namespaceId }, external);
+    this.verifyNamespaceOwnership(tenant, { namespaceId }, external);
     const snapshots: PlatformSnapshot[] = [];
     for (const input of inputs) {
       const configMaps = [];
       for (const volume of input.manifest.volumes ?? []) {
         if ("configMap" in volume) {
-          configMaps.push((await this.platformConfig(volume.configMap.name, name)).pin);
+          const source = volume.configMap.name;
+          if (!this.platformSandbox.policy.configMaps?.includes(source)) {
+            throw new ConfigurationFailure("Platform ConfigMap is unapproved.");
+          }
+          const pin = existing?.platform
+            ?.find((d) => d.id === input.id)
+            ?.configMaps.find((c) => c.name === source);
+          configMaps.push(
+            existing && pin && (await this.hasPlatformCopy(existing, input.id, pin, name))
+              ? pin
+              : (await this.platformConfig(source, name)).pin,
+          );
         }
       }
       snapshots.push({ ...input, digest: platformDigest(input.manifest), configMaps });
@@ -7487,6 +7562,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     for (const frozen of snapshots) {
       for (const expected of frozen.configMaps) {
+        if (await this.hasPlatformCopy(revision, frozen.id, expected, namespace)) {
+          continue;
+        }
         const { pin, contents } = await this.platformConfig(expected.name, namespace);
         if (!isDeepStrictEqual(pin, expected)) {
           throw new ConfigurationFailure("Platform ConfigMap changed.");
@@ -7553,7 +7631,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     const body = {
       ...this.manifest("v1", "ConfigMap", name, owner, namespace),
-      data: { expires: Math.floor(expires / 1000) + "\n" },
+      data: { expires: projectedDeadline(expires) + "\n" },
     };
     if (current) {
       body.metadata.resourceVersion = required(
@@ -20025,7 +20103,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           { name: "HOME", value: "/home/node" },
           { name: "OPENCLAW_STATE_DIR", value: "/home/node/.openclaw" },
           { name: "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF", value: "1" },
-          { name: "OPENCLAW_WORKSPACE_SETUP_PATH", value: "/run/workspace-setup/setup.json" },
+          {
+            name: "OPENCLAW_WORKSPACE_SETUP_PATH",
+            value: WORKSPACE_SETUP_DIRECTORY + "/setup.json",
+          },
           { name: "OPENCLAW_WORKSPACE_DIR", value: workspace },
           { name: "OPENCLAW_EXECUTABLE", value: "/app/openclaw.mjs" },
           ...variables.filter(({ name }) => name === "OPENCLAW_CONFIG_PATH"),
@@ -20040,7 +20121,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               CONFIGURATION_VOLUME,
             ].includes(name),
           ),
-          { name: "workspace-setup", mountPath: "/run/workspace-setup", readOnly: true },
+          { name: "workspace-setup", mountPath: WORKSPACE_SETUP_DIRECTORY, readOnly: true },
         ],
         securityContext: {
           allowPrivilegeEscalation: false,
