@@ -239,7 +239,10 @@ export class PostgresScimGroups {
       outcome: "denied",
       reasonCode: "SCIM_GROUP_NOT_ALLOWED",
     });
-    throw new ScimError(403, "The directory cannot manage this Group.");
+    throw new ScimError(
+      403,
+      "This Group mapping is outside the SCIM allowlist. Ask your OCE administrator to verify the mapping.",
+    );
   }
 
   async create(context: AuthorizedScimContext, input: ScimGroupInput): Promise<ScimGroupRecord> {

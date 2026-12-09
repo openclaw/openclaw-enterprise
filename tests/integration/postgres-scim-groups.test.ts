@@ -930,7 +930,9 @@ test(
         groupInput("Other", [first], approved.externalId),
         groupInput("Unlisted", [first], approved.externalId),
       ]) {
-        assert.equal((await request("/Groups", "POST", input)).status, 403);
+        const denied = await request("/Groups", "POST", input);
+        assert.equal(denied.status, 403);
+        assert.match(String(object(denied.body).detail), /allowlist/);
       }
       assert.equal(object((await request("/Groups")).body).totalResults, count);
       assert.deepEqual(await nativeIAM(), before);
