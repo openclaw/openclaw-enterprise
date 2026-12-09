@@ -62,6 +62,7 @@ export type {
   CredentialProviderDefinition,
   CredentialSourceControl,
   CredentialUpdateNotification,
+  CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";

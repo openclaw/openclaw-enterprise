@@ -6326,19 +6326,12 @@ for (const scenario of actionsAdmissionCases) {
       }
 
       // 2) Strands Box: stock Box defaults to public-https-443 (with omitted egressMode & excludedCidrs),
-      //    persisting 2 subject:"agent" GET-only hosts by default under existing migrations 0101+0103;
-      //    optional excludedCidrs works cleanly; allowActionsDownloads: false and pinned-endpoints omit them.
+      //    public mode admits the exact and wildcard download hosts. The opt-out and pinned mode omit both.
       const boxOptions = boxSelection(k8sNamespace, "amd64");
       const boxBaseInstallation = structuredClone(baseInstallation);
       Reflect.deleteProperty(boxBaseInstallation.drivers, "credential_gateway");
       const makeBoxRuntime = async (
-        agentGrant: {
-          profile: "openai-responses";
-          agentId: string;
-          sourceId: string;
-          allowRepositoryAccess?: boolean;
-          allowActionsDownloads?: boolean;
-        },
+        downloads = true,
         networkOptions: {
           egressMode?: "pinned-endpoints" | "public-https-443";
           excludedCidrs?: readonly string[];
@@ -6369,11 +6362,11 @@ for (const scenario of actionsAdmissionCases) {
                   ...boxOptions.kubernetes,
                   stockLauncher: {
                     namespace: k8sNamespace,
-                    agentGrants: [agentGrant],
                   },
                 },
                 policy: {
                   ...boxOptions.policy,
+                  deploymentNetworkGrants: downloads,
                   network: {
                     endpoints: [
                       { host: "api.openai.com", ports: [443] },
@@ -6457,16 +6450,8 @@ for (const scenario of actionsAdmissionCases) {
         } = {},
         allowActionsDownloads?: boolean,
       ) => {
-        const bootstrap = await makeBoxRuntime(
-          {
-            profile: "openai-responses",
-            agentId: randomUUID(),
-            sourceId: randomUUID(),
-            allowRepositoryAccess: true,
-          },
-          networkOptions,
-        );
-        const agentRes = await bootstrap.request("POST", `${base}/agents`, {
+        const active = await makeBoxRuntime(allowActionsDownloads, networkOptions);
+        const agentRes = await active.request("POST", `${base}/agents`, {
           name: `Box Actions ${networkOptions.egressMode ?? "default"} ${randomUUID()}`,
           configurationId: configId,
           executionMode: "dedicated",
@@ -6480,16 +6465,6 @@ for (const scenario of actionsAdmissionCases) {
         });
         assert.equal(agentRes.statusCode, 201, agentRes.body);
         const boxAgentId: string = agentRes.json().data.id;
-        const active = await makeBoxRuntime(
-          {
-            profile: "openai-responses",
-            agentId: boxAgentId,
-            sourceId: modelSourceId,
-            allowRepositoryAccess: true,
-            ...(allowActionsDownloads === undefined ? {} : { allowActionsDownloads }),
-          },
-          networkOptions,
-        );
         const deployed = await active.request("POST", `${base}/agents/${boxAgentId}/deploy`, {});
         assert.equal(deployed.statusCode, 202, deployed.body);
         const rev = await active.boxed.transact((unit) =>
@@ -6554,16 +6529,10 @@ for (const scenario of actionsAdmissionCases) {
         return;
       }
 
-      // Strands Box saved-revision recovery: toggling allowActionsDownloads: false preserves
+      // Strands Box saved-revision recovery: toggling deploymentNetworkGrants: false preserves
       // the already-persisted boxPublicRev through Worker reconciliation & stock validation,
       // while a new revision deployed for the same Agent honors the opt-out (0 download hosts).
-      const boxOptOutForSameAgent = await makeBoxRuntime({
-        profile: "openai-responses",
-        agentId: boxPublicRev.agentId,
-        sourceId: modelSourceId,
-        allowRepositoryAccess: true,
-        allowActionsDownloads: false,
-      });
+      const boxOptOutForSameAgent = await makeBoxRuntime(false);
       const optedOutBoxConfig = boxOptOutForSameAgent.runtime.installation.drivers.sandbox
         ?.configuration as unknown as StrandsBoxOptions;
       assert.ok(optedOutBoxConfig);
@@ -6571,7 +6540,7 @@ for (const scenario of actionsAdmissionCases) {
       await reconcileSavedRevisionWithWorker(boxOptOutForSameAgent.runtime, boxPublicRev);
       assertActionsApi(boxPublicRev, !scenario.legacyInventory);
       // Simulate completed Stop on the active revision, then deploy a fresh revision of the
-      // same Agent under allowActionsDownloads: false — the new revision must omit all 2 hosts.
+      // same Agent with deploymentNetworkGrants disabled must omit both download grants.
       await pool.query(
         `UPDATE occ.agents
          SET active_revision_id = NULL, desired_runtime_state = 'stopped'
