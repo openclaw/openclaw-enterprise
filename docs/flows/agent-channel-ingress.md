@@ -10,7 +10,7 @@ last_updated_session: "authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17"
 
 Microsoft Teams delivers an authenticated activity to an Agent-specific public
 callback. The Kubernetes Compute Driver exposes the serving Gateway's native
-Teams handler through a separate listener; the SDK validates the Microsoft token
+Teams handler on the shared public listener; the SDK validates the Microsoft token
 and the native channel policy decides whether the sender may invoke the Agent.
 Remote attachment downloads use the Gateway's managed Envoy listener; native
 media admission and credential forwarding remain separate checks.
@@ -22,7 +22,7 @@ Slack Socket Mode uses an outbound connection and does not enter this flow.
 - Public request: POST `/namespaces/<namespace-id>/agents/<agent-id>/channels/msteams`.
 - Native handler: pinned OpenClaw `extensions/msteams/src/monitor.ts:monitorMSTeamsProvider`.
 - Prerequisites: Dedicated runtime, admitted Credential Source bindings, managed channel egress,
-  separate channel hostname/listener, and an installed Microsoft bot app.
+  a `channels` hostname on the shared public listener, and an installed Microsoft bot app.
 
 ## Flow
 

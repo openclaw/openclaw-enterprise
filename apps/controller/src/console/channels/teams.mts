@@ -289,7 +289,8 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   const updateAccess = () => {
     showList(groupField, groupInput, channelAccess.value !== "everyone");
     showList(personalField, personalInput, ["allowlist", "pairing"].includes(dmPolicy.value));
-    if (follows(personalUsers())) {
+    // With personal messages off, the personal list is hidden and the hint would name nothing.
+    if (follows(personalUsers()) && dmPolicy.value !== "disabled") {
       accessHint.textContent = INHERITED_ACCESS;
     } else if (accessHint.textContent === INHERITED_ACCESS) {
       accessHint.textContent = "";

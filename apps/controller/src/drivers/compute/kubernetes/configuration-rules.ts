@@ -397,8 +397,9 @@ const PROVIDER_ENVIRONMENT =
   "the Agent's Harness authentication binding owns model provider environment";
 const MODEL_CREDENTIAL_ENVIRONMENT =
   /^(?:OPENAI_|ANTHROPIC_|OCE_MODEL_API_KEY$|CODEX_(?:ACCESS_TOKEN|CHATGPT_WORKSPACE_ID|LOGIN_MODE)$)/i;
+// OpenClaw reads its proxy URL, loopback mode, CA file and active marker from `OPENCLAW_PROXY_*`.
 const CHANNEL_PROXY_ENVIRONMENT =
-  /^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy|openclaw_proxy_(?:active|ca_file))$/i;
+  /^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy|openclaw_proxy_\w+)$/i;
 
 /** Only trusted Compute configuration can select the proxy and delegate guarded-fetch checks. */
 export function requireChannelProxyEnvironment(

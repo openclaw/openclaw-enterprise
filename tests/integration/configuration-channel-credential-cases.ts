@@ -294,6 +294,7 @@ export function registerConfigurationChannelCredentialCases(
       ...(
         [
           ["env", "OPENCLAW_PROXY_ACTIVE", "1"],
+          ["env", "OPENCLAW_PROXY_LOOPBACK_MODE", "proxy"],
           ["env.vars", "https_proxy", "http://proxy.example.invalid:3128"],
           ["env.vars", "NO_PROXY", "*"],
         ] satisfies [string, string, string][]

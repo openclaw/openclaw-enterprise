@@ -1582,6 +1582,8 @@ test("Teams editor persists separate personal and channel access with an app pas
   await openDraft(page, fixture, agent, "Teams Agent");
   await page.getByRole("button", { name: "Configure Microsoft Teams" }).click();
   const dialog = page.getByRole("dialog", { name: "Configure Microsoft Teams" });
+  // A new configuration has personal messages off, so no personal list is shown to inherit from.
+  assert.equal(await dialog.locator("#msteams-channel-access-hint").textContent(), "");
   await dialog.getByLabel("App ID", { exact: true }).fill(teamsDirectoryContext.appId);
   await dialog.getByLabel("Tenant ID", { exact: true }).fill(teamsDirectoryContext.tenantId);
   await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(`  ${sharePointSiteId}  `);

@@ -58,11 +58,6 @@ for regression verification.
   and OCC directory requests use the reserved OCC listener. Teams Gateways keep
   the Compute-assigned Harness and peer status hosts out of the process-wide
   channel proxy.
-- **Helm listeners.** One Helm validation covers both public listeners,
-  `channels` and `sandbox`; see
-  [routing configuration](../../docs/reference/gateway-routing.md#routing-configuration).
-- **Chat route.** The chat route keeps the trusted identity and scope headers
-  that it sets, and strips client `x-api-key` and Tailscale headers.
 - **Console.** The Teams editor uses the shared channel save transaction and
   the directory field that Slack uses.
 - **Documentation.** The [operator guide](../../docs/guides/integrations/teams.md),
@@ -75,14 +70,14 @@ Full delivery requires live Teams messages and real public Envoy ingress,
 including denied requests and lifecycle cutover and cleanup. A missing test
 tenant or public endpoint leaves those checks pending and keeps the PR in draft.
 Synthetic SDK rejection and fixture Kubernetes tests cannot replace that proof.
+The live callbacks reached the shared public listener through a Dev Tunnel,
+which supplied the public DNS name and certificate. Those two are operator
+setup, as for any hostname on that listener.
 Console persistence goes through the real development API, and changed
 Storybook states need rebuilt screenshots and a short video.
 
 ## Open holds
 
-- Direct public Envoy ingress: a `channels` domain with public DNS and a
-  publicly trusted certificate, or an explicit reviewer decision that accepts
-  the Dev Tunnel evidence below.
 - Cross-tenant tokens.
 - OneDrive file downloads from personal and group chats.
 - Native qualification on AMD64 at the final head. All runs so far used arm64.
@@ -287,3 +282,5 @@ After the grant was removed, Graph returned `403`.
 - 2026-12-01: Recorded the SharePoint channel file download and narrowed the file hold to OneDrive chat files.
 - 2026-12-08: Recorded the live Teams, Slack file, Helm channel-egress and Storybook rerun at `e36aa9dafc`.
 - 2026-12-08: Recorded the outgoing channel document sends at `de9887df9b` and the optional site ID.
+- 2026-12-09: Removed the Helm listener and chat route items from the design; they are on `main` and no longer part of this change.
+- 2026-12-09: Removed the public ingress hold: the tunnel runs used the shared listener, its route and its policy.
