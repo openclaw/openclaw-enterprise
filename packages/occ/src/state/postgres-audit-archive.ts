@@ -300,7 +300,23 @@ export class PostgresAuditArchiveWorker {
         volumeId: s.volume_id,
       }),
     );
-    if (!s.volume_verified) {
+    const identity = () =>
+      this.options.writer.read(s.location_id, key, 512).catch((error) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      });
+    let actual = await identity();
+    if (!actual && !s.volume_verified) {
+      // Only an empty volume gets an identity. Segments without one belong to another archive,
+      // and this database's segment numbers would overwrite and then remove them.
+      if (!(await this.options.writer.empty(s.location_id, "segments"))) {
+        throw coded(
+          "Archive volume holds segments without an identity.",
+          "AUDIT_ARCHIVE_VOLUME_MISMATCH",
+        );
+      }
       try {
         await this.options.writer.writeImmutable(s.location_id, key, expected);
       } catch (error) {
@@ -308,14 +324,9 @@ export class PostgresAuditArchiveWorker {
           throw error;
         }
       }
+      actual = await identity();
     }
     // An empty volume in place of the recorded one has no identity file at all.
-    const actual = await this.options.writer.read(s.location_id, key, 512).catch((error) => {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-        return undefined;
-      }
-      throw error;
-    });
     if (!actual || !Buffer.from(actual).equals(expected)) {
       throw coded("Archive volume identity mismatch.", "AUDIT_ARCHIVE_VOLUME_MISMATCH");
     }

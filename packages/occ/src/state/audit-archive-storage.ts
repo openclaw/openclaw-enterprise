@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStatsFs } from "node:fs";
-import { link, lstat, mkdir, open, statfs, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, statfs, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
 export type ArchiveLocations = Readonly<Record<string, string>>;
@@ -281,6 +281,19 @@ export function createArchiveWriter(locations: ArchiveLocations) {
         }
       }
       await syncDirectory(dirname(path));
+    },
+    /** Whether a directory holds no entry. A missing directory is empty. */
+    async empty(id: string, key: string): Promise<boolean> {
+      const path = await backend.pathFor(id, key);
+      try {
+        await directoryAt(path);
+      } catch (error) {
+        if (codeOf(error) === "ENOENT") {
+          return true;
+        }
+        throw error;
+      }
+      return (await readdir(path)).length === 0;
     },
     /**
      * Publish one synced file under a new key. A replacement for a file that is about to be
