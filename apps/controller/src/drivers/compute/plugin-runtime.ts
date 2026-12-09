@@ -16,11 +16,11 @@ import {
   publicGithubReadSkill,
 } from "../repo/github/public-read/codex.ts";
 import { harnessEgressEnrollment, type HarnessEgressEnrollment } from "./egress-enrollment.ts";
+import type { NativePluginInput } from "./kubernetes/codex-imported-plugins-runtime.ts";
 import {
   IMPORTED_CODEX_MARKETPLACE,
   importedCodexPluginDescriptors,
 } from "./kubernetes/imported-codex-plugins.ts";
-import type { codexPluginDelivery } from "./kubernetes/codex-plugin-material.ts";
 
 export const PLUGIN_RUNTIME_DIRECTORY = "/etc/openclaw/plugin-runtime";
 export const PLUGIN_RUNTIME_MANIFEST = "runtime.json";
@@ -78,7 +78,6 @@ export type PluginRuntimeSpec =
       // Compute sends only sanitized descriptors and material to the Harness.
       readonly importedSelections?: PluginDesiredState;
       readonly nativePlugins?: ReturnType<typeof importedCodexPluginDescriptors>;
-      readonly nativePluginDelivery?: ReturnType<typeof codexPluginDelivery>;
       readonly approvalPolicy?: string | undefined;
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
@@ -330,9 +329,10 @@ function codexConfigurationToml(runtime: PluginRuntimeSpec): string | undefined 
 function configMapData(
   runtime: PluginRuntimeSpec,
   codexConfig: string | undefined,
+  nativeInput?: NativePluginInput,
 ): Readonly<Record<string, string>> {
   return Object.freeze({
-    [PLUGIN_RUNTIME_MANIFEST]: JSON.stringify(runtimeManifest(runtime)),
+    [PLUGIN_RUNTIME_MANIFEST]: JSON.stringify(runtimeManifest(runtime, nativeInput)),
     ...(codexConfig === undefined ? {} : { [PLUGIN_RUNTIME_CODEX_CONFIG]: codexConfig }),
     ...(runtime.kind === "codex" && runtime.publicGithubRead !== undefined
       ? { [PUBLIC_GITHUB_READ_SKILL]: publicGithubReadSkill(runtime.publicGithubRead) }
@@ -342,8 +342,9 @@ function configMapData(
 
 export function pluginRuntimeConfigMapData(
   runtime: PluginRuntimeSpec,
+  nativeInput?: NativePluginInput,
 ): Readonly<Record<string, string>> {
-  return configMapData(runtime, codexConfigurationToml(runtime));
+  return configMapData(runtime, codexConfigurationToml(runtime), nativeInput);
 }
 
 /**
@@ -391,12 +392,15 @@ export function pluginRuntimeEnvironment(
   return { [PLUGIN_RUNTIME_ENVIRONMENT]: encoded };
 }
 
-function runtimeManifest(runtime: PluginRuntimeSpec): Readonly<Record<string, unknown>> {
+function runtimeManifest(
+  runtime: PluginRuntimeSpec,
+  nativeInput?: NativePluginInput,
+): Readonly<Record<string, unknown>> {
   return {
     kind: runtime.kind,
     selections: runtime.selections,
     ...(runtime.kind === "codex" && runtime.nativePlugins?.length
-      ? { nativePlugins: runtime.nativePlugins, ...runtime.nativePluginDelivery }
+      ? { nativePlugins: runtime.nativePlugins, ...nativeInput }
       : {}),
     ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
       ? { egressEnrollment: runtime.egressEnrollment }

@@ -344,12 +344,10 @@ test(
   { skip: !process.env.OCC_TEST_RUNTIME_IMAGE, timeout: 120_000 },
   async (t) => {
     const { canonicalPluginPackageContent } = await import("../../packages/contracts/src/index.ts");
-    const { importedCodexPluginDescriptors, importedCodexPluginFiles } =
+    const { importedCodexPluginDescriptors } =
       await import("../../apps/controller/src/drivers/compute/kubernetes/imported-codex-plugins.ts");
-    const { codexPluginMaterial, codexPluginDelivery } =
-      await import("../../apps/controller/src/drivers/compute/kubernetes/codex-plugin-material.ts");
-    const { pluginRuntimeConfigMapData } =
-      await import("../../apps/controller/src/drivers/compute/plugin-runtime.ts");
+    const { withImportedPluginMaterial, pluginRuntimeFiles } =
+      await import("../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts");
     const { CODEX_IMPORTED_PLUGINS_RUNTIME } =
       await import("../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts");
     const { MANAGED_PLUGIN_CREDENTIAL_HELPER } =
@@ -403,15 +401,34 @@ test(
         },
       },
     };
-    const files = importedCodexPluginFiles(importedReleases, importedSelections);
-    const data = pluginRuntimeConfigMapData({
-      kind: "codex",
-      selections: {},
-      importedReleases,
-      importedSelections,
-      nativePlugins: importedCodexPluginDescriptors(importedReleases, importedSelections),
-      nativePluginDelivery: codexPluginDelivery(codexPluginMaterial("sandbox", files), true),
-    });
+    const snapshot = await withImportedPluginMaterial(
+      {
+        name: "sandbox",
+        runtime: {
+          kind: "codex",
+          selections: {},
+          importedReleases: {
+            [id]: { name: contents.name, digest, mcpServers: contents.mcpServers },
+          },
+          importedSelections,
+          nativePlugins: importedCodexPluginDescriptors(importedReleases, importedSelections),
+        },
+      },
+      { loadImportedPluginReleases: async () => importedReleases },
+    );
+    assert.ok(snapshot?.delivery);
+    const data = pluginRuntimeFiles(snapshot, "sandbox");
+    // Projected and provider-owned Harnesses must install the same approved package.
+    const pod = pluginRuntimeFiles(snapshot, "pod");
+    const { nativePluginChunks, ...projected } = JSON.parse(pod["runtime.json"]!);
+    const { nativePluginArchive, ...inline } = JSON.parse(data["runtime.json"]!);
+    assert.deepEqual(projected, inline);
+    assert.equal(pod["config.toml"], data["config.toml"]);
+    assert.equal(nativePluginChunks, snapshot.delivery.configMaps.length);
+    assert.equal(
+      nativePluginArchive,
+      snapshot.delivery.configMaps.map((map) => map.data.content).join(""),
+    );
     // Only loopback is reachable. The peer sees the managed placeholder, never a provider secret.
     const { stdout: image } = await runDocker(
       ["image", "inspect", "--format", "{{.Id}}", "--", process.env.OCC_TEST_RUNTIME_IMAGE!],

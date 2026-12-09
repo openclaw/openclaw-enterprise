@@ -1,3 +1,9 @@
+// The native launcher reads exactly one source for its verified local marketplace.
+export type NativePluginInput = { readonly nativePluginArchiveSha256: string } & (
+  | { readonly nativePluginChunks: number; readonly nativePluginArchive?: never }
+  | { readonly nativePluginArchive: string; readonly nativePluginChunks?: never }
+);
+
 // Only the local-marketplace Codex launch includes this program. The trusted
 // controller supplies both the pinned archive digest and the native allowlist.
 export const CODEX_IMPORTED_PLUGINS_RUNTIME = String.raw`
