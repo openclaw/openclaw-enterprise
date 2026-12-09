@@ -1,10 +1,12 @@
 # Enable OIDC sign-in
 
 Generic OpenID Connect (OIDC) lets people sign in through one or more configured
-identity providers (IdPs). For an existing OCE account, attach the person's exact IdP
+identity providers (IdPs). For a locally managed OCE account, attach the person's exact IdP
 identity explicitly. To create new accounts at first login, configure
 [OIDC enrollment](../../reference/authentication/team-enrollment.md) with an
-admission rule and initial access. Neither path links accounts by email.
+admission rule and initial access. For directory-provisioned users,
+[SCIM](scim-users.md#select-the-source-and-identity-mode) binds the initial
+directory identity to a signed claim. Email cannot establish identity.
 For existing direct GitHub installations, follow the [upgrade procedure](oidc-upgrade.md).
 
 You can enable OIDC alone or together with Google. Both use the same
@@ -47,8 +49,7 @@ flow and disable the implicit grant. Append the correct callback path to
   `/api/auth/providers/oidc/<key>/callback`. For example, register
   `https://occ.example.com/api/auth/providers/oidc/staff/callback` for `staff`.
 
-The controller uses PKCE (`S256`) and a nonce. It requests `openid`. With
-enrollment enabled, it adds `email`, `profile` and configured additional scopes.
+The controller uses PKCE (`S256`) and a nonce. See [OIDC controller settings](../../reference/settings/oidc.md) for scope defaults and overrides.
 Save the client ID and secret to protected files.
 
 For first-login account creation, configure the IdP to include a standard `email`
@@ -280,6 +281,8 @@ Stop if you cannot establish `sub`. Never substitute a username or email.
 
 ## Attach and detach
 
+These operations apply to locally managed accounts. A directory account can only use the identity bound during [SCIM provisioning](scim-users.md#user-provisioning-and-sign-in), including the optional Entra `oid` anchor. Existing SCIM sources cannot switch provider instances.
+
 [Sign in as a human Installation administrator](../../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator)
 to set `OCC_URL`, `OCC_ORIGIN` and `OCC_SESSION_COOKIE_JAR`. You must hold
 every grant of the target Principal. Attach only someone you trust with those
@@ -367,8 +370,7 @@ discards it. For accounts you create manually, see
   rotation needs none. See [Rotate the client secret](oidc-operations.md#rotate-the-client-secret).
 - During an IdP outage, existing sessions and the recovery password still work.
   See [Read an outage](oidc-operations.md#read-an-outage).
-- OCE does not learn when the IdP disables someone, and sign-out is local. For
-  offboarding, see [Offboard a person](oidc-operations.md#offboard-a-person).
+- OIDC sign-out is local. For [locally managed accounts](oidc-operations.md#offboard-a-person), disabling the IdP account alone leaves OCE sessions active. For directory accounts, verify OCE received the [SCIM deactivation](scim-users.md#user-provisioning-and-sign-in).
 
 ## Related
 

@@ -18,14 +18,12 @@ const databasePrefixes = {
 
 type DatabaseKind = keyof typeof databasePrefixes;
 type DatabasePreparationOptions = {
-  initialization?: "migrate" | "schema-only";
   kind?: DatabaseKind;
   label: string;
   requireExistingServer?: boolean;
   template?: string | undefined;
 };
 type DatabaseCreationOptions = {
-  schemaOnly?: boolean;
   kind: DatabaseKind;
   label: string;
   source?: string | undefined;
@@ -157,7 +155,7 @@ export function createPostgresPreparation(
   repositoryRoot: string,
   { addResource, writeState, markResourceReady }: PreparationJournal,
 ) {
-  const composePostgresFile = join(repositoryRoot, "compose.postgres.yaml");
+  const composePostgresFile = join(repositoryRoot, "compose.postgres.ci.yaml");
 
   async function ensurePostgresServer(
     statePath: string,
@@ -216,7 +214,7 @@ export function createPostgresPreparation(
     const podman = basename(docker) === "podman";
     // Podman Compose uses an empty host port for engine-assigned loopback publication.
     const composeEnv = {
-      OCC_POSTGRES_PORT: podman ? "" : "0",
+      OPENCLAW_CI_POSTGRES_PORT: podman ? "" : "0",
       OPENCLAW_CI_POSTGRES_INIT_SQL: initSql,
     };
     try {
@@ -324,13 +322,7 @@ export function createPostgresPreparation(
   async function createAndMigrateDatabase(
     statePath: string,
     state: PreparationState,
-    {
-      kind = "ci",
-      label,
-      requireExistingServer = false,
-      template,
-      initialization = "migrate",
-    }: DatabasePreparationOptions,
+    { kind = "ci", label, requireExistingServer = false, template }: DatabasePreparationOptions,
   ): Promise<PreparedDatabase> {
     const existingServer = postgresResource(state);
     if (requireExistingServer && !existingServer) {
@@ -347,21 +339,14 @@ export function createPostgresPreparation(
       throw new Error("Invalid ready PostgreSQL server in CI state.");
     }
     const server = { name: record.name, port: record.port };
-    if (initialization === "schema-only" && template !== undefined) {
-      throw new Error("A baseline-owned migration cannot copy a current schema template.");
-    }
-    let source: string | undefined;
-    if (initialization !== "schema-only") {
-      source =
-        template === undefined
-          ? await laneTemplateDatabase(statePath, state, server, kind)
-          : templateDatabase(state, server, template);
-    }
+    const source =
+      template === undefined
+        ? await laneTemplateDatabase(statePath, state, server, kind)
+        : templateDatabase(state, server, template);
     return createDatabase(statePath, state, server, {
       kind,
       label,
       source,
-      schemaOnly: initialization === "schema-only",
     });
   }
 
@@ -397,7 +382,7 @@ export function createPostgresPreparation(
     statePath: string,
     state: PreparationState,
     server: PostgresServer,
-    { kind, label, source, laneTemplate, schemaOnly = false }: DatabaseCreationOptions,
+    { kind, label, source, laneTemplate }: DatabaseCreationOptions,
   ): Promise<PreparedDatabase> {
     const name = databaseName(kind, label);
     const resource = addResource(state, "postgres-database", {
@@ -429,12 +414,10 @@ export function createPostgresPreparation(
         ],
         stage: "database-schema",
       });
-      if (!schemaOnly) {
-        await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", ["pnpm", "db:migrate"], {
-          env: { OCC_MIGRATION_DATABASE_URL: migrationUrl },
-          stage: "database-migrate",
-        });
-      }
+      await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", ["pnpm", "db:migrate"], {
+        env: { OCC_MIGRATION_DATABASE_URL: migrationUrl },
+        stage: "database-migrate",
+      });
     }
     await markResourceReady(statePath, state, resource);
     return {

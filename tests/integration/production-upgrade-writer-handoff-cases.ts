@@ -1485,6 +1485,7 @@ exec "$real_python" "$@"
       `  - Agent ${agent} in Namespace ns_test`,
       `Keep the original evidence and dispatch journal. Check ${join(evidence, "dispatch")}/*.error, revision history and audit records.`,
       "Follow docs/guides/deploy/production-upgrade-recovery.md to record each confirmed revision. If you cannot identify a revision, stop and contact the release owner.",
+      "Do not replace a failed revision until resume records its ID in the dispatch journal.",
     ];
   }
   const refusedDeployment =

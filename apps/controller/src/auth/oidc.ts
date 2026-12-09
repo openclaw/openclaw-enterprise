@@ -1,4 +1,5 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { directoryObjectId, directoryProviderId, entraTenant } from "./directory-anchor.ts";
 import { isIP } from "node:net";
 import { authorizationCodeRequest, createAuthorizationURL } from "better-auth/oauth2";
 import {
@@ -22,6 +23,8 @@ import {
 export type OidcTokenAuth = "client_secret_post" | "client_secret_basic";
 
 export interface OidcLoginConfiguration {
+  readonly directoryAnchor?: "sub" | "oid";
+  readonly scopes?: readonly string[];
   readonly enrollment?: OidcEnrollmentPolicy | undefined;
   // The exact `iss` value, compared byte for byte.
   readonly issuer: string;
@@ -71,7 +74,13 @@ const requiredSuffixes = [
   "CLIENT_ID",
   "CLIENT_SECRET",
 ] as const;
-const providerSuffixes = [...requiredSuffixes, "TOKEN_AUTH", "DISPLAY_NAME", "ENROLLMENT"] as const;
+const providerSuffixes = [
+  ...requiredSuffixes,
+  "SCOPES",
+  "TOKEN_AUTH",
+  "DISPLAY_NAME",
+  "ENROLLMENT",
+] as const;
 const legacyVariables = providerSuffixes.map((suffix) => `OCC_AUTH_OIDC_${suffix}`);
 const legacyVariableSet = new Set<string>(legacyVariables);
 
@@ -95,6 +104,22 @@ export class OidcSettingsError extends Error {
 
 const dnsName =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function oidcScopes(value: string | undefined): readonly string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const scopes = [...new Set(value.trim().split(/ +/))];
+  if (
+    !scopes.includes("openid") ||
+    scopes.some((scope) => !/^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope))
+  ) {
+    throw new Error(
+      "OCC_AUTH_OIDC_SCOPES must be space-delimited OAuth scope tokens including openid.",
+    );
+  }
+  return Object.freeze(scopes);
+}
 
 // An `https:` URL on the default port with a DNS host and no userinfo, query or fragment.
 // Returns the parsed URL, or undefined.
@@ -139,7 +164,10 @@ function endpointURL(value: string): URL | undefined {
 export function oidcLoginConfiguration(
   environment: Readonly<Record<string, string | undefined>>,
 ): OidcLoginConfiguration | undefined {
-  if (legacyVariables.every((name) => environment[name] === undefined)) {
+  if (
+    environment.OCC_SCIM_ANCHOR === undefined &&
+    legacyVariables.every((name) => environment[name] === undefined)
+  ) {
     return undefined;
   }
   return parseOidcProvider(environment, "OCC_AUTH_OIDC_");
@@ -204,6 +232,20 @@ function parseOidcProvider(
   if (tokenAuth !== "client_secret_post" && tokenAuth !== "client_secret_basic") {
     throw new Error(prefix + "TOKEN_AUTH must be client_secret_post or client_secret_basic.");
   }
+  const scopes = oidcScopes(environment[prefix + "SCOPES"]);
+  const anchor = environment.OCC_SCIM_ANCHOR;
+  if (
+    anchor !== undefined &&
+    (!environment.OCC_SCIM_SOURCE || (anchor !== "sub" && anchor !== "oid"))
+  ) {
+    throw new Error("OCC_SCIM_ANCHOR requires a SCIM source and must be sub or oid.");
+  }
+  if (anchor === "oid") {
+    entraTenant(issuer);
+  }
+  if (anchor === "oid" && scopes !== undefined && !scopes.includes("profile")) {
+    throw new Error("OCC_SCIM_ANCHOR=oid requires the profile scope.");
+  }
   const label = environment[prefix + "DISPLAY_NAME"]?.trim();
   // Only the original unnamed configuration treats an explicit blank label as the default.
   const displayName = key === undefined ? label || OIDC_DEFAULT_DISPLAY_NAME : (label ?? key);
@@ -219,6 +261,8 @@ function parseOidcProvider(
       ? {}
       : { enrollment: oidcEnrollmentPolicy(JSON.parse(enrollment)) }),
     ...provider,
+    ...(anchor === undefined ? {} : { directoryAnchor: anchor }),
+    ...(scopes === undefined ? {} : { scopes }),
     tokenAuth,
     displayName,
   };
@@ -299,6 +343,9 @@ export function oidcLoginConfigurations(
     (name) => name.startsWith("OCC_AUTH_OIDC_") && environment[name] !== undefined,
   );
   if (environment.OCC_AUTH_OIDC_PROVIDERS !== undefined) {
+    if (environment.OCC_SCIM_SOURCE !== undefined || environment.OCC_SCIM_ANCHOR !== undefined) {
+      throw new Error("SCIM requires flat OIDC settings and cannot select a named provider.");
+    }
     const rawKeys = environment.OCC_AUTH_OIDC_PROVIDERS;
     if (rawKeys.length === 0) {
       throw new Error("OCC_AUTH_OIDC_PROVIDERS must list at least one provider key.");
@@ -357,9 +404,9 @@ export function oidcLoginConfigurations(
  * `(iss, sub)` pair for that client. Changing either makes a new instance.
  */
 export function oidcProviderId(
-  config: Pick<OidcLoginConfiguration, "issuer" | "clientId">,
+  config: Pick<OidcLoginConfiguration, "issuer" | "clientId" | "directoryAnchor">,
 ): string {
-  return `oidc:${createHash("sha256").update(`${config.issuer}\0${config.clientId}`).digest("hex")}`;
+  return directoryProviderId(config.issuer, config.clientId, config.directoryAnchor);
 }
 
 export async function oidcAuthorizationURL(
@@ -369,15 +416,21 @@ export async function oidcAuthorizationURL(
   redirectURI: string,
   nonce: string,
 ): Promise<URL> {
+  let scopes: readonly string[];
+  if (config.scopes !== undefined) {
+    scopes = config.scopes;
+  } else if (config.enrollment !== undefined) {
+    scopes = [...new Set(["openid", "email", "profile", ...config.enrollment.additionalScopes])];
+  } else if (config.directoryAnchor === "oid") {
+    scopes = ["openid", "profile"];
+  } else {
+    scopes = ["openid"];
+  }
   return createAuthorizationURL({
     id: "oidc",
     options: { clientId: config.clientId, clientSecret: config.clientSecret },
     authorizationEndpoint: config.authorizationUrl,
-    // Profile claims are requested only for the opt-in enrollment policy.
-    scopes:
-      config.enrollment === undefined
-        ? ["openid"]
-        : [...new Set(["openid", "email", "profile", ...config.enrollment.additionalScopes])],
+    scopes: [...scopes],
     state,
     codeVerifier,
     redirectURI,
@@ -433,6 +486,14 @@ export async function exchangeOidcSubject(
     if (claims === undefined) {
       return { denial: "EXTERNAL_IDENTITY_REJECTED" };
     }
+    let subject = claims.sub as string;
+    if (config.directoryAnchor === "oid") {
+      if (!directoryObjectId(claims.oid) || claims.tid !== entraTenant(config.issuer)) {
+        return { denial: "EXTERNAL_IDENTITY_REJECTED" };
+      }
+      subject = claims.oid;
+    }
+    const identity = { subject };
     const policy = config.enrollment;
     if (policy !== undefined) {
       const claim = claims[policy.admission.groupsClaim];
@@ -445,7 +506,7 @@ export async function exchangeOidcSubject(
         return { denial: "EXTERNAL_IDENTITY_REJECTED" };
       }
       return {
-        subject: claims.sub as string,
+        ...identity,
         enrollment: {
           groupIds: policy.groupIds,
           createAccount: policy.createAccount,
@@ -454,7 +515,7 @@ export async function exchangeOidcSubject(
         },
       };
     }
-    return { subject: claims.sub as string };
+    return identity;
   } catch (error) {
     // Never expose provider response bodies, token values or request credentials.
     return providerExchangeFailure(error, controller.signal);

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-12-07 08:46"
-last_updated_session: "authoring-run/74602a16-44e4-40dc-a9f4-d684c4315ddc"
+updated: "2026-12-08 10:19"
+last_updated_session: "authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a"
 ---
 
 # Bootstrap and human authentication flow
@@ -32,18 +32,20 @@ graph TD
     A -->|Fresh| I["Read and validate both supplied credential files"]
     I --> C["Create human and native IAM seed with service administrator"]
     C --> D["Better Auth registers supplied service-key hash"]
-    D --> F["Commit Installation, IAM seed, and audit"]
+    D --> F["Commit Installation, grants, Namespace, work and bootstrap receipt"]
   end
   F --> G["Complete startup"]
   B --> G
   Bootstrap -->|Any error| H["Exit unsuccessfully; preserve tracked artifacts for manual repair"]
   subgraph Request["Human controller request"]
     G --> P["Verify password or external identity"]
-    P -->|OIDC enrollment configured| T["Check signed admission; enroll account and grants"]
+    P -->|SCIM enabled| S["Check admission and directory identity"]
+    S --> Q
+    P -->|Other OIDC enrollment| T["Check admission and enroll"]
     T --> Q
-    P -->|External profile enabled| Q["State rechecks account, method and recovery eligibility; commits session and audit"]
+    P -->|Other guarded login| Q["Recheck account, method and recovery eligibility before committing the session"]
     Q --> J["Release session cookie"]
-    P -->|Password-only PostgreSQL| V["Commit session and audit"]
+    P -->|Password-only PostgreSQL| V["Commit session"]
     V --> J
     V -->|Commit failure| R
     Q -->|Disabled, stale proof, or commit failure| R["Reject login; no cookie"]
@@ -83,31 +85,27 @@ Additional accounts create no service administrator.
 
 [`apps/controller/src/auth/index.ts:registerBootstrapServiceKey`](../../apps/controller/src/auth/index.ts)
 uses initializer-only auth and the API-key plugin's supported `customKeyGenerator`.
-The plugin hashes and persists the supplied `bootstrap-admin` key with a 30-day
-expiry and this Installation's service principal. The database's unique key
-constraint rejects duplicate ownership. Auth writes remain outside the OCC
-transaction. Uncommitted IAM cannot authorize OCC operations; startup waits for
-bootstrap success.
+The plugin saves a unique `bootstrap-admin` key hash for the service
+principal with a 30-day expiry. Auth commits separately. Startup requires committed IAM.
 
-The initializer writes no credential output. Helm projects the precreated Secret
-only during install, read-only at `/run/openclaw-bootstrap`; Compose mounts input
-files as secrets. Migration, API and worker containers receive neither input.
-No plaintext reaches logs, audit or the bootstrap result.
+Helm mounts the Secret read-only at `/run/openclaw-bootstrap` during install.
+Compose mounts the files as secrets. Migration, API and worker containers
+receive neither input. Logs, audit and results omit plaintext.
 
-Singleton constraints reject competing Installation/IAM/audit commits. API startup
-verifies committed state without `POST /installation/bootstrap`.
+Singleton constraints reject competing seeds. `PostgresPlatformState.appendAuditReceipt`
+caps receipt waits at one second per lock and three seconds per statement,
+preserving tighter limits. Rejection rolls back grants and Namespace
+work. Other [observations](audit-ledger.md) await commit. API startup verifies
+state without `POST /installation/bootstrap`.
 
 Errors record `installation.bootstrap-failed` with available non-secret IDs and
 then exit nonzero. Helm sets `backoffLimit: 0`. Tracked accounts and keys
 remain for inspection. If password `linkAccount` fails before
 `createAccount` returns, the helper attempts to delete the new user and rethrows.
-The initializer never automatically revokes, retries, repairs or resets uncertain
-or committed state.
-
-[Recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap)
-requires confirming transaction completion and exact attempt IDs; source files
-cannot prove commit or rotate credentials. Identify the disposable Installation
-and storage before reset. Retain confirmed attempt IDs.
+The initializer never retries, revokes or repairs uncertain or committed state.
+For [recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap),
+confirm commit and retain the exact attempt IDs. Input files cannot confirm
+commit or rotate credentials. Identify disposable storage before reset.
 [Service-key management](service-api-keys.md) covers replacement and revocation.
 
 ### 3. Construct session authentication
@@ -118,9 +116,8 @@ The session token stays in an HttpOnly cookie. The
 [Console](platform-console.md#2-resolve-the-session-before-private-reads)
 clears retained views and drafts when the session key changes.
 `apps/controller/src/auth/password-sign-out.ts:createPasswordSignOut` clears the
-cookie after it confirms session deletion. In PostgreSQL, State commits the
-deletion and the `authentication.logout` record together. Storage failure
-returns `503` and leaves the cookie intact for retry.
+cookie after it confirms session deletion. State stages `authentication.logout` during
+deletion. If deletion fails, OCC returns `503` and leaves the cookie intact.
 `auth/admission.ts:passwordFailureAdmission` counts failures and reports
 `authentication.sign-in-limited` once per lane and window. Fast success clears
 the selected identity's count. The email-bound MAC selects the
@@ -131,7 +128,7 @@ Password-only admission captures issuance state before credentials so resets
 invalidate stale state. Success may reissue it. With password-only PostgreSQL
 State, `apps/controller/src/auth/password-sessions.ts` passes the session
 insert to `packages/occ/src/state/human-authentication.ts:issuePasswordSession`.
-State commits the session and `authentication.login` together. The API
+State stages `authentication.login` when saving the session. The API
 returns `503` without a cookie if it cannot confirm the commit.
 `DenialAuditUnavailable` counts as a credential failure, as does
 `PASSWORD_DENIAL_AUDIT_UNAVAILABLE` from guarded `/oce/password`. See
@@ -157,8 +154,8 @@ Password verification finishes before `issueSession` starts its `READ COMMITTED`
 transaction. That transaction takes the Installation recovery advisory lock before
 user locks, compares the proof's user, Principal and method with the current
 designation, then rechecks account and credential versions. It holds the lock
-through session, binding and success-audit commit. If replacement commits first,
-the former holder receives an audited `401` for bad credentials. If session
+through the session and binding commit. If replacement commits first,
+the former holder receives `401` for bad credentials. If session
 creation commits first, that session survives the move. Lock failure or uncertain
 `COMMIT` returns `503` without a cookie or session key. Admission reads the durable
 holder for the reserved password lane. Session reads still
@@ -173,7 +170,7 @@ Groups. `GET /api/auth/providers` publishes routes. `auth/index.ts:resolveOidcRo
 selects `oidc/<key>` or the single `oidc` route for start, callback and result.
 
 `auth/human-login.ts:oidcProvider` binds the five-minute attempt to the provider
-instance, client-secret and policy digests, and callback URL. State stores the
+instance, client-secret and policy digests, SCIM source, identity claim, scope override and callback URL. State stores the
 PKCE verifier and digests of state and the host-only HttpOnly browser cookie.
 State commits attempt consumption before exchange. Unmatched callbacks cannot
 exchange codes and produce no login audit. For named providers, success and
@@ -183,7 +180,7 @@ on the unkeyed route.
 `auth/oidc.ts:exchangeOidcSubject` uses pinned token and JWKS endpoints.
 `auth/provider-transport.ts:providerJSON` refuses redirects. The exchange verifies
 the ID token, exact issuer and any required admission claim before lookup by
-instance and `sub`. Only a string or string array can match. Matching is exact
+instance and signed `sub` or validated Entra `oid`. [SCIM](scim-provisioning.md#5-associate-a-directory-identity) checks directory membership. Only a string or string array can match. Matching is exact
 and case-sensitive, without trimming or comma splitting. Eligible unknown
 identities reach [enrollment](#6-enroll-an-oidc-identity). State receives no provider token.
 
@@ -249,7 +246,7 @@ waits. `NOWAIT` contention returns retryable `503`. HTTP audits after denial rol
 Adding a method, disabling or revoking advances the account version and ends target sessions
 and proofs. IAM grants persist. Unknown outcomes return a dependency failure.
 Resolve them before another action, without replay or compensation.
-Logout commits deletion and audit before clearing the cookie.
+Logout commits session deletion before clearing the cookie.
 
 ### 4. Admit and authorize protected API calls
 
@@ -274,7 +271,7 @@ holds the original session, shared IAM configuration, and Native IAM
 account-administration policy, in order, through the original State
 `READ COMMITTED` commit. The originally selected IAM Driver rechecks
 `administer` on the same Installation. State revalidates the requested Role and atomically writes the
-account, password method, Principal, grants, enrollment, and final success audit.
+account, password method, Principal, grants and enrollment.
 Earlier session revocation, expiry by `COMMIT`, or a denied final IAM decision
 rolls back creation. With Native IAM, a policy withdrawal that commits first is
 visible to that decision.
@@ -292,20 +289,20 @@ policy. It refuses non-boolean verification claims. With `requireVerifiedEmail: 
 absent or false verification yields `emailVerified: false`. The callback uses
 the profile only for creation. Existing identities keep their saved profile.
 
-`snapshotExternal` distinguishes missing identities from refused existing ones.
-Creation requires a missing identity and valid profile. The callback hashes a random
-password and asks native IAM for the configured initial binding or no direct grant.
+`snapshotExternal` distinguishes missing identities from refused ones.
+For a missing identity with a valid profile, the callback hashes a random
+password and requests the configured initial grant.
 
 `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.enrollExternal`
-serializes by provider and subject, holds the shared IAM configuration lock,
-validates references and resolves the identity again. Existing identities retain
-attempt-currentness and disabled-status checks; new identities reuse
-`insertPasswordAccount`. Only the inserting transaction can snapshot new methods
-without an older attempt timestamp. State writes the actual verification boolean
-to `email_verified`. Account, Principal, external method, initial Role binding,
-Group memberships and audits commit together. Existing accounts receive only
-missing Group memberships. The session transaction rechecks the proof before
-issuing its cookie.
+locks SCIM configuration and serializes by provider and subject.
+[SCIM](scim-provisioning.md) blocks enrollment and membership changes until
+explicit restoration. Directory accounts remain excluded.
+
+Otherwise, State rechecks references, disabled status and identity under the
+shared IAM lock. Only the inserting transaction accepts new methods for an
+older attempt. Account, `email_verified`, Principal, method and grants commit
+together. Existing accounts receive only missing memberships. Session issuance
+rechecks the proof.
 
 ## Debugging and Verification
 
@@ -362,9 +359,19 @@ issuing its cookie.
 
 ## Changelog
 
+- 2026-12-08 10:19: Preserve the SCIM enrollment checks with the updated bootstrap flow. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - 05d11db76c6584d3ea3a91fdd23f23c7e1b15b14)
+
+- 2026-12-07 09:20: Limit database waits for the bootstrap receipt. (authoring-run/f737d204-1254-48a8-97df-7c2560da9728 - dfbf02a135b84d685eac53f857b4b02d5d07066c)
+
 - 2026-12-07 08:46: Require keys for named OIDC attachments. (authoring-run/74602a16-44e4-40dc-a9f4-d684c4315ddc - 23ae001b2ab0a6735104359d5baac68eeeb10725)
 
 - 2026-12-07 08:02: Trace named OIDC routes, callback limits, audit and attachment checks. (authoring-run/75910159-ed2c-49ff-bdfc-2388ae191231 - 23ae001b2ab0a6735104359d5baac68eeeb10725)
+
+- 2026-12-07 07:03: Trace the bootstrap receipt and grant rollback. (authoring-run/3a1ac95d-0041-4805-abc3-325badbab34b - d735ffa5f945dc2ce6e5c049e30437c483746ee5)
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
+
+- 2026-12-02 19:09: Trace the accompanying SCIM sign-in and enrollment checks. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - b7a55a9acefbcd515f2ea3ede84f06bb24b3218b)
 
 - 2026-11-18 20:21: Trace the PostgreSQL password session and audit commit. (authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9 - 86265b4ed8e8b22ae3882889d4febccdef1b5f65)
 

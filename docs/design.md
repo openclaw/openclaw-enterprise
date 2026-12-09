@@ -78,13 +78,13 @@ supported behavior and limits. Source implementation is not proof that a
 particular deployment enforces its networking, storage, or placement requirements.
 
 The API, console, durable worker, PostgreSQL persistence, and Kubernetes packaging
-are implemented. Single-cluster Kubernetes execution places Gateway and Harness in one tenant
-namespace with separate Pods, identities and storage. External access-gateway admission, workload
-token authentication to OCC, and general credential-free model inference remain
-planned. The two-cluster profile is experimental. The Kubernetes Compute Driver's experimental
-[managed OpenShell runtime](reference/drivers/kubernetes-openshell-compute.md)
-uses OpenShell-managed Harness namespaces and storage with a stable Sandbox per
-Agent. Its cluster integration and generation-fenced replacement remain unverified.
+are implemented. Without OpenShell, single-cluster Kubernetes execution places Gateway and
+Harness in one tenant namespace with separate Pods, identities and storage. With the bundled
+OpenShell Sandbox Driver, OCE manages the Gateway and OpenShell alone manages the Harness
+namespace and storage, with a stable Sandbox per Agent. See the experimental
+[managed OpenShell runtime](reference/drivers/kubernetes-openshell-compute.md) for qualification
+limits. External access-gateway admission, workload token authentication to OCC, and general
+credential-free model inference remain planned. The two-cluster profile is experimental.
 
 <a id="current-limitations"></a>
 <a id="near-term-future-work"></a>
@@ -122,7 +122,8 @@ native IAM Group; its existing bindings determine access. Namespace membership
 does not grant permissions. See [authentication](reference/authentication.md) and
 [authorization](reference/authorization.md).
 
-Resource mutations, queued work, and audit records commit together. The worker
+Resource mutations and queued work commit as business State. Most audit observations are
+delivered independently and may be delayed or lost. The worker
 reauthorizes the original actor and protected references before infrastructure
 effects, and commits results under its live work claim.
 [Platform repositories](reference/platform-repositories.md) defines transaction
@@ -216,7 +217,11 @@ startup and cleanup operations.
 IAM checks exact resources and protected references. Agent-scoped identities,
 Namespace isolation, and explicit Credential Source bindings constrain access. Secret
 values stay out of OCC resource responses, Agent revisions, and audit records.
-Required authorization or audit failures block mutations.
+Required authorization failures block mutations. The installation Job commits a
+[bootstrap receipt](reference/authentication.md#installation-and-account-ownership)
+with the first administrator grants. Operators can also require a committed
+[access record](reference/settings/production.md#control-plane-audit) for Agent
+audit reads. Background delivery can fail independently.
 
 Operators must configure disjoint trusted Gateway and untrusted Harness node
 pools. Sharing a namespace trusts its workload managers with both roles; credential

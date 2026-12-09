@@ -38,7 +38,7 @@ interface FixtureDrivers {
   iam?: InstallationRuntimeDrivers["installation"]["iam"];
   computeDriver: InstallationRuntimeDrivers["computeDriver"];
   configurationDriver: InstallationRuntimeDrivers["configurationDriver"];
-  secretDriver: InstallationRuntimeDrivers["secretDriver"];
+  secretDriver: NonNullable<InstallationRuntimeDrivers["secretDriver"]>;
   repoDriver?: InstallationRuntimeDrivers["repositoryPolicy"];
   pluginDriver?: NonNullable<InstallationRuntimeDrivers["pluginDrivers"]>[number] | undefined;
   sandboxDriver?: InstallationRuntimeDrivers["sandboxDriver"];

@@ -22,15 +22,10 @@ Before selecting a model credential, confirm that its account policy allows the 
 
 The Kubernetes network helper defaults to `oce-system`. If you use an existing Gateway in another namespace, complete these steps before you start in the Console or call the API.
 
-1. Confirm that the Installation references that Gateway. The command prints the Gateway endpoint, the Harness peer namespace and Service ClusterIP, and the namespaces in the workspace policies and RoleBinding. All must match that Gateway. OCE creates Agent and workspace NetworkPolicies from these fields.
-
-   ```bash
-   jq -r '(.backend[] | select(.type == "openshell") | .configuration.endpoint),
-     (.drivers.compute.configuration.network.providerHarness | "\(.namespace) \(.address)"),
-     (.drivers.sandbox.configuration.gateway | (.operatorWorkspaceResources + .networkPolicyResources)[]
-       | .. | objects | .["kubernetes.io/metadata.name"] // (select(.kind == "ServiceAccount") | .namespace) // empty)' \
-     "$INSTALLATION_FILE"
-   ```
+1. Confirm that the Installation's OpenShell Backend points to that Gateway and
+   that the Gateway runs with managed Workspace storage. The Gateway owner must
+   allow the [managed supervisor routes](../../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority)
+   to the OpenShell Gateway and Envoy.
 
    Set `OPENSHELL_NAMESPACE` in the operator shell to the Gateway's namespace, if the installation did not already save it. The helper uses it for OpenShell Service discovery and policy placement. OCE stays in `oce-system`, and `save_session` retains the setting.
 

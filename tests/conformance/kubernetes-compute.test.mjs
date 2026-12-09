@@ -29,6 +29,7 @@ import {
   kubernetesGatewayNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
 import {
   NETWORK_PROFILE_LABEL,
   ORDINARY_NETWORK_PROFILE,
@@ -47,7 +48,6 @@ import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compu
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   decodeReplacementRuntime,
   encodeReplacementRuntime,
@@ -301,20 +301,12 @@ import {
 import {
   checkContainmentRetirementRetry,
   checkContainmentStopOrder,
-  checkFailedHarnessStopEndsWait,
   checkForeignWorkloadPodRefusal,
   checkGatewayDrainYield,
-  checkNativeHarnessStopsAtOnce,
-  checkOtherHarnessStopsDoNotWait,
   checkProviderStopTermination,
   checkRefusedCandidateStopOrder,
-  checkServingHarnessStopsAtOnce,
-  checkStartingHarnessStopBound,
-  checkStartingHarnessStopWaitsForServing,
-  checkStartingHarnessStopYields,
   checkStopPreservesReplacement,
   checkStopRetainsAgentStorage,
-  checkUnreadHarnessStopsAtOnce,
   lifecycleNamespaceReads,
 } from "./kubernetes-revision-stop-cases.ts";
 import {
@@ -703,6 +695,53 @@ function gatewayAuditSecretName(revision) {
     .slice(0, 24)}`;
 }
 
+test("an audited Gateway keeps its exact immutable document from before conversation capture", async (t) => {
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: { async register() {}, async remove() {} },
+  });
+  const { gateway, gatewayName } = fixture;
+  await fixture.prepare();
+  const pod = gateway.read("Deployment", gatewayName).spec.template.spec;
+  const name = pod.volumes.find(({ name }) => name === "openclaw-configuration").configMap.name;
+  const current = gateway.read("ConfigMap", name);
+  assert.equal(current.immutable, true);
+  const document = JSON.parse(current.data["openclaw.json"]);
+  const entry = document.plugins.entries["oce-runtime-audit"];
+  assert.equal(entry.hooks.allowConversationAccess, true);
+
+  // The previous renderer enabled the audit plugin without adding conversation access.
+  // Re-preparing the same revision must keep those bytes and the narrower access.
+  delete entry.hooks;
+  const prior = {
+    ...current,
+    data: { ...current.data, "openclaw.json": JSON.stringify(document) },
+  };
+  gateway.save(structuredClone(prior));
+  await fixture.prepare();
+  assert.deepEqual(gateway.read("ConfigMap", name).data, prior.data);
+
+  for (const change of [
+    (value) => {
+      delete value.plugins.entries["oce-runtime-audit"];
+    },
+    (value) => {
+      value.plugins.entries["oce-runtime-audit"].enabled = false;
+    },
+    (value) => {
+      value.gateway.bind = "loopback";
+    },
+  ]) {
+    const altered = structuredClone(document);
+    change(altered);
+    gateway.save({ ...prior, data: { ...prior.data, "openclaw.json": JSON.stringify(altered) } });
+    await assert.rejects(
+      fixture.prepare(),
+      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    );
+  }
+});
+
 test("dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry", async (t) => {
   const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
   const executionClusterCa = (await harnessTlsFixture(t)).caBundle;
@@ -725,6 +764,14 @@ test("dedicated Gateway waits for its own audit grant and reuses the winning Sec
         },
       });
       const { driver, gateway, gatewayName, gatewayNamespace, namespace, revision } = fixture;
+      if (statusCode === 503) {
+        revision.configuration = {
+          ...revision.configuration,
+          plugins: {
+            entries: { "oce-runtime-audit": { hooks: { allowConversationAccess: false } } },
+          },
+        };
+      }
       const name = gatewayAuditSecretName(revision);
       const create = gateway.clients.core.createNamespacedSecret;
       let creates = 0;
@@ -830,6 +877,7 @@ test("dedicated Gateway waits for its own audit grant and reuses the winning Sec
         gateway.read("ConfigMap", configMapVolume.configMap.name).data["openclaw.json"],
       );
       assert.equal(plugins.entries[plugin].enabled, true);
+      assert.equal(plugins.entries[plugin].hooks.allowConversationAccess, statusCode !== 503);
       assert.ok(plugins.load.paths.includes(`/app/oce-plugins/${plugin}`));
       assert.deepEqual(gateway.read("NetworkPolicy", `allow-${name}`).spec, {
         podSelector: {
@@ -1129,404 +1177,409 @@ for (const { name, ...auth } of [
 }
 
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
-  for (const [harnessId, mode, publicationAllowed, direct = false] of [
-    ["codex", "legacy", false],
-    ["codex", "service", true],
-    ["openclaw", "service", true],
-    ["openclaw", "service", true, true],
+  // A revision deployed before pull request creation moved to every process keeps gh.
+  for (const [harnessId, publicationAllowed, direct = false, retainedGh = false] of [
+    ["codex", false],
+    ["codex", true, false, true],
+    ["openclaw", true],
+    ["openclaw", true, true],
   ]) {
-    await t.test(`${harnessId} ${mode}${direct ? " direct" : ""}`, async (t) => {
-      const base = buildSandboxInstallation().drivers.sandbox.configuration;
-      const selection = {
-        id: "openshell-sandbox",
-        backend: backendFor({
-          async getSandbox() {
-            return undefined;
-          },
-        }),
-        stagedRepositoryPolicy: true,
-      };
-      const sandbox =
-        mode === "legacy"
-          ? new OpenShellSandboxDriver(base, selection)
-          : new ManagedOpenShellSandbox(
-              {
-                ...base,
-                integrationMode: "service",
-                gateway: {},
-                kubernetes: {
-                  ...base.kubernetes,
-                  sandboxDataMount: {
-                    ...base.kubernetes.sandboxDataMount,
-                    mountPath: "/sandbox/oce/workspace",
-                  },
-                },
-              },
-              selection,
-            );
-      const captured = new Error("captured fresh staged Harness requirements");
-      let requirements;
-      t.mock.method(sandbox, "provisionStagedHarness", async (context) => {
-        requirements = context.requirements;
-        throw captured;
-      });
-      const proxy = {
-        id: sandbox.id,
-        implementation: sandbox.implementation,
-        capability: "credential_proxy",
-        async deployProxy() {
-          return {};
-        },
-        async configureDeployment() {},
-        async getDeploymentStatus() {
-          return { state: "ready" };
-        },
-        async removeDeployment() {},
-      };
-      const registration = {
-        ref: {
+    await t.test(
+      `${harnessId} ${publicationAllowed ? "write" : "read"}${direct ? " direct" : ""}`,
+      async (t) => {
+        const base = buildSandboxInstallation().drivers.sandbox.configuration;
+        const sandbox = new ManagedOpenShellSandbox(base, {
+          id: "openshell-sandbox",
+          backend: backendFor({
+            async getSandbox() {
+              return undefined;
+            },
+          }),
+        });
+        const captured = new Error("captured fresh staged Harness requirements");
+        let requirements;
+        t.mock.method(sandbox, "provisionStagedHarness", async (context) => {
+          requirements = context.requirements;
+          throw captured;
+        });
+        const proxy = {
           id: sandbox.id,
           implementation: sandbox.implementation,
-          configurationId: "a".repeat(64),
-        },
-        require(capability) {
-          return capability === "sandbox" ? sandbox : proxy;
-        },
-      };
-      const auth = {
-        method: "credential_source",
-        sourceId: "cs_model",
-        sourceType: harnessId === "codex" ? "oauth2-refresh-token" : "static",
-        tokenServiceInstanceId: "tokens",
-      };
-      const model = {
-        bindingRef: "model",
-        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
-        consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
-        projection: {
-          environment: harnessId === "codex" ? "CODEX_ACCESS_TOKEN" : "OPENAI_API_KEY",
-        },
-      };
-      const repository = {
-        bindingRef: "repository",
-        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_git" },
-        consumer: { kind: "repository" },
-        projection: { environment: "GITHUB_TOKEN" },
-      };
-      const reports = {
-        bindingRef: "reports",
-        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_reports" },
-        consumer: { kind: "credential_source", sourceId: "cs_reports" },
-        projection: { environment: "REPORTS_TOKEN" },
-      };
-      const reportsRequest = {
-        binary: "/usr/bin/curl",
-        host: "reports.example.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "GET", path: "/v1/reports" },
-      };
-      const modelRequest = {
-        binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0] : "/usr/local/bin/node",
-        host: harnessId === "codex" ? "chatgpt.com" : "api.openai.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: {
-          type: "http",
-          method: "POST",
-          path: harnessId === "codex" ? "/backend-api/codex/responses" : "/v1/responses",
-        },
-      };
-      const grants = [
-        { repository: "octo/project", access: publicationAllowed ? "write" : "read" },
-        { repository: "octo/second", access: "read" },
-      ];
-      const repositoryRequests = [
-        ...openShellRepositoryCredentialRequests(grants),
-        ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
-      ];
-      const configuration = createHarnessConfiguration(harnessId, "gpt-5");
-      // A caller can also list a home directory. OpenShell must leave its contents alone.
-      const customSkill = "/home/node/.oce/skills/github-repository-rest";
-      const makeFixture = () =>
-        dedicatedFirstDeployFixture({
-          images: { ...fixtureRelease, requireImmutableDigest: true },
-          servicePrincipalCredentials: { mode: "disabled" },
-          network: {
-            providerHarness: {
-              namespace: "openshell-system",
-              podLabels: { app: "openshell-gateway" },
-              address: "10.43.0.50",
-              port: 8080,
-            },
+          capability: "credential_proxy",
+          async deployProxy() {
+            return {};
           },
-          sandboxDriver: sandbox,
-          credentialDeliveryRegistration: registration,
-          context: { harnessAuth: auth, async configureCredentialDeployment() {} },
-          revision: {
-            ...nativeSandboxRevision(sandbox.id),
-            harness: { id: harnessId, version: "1.0.0", mode: "dedicated", overrides: {} },
-            configuration: {
-              ...configuration,
-              agents: {
-                ...configuration.agents,
-                defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
-              },
-              skills: {
-                ...(publicationAllowed && { load: { extraDirs: [customSkill] } }),
-                entries: { github: { enabled: true } },
+          async configureDeployment() {},
+          async getDeploymentStatus() {
+            return { state: "ready" };
+          },
+          async removeDeployment() {},
+        };
+        const registration = {
+          ref: {
+            id: sandbox.id,
+            implementation: sandbox.implementation,
+            configurationId: "a".repeat(64),
+          },
+          require(capability) {
+            return capability === "sandbox" ? sandbox : proxy;
+          },
+        };
+        const auth = {
+          method: "credential_source",
+          sourceId: "cs_model",
+          sourceType: harnessId === "codex" ? "oauth2-refresh-token" : "static",
+          tokenServiceInstanceId: "tokens",
+        };
+        const model = {
+          bindingRef: "model",
+          sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
+          consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
+          projection: {
+            environment: harnessId === "codex" ? "CODEX_ACCESS_TOKEN" : "OPENAI_API_KEY",
+          },
+        };
+        const repository = {
+          bindingRef: "repository",
+          sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_git" },
+          consumer: { kind: "repository" },
+          projection: { environment: "GITHUB_TOKEN" },
+        };
+        const reports = {
+          bindingRef: "reports",
+          sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_reports" },
+          consumer: { kind: "credential_source", sourceId: "cs_reports" },
+          projection: { environment: "REPORTS_TOKEN" },
+        };
+        const reportsRequest = {
+          binary: "/usr/bin/curl",
+          host: "reports.example.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "GET", path: "/v1/reports" },
+        };
+        const modelRequest = {
+          binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0] : "/usr/local/bin/node",
+          host: harnessId === "codex" ? "chatgpt.com" : "api.openai.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: {
+            type: "http",
+            method: "POST",
+            path: harnessId === "codex" ? "/backend-api/codex/responses" : "/v1/responses",
+          },
+        };
+        const grants = [
+          { repository: "octo/project", access: publicationAllowed ? "write" : "read" },
+          { repository: "octo/second", access: "read" },
+        ];
+        const repositoryRequests = [
+          ...openShellRepositoryCredentialRequests(grants),
+          ...(publicationAllowed
+            ? [
+                githubPullRequestCreationRequest("octo/project", {
+                  binary: retainedGh ? "/usr/local/bin/gh" : "/**",
+                }),
+              ]
+            : []),
+        ];
+        const configuration = createHarnessConfiguration(harnessId, "gpt-5");
+        // A caller can also list a home directory. OpenShell must leave its contents alone.
+        const customSkill = "/home/node/.oce/skills/github-repository-rest";
+        const makeFixture = () =>
+          dedicatedFirstDeployFixture({
+            images: { ...fixtureRelease, requireImmutableDigest: true },
+            servicePrincipalCredentials: { mode: "disabled" },
+            network: {
+              providerHarness: {
+                namespace: "openshell-system",
+                podLabels: { app: "openshell-gateway" },
+                address: "10.43.0.50",
+                port: 8080,
               },
             },
-            harnessAuth: auth,
-            credentialSources: [
-              {
-                sourceId: auth.sourceId,
-                sourceType: auth.sourceType,
-                tokenServiceInstanceId: "tokens",
-              },
-              {
-                sourceId: repository.sourceRef.id,
-                sourceType: "github-app-installation",
-                tokenServiceInstanceId: "tokens",
-              },
-              ...(direct
-                ? [
-                    {
-                      sourceId: "cs_reports",
-                      sourceType: "static",
-                      tokenServiceInstanceId: "tokens",
-                    },
-                  ]
-                : []),
-            ],
-            executionAdmission: { version: 8, mode: "standalone" },
-            repositoryCredentials: {
-              authorization: "credential_source",
-              driver: { id: "repository", implementation: "github" },
-              bindings: grants.map(({ repository }, index) => ({
-                repositoryRef: repository.split("/")[1],
-                profile: "github-repository",
-                backendId: "github-primary",
-                grant: {
-                  providerInstanceId: "github",
-                  repositoryId: String(42 + index),
-                  grantId: repository,
+            sandboxDriver: sandbox,
+            credentialDeliveryRegistration: registration,
+            context: { harnessAuth: auth, async configureCredentialDeployment() {} },
+            revision: {
+              ...nativeSandboxRevision(sandbox.id),
+              harness: { id: harnessId, version: "1.0.0", mode: "dedicated", overrides: {} },
+              configuration: {
+                ...configuration,
+                agents: {
+                  ...configuration.agents,
+                  defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
                 },
-              })),
-            },
-            sandboxPolicy: {
-              driverId: sandbox.id,
-              implementation: sandbox.implementation,
-              version: 1,
-              defaults: {},
-              additions: [],
-              repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants),
-            },
-            credentialDeployment: {
-              proxyDriverId: proxy.id,
-              driver: registration.ref,
-              bindings: [model, repository, ...(direct ? [reports] : [])],
-              networkAccessPolicy: {
-                allowed: [modelRequest, ...repositoryRequests, ...(direct ? [reportsRequest] : [])],
+                skills: {
+                  ...(publicationAllowed && { load: { extraDirs: [customSkill] } }),
+                  entries: { github: { enabled: true } },
+                },
               },
-              injectionPolicies: [
+              harnessAuth: auth,
+              credentialSources: [
                 {
-                  bindingRef: model.bindingRef,
-                  allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+                  sourceId: auth.sourceId,
+                  sourceType: auth.sourceType,
+                  tokenServiceInstanceId: "tokens",
+                },
+                {
+                  sourceId: repository.sourceRef.id,
+                  sourceType: "github-app-installation",
+                  tokenServiceInstanceId: "tokens",
                 },
                 ...(direct
                   ? [
                       {
-                        bindingRef: reports.bindingRef,
-                        allowedRequests: [
-                          { ...reportsRequest, presentation: { header: "authorization" } },
-                        ],
+                        sourceId: "cs_reports",
+                        sourceType: "static",
+                        tokenServiceInstanceId: "tokens",
                       },
                     ]
                   : []),
-                {
-                  bindingRef: repository.bindingRef,
-                  allowedRequests: repositoryRequests.map((request) => ({
-                    ...request,
-                    presentation: { header: "authorization" },
-                  })),
-                },
               ],
-            },
-          },
-        });
-      // Both dedicated Harnesses can use the configured images without build-time approval.
-      const fixture = makeFixture();
-      const browserEnabled = harnessId === "codex" && mode === "legacy";
-      if (browserEnabled) {
-        fixture.revision.configuration = {
-          ...fixture.revision.configuration,
-          gateway: {
-            ...fixture.revision.configuration.gateway,
-            controlUi: { enabled: true, allowedOrigins: ["https://agent.example.test"] },
-            auth: {
-              mode: "trusted-proxy",
-              trustedProxy: {
-                userHeader: "x-occ-identity",
-                requiredHeaders: ["x-openclaw-scopes"],
-                allowUsers: ["occ-workspace-files"],
+              executionAdmission: { version: 8, mode: "standalone" },
+              repositoryCredentials: {
+                authorization: "credential_source",
+                driver: { id: "repository", implementation: "github" },
+                bindings: grants.map(({ repository }, index) => ({
+                  repositoryRef: repository.split("/")[1],
+                  profile: "github-repository",
+                  backendId: "github-primary",
+                  grant: {
+                    providerInstanceId: "github",
+                    repositoryId: String(42 + index),
+                    grantId: repository,
+                  },
+                })),
               },
-              identityScopes: { "occ-workspace-files": ["operator.admin"] },
+              sandboxPolicy: {
+                driverId: sandbox.id,
+                implementation: sandbox.implementation,
+                version: 1,
+                defaults: {},
+                additions: [],
+                repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants),
+              },
+              credentialDeployment: {
+                proxyDriverId: proxy.id,
+                driver: registration.ref,
+                bindings: [model, repository, ...(direct ? [reports] : [])],
+                networkAccessPolicy: {
+                  allowed: [
+                    modelRequest,
+                    ...repositoryRequests,
+                    ...(direct ? [reportsRequest] : []),
+                  ],
+                },
+                injectionPolicies: [
+                  {
+                    bindingRef: model.bindingRef,
+                    allowedRequests: [
+                      { ...modelRequest, presentation: { header: "authorization" } },
+                    ],
+                  },
+                  ...(direct
+                    ? [
+                        {
+                          bindingRef: reports.bindingRef,
+                          allowedRequests: [
+                            { ...reportsRequest, presentation: { header: "authorization" } },
+                          ],
+                        },
+                      ]
+                    : []),
+                  {
+                    bindingRef: repository.bindingRef,
+                    allowedRequests: repositoryRequests.map((request) => ({
+                      ...request,
+                      presentation: { header: "authorization" },
+                    })),
+                  },
+                ],
+              },
             },
-          },
-        };
-      }
-      fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
-      fixture.revision.compute.runtimeInputs = fixture.driver.snapshotRuntimeInputs(
-        fixture.revision,
-      );
-      const frozen = decodeReplacementRuntime(fixture.revision.compute.runtimeInputs);
-      assert.equal(frozen.scope, "repository-policy");
-      assert.equal(frozen.workspace.mode, mode);
-      assert.match(frozen.workspace.url, /\/node$/);
-      fixture.driver.validateRepositoryCredentials(fixture.revision.harness, sandbox.id);
-      // Revision activation must recheck the frozen route before it provisions the Sandbox.
-      const originalInputs = fixture.revision.compute.runtimeInputs;
-      fixture.revision.compute.runtimeInputs = encodeReplacementRuntime({
-        ...frozen,
-        workspace: { ...frozen.workspace, url: frozen.workspace.url + "/other" },
-      });
-      await assert.rejects(
-        fixture.prepare(),
-        /admitted repository runtime images or policy no longer match/,
-      );
-      fixture.revision.compute.runtimeInputs = originalInputs;
-      assert.equal((await fixture.prepare()).ready, false);
-      const pod = fixture.read("Deployment", fixture.gatewayName).spec.template.spec;
-      const [gateway] = pod.containers;
-      const config = pod.volumes.find(({ name }) => name === "openclaw-configuration");
-      const baseConfig = JSON.parse(
-        fixture.read("ConfigMap", config.configMap.name).data["openclaw.json"],
-      );
-      const prepare = pod.initContainers.find(({ name }) => name === "prepare-private-state");
-      assert.doesNotMatch(prepare.args[0], /\.oce\/skills/u);
-      // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
-      assert.equal(baseConfig.skills.entries.github.enabled, false);
-      assert.equal(baseConfig.skills.allowBundled, undefined);
-      // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
-      if (publicationAllowed) {
-        assert.deepEqual(baseConfig.agents.defaults.skills, [
-          "github-repository-rest",
-          "slack",
-          ...(direct ? ["direct-credentials"] : []),
-        ]);
-        assert.deepEqual(baseConfig.skills.load.extraDirs, [
-          customSkill,
-          "/usr/local/lib/oce/skills/github-repository-rest",
-          ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
-        ]);
-      } else {
-        assert.equal(baseConfig.skills.entries["github-repository-rest"]?.enabled, false);
-        assert.doesNotMatch(JSON.stringify(baseConfig.skills.load ?? {}), /github-repository-rest/);
-      }
-      if (browserEnabled) {
-        assert.equal(gateway.volumeMounts.find(({ name }) => name === config.name)?.readOnly, true);
-        assert.equal(
-          gateway.volumeMounts.find(({ name }) => name === config.name)?.mountPath,
-          "/etc/openclaw",
-        );
-        const browser = await fixture.driver.getGatewayBrowserRequest(
+          });
+        // Both dedicated Harnesses can use the configured images without build-time approval.
+        const fixture = makeFixture();
+        const browserEnabled = harnessId === "codex";
+        if (browserEnabled) {
+          fixture.revision.configuration = {
+            ...fixture.revision.configuration,
+            gateway: {
+              ...fixture.revision.configuration.gateway,
+              controlUi: { enabled: true, allowedOrigins: ["https://agent.example.test"] },
+              auth: {
+                mode: "trusted-proxy",
+                trustedProxy: {
+                  userHeader: "x-occ-identity",
+                  requiredHeaders: ["x-openclaw-scopes"],
+                  allowUsers: ["occ-workspace-files"],
+                },
+                identityScopes: { "occ-workspace-files": ["operator.admin"] },
+              },
+            },
+          };
+        }
+        fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
+        fixture.revision.compute.runtimeInputs = fixture.driver.snapshotRuntimeInputs(
           fixture.revision,
-          { installationId: "installation-a", principalId: "principal-a", mode: "chat" },
-          AbortSignal.timeout(1000),
         );
-        assert.match(browser.endpoint, /\/native-browser\//);
-        assert.equal(browser.headers["x-openclaw-scopes"], "operator.sessions.write");
-        assert.equal(
-          baseConfig.gateway.auth.trustedProxy.delegation.credentialFile,
-          "/var/run/openclaw/browser-delegation/browser-key",
-        );
-
-        // Run the generated launcher with the Pod config and revision identity. This
-        // fixture has no status server or mounted image assets.
-        const [, ...programPieces] = gateway.args;
-        const pluginVolume = pod.volumes.find(({ name }) => name === "openclaw-plugin-runtime");
-        const pluginConfig = fixture.read("ConfigMap", pluginVolume.configMap.name);
-        const manifest = gateway.env.find(
-          ({ name }) => name === "OPENCLAW_PLUGIN_RUNTIME_MANIFEST",
-        );
-        const launched = await runOpenClawRuntimeHelper(undefined, [], {
-          baseConfig,
-          files: [[manifest.value, pluginConfig.data["runtime.json"]]],
-          env: Object.fromEntries(
-            gateway.env
-              .filter(
-                ({ name, value }) =>
-                  name !== "OPENCLAW_RUNTIME_STATUS_PORT" &&
-                  name !== "OPENCLAW_WORKSPACE_DIR" &&
-                  value !== undefined,
-              )
-              .map(({ name, value }) => [name, value]),
-          ),
-          gatewayEntrypoint: inflateRawSync(Buffer.from(programPieces.join(""), "base64")).toString(
-            "utf8",
-          ),
-          setTimeout: () => ({ unref() {} }),
+        const frozen = decodeReplacementRuntime(fixture.revision.compute.runtimeInputs);
+        assert.equal(frozen.scope, "repository-policy");
+        assert.equal(frozen.workspace.mode, "service");
+        assert.match(frozen.workspace.url, /\/node$/);
+        fixture.driver.validateRepositoryCredentials(fixture.revision.harness, sandbox.id);
+        // Revision activation must recheck the frozen route before it provisions the Sandbox.
+        const originalInputs = fixture.revision.compute.runtimeInputs;
+        fixture.revision.compute.runtimeInputs = encodeReplacementRuntime({
+          ...frozen,
+          workspace: { ...frozen.workspace, url: frozen.workspace.url + "/other" },
         });
-        const spawned = launched.calls.find(({ args }) => args?.[1] === "gateway");
-        assert.equal(spawned?.options?.env?.OPENCLAW_CONFIG_READONLY, "1");
-      }
-      fixture.markReady(fixture.gatewayName);
-      // Capture the real Compute-to-Sandbox request before any native runtime is launched.
-      await assert.rejects(fixture.prepare(), (error) => error === captured);
-      assert.equal(
-        requirements.image,
-        harnessId === "openclaw" ? fixtureRelease.gateway : fixtureRelease.agent,
-      );
-      assert.equal(
-        requirements.environment.find(({ name }) => name === "OCE_INSPECTED_WORKSPACE_NODE_URL")
-          ?.value,
-        frozen.workspace.url,
-      );
-      // No worker holds this delivery: a controller-only upgrade may retain the revision.
-      const disposition = (revision, signal = AbortSignal.timeout(2_000)) =>
-        fixture.driver.repositoryWorkerRestartDisposition(revision, signal);
-      assert.equal(await disposition(fixture.revision), "not-applicable");
-      assert.equal(await disposition(fixture.revision, AbortSignal.abort()), "unknown");
-      const { driver, bindings } = fixture.revision.repositoryCredentials;
-      assert.equal(
-        await disposition({
-          ...fixture.revision,
-          repositoryCredentials: { driver, bindings, deadlineWallMs: 1 },
-        }),
-        "unknown",
-        "a session-backed revision has no OpenShell owner here",
-      );
-      assert.equal(
-        await disposition({
-          ...fixture.revision,
-          credentialDeployment: {
-            ...fixture.revision.credentialDeployment,
-            driver: { ...registration.ref, configurationId: "b".repeat(64) },
-          },
-        }),
-        "unknown",
-        "another credential delivery registration is not this owner",
-      );
-      assert.equal(
-        await disposition({
-          ...fixture.revision,
-          credentialDeployment: {
-            ...fixture.revision.credentialDeployment,
-            proxyDriverId: "other",
-          },
-        }),
-        "unknown",
-        "another Credential Proxy is not this owner",
-      );
-      const implementation = Object.getOwnPropertyDescriptor(sandbox, "implementation");
-      Object.defineProperty(sandbox, "implementation", { value: "strands-box" });
-      assert.equal(await disposition(fixture.revision), "unknown", "only OpenShell is assessed");
-      Object.defineProperty(sandbox, "implementation", implementation);
-      const [key, namespace] = [...fixture.objects].find(([, value]) => value.kind === "Namespace");
-      fixture.objects.delete(key);
-      assert.equal(await disposition(fixture.revision), "unknown", "the Namespace must be owned");
-      fixture.objects.set(key, namespace);
-      assert.equal(await disposition(fixture.revision), "not-applicable");
-    });
+        await assert.rejects(
+          fixture.prepare(),
+          /admitted repository runtime images or policy no longer match/,
+        );
+        fixture.revision.compute.runtimeInputs = originalInputs;
+        assert.equal((await fixture.prepare()).ready, false);
+        const pod = fixture.read("Deployment", fixture.gatewayName).spec.template.spec;
+        const [gateway] = pod.containers;
+        const config = pod.volumes.find(({ name }) => name === "openclaw-configuration");
+        const baseConfig = JSON.parse(
+          fixture.read("ConfigMap", config.configMap.name).data["openclaw.json"],
+        );
+        const prepare = pod.initContainers.find(({ name }) => name === "prepare-private-state");
+        assert.doesNotMatch(prepare.args[0], /\.oce\/skills/u);
+        // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
+        assert.equal(baseConfig.skills.entries.github.enabled, false);
+        assert.equal(baseConfig.skills.allowBundled, undefined);
+        // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
+        if (publicationAllowed) {
+          assert.deepEqual(baseConfig.agents.defaults.skills, [
+            "github-repository-rest",
+            "slack",
+            ...(direct ? ["direct-credentials"] : []),
+          ]);
+          assert.deepEqual(baseConfig.skills.load.extraDirs, [
+            customSkill,
+            "/usr/local/lib/oce/skills/github-repository-rest",
+            ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
+          ]);
+        } else {
+          assert.equal(baseConfig.skills.entries["github-repository-rest"]?.enabled, false);
+          assert.doesNotMatch(
+            JSON.stringify(baseConfig.skills.load ?? {}),
+            /github-repository-rest/,
+          );
+        }
+        if (browserEnabled) {
+          assert.equal(
+            gateway.volumeMounts.find(({ name }) => name === config.name)?.readOnly,
+            true,
+          );
+          assert.equal(
+            gateway.volumeMounts.find(({ name }) => name === config.name)?.mountPath,
+            "/etc/openclaw",
+          );
+          const browser = await fixture.driver.getGatewayBrowserRequest(
+            fixture.revision,
+            { installationId: "installation-a", principalId: "principal-a", mode: "chat" },
+            AbortSignal.timeout(1000),
+          );
+          assert.match(browser.endpoint, /\/native-browser\//);
+          assert.equal(browser.headers["x-openclaw-scopes"], "operator.sessions.write");
+          assert.equal(
+            baseConfig.gateway.auth.trustedProxy.delegation.credentialFile,
+            "/var/run/openclaw/browser-delegation/browser-key",
+          );
+
+          // Run the generated launcher with the Pod config and revision identity. This
+          // fixture has no status server or mounted image assets.
+          const [, ...programPieces] = gateway.args;
+          const pluginVolume = pod.volumes.find(({ name }) => name === "openclaw-plugin-runtime");
+          const pluginConfig = fixture.read("ConfigMap", pluginVolume.configMap.name);
+          const manifest = gateway.env.find(
+            ({ name }) => name === "OPENCLAW_PLUGIN_RUNTIME_MANIFEST",
+          );
+          const launched = await runOpenClawRuntimeHelper(undefined, [], {
+            baseConfig,
+            files: [[manifest.value, pluginConfig.data["runtime.json"]]],
+            env: Object.fromEntries(
+              gateway.env
+                .filter(
+                  ({ name, value }) =>
+                    name !== "OPENCLAW_RUNTIME_STATUS_PORT" &&
+                    name !== "OPENCLAW_WORKSPACE_DIR" &&
+                    value !== undefined,
+                )
+                .map(({ name, value }) => [name, value]),
+            ),
+            gatewayEntrypoint: inflateRawSync(
+              Buffer.from(programPieces.join(""), "base64"),
+            ).toString("utf8"),
+            setTimeout: () => ({ unref() {} }),
+          });
+          const spawned = launched.calls.find(({ args }) => args?.[1] === "gateway");
+          assert.equal(spawned?.options?.env?.OPENCLAW_CONFIG_READONLY, "1");
+        }
+        fixture.markReady(fixture.gatewayName);
+        // Capture the real Compute-to-Sandbox request before any native runtime is launched.
+        await assert.rejects(fixture.prepare(), (error) => error === captured);
+        assert.equal(
+          requirements.image,
+          harnessId === "openclaw" ? fixtureRelease.gateway : fixtureRelease.agent,
+        );
+        assert.equal(
+          requirements.environment.find(({ name }) => name === "OCE_INSPECTED_WORKSPACE_NODE_URL")
+            ?.value,
+          frozen.workspace.url,
+        );
+        // No worker holds this delivery: a controller-only upgrade may retain the revision.
+        const disposition = (revision, signal = AbortSignal.timeout(2_000)) =>
+          fixture.driver.repositoryWorkerRestartDisposition(revision, signal);
+        assert.equal(await disposition(fixture.revision), "not-applicable");
+        assert.equal(await disposition(fixture.revision, AbortSignal.abort()), "unknown");
+        const { driver, bindings } = fixture.revision.repositoryCredentials;
+        assert.equal(
+          await disposition({
+            ...fixture.revision,
+            repositoryCredentials: { driver, bindings, deadlineWallMs: 1 },
+          }),
+          "unknown",
+          "a session-backed revision has no OpenShell owner here",
+        );
+        assert.equal(
+          await disposition({
+            ...fixture.revision,
+            credentialDeployment: {
+              ...fixture.revision.credentialDeployment,
+              driver: { ...registration.ref, configurationId: "b".repeat(64) },
+            },
+          }),
+          "unknown",
+          "another credential delivery registration is not this owner",
+        );
+        assert.equal(
+          await disposition({
+            ...fixture.revision,
+            credentialDeployment: {
+              ...fixture.revision.credentialDeployment,
+              proxyDriverId: "other",
+            },
+          }),
+          "unknown",
+          "another Credential Proxy is not this owner",
+        );
+        const implementation = Object.getOwnPropertyDescriptor(sandbox, "implementation");
+        Object.defineProperty(sandbox, "implementation", { value: "strands-box" });
+        assert.equal(await disposition(fixture.revision), "unknown", "only OpenShell is assessed");
+        Object.defineProperty(sandbox, "implementation", implementation);
+        const [key, namespace] = [...fixture.objects].find(
+          ([, value]) => value.kind === "Namespace",
+        );
+        fixture.objects.delete(key);
+        assert.equal(await disposition(fixture.revision), "unknown", "the Namespace must be owned");
+        fixture.objects.set(key, namespace);
+        assert.equal(await disposition(fixture.revision), "not-applicable");
+      },
+    );
   }
 });
 
@@ -8024,46 +8077,6 @@ test(
   checkProviderStopTermination,
 );
 
-test(
-  "an ordinary stop lets a starting OpenShell Harness finish before its Sandbox is deleted",
-  checkStartingHarnessStopWaitsForServing,
-);
-
-test(
-  "an ordinary stop deletes an OpenShell Harness once it reports a held startup failure",
-  checkFailedHarnessStopEndsWait,
-);
-
-test(
-  "an ordinary stop deletes a serving OpenShell Harness at once",
-  checkServingHarnessStopsAtOnce,
-);
-
-test(
-  "a failed OpenShell Harness status read does not hold an ordinary stop",
-  checkUnreadHarnessStopsAtOnce,
-);
-
-test(
-  "the wait for a starting OpenShell Harness yields to due work",
-  checkStartingHarnessStopYields,
-);
-
-test(
-  "the wait for a starting OpenShell Harness ends 120 s after its first starting read",
-  checkStartingHarnessStopBound,
-);
-
-test(
-  "deleting an Agent and stopping a refused candidate do not wait for a starting Harness",
-  checkOtherHarnessStopsDoNotWait,
-);
-
-test(
-  "an ordinary stop deletes a dedicated OpenClaw worker's Sandbox without waiting for its Harness",
-  checkNativeHarnessStopsAtOnce,
-);
-
 test("stop and retirement end credential-source access through Sandbox cleanup", async () => {
   // Salvaged from #146: stop and retirement must still shut the workload down when credential
   // cleanup is uncertain, and must not report completion until it is confirmed. On main the
@@ -9429,7 +9442,7 @@ test("channel callbacks use only the active revision and withdraw when the domai
   assert.ok(get("HTTPRoute"));
 });
 
-test("managed Strands Box accepts pre-default immutable Gateway ConfigMaps across upgrade while rejecting tampering", async () => {
+test("managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps", async () => {
   const cases = [
     { name: "model-only", repository: false, publicationAllowed: false },
     {
@@ -9447,6 +9460,9 @@ test("managed Strands Box accepts pre-default immutable Gateway ConfigMaps acros
       explicitAllowBundled: ["weather"],
     },
   ];
+  const isInvalidGatewayConfigMap = (error) =>
+    error instanceof OwnershipFailure &&
+    /Refusing invalid immutable Kubernetes ConfigMap gateway-/.test(error.message);
   for (const scenario of cases) {
     const { staged, deployment, sourceId, proxy, sandbox, fixture, prepare } =
       await stagedStockFixture();
@@ -9602,60 +9618,49 @@ test("managed Strands Box accepts pre-default immutable Gateway ConfigMaps acros
       }
     }
 
-    // Construct the pre-default immutable document rendered before allowBundled: [] was injected.
-    const earlier = structuredClone(rendered);
-    if (scenario.repository || scenario.userSkills !== undefined) {
-      delete earlier.skills.allowBundled;
-    } else {
-      delete earlier.skills;
-    }
-    const kept = {
-      ...structuredClone(current),
-      data: { ...current.data, "openclaw.json": JSON.stringify(earlier) },
-    };
-    fixture.objects.set(documentKey, structuredClone(kept));
-    const writesBefore = fixture.writes.length;
-    if (scenario.explicitAllowBundled !== undefined) {
-      // Explicit allowBundled selections always rendered as submitted and must not be dropped.
-      await assert.rejects(
-        fixture.prepare(revision, prepare),
-        /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
-      );
-    } else {
-      await runPrepare();
-      assert.deepEqual(
-        fixture.objects.get(documentKey).data,
-        kept.data,
-        `${scenario.name}: pre-default immutable document stays untouched`,
-      );
-    }
+    // Re-preparing with the canonical immutable Gateway ConfigMap succeeds without rewriting it.
+    const writesBeforeCanonical = fixture.writes.length;
+    await runPrepare();
     assert.equal(
-      fixture.writes.slice(writesBefore).some(({ kind }) => kind === "ConfigMap"),
+      fixture.writes.slice(writesBeforeCanonical).some(({ kind }) => kind === "ConfigMap"),
       false,
-      `${scenario.name}: an immutable gateway document is never rewritten`,
+      `${scenario.name}: canonical immutable gateway document is never rewritten`,
     );
 
-    // Tampering with allowBundled or another field is always rejected.
-    const tamperedBundled = structuredClone(rendered);
-    tamperedBundled.skills = { ...tamperedBundled.skills, allowBundled: ["github"] };
+    // Missing allowBundled (including pre-default documents) fails explicitly with OwnershipFailure.
+    const missingAllowBundled = structuredClone(rendered);
+    if (scenario.repository || scenario.userSkills !== undefined) {
+      delete missingAllowBundled.skills.allowBundled;
+    } else {
+      delete missingAllowBundled.skills;
+    }
     fixture.objects.set(documentKey, {
       ...structuredClone(current),
-      data: { ...current.data, "openclaw.json": JSON.stringify(tamperedBundled) },
+      data: { ...current.data, "openclaw.json": JSON.stringify(missingAllowBundled) },
     });
-    await assert.rejects(
-      fixture.prepare(revision, prepare),
-      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    const writesBeforeMissing = fixture.writes.length;
+    await assert.rejects(fixture.prepare(revision, prepare), isInvalidGatewayConfigMap);
+    assert.equal(
+      fixture.writes.slice(writesBeforeMissing).some(({ kind }) => kind === "ConfigMap"),
+      false,
+      `${scenario.name}: an invalid immutable gateway document is never rewritten`,
     );
 
-    const tamperedBind = structuredClone(earlier);
-    tamperedBind.gateway = { ...tamperedBind.gateway, bind: "loopback" };
+    // Altered allowBundled or another field fails explicitly with OwnershipFailure.
+    const alteredBundled = structuredClone(rendered);
+    alteredBundled.skills = { ...alteredBundled.skills, allowBundled: ["github"] };
     fixture.objects.set(documentKey, {
       ...structuredClone(current),
-      data: { ...current.data, "openclaw.json": JSON.stringify(tamperedBind) },
+      data: { ...current.data, "openclaw.json": JSON.stringify(alteredBundled) },
     });
-    await assert.rejects(
-      fixture.prepare(revision, prepare),
-      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
-    );
+    await assert.rejects(fixture.prepare(revision, prepare), isInvalidGatewayConfigMap);
+
+    const alteredBind = structuredClone(rendered);
+    alteredBind.gateway = { ...alteredBind.gateway, bind: "loopback" };
+    fixture.objects.set(documentKey, {
+      ...structuredClone(current),
+      data: { ...current.data, "openclaw.json": JSON.stringify(alteredBind) },
+    });
+    await assert.rejects(fixture.prepare(revision, prepare), isInvalidGatewayConfigMap);
   }
 });
