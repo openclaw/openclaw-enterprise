@@ -56,7 +56,7 @@ the same and that both the PVC capacity and filesystem have grown.
 
 ## Recover a pending claim
 
-With storage enabled, Helm `--wait` waits for the archive Pods and the reader's
+With storage enabled, Helm `--wait` waits for the archive Pod and the reader's
 TCP listener. A pending claim can time out the rollout even when the API and
 worker are healthy. Check `helm status`, the installation receipt, and the
 events from `kubectl describe pvc` and `kubectl describe pod` in the release
@@ -223,4 +223,4 @@ The writer reports one code in `archive.progress.reasonCode` and in `audit.archi
 | `AUDIT_ARCHIVE_VOLUME_MISMATCH`  | The volume is empty or names another Installation or volume. Mount the volume this Installation created. |
 | `AUDIT_ARCHIVE_LOCATION_CHANGED` | `auditArchive.locationId` differs from the recorded location. Restore the original value.                |
 | `AUDIT_ARCHIVE_SEGMENT_CORRUPT`  | A written segment did not read back equal to its source rows. Check the volume; the writer retries.      |
-| `AUDIT_ARCHIVE_FAILED`           | Any other failure. The writer retries on its next pass; check the writer Pod logs and PostgreSQL access. |
+| `AUDIT_ARCHIVE_FAILED`           | Any other failure. The writer retries on its next pass; check the writer's logs and PostgreSQL access.   |
