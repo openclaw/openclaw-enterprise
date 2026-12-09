@@ -456,12 +456,33 @@ test(
     async function startWorker({
       convergenceTimeoutMs,
       gatewayTrustedProxyCidrs,
-    }: { convergenceTimeoutMs?: number; gatewayTrustedProxyCidrs?: string[] } = {}) {
+      // The Compute contract's optional maintenance interval, set on the real Driver: a
+      // production Kubernetes revision derives its interval from repository credentials,
+      // which this suite's Agents have none of, so the covered scenarios set it directly.
+      computeMaintenanceIntervalMs,
+    }: {
+      convergenceTimeoutMs?: number;
+      gatewayTrustedProxyCidrs?: string[];
+      computeMaintenanceIntervalMs?: number;
+    } = {}) {
       const workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
       lifecycle.workerPool = workerPool;
+      const drivers = await loadDrivers(true, gatewayTrustedProxyCidrs);
       const worker = createControllerWorker({
         pool: workerPool,
-        drivers: await loadDrivers(true, gatewayTrustedProxyCidrs),
+        drivers:
+          computeMaintenanceIntervalMs === undefined || drivers.computeDriver === undefined
+            ? drivers
+            : {
+                ...drivers,
+                computeDriver: new Proxy(drivers.computeDriver, {
+                  get(target, key) {
+                    return key === "maintenanceIntervalMs"
+                      ? computeMaintenanceIntervalMs
+                      : Reflect.get(target, key, target);
+                  },
+                }),
+              },
         pollIntervalMs: 25,
         leaseDurationMs: 30_000,
         maxAttempts: 20,
@@ -2239,9 +2260,13 @@ test(
 
       // The restarted Worker renders other data for the same version. Compute refuses the
       // ConfigMap, and the deployment fails at once with the code that names the recovery
-      // instead of retrying to DEPENDENCY_UNAVAILABLE.
+      // instead of retrying to DEPENDENCY_UNAVAILABLE. The maintenance interval lets the
+      // recovery below start this version's maintenance chain when its deployment settles.
       const changedCidrs = ["127.0.0.1/32", "127.0.0.2/32"];
-      await startWorker({ gatewayTrustedProxyCidrs: changedCidrs });
+      await startWorker({
+        gatewayTrustedProxyCidrs: changedCidrs,
+        computeMaintenanceIntervalMs: 3_000,
+      });
       const conflict = await waitFor(
         "the deployment to fail on its changed immutable ConfigMap",
         async () => {
@@ -2287,7 +2312,56 @@ test(
       await lifecycle.worker!.stop();
       delete lifecycle.worker;
       delete lifecycle.workerPool;
-      await startWorker({ convergenceTimeoutMs: 20_000 });
+      // The settled deployment scheduled this version's maintenance chain, and the Worker
+      // restored below renders the original setting again. Issue 8494 on the real Driver:
+      // the chain's claims prepare the published version, meet the real ConfigMap refusal,
+      // and each pass defers as a bounded pending observation with its successor queued.
+      // The refusal retires nothing: the version keeps serving with the snapshot its
+      // deployment rendered.
+      const maintenanceRows = async () =>
+        (
+          await observerPool.query<{ state: string; reason_code: string | null }, [string]>(
+            "SELECT state, reason_code FROM occ.controller_work WHERE idempotency_key LIKE $1",
+            [`agent_revision:${afterChange.id}:maintenance:%`],
+          )
+        ).rows;
+      await startWorker({ convergenceTimeoutMs: 20_000, computeMaintenanceIntervalMs: 3_000 });
+      const maintenance = await waitFor(
+        "the serving version's maintenance to refuse its changed snapshot",
+        async () => {
+          const rows = await maintenanceRows();
+          return rows.some(
+            ({ state, reason_code }) =>
+              state === "failed_permanent" && reason_code === "REVISION_FINALIZATION_INCOMPLETE",
+          )
+            ? rows
+            : undefined;
+        },
+        120_000,
+      );
+      assert.ok(
+        maintenance.some(({ state }) => state === "queued"),
+        "the maintenance chain scheduled its successor",
+      );
+      const afterChangeCleanup = await observerPool.query<{ idempotency_key: string }, [string]>(
+        "SELECT idempotency_key FROM occ.controller_work WHERE idempotency_key LIKE $1",
+        [`agent_revision:${afterChange.id}:repository_cleanup:%`],
+      );
+      assert.deepEqual(afterChangeCleanup.rows, []);
+      assert.equal(await missing("configmap", snapshotName(afterChange), placement), false);
+      assert.deepEqual(
+        trustedProxies(await resource("configmap", snapshotName(afterChange), placement)),
+        changedCidrs,
+      );
+      assert.equal(
+        (
+          await request<AgentResponse>(
+            "GET",
+            `/namespaces/${primaryNamespaceId}/agents/${first.id}`,
+          )
+        ).data?.activeRevisionId,
+        afterChange.id,
+      );
     }
 
     const adoptedOwned = await ownedComputeResources(existingName, adoptedTenant.id);
