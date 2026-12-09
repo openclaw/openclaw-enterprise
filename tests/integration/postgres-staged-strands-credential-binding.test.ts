@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
 
@@ -54,6 +57,10 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { preflightDeployment } from "../helpers/production-upgrade-recovery-render.ts";
+import { spawnResult } from "../helpers/production-upgrade-recovery-tools.ts";
+import { field, list } from "../helpers/production-upgrade-recovery-state.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
@@ -66,6 +73,70 @@ import {
   stagedCredentialRequests,
   stagedCredentialWork,
 } from "./staged-credential-binding-fixture.ts";
+
+// Run the resume Job's generated read-only check against the same application
+// database as the Worker. The shell suite covers chart rendering and dispatch.
+async function retirementCheck(t: TestContext, installationId: string, url: string) {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const dir = await temporaryDirectory(t, "box-retirement-");
+  const stored = join(dir, "installation.json");
+  const rendered = join(dir, "worker.json");
+  await writeFile(stored, JSON.stringify({ id: installationId, name: "Test" }));
+  const image = "example.invalid/controller";
+  await writeFile(
+    rendered,
+    JSON.stringify(
+      preflightDeployment("worker", "containers", image, "original", "installation.yaml"),
+    ),
+  );
+  const generated = await spawnResult(
+    process.execPath,
+    [
+      "scripts/upgrade-startup-preflight.ts",
+      "identity-job",
+      rendered,
+      "worker",
+      "check",
+      "system",
+      "oce",
+      "original",
+      "candidate",
+      image,
+      "30",
+      stored,
+      "none",
+      "--check-box-retirement",
+    ],
+    { cwd: root },
+  );
+  assert.equal(generated.status, 0, generated.stderr);
+  const job: unknown = JSON.parse(generated.stdout);
+  const spec = field(field(field(job, "spec"), "template"), "spec");
+  const [container] = list(field(spec, "containers"), "Worker preflight containers");
+  // Map the image's source mount to the checkout. Never print the database URL.
+  const args = list(field(container, "args"), "Worker arguments").map((arg) => {
+    assert.ok(typeof arg === "string");
+    return arg.replaceAll("/app/packages/", join(root, "packages/"));
+  });
+  const env: NodeJS.ProcessEnv = {};
+  for (const variable of list(field(container, "env"), "Worker environment")) {
+    const name = field(variable, "name");
+    const value = field(variable, "value");
+    assert.ok(typeof name === "string" && typeof value === "string");
+    env[name] = value;
+  }
+  return async (blocked: boolean) => {
+    const result = await spawnResult(process.execPath, args, {
+      cwd: root,
+      env: { ...env, OCC_DATABASE_URL: url },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      result.stdout.trim(),
+      blocked ? "installation-startup-box-retirement-required" : "installation-startup-ready",
+    );
+  };
+}
 
 test(
   "Strands Box admitted credentials preserve exact Agent and Source authority",
@@ -1107,8 +1178,13 @@ test(
           material.push(replacement);
         }
 
+        assert.ok(databaseUrl);
+        const check =
+          mode === "pod-spec"
+            ? await retirementCheck(subtest, controller.installation.id, databaseUrl)
+            : undefined;
         type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
-        const deployAndStop = async (previous?: Harness) => {
+        const deploy = async (previous?: Harness, holdReadiness = false) => {
           const deployed = await request(
             "POST",
             `${base}/agents/${approved.id}/deploy`,
@@ -1131,8 +1207,13 @@ test(
             agentId: approved.id,
             revision,
             core,
+            holdReadiness,
             ...(previous && { retainedObjects: previous.retainedObjects }),
           });
+          return { revision, harness };
+        };
+        const deployAndStop = async (previous?: Harness) => {
+          const { revision, harness } = await deploy(previous);
 
           await withWorker(
             box.drivers,
@@ -1208,6 +1289,10 @@ test(
               assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
 
               const path = `${base}/agents/${approved.id}`;
+              // Resume can see this selection in a restored database while the API is down.
+              if (!previous) {
+                await check?.(true);
+              }
               const held = mode === "pod-spec" && !previous ? harness.holdPodOnDelete() : undefined;
               const material = `${harness.harnessName}-material`;
               const staged = harness.getObject<V1Secret>("Secret", material);
@@ -1317,6 +1402,63 @@ test(
         assert.notEqual(next.revision.id, first.revision.id);
         assert.notEqual(next.harness.podUid, first.harness.podUid);
         assert.equal(next.harness.hasObject("Deployment", first.harness.harnessName), false);
+
+        if (!check) {
+          return;
+        }
+        await check(false);
+
+        // The previous successful Stop cannot cover this later admission. Hold
+        // attestation until real material exists, then expire the next Worker pass.
+        const { revision, harness } = await deploy(next.harness, true);
+        const copy = harness.harnessName + "-material";
+        await withWorker(
+          box.drivers,
+          () => waitUntil("managed material", () => harness.hasObject("Secret", copy)),
+          5,
+        );
+        const queue = new PostgresWorkQueue(pool);
+        await withWorker(
+          box.drivers,
+          async () => {
+            const failed = await waitFor(
+              "deployment deadline",
+              async () => {
+                const work = await queue.findWork(`agent_revision:${revision.id}:reconcile`);
+                return work?.state === "failed_permanent" ? work : undefined;
+              },
+              { timeoutMs: 30000 },
+            );
+            assert.equal(failed.reasonCode, "CONVERGENCE_DEADLINE_EXCEEDED");
+          },
+          5,
+          undefined,
+          undefined,
+          1,
+        );
+        await check(true);
+
+        // The Agent has no selected revision. Accept Stop while the Worker is
+        // offline so its cleanup cannot finish before the second check.
+        const stopped = await request(
+          "POST",
+          `${base}/agents/${approved.id}/stop`,
+          undefined,
+          202,
+          box.app,
+        );
+        assert.equal(stopped.activeRevisionId, undefined);
+        assert.ok(harness.hasObject("Secret", copy));
+        await check(true);
+        await withWorker(
+          box.drivers,
+          async () => {
+            assert.equal((await waitForStopWork(approved.id)).state, "succeeded");
+          },
+          5,
+        );
+        assert.equal(harness.hasObject("Secret", copy), false);
+        await check(false);
       });
     }
 
