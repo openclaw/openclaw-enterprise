@@ -63,7 +63,7 @@ export interface PolicyRefreshParams {
   readonly driverId: string;
   readonly options: StrandsBoxOptions;
   readonly networkEgressMode: StrandsBoxNetworkEgressMode;
-  readonly resolveEndpointAddresses?: (
+  readonly resolveEndpointAddresses: (
     signal: AbortSignal,
   ) => Promise<{ cidr: string; port: number }[]>;
 }
@@ -71,7 +71,7 @@ export interface PolicyRefreshParams {
 export interface ProvisionHarnessParams extends PolicyRefreshParams {
   readonly dns: KubernetesWorkloadPeer;
   readonly routing: KubernetesGatewayRoutingOptions;
-  readonly resolveGatewayRoute?: (
+  readonly resolveGatewayRoute: (
     context: SandboxHarnessContext,
   ) => Promise<StrandsBoxGateway | undefined>;
 }
@@ -109,14 +109,12 @@ export async function networkEndpointEgress(
   options: StrandsBoxOptions,
   networkEgressMode: StrandsBoxNetworkEgressMode,
   signal: AbortSignal,
-  resolveEndpointAddresses?: (signal: AbortSignal) => Promise<{ cidr: string; port: number }[]>,
+  resolveEndpointAddresses: (signal: AbortSignal) => Promise<{ cidr: string; port: number }[]>,
 ) {
   if (networkEgressMode === "public-https-443") {
     return strandsBoxPublicHttps443Egress(options.policy.network.excludedCidrs ?? []);
   }
-  const resolved = await (resolveEndpointAddresses
-    ? resolveEndpointAddresses(signal)
-    : endpointAddresses(options, signal));
+  const resolved = await resolveEndpointAddresses(signal);
   return resolved.map(strandsBoxEndpointEgress);
 }
 
@@ -553,9 +551,7 @@ export async function provisionHarnessResources(
     );
   }
   const transportHash = await transportVerifier(context);
-  const gateway = await (resolveGatewayRoute
-    ? resolveGatewayRoute(context)
-    : gatewayRoute(routing, context));
+  const gateway = await resolveGatewayRoute(context);
   const endpointEgress = await networkEndpointEgress(
     options,
     networkEgressMode,

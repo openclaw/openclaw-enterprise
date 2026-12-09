@@ -750,7 +750,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     callerSignal?.throwIfAborted();
   }
 
-  private provision(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
+  private async provision(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
     this.requireHarness(context.revision.harness);
     return provisionHarnessResources(
       {
