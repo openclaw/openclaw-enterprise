@@ -21,6 +21,7 @@ import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { RevisionSnapshotConflict } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import {
   ActivationFailedError,
@@ -56,6 +57,7 @@ import {
   assertGatewayLabelRefusal,
   assertGatewayPolicyRefusal,
   assertSecretWriteRefusal,
+  assertSnapshotConflictRefusal,
   assertUnsupportedSandboxRefusal,
   maintenanceRefusalCases,
 } from "./postgres-worker-agent-revision-refusal-cases.ts";
@@ -1272,6 +1274,11 @@ revisionTest(
 );
 
 revisionTest(
+  "a changed immutable revision snapshot fails deployment on the first attempt",
+  assertSnapshotConflictRefusal,
+);
+
+revisionTest(
   "an activation pass that a failed private Secret write ends logs the API status and reason",
   async (fixture) => {
     const { candidate } = await fixture.admitInitialRevision("activation-private-write-status");
@@ -1501,6 +1508,22 @@ for (const refusal of [
         "Kubernetes refused access to a Secret this version needs (HTTP 403 Forbidden), so the controller did not retry. Ask a platform operator to check the worker's tenant RoleBindings for secrets and any admission policy or ResourceQuota, then deploy again.",
     },
     cause: "KubernetesSecretWriteForbiddenError",
+  },
+  {
+    // Issue 8494: activation and a published revision's next preparation reconcile immutable
+    // snapshots too, so a conflict there must not wait for the convergence deadline either.
+    label: "that meets a changed immutable revision snapshot",
+    slug: "activation-snapshot-conflict",
+    failure: () =>
+      new RevisionSnapshotConflict(
+        "Refusing invalid immutable Kubernetes ConfigMap harness-trust-fixture: its data differs from this revision's current rendering.",
+      ),
+    error: {
+      code: "REVISION_SNAPSHOT_CONFLICT",
+      message:
+        "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+    },
+    cause: "RevisionSnapshotConflict",
   },
 ]) {
   for (const pendingPasses of [0, 1]) {

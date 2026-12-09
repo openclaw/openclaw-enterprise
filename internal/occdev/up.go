@@ -84,7 +84,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	// A shell value wins over env files, so refuse its collision before any tool runs. Without
-	// one, .env or --env-file can still move the port: the rendered check below decides.
+	// one, .env or --env-file can still move the port: the configuration check below decides.
 	if r.env["OPENCLAW_DEV_PORT"] != "" {
 		apiPort, err := positiveSetting(r, "OPENCLAW_DEV_PORT", 3000, 65535)
 		if err != nil {
@@ -105,6 +105,21 @@ func Up(ctx context.Context, opts Options) (result error) {
 	state := &developmentState{Repository: opts.Repository, Version: 3, ComputeDriver: "kubernetes", SandboxDriver: sandboxDriver, ComposeProject: r.setting("OCC_DEVELOPMENT_COMPOSE_PROJECT", "openclaw-enterprise-development-kubernetes"), Cluster: r.setting("OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "occ-dev-"+strings.ToLower(rand.Text()[:10])), directory: directory, KeyPath: opts.KeyOutput, KeyOwned: opts.KeyOutput == ""}
 	state.SandboxNetworkPolicies = networkPolicies
 	state.SandboxNetworkPolicyCeiling = ceiling
+	if sandboxDriver == "openshell" {
+		external, err := selectExternalOpenShell(r.env, state.ProtectedEgress)
+		if err != nil {
+			return err
+		}
+		// This Compose control plane has no bridge Service for an operator's
+		// gateway: the compute driver's provider Harness route would need one in
+		// the owned cluster, and the Compose containers reach the gateway through
+		// Docker networking this launcher does not fence. Only the Kubernetes-only
+		// control plane installs the bridge and its NetworkPolicies, so refuse the
+		// combination before any database, cluster, or image work starts.
+		if external != nil {
+			return fmt.Errorf("an external OpenShell gateway requires the Kubernetes-only control plane: unset OCC_DEVELOPMENT_CONTROL_PLANE or clear the OCC_DEVELOPMENT_OPENSHELL_* selection")
+		}
+	}
 	{
 		browserPort, err := positiveSetting(r, "OCC_DEVELOPMENT_BROWSER_PORT", 8443, 65535)
 		if err != nil {
@@ -227,17 +242,17 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return fmt.Errorf("invalid analyzed API URL: %w", err)
 	}
 	// Compose files, .env and --env-file can move the published API port; this one binds.
-	renderedAPIPort, err := strconv.Atoi(parsedAPI.Port())
+	configurationAPIPort, err := strconv.Atoi(parsedAPI.Port())
 	if err != nil {
 		return fmt.Errorf("invalid analyzed API URL port: %q", parsedAPI.Port())
 	}
-	if err := checkAPIKubernetesPorts(renderedAPIPort, port); err != nil {
+	if err := checkAPIKubernetesPorts(configurationAPIPort, port); err != nil {
 		return err
 	}
 	if state.BrowserPort != 0 && parsedAPI.Port() == strconv.Itoa(state.BrowserPort) {
 		return fmt.Errorf("browser and controller API ports must differ")
 	}
-	hostPorts := []developmentHostPort{{renderedAPIPort, "OPENCLAW_DEV_PORT"}, {port, "OCC_DEVELOPMENT_KUBERNETES_API_PORT"}}
+	hostPorts := []developmentHostPort{{configurationAPIPort, "OPENCLAW_DEV_PORT"}, {port, "OCC_DEVELOPMENT_KUBERNETES_API_PORT"}}
 	if state.BrowserPort != 0 {
 		hostPorts = append(hostPorts, developmentHostPort{state.BrowserPort, "OCC_DEVELOPMENT_BROWSER_PORT"})
 	}
@@ -612,8 +627,8 @@ func validateComposeArgs(args []string, repository string) error {
 	}
 	return nil
 }
-func (r *runner) validateResourceOwnership(ctx context.Context, rendered any, s *developmentState) error {
-	config, ok := rendered.(map[string]any)
+func (r *runner) validateResourceOwnership(ctx context.Context, configuration any, s *developmentState) error {
+	config, ok := configuration.(map[string]any)
 	if !ok {
 		return fmt.Errorf("invalid Compose configuration")
 	}
