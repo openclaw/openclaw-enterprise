@@ -51,6 +51,7 @@ import {
 import { emitOccLogEvent, skippedUserLogFields, type OccLogger } from "../logging.ts";
 import { resolveApprovedProductionHarness } from "./production-harness.ts";
 import type { ControllerWorkspaceFilesAccess } from "../gateway/contracts.ts";
+import type { NativeWorkspaceFilesAccess } from "../gateway/workspace-files-client.ts";
 import type { NativeAdminAccessConfig } from "../gateway/native-admin.ts";
 import {
   createWorkspaceFilesAccess,
@@ -157,8 +158,10 @@ export async function composeProduction(
     ...controlPlaneAuditDatabaseOptions,
     max: 1,
   });
+  // Composition closes the Gateway connections of the access it creates, not a supplied one.
+  let nativeWorkspaceFilesAccess: NativeWorkspaceFilesAccess | undefined;
   const close = (database: { close(): Promise<void> }) =>
-    closeDriverResources(config.drivers, database);
+    closeDriverResources(config.drivers, nativeWorkspaceFilesAccess, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
@@ -362,12 +365,12 @@ export async function composeProduction(
         : (warning) => emitOccLogEvent(config.logger!, warning),
     );
 
-    let workspaceFilesAccess = config.workspaceFilesAccess;
-    if (workspaceFilesAccess === undefined && config.gatewayApiKeyPath !== undefined) {
+    if (config.workspaceFilesAccess === undefined && config.gatewayApiKeyPath !== undefined) {
       const gatewayApiKeyPath = config.gatewayApiKeyPath;
       await validateWorkspaceFilesApiKeyPath(gatewayApiKeyPath);
-      workspaceFilesAccess = createWorkspaceFilesAccess(computeDriver, gatewayApiKeyPath);
+      nativeWorkspaceFilesAccess = createWorkspaceFilesAccess(computeDriver, gatewayApiKeyPath);
     }
+    const workspaceFilesAccess = config.workspaceFilesAccess ?? nativeWorkspaceFilesAccess;
     if (config.nativeAdmin?.enabled === true && config.gatewayApiKeyPath === undefined) {
       throw new Error("Native admin UI access requires OCC_GATEWAY_API_KEY_PATH.");
     }

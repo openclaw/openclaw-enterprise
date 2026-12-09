@@ -190,6 +190,12 @@ assert.equal(responseRecord(write.payload.data).size, Buffer.byteLength(scenario
 const read = await call(path);
 assert.equal(read.response.status, 200, JSON.stringify(read.payload));
 assert.equal(responseRecord(read.payload.data).content, scenario.content);
+// Repeated concurrent reads exercise retained production transport against the native Gateway.
+const repeated = await Promise.all(Array.from({ length: 8 }, () => call(path)));
+for (const response of repeated) {
+  assert.equal(response.response.status, 200);
+  assert.equal(responseRecord(response.payload.data).content, scenario.content);
+}
 
 const { explicitAgentId } = scenario;
 if (explicitAgentId !== undefined) {
@@ -211,6 +217,7 @@ if (explicitAgentId !== undefined) {
     apiKey: "proof-admin",
   }));
   const result = await explicit.read(request);
+  await explicit.close();
   assert.equal(result.status, "ok");
   assert.equal(result.file.content, scenario.content);
 
@@ -239,7 +246,9 @@ if (explicitAgentId !== undefined) {
     nativeAgentId: "main",
     apiKey: "proof-admin",
   }));
-  assert.deepEqual(await main.read(request), { status: "unavailable" });
+  const mainRead = await main.read(request);
+  await main.close();
+  assert.deepEqual(mainRead, { status: "unavailable" });
 }
 // Finish with one denied write so the parent can inspect native disk before
 // another probe's successful admin PUT could hide an unauthorized file change.
@@ -247,6 +256,8 @@ const deniedWrite = scenario.deniedWrite;
 await writeFile(keyPath, deniedWrite.identity);
 assert.equal((await call(path)).response.status, deniedWrite.identity === "proof-read" ? 200 : 503);
 assert.equal((await put(deniedWrite.content)).response.status, 503);
+// Open Gateway connections keep the process alive until closed.
+await access.close();
 process.stdout.write(
   JSON.stringify({
     apiWrite: 200,

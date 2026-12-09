@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+updated: 2026-12-08
+last_updated_session: authoring-run/4c9e2b7a-61d4-4f83-9a52-8e17c03d5b21
 ---
 
 # Agent Workspace Files Flow
@@ -42,12 +42,16 @@ graph TD
   A["GET or PUT Agent workspace file"] --> B["OCC authenticates and validates request"]
   B --> C["Authorize exact Agent and resolve selected version"]
   C --> D["Compute derives private Agent URL"]
-  D --> E["OCC reads service key and opens WSS"]
-  E --> F{"Envoy authenticates OCC?"}
+  D --> E["Check key metadata and matching WSS session"]
+  E -->|reuse| Q
+  E -->|connect| F
+  F{"Envoy authenticates OCC?"}
   F -->|no| G["503 dependency unavailable"]
   F -->|yes| H["Overwrite identity and real IP; route to Agent Service"]
   H --> I["Native gateway authorizes service identity"]
-  I --> J["Native file get or set"]
+  I --> Q{"Hello grants operation?"}
+  Q -->|yes| J["Native file get or set"]
+  Q -->|no| G
   J --> K{"Result"}
   K -->|read| L["Return name and content"]
   K -->|write| M["Audit metadata and return name and size"]
@@ -280,21 +284,21 @@ before dedicated preparation. The [storage contract](../reference/drivers/kubern
 owns RWO, downtime and recovery limits. These contracts require matching runtime
 images; local checks do not prove deployed acceptance.
 
-The API reads the mounted key per operation, so new connections pick up
-Secret rotation without a restart. Missing routing or keys, invalid keys,
-expired deadlines, and unavailable targets fail closed. No URL or credential
-comes from the caller.
+The API checks key-file metadata per operation and reloads changes, including
+projected Secret rotation. Concurrent loads share one read; missing or invalid
+keys, routes and expired deadlines fail closed. Callers supply no URL or key.
 
 ### 7. Envoy authenticates and routes the native connection
 
-`apps/controller/src/gateway/workspace-files-client.ts:requestNativeWorkspaceFile`
-uses WSS with `x-api-key`, hostname and CA verification, no leaf pin, native
-token or client certificate, `deviceIdentity: null` and no self-asserted scopes.
+`apps/controller/src/gateway/workspace-files-connections.ts:createWorkspaceFilesConnections`
+shares sessions under the [reuse limits](../reference/agents/workspace-files.md#connection-reuse).
+WSS verifies hostname and CA. The client sends `x-api-key`, no native token or
+certificate, `deviceIdentity: null` and no self-asserted scopes.
 
 Envoy verifies and strips the key. Only the machine route supplies
 `occ-workspace-files` for workspace access. It sets `operator.admin` and the
-direct peer's `X-Real-IP`, strips forwarding headers and rewrites to `/`
-on the local Agent Service. Labels, ownership and RBAC protect this mapping.
+direct peer's `X-Real-IP`, strips forwarding headers and rewrites to `/` on the
+Agent Service. Labels, ownership and RBAC protect this mapping.
 The [browser route](agent-native-admin.md) excludes machine identities.
 
 Kubernetes Compute renders
@@ -327,7 +331,8 @@ OCC restart. Root-CA replacement follows the
 Writes audit only the Agent resource, authorization action, outcome, reason
 when present, and file name. If a dispatched write has an unknown outcome,
 OCC returns `503 UNKNOWN_OUTCOME`, attempts the corresponding audit, and never
-replays it. Cleanup closes the native client.
+replays it. Idle, expired, superseded or closed sessions stop cleanly; API
+shutdown closes all retained connections.
 
 ## Debugging and Verification
 
@@ -361,6 +366,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-08 14:05: Reuse bounded WSS Gateway connections and stat-validated service keys across workspace file requests. (authoring-run/4c9e2b7a-61d4-4f83-9a52-8e17c03d5b21 - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 - 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)
 - 2026-12-04 01:20: Explain exception recovery. (authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc - 53b38f4d2686d0c333d73c8d863c165e8a6efad3)
 - 2026-12-04 00:56: Verify routes before granting exceptions. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
@@ -389,11 +395,5 @@ replays it. Cleanup closes the native client.
 - 2026-10-26: An Agent with no running version answers `409` instead of `503`. (fix-dogfood-r51)
 
 - 2026-10-23 13:17: Describe direct Harness inputs. (authoring-run/2c3f5532-2023-4496-954f-df02d9be44c1 - bd4948208)
-
-- 2026-10-14: Merge current contracts with native provisioning and retained-workspace preparation. (Codex/01a13654-be66-7741-b54f-f8ae80f2d496)
-
-- 2026-10-13 09:37: Reconcile current admission and lifecycle behavior with external OAuth custody in the accompanying merge. (authoring-run/fd902939-ed58-4508-8d33-95a863d966af - e8d39978d801e7a5a8ac7242f32035f426da94e1)
-
-- 2026-10-12 22:30: Initial workspace files in a Sandbox are refused at save with a `409`. (fix-1144-1145b - 8aa391300)
 
 [Agent workspace files documentation history](workspace-files/history.md) preserves the older dated entries.

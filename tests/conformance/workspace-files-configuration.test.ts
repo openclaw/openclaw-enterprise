@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import fsPromises, { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AgentRevision } from "@openclaw-enterprise/contracts";
 import {
+  createGatewayApiKeyReader,
   createWorkspaceFilesAccess,
   readWorkspaceFilesApiKey,
   validateGatewayApiKeyPath,
@@ -107,6 +109,96 @@ test("workspace-files API key parser follows projected Secret symlink rotations"
 
   await rotateProjectedSecretKey(projected, "projected-rotated-key");
   assert.equal(await readWorkspaceFilesApiKey(projected.path), "projected-rotated-key");
+});
+
+test("workspace-files API key reader reloads rapid in-place and projected rotations", async (t) => {
+  const path = await tempPath(t, "gateway-api-key", "first-key");
+  const currentKey = createGatewayApiKeyReader(path);
+  assert.equal(await currentKey(), "first-key");
+  // Same-sized immediate overwrite: metadata timestamps may stay on the same tick.
+  await writeFile(path, "later-key", "utf8");
+  assert.equal(await currentKey(), "later-key");
+
+  const projected = await projectedSecretKeyPath(t, "projected-key");
+  const currentProjectedKey = createGatewayApiKeyReader(projected.path);
+  assert.equal(await currentProjectedKey(), "projected-key");
+  await rotateProjectedSecretKey(projected, "projected-rotated-key");
+  assert.equal(await currentProjectedKey(), "projected-rotated-key");
+});
+
+test("workspace-files API key reader caches settled keys, collapses concurrent reads, and fails closed", async (t) => {
+  // Advance Date so initial files appear settled past the 2-second metadata guard.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 60_000 });
+  const path = await tempPath(t, "gateway-api-key", "first-key");
+  const openSpy = t.mock.method(fsPromises, "open");
+  const opensFor = (targetPath: string) =>
+    openSpy.mock.calls.filter((call) => call.arguments[0] === targetPath).length;
+
+  const currentKey = createGatewayApiKeyReader(path);
+  const concurrent = await Promise.all(Array.from({ length: 8 }, () => currentKey()));
+  assert.deepEqual(concurrent, Array(8).fill("first-key"));
+  assert.equal(opensFor(path), 1);
+  assert.equal(await currentKey(), "first-key");
+  assert.equal(opensFor(path), 1);
+
+  await delay(50);
+  await writeFile(path, "later-key", "utf8");
+  assert.equal(await currentKey(), "later-key");
+  assert.equal(opensFor(path), 2);
+  assert.equal(await currentKey(), "later-key");
+  assert.equal(opensFor(path), 2);
+
+  await delay(50);
+  await writeFile(path, "later key", "utf8");
+  await assert.rejects(currentKey(), /invalid/i);
+  await rm(path);
+  await assert.rejects(currentKey(), { code: "ENOENT" });
+
+  const projected = await projectedSecretKeyPath(t, "projected-key");
+  const currentProjectedKey = createGatewayApiKeyReader(projected.path);
+  assert.equal(await currentProjectedKey(), "projected-key");
+  assert.equal(opensFor(projected.path), 1);
+  assert.equal(await currentProjectedKey(), "projected-key");
+  assert.equal(opensFor(projected.path), 1);
+  await rotateProjectedSecretKey(projected, "projected-rotated-key");
+  assert.equal(await currentProjectedKey(), "projected-rotated-key");
+  assert.equal(opensFor(projected.path), 2);
+  assert.equal(await currentProjectedKey(), "projected-rotated-key");
+  assert.equal(opensFor(projected.path), 2);
+});
+
+test("workspace-files API key reader does not join an older pending load across rotation", async (t) => {
+  // Advance Date so initial file is settled and eligible for generation-matched sharing.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 60_000 });
+  const projected = await projectedSecretKeyPath(t, "old-pending-key");
+  const currentKey = createGatewayApiKeyReader(projected.path);
+
+  const realOpen = fsPromises.open.bind(fsPromises);
+  const firstOpenEntered = Promise.withResolvers<void>();
+  const releaseFirstOpen = Promise.withResolvers<void>();
+  let pausedFirstOpen = false;
+  t.mock.method(fsPromises, "open", async (...args: Parameters<typeof fsPromises.open>) => {
+    const handle = await realOpen(...args);
+    if (!pausedFirstOpen && args[0] === projected.path) {
+      pausedFirstOpen = true;
+      firstOpenEntered.resolve();
+      await releaseFirstOpen.promise;
+    }
+    return handle;
+  });
+
+  // Start a load against the old file generation and pause while it holds the old FD open.
+  const firstRead = currentKey();
+  await firstOpenEntered.promise;
+
+  // Rotate the projected symlink while the first load is still pending, then start a new read.
+  await rotateProjectedSecretKey(projected, "new-rotated-key");
+  assert.equal(await currentKey(), "new-rotated-key");
+
+  // Letting the slower pre-rotation load finish must not clobber the newer cached key.
+  releaseFirstOpen.resolve();
+  assert.equal(await firstRead, "old-pending-key");
+  assert.equal(await currentKey(), "new-rotated-key");
 });
 
 test("workspace-files API key parser rejects missing, relative, empty, whitespace, and oversized files", async (t) => {

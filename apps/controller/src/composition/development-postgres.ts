@@ -56,6 +56,7 @@ import {
 import { resolveApprovedHarness } from "./production-harness.ts";
 import type { CompositionDependencies } from "./production.ts";
 import type { ControllerWorkspaceFilesAccess } from "../gateway/contracts.ts";
+import type { NativeWorkspaceFilesAccess } from "../gateway/workspace-files-client.ts";
 import type { NativeAdminAccessConfig } from "../gateway/native-admin.ts";
 import {
   createWorkspaceFilesAccess,
@@ -141,7 +142,10 @@ export async function composePostgresDevelopment(
     ...controlPlaneAuditDatabaseOptions,
     max: 1,
   });
-  const close = (database: { close(): Promise<void> }) => closeDriverResources(drivers, database);
+  // Composition closes the Gateway connections of the access it creates, not a supplied one.
+  let nativeWorkspaceFilesAccess: NativeWorkspaceFilesAccess | undefined;
+  const close = (database: { close(): Promise<void> }) =>
+    closeDriverResources(drivers, nativeWorkspaceFilesAccess, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
@@ -328,12 +332,12 @@ export async function composePostgresDevelopment(
         : (warning) => emitOccLogEvent(config.logger!, warning),
     );
 
-    let workspaceFilesAccess = config.workspaceFilesAccess;
-    if (workspaceFilesAccess === undefined && config.gatewayApiKeyPath !== undefined) {
+    if (config.workspaceFilesAccess === undefined && config.gatewayApiKeyPath !== undefined) {
       const gatewayApiKeyPath = config.gatewayApiKeyPath;
       await validateWorkspaceFilesApiKeyPath(gatewayApiKeyPath);
-      workspaceFilesAccess = createWorkspaceFilesAccess(computeDriver, gatewayApiKeyPath);
+      nativeWorkspaceFilesAccess = createWorkspaceFilesAccess(computeDriver, gatewayApiKeyPath);
     }
+    const workspaceFilesAccess = config.workspaceFilesAccess ?? nativeWorkspaceFilesAccess;
     if (config.nativeAdmin?.enabled === true && config.gatewayApiKeyPath === undefined) {
       throw new Error("Native admin UI access requires OCC_GATEWAY_API_KEY_PATH.");
     }

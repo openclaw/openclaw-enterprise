@@ -1,12 +1,16 @@
 import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
+import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import type { Permission } from "../../packages/contracts/src/index.ts";
 import { validateNativeIAMState } from "../../packages/iam/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { createWorkspaceFilesAccess } from "../../apps/controller/src/composition/workspace-files.ts";
 import {
   ControllerWorkspaceFileUnknownOutcomeError,
   type ControllerWorkspaceFileReadRequest,
@@ -19,7 +23,10 @@ import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { listen } from "../helpers/listen.ts";
-import { createDevelopmentComputeDriver } from "../helpers/development.ts";
+import {
+  createDevelopmentComputeDriver,
+  createReadyComputeDriver,
+} from "../helpers/development.ts";
 import {
   createTenantReaderFixture,
   tenantRequest as request,
@@ -709,11 +716,40 @@ test("Agent workspace file routes map provider file states without leaking conte
 
 interface WorkspaceGatewayPeer {
   on(event: "message", handler: (data: Buffer) => void): void;
+  on(event: "close", handler: () => void): void;
   send(data: string, callback?: (error?: Error) => void): void;
+  close(): void;
   terminate(): void;
 }
 
-test("Agent workspace file reads reject missing Gateway replies naming the wrong file", async (context) => {
+interface WorkspaceGatewayRpc {
+  readonly method: string;
+  readonly params: Record<string, unknown>;
+}
+
+interface WorkspaceGatewayConnection {
+  readonly apiKey: string | undefined;
+  readonly path: string | undefined;
+  readonly peer: WorkspaceGatewayPeer;
+  open: boolean;
+}
+
+interface WorkspaceGatewayOptions {
+  readonly scopes?: () => readonly string[];
+  readonly onConnect?: (
+    sendHello: () => void,
+    rejectHello: () => void,
+    connection: WorkspaceGatewayConnection,
+  ) => void;
+  readonly onRpc?: (
+    rpc: WorkspaceGatewayRpc,
+    reply: () => void,
+    connection: WorkspaceGatewayConnection,
+  ) => void;
+  readonly answer?: (rpc: WorkspaceGatewayRpc, connection: WorkspaceGatewayConnection) => unknown;
+}
+
+async function startWorkspaceGateway(context: TestContext, options: WorkspaceGatewayOptions = {}) {
   const directory = await temporaryDirectory(context, "openclaw-workspace-gateway-");
   const { key, cert } = await selfSigned(directory);
   const previous = getCACertificates("default");
@@ -729,7 +765,10 @@ test("Agent workspace file reads reject missing Gateway replies naming the wrong
   ) as {
     WebSocketServer: new (options: { server: typeof server }) => {
       clients: Set<WorkspaceGatewayPeer>;
-      on(event: "connection", handler: (peer: WorkspaceGatewayPeer) => void): void;
+      on(
+        event: "connection",
+        handler: (peer: WorkspaceGatewayPeer, upgrade: IncomingMessage) => void,
+      ): void;
       close(callback: (error?: Error) => void): void;
     };
   };
@@ -743,40 +782,88 @@ test("Agent workspace file reads reject missing Gateway replies naming the wrong
     });
   });
 
-  let fileReply: object;
-  const repliedTo: unknown[] = [];
-  peers.on("connection", (peer) => {
+  const files = new Map<string, string>();
+  const stored = ({ method, params }: WorkspaceGatewayRpc, route: string | undefined) => {
+    const { name, content } = params;
+    const file = `${route} ${String(name)}`;
+    if (method === "agents.files.set") {
+      assert.ok(typeof content === "string");
+      files.set(file, content);
+      return { file: { name, size: Buffer.byteLength(content) } };
+    }
+    const saved = files.get(file);
+    return { file: { name, ...(saved === undefined ? { missing: true } : { content: saved }) } };
+  };
+
+  const connections: WorkspaceGatewayConnection[] = [];
+  const answered: (WorkspaceGatewayRpc & { connection: WorkspaceGatewayConnection })[] = [];
+  const received: (WorkspaceGatewayRpc & { connection: WorkspaceGatewayConnection })[] = [];
+  const scopesOf = options.scopes ?? (() => ["operator.admin"]);
+
+  peers.on("connection", (peer, upgrade) => {
+    const apiKey = upgrade.headers["x-api-key"];
+    assert.ok(apiKey === undefined || typeof apiKey === "string");
+    const connection: WorkspaceGatewayConnection = { apiKey, path: upgrade.url, peer, open: true };
+    connections.push(connection);
+    peer.on("close", () => {
+      connection.open = false;
+    });
     peer.on("message", (data) => {
       const frame = record(JSON.parse(data.toString()));
       assert.equal(frame.type, "req");
       assert.equal(typeof frame.id, "string");
       if (frame.method === "connect") {
-        peer.send(
-          JSON.stringify({
-            type: "res",
-            id: frame.id,
-            ok: true,
-            payload: {
-              type: "hello-ok",
-              protocol: 4,
-              server: { version: "test", connId: "workspace-files" },
-              features: { methods: ["agents.files.get"], events: [] },
-              snapshot: {},
-              auth: { role: "operator", scopes: ["operator.read"] },
-              policy: { maxPayload: 1048576, maxBufferedBytes: 1048576, tickIntervalMs: 30000 },
-            },
-          }),
-        );
+        const sendHello = () =>
+          peer.send(
+            JSON.stringify({
+              type: "res",
+              id: frame.id,
+              ok: true,
+              payload: {
+                type: "hello-ok",
+                protocol: 4,
+                server: { version: "test", connId: "workspace-files" },
+                features: { methods: ["agents.files.get", "agents.files.set"], events: [] },
+                snapshot: {},
+                auth: { role: "operator", scopes: [...scopesOf()] },
+                policy: { maxPayload: 1048576, maxBufferedBytes: 1048576, tickIntervalMs: 30000 },
+              },
+            }),
+          );
+        const rejectHello = () =>
+          peer.send(
+            JSON.stringify({
+              type: "res",
+              id: frame.id,
+              ok: false,
+              error: { code: "UNAVAILABLE", message: "fixture refused the handshake" },
+            }),
+          );
+        if (options.onConnect !== undefined) {
+          options.onConnect(sendHello, rejectHello, connection);
+        } else {
+          sendHello();
+        }
         return;
       }
-      assert.equal(frame.method, "agents.files.get");
-      peer.send(
-        JSON.stringify({ type: "res", id: frame.id, ok: true, payload: fileReply }),
-        (error) => {
-          assert.ifError(error);
-          repliedTo.push(frame.params);
-        },
-      );
+      assert.ok(frame.method === "agents.files.get" || frame.method === "agents.files.set");
+      const rpc: WorkspaceGatewayRpc = { method: frame.method, params: record(frame.params) };
+      received.push({ ...rpc, connection });
+      const reply = () => {
+        const payload =
+          options.answer === undefined
+            ? stored(rpc, connection.path)
+            : options.answer(rpc, connection);
+        answered.push({ ...rpc, connection });
+        peer.send(JSON.stringify({ type: "res", id: frame.id, ok: true, payload }), (error) =>
+          assert.ifError(error),
+        );
+      };
+      if (options.onRpc !== undefined) {
+        options.onRpc(rpc, reply, connection);
+      } else {
+        reply();
+      }
     });
     peer.send(
       JSON.stringify({
@@ -787,14 +874,22 @@ test("Agent workspace file reads reject missing Gateway replies naming the wrong
     );
   });
 
-  const port = await listen(context, server);
-  const fixture = await createFixture({
-    workspaceFilesAccess: createNativeWorkspaceFilesAccess(() => ({
-      url: `wss://127.0.0.1:${port}`,
-      nativeAgentId: "main",
-      apiKey: "workspace-file-test-key",
-    })),
+  return { directory, port: await listen(context, server), connections, received, answered };
+}
+
+test("Agent workspace file reads reject missing Gateway replies naming the wrong file", async (context) => {
+  let fileReply: object;
+  const gateway = await startWorkspaceGateway(context, {
+    scopes: () => ["operator.read"],
+    answer: () => fileReply,
   });
+  const workspaceFilesAccess = createNativeWorkspaceFilesAccess(() => ({
+    url: `wss://127.0.0.1:${gateway.port}`,
+    nativeAgentId: "main",
+    apiKey: "workspace-file-test-key",
+  }));
+  context.after(() => workspaceFilesAccess.close());
+  const fixture = await createFixture({ workspaceFilesAccess });
   const namespace = await createNamespace(fixture, "Native workspace file tenant");
   const { agent } = await createAgent(fixture, namespace, "Native workspace file Agent");
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/USER.md`;
@@ -817,11 +912,14 @@ test("Agent workspace file reads reject missing Gateway replies naming the wrong
   for (const [label, payload, status] of cases) {
     await context.test(label, async () => {
       fileReply = payload;
-      const firstReply = repliedTo.length;
+      const firstReply = gateway.answered.length;
       const result = await request(fixture.app, path);
       // A transport error can also yield 503. Require the peer to send a successful
       // response to exactly the requested file RPC in each case.
-      assert.deepEqual(repliedTo.slice(firstReply), [{ agentId: "main", name: "USER.md" }]);
+      assert.deepEqual(
+        gateway.answered.slice(firstReply).map(({ method, params }) => ({ method, params })),
+        [{ method: "agents.files.get", params: { agentId: "main", name: "USER.md" } }],
+      );
       assert.equal(result.response.status, status);
       if (status === 200) {
         assert.deepEqual(result.payload.data, { name: "USER.md", content: "" });
@@ -830,6 +928,571 @@ test("Agent workspace file reads reject missing Gateway replies naming the wrong
       }
     });
   }
+});
+
+test("Agent workspace file requests share a Gateway connection across Agent, version, key, IAM, and shutdown boundaries", async (context) => {
+  const gateway = await startWorkspaceGateway(context);
+  const keyPath = join(gateway.directory, "gateway-api-key");
+  await writeFile(keyPath, "first-service-key");
+  const workspaceFilesAccess = createWorkspaceFilesAccess(
+    createReadyComputeDriver("compute-workspace-files", {
+      getGatewayEndpoint: ({ namespaceId, agentId }) =>
+        `wss://127.0.0.1:${gateway.port}/namespaces/${namespaceId}/agents/${agentId}`,
+    }),
+    keyPath,
+  );
+  context.after(() => workspaceFilesAccess.close());
+  const fixture = await createFixture({ workspaceFilesAccess });
+  const namespace = await createNamespace(fixture, "Shared connection tenant");
+  const first = await createAgent(fixture, namespace, "First shared connection Agent");
+  const second = await createAgent(fixture, namespace, "Second shared connection Agent");
+  const route = (agent: { id: string }) => `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const file = (agent: { id: string }) => `${route(agent)}/workspace/files/USER.md`;
+  const opened = (earlier: number) =>
+    gateway.connections.slice(earlier).map(({ apiKey, path }) => [apiKey, path]);
+
+  // Concurrent cold burst and subsequent mixed GET/PUT traffic share one connection.
+  const cold = await Promise.all(
+    Array.from({ length: 8 }, (_, index) =>
+      put(fixture.app, file(first.agent), { content: `write ${index}\n` }),
+    ),
+  );
+  const warm = await Promise.all(
+    Array.from({ length: 8 }, (_, index) =>
+      index % 2 === 0
+        ? request(fixture.app, file(first.agent))
+        : put(fixture.app, file(first.agent), { content: "warm write\n" }),
+    ),
+  );
+  assert.ok([...cold, ...warm].every(({ response }) => response.status === 200));
+  assert.deepEqual(opened(0), [["first-service-key", route(first.agent)]]);
+  assert.equal(gateway.answered.length, 16);
+
+  // Per-request IAM still blocks unauthorized callers without touching the pooled connection.
+  const deniedSession = fixture.session(fixture.tenantAReader);
+  assert.ok(deniedSession);
+  const deniedGet = await request(fixture.app, file(first.agent), {
+    session: deniedSession,
+  });
+  const deniedPut = await put(
+    fixture.app,
+    file(first.agent),
+    { content: "denied\n" },
+    { session: deniedSession },
+  );
+  assert.equal(deniedGet.response.status, 403);
+  assert.equal(deniedPut.response.status, 403);
+  assert.equal(gateway.received.length, 16);
+
+  // A different Agent opens its own connection.
+  assert.equal((await put(fixture.app, file(second.agent), { content: "" })).response.status, 200);
+  assert.deepEqual(opened(1), [["first-service-key", route(second.agent)]]);
+
+  // In-place key rotation immediately retires the prior connection and opens one with the new key.
+  await writeFile(keyPath, "later-service-key");
+  assert.equal((await request(fixture.app, file(first.agent))).response.status, 200);
+  assert.deepEqual(opened(2), [["later-service-key", route(first.agent)]]);
+  await waitUntil("superseded connection closes", () => !gateway.connections[0]?.open);
+
+  // Projected Secret symlink rotation also invalidates and opens a fresh connection.
+  await rm(keyPath);
+  for (const name of ["first-rev", "second-rev"]) {
+    await mkdir(join(gateway.directory, name));
+    await writeFile(join(gateway.directory, name, "key"), `${name}-projected-key`);
+  }
+  await symlink("first-rev", join(gateway.directory, "..data"));
+  await symlink("..data/key", keyPath);
+  assert.equal((await request(fixture.app, file(first.agent))).response.status, 200);
+  await symlink("second-rev", join(gateway.directory, "..new-data"));
+  await rename(join(gateway.directory, "..new-data"), join(gateway.directory, "..data"));
+  assert.equal((await request(fixture.app, file(first.agent))).response.status, 200);
+  assert.deepEqual(opened(3), [
+    ["first-rev-projected-key", route(first.agent)],
+    ["second-rev-projected-key", route(first.agent)],
+  ]);
+
+  // A connection closed by the Gateway is replaced on the next request.
+  gateway.connections[4]?.peer.close();
+  await waitUntil("peer closed connection", () => !gateway.connections[4]?.open);
+  assert.equal((await request(fixture.app, file(first.agent))).response.status, 200);
+  assert.deepEqual(opened(5), [["second-rev-projected-key", route(first.agent)]]);
+
+  // A new Agent version does not inherit the predecessor's connection.
+  assert.ok(first.revision);
+  const redeployed = await request(fixture.app, `${route(first.agent)}/deploy`, {
+    method: "POST",
+    body: { development: true },
+  });
+  assert.equal(redeployed.response.status, 202);
+  const successor = resourceOf(redeployed);
+  await fixture.controller.transact((unit) =>
+    unit.agents.compareAndSetActiveRevision(
+      namespace.id,
+      first.agent.id,
+      first.revision!.id,
+      successor.id,
+    ),
+  );
+  assert.equal((await request(fixture.app, file(first.agent))).response.status, 200);
+  assert.deepEqual(opened(6), [["second-rev-projected-key", route(first.agent)]]);
+  await waitUntil("predecessor revision connection closes", () => !gateway.connections[5]?.open);
+
+  // Closing the access stops all open connections and refuses later requests without dialing.
+  await workspaceFilesAccess.close();
+  await waitUntil("every Gateway connection closes", () =>
+    gateway.connections.every(({ open }) => !open),
+  );
+  const afterClose = await request(fixture.app, file(first.agent));
+  assert.equal(afterClose.response.status, 503);
+  assert.equal(errorOf(afterClose).code, "DEPENDENCY_UNAVAILABLE");
+  assert.equal(gateway.connections.length, 7);
+});
+
+test("Agent workspace file connections enforce idle, lifetime, capacity, cancellation, and write safety", async (context) => {
+  let scopes: readonly string[] = ["operator.admin"];
+  let connectHandler: WorkspaceGatewayOptions["onConnect"];
+  let rpcHandler: WorkspaceGatewayOptions["onRpc"];
+  const gateway = await startWorkspaceGateway(context, {
+    scopes: () => scopes,
+    onConnect: (sendHello, rejectHello, connection) => {
+      if (connectHandler !== undefined) {
+        connectHandler(sendHello, rejectHello, connection);
+      } else {
+        sendHello();
+      }
+    },
+    onRpc: (rpc, reply, connection) => {
+      if (rpcHandler !== undefined) {
+        rpcHandler(rpc, reply, connection);
+      } else {
+        reply();
+      }
+    },
+  });
+
+  const makeRequest = (
+    overrides: Partial<ControllerWorkspaceFileReadRequest> = {},
+  ): ControllerWorkspaceFileReadRequest => ({
+    revision: {
+      id: "rev_00000000-0000-4000-8000-000000000001",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      agentId: "agt_00000000-0000-4000-8000-000000000001",
+      development: true,
+      revision: 1,
+      backendId: "provider-test",
+      configurationId: "cfg_00000000-0000-4000-8000-000000000001",
+      configurationKind: "agent",
+      configurationGeneration: 1,
+      configuration: {},
+      gatewayManagedMode: false,
+      harness: {
+        id: "test-harness",
+        version: "1.0.0",
+        mode: "embedded",
+        overrides: {},
+        configuration: {},
+      },
+      harnessAuth: { method: "runtime" },
+      executionAdmission: { version: 2, mode: "unprotected" },
+      compute: { id: "compute-test", implementation: "deterministic-test" },
+      servicePrincipalId: "sp-test",
+      createdAt: new Date(0).toISOString(),
+    },
+    filename: "USER.md",
+    deadline: new Date(Date.now() + 5_000),
+    signal: new AbortController().signal,
+    ...overrides,
+  });
+
+  await context.test(
+    "cancelled caller does not disturb a shared handshake or sibling RPC",
+    async (t) => {
+      const before = gateway.connections.length;
+      const access = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/cancel-test`,
+        nativeAgentId: "main",
+        apiKey: "cancel-key",
+      }));
+      t.after(() => {
+        connectHandler = undefined;
+        rpcHandler = undefined;
+        return access.close();
+      });
+
+      const holdHello = Promise.withResolvers<() => void>();
+      connectHandler = (sendHello) => holdHello.resolve(sendHello);
+      const firstAbort = new AbortController();
+      const first = access.read(makeRequest({ signal: firstAbort.signal }));
+      const second = access.read(makeRequest());
+      const sendHello = await holdHello.promise;
+      firstAbort.abort();
+      assert.deepEqual(await first, { status: "unavailable" });
+      sendHello();
+      assert.equal((await second).status, "missing");
+      assert.equal(gateway.connections.length, before + 1);
+
+      // Aborting one in-flight RPC leaves the healthy shared connection intact for the next call.
+      const entered = Promise.withResolvers<void>();
+      rpcHandler = () => entered.resolve();
+      const slowAbort = new AbortController();
+      const slow = access.read(makeRequest({ signal: slowAbort.signal }));
+      await entered.promise;
+      slowAbort.abort();
+      assert.deepEqual(await slow, { status: "unavailable" });
+      rpcHandler = undefined;
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      assert.equal(gateway.connections.length, before + 1);
+    },
+  );
+
+  await context.test(
+    "superseded connection drains an in-flight write while new work uses the replacement",
+    async (t) => {
+      const before = gateway.connections.length;
+      let apiKey = "old-key";
+      const access = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/drain-test`,
+        nativeAgentId: "main",
+        apiKey,
+      }));
+      t.after(() => {
+        rpcHandler = undefined;
+        return access.close();
+      });
+
+      const entered = Promise.withResolvers<() => void>();
+      rpcHandler = (_rpc, reply) => entered.resolve(reply);
+      const inFlightWrite = access.write({ ...makeRequest(), content: "in flight" });
+      const finishWrite = await entered.promise;
+
+      apiKey = "new-key";
+      rpcHandler = undefined;
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      assert.equal(gateway.connections.length, before + 2);
+      assert.equal(gateway.connections[before]?.open, true);
+
+      finishWrite();
+      assert.equal((await inFlightWrite).status, "ok");
+      await waitUntil(
+        "superseded connection closes after write drains",
+        () => !gateway.connections[before]?.open,
+      );
+    },
+  );
+
+  await context.test(
+    "disconnects never replay a dispatched write and next call refreshes grants",
+    async (t) => {
+      const before = gateway.connections.length;
+      const receivedBefore = gateway.received.length;
+      const access = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/disconnect-test`,
+        nativeAgentId: "main",
+        apiKey: "disconnect-key",
+      }));
+      t.after(() => {
+        scopes = ["operator.admin"];
+        rpcHandler = undefined;
+        return access.close();
+      });
+
+      // Warm the pooled connection first so the dispatched write executes on a reused socket.
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      assert.equal(gateway.connections.length, before + 1);
+      const writesBefore = gateway.received.filter(
+        ({ method }) => method === "agents.files.set",
+      ).length;
+
+      rpcHandler = (_rpc, _reply, connection) => connection.peer.terminate();
+      await assert.rejects(
+        access.write({ ...makeRequest(), content: "sent once" }),
+        ControllerWorkspaceFileUnknownOutcomeError,
+      );
+      assert.equal(
+        gateway.received.filter(({ method }) => method === "agents.files.set").length,
+        writesBefore + 1,
+      );
+      assert.equal(gateway.received.length, receivedBefore + 2);
+
+      scopes = ["operator.read"];
+      rpcHandler = undefined;
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      assert.deepEqual(await access.write({ ...makeRequest(), content: "denied by grant" }), {
+        status: "unavailable",
+      });
+      assert.equal(gateway.connections.length, before + 2);
+    },
+  );
+
+  await context.test(
+    "expired target resolution opens no connection and rejected handshakes are discarded",
+    async (t) => {
+      const before = gateway.connections.length;
+      const pendingTarget = Promise.withResolvers<{
+        url: string;
+        nativeAgentId: string;
+        apiKey: string;
+      }>();
+      const delayedAccess = createNativeWorkspaceFilesAccess(() => pendingTarget.promise);
+      t.after(() => delayedAccess.close());
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+      const expired = delayedAccess.read(makeRequest({ deadline: new Date(Date.now() + 10) }));
+      t.mock.timers.tick(15);
+      pendingTarget.resolve({
+        url: `wss://127.0.0.1:${gateway.port}/expired-target`,
+        nativeAgentId: "main",
+        apiKey: "expired-key",
+      });
+      assert.deepEqual(await expired, { status: "unavailable" });
+      assert.equal(gateway.connections.length, before);
+      t.mock.timers.reset();
+
+      const access = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/handshake-fail`,
+        nativeAgentId: "main",
+        apiKey: "handshake-key",
+      }));
+      t.after(() => {
+        connectHandler = undefined;
+        return access.close();
+      });
+      connectHandler = (_sendHello, _rejectHello, connection) => connection.peer.terminate();
+      assert.deepEqual(await access.read(makeRequest()), { status: "unavailable" });
+      connectHandler = undefined;
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      assert.equal(gateway.connections.length, before + 2);
+    },
+  );
+
+  await context.test(
+    "capacity evicts oldest idle connection and idle/lifetime limits retire sessions",
+    async (t) => {
+      const before = gateway.connections.length;
+      const access = createNativeWorkspaceFilesAccess(({ revision }) => ({
+        url: `wss://127.0.0.1:${gateway.port}/limits/${revision.agentId}`,
+        nativeAgentId: "main",
+        apiKey: "limits-key",
+      }));
+      t.after(() => access.close());
+
+      const requestFor = (index: number) =>
+        makeRequest({
+          revision: {
+            ...makeRequest().revision,
+            agentId: `agt_00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          },
+        });
+      // Fill all 64 reusable slots, then confirm the 65th Agent evicts the oldest idle entry.
+      for (let index = 1; index <= 64; index += 1) {
+        assert.equal((await access.read(requestFor(index))).status, "missing");
+      }
+      assert.equal(gateway.connections.length, before + 64);
+      assert.equal(gateway.connections[before]?.open, true);
+      assert.equal((await access.read(requestFor(65))).status, "missing");
+      assert.equal(gateway.connections.length, before + 65);
+      await waitUntil("evicted Agent connection closes", () => !gateway.connections[before]?.open);
+      // An already retained Agent stays reused while the evicted first Agent dials again.
+      assert.equal((await access.read(requestFor(65))).status, "missing");
+      assert.equal(gateway.connections.length, before + 65);
+      assert.equal((await access.read(requestFor(1))).status, "missing");
+      assert.equal(gateway.connections.length, before + 66);
+      await access.close();
+      await waitUntil("all capacity connections finish closing", () =>
+        gateway.connections.slice(before).every(({ open }) => !open),
+      );
+
+      // Verify production 15-second idle timeout with real timers restored before polling close.
+      const idleAccess = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/idle-test`,
+        nativeAgentId: "main",
+        apiKey: "idle-key",
+      }));
+      t.after(() => idleAccess.close());
+      const beforeIdle = gateway.connections.length;
+      t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+      const timedRequest = () => makeRequest({ deadline: new Date(Date.now() + 5_000) });
+      assert.equal((await idleAccess.read(timedRequest())).status, "missing");
+      t.mock.timers.tick(15_000);
+      t.mock.timers.reset();
+      await waitUntil(
+        "idle connection closes after 15 seconds",
+        () => !gateway.connections[beforeIdle]?.open,
+      );
+      await idleAccess.close();
+
+      // Verify production 30-second max lifetime even when kept active every 10 seconds.
+      const lifetimeAccess = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/lifetime-test`,
+        nativeAgentId: "main",
+        apiKey: "lifetime-key",
+      }));
+      t.after(() => lifetimeAccess.close());
+      const beforeLifetime = gateway.connections.length;
+      t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+      assert.equal((await lifetimeAccess.read(timedRequest())).status, "missing");
+      assert.equal(gateway.connections.length, beforeLifetime + 1);
+      t.mock.timers.tick(10_000);
+      assert.equal((await lifetimeAccess.read(timedRequest())).status, "missing");
+      t.mock.timers.tick(10_000);
+      assert.equal((await lifetimeAccess.read(timedRequest())).status, "missing");
+      assert.equal(gateway.connections.length, beforeLifetime + 1);
+      t.mock.timers.tick(10_000);
+      t.mock.timers.reset();
+      await waitUntil(
+        "expired connection closes after 30 seconds",
+        () => !gateway.connections[beforeLifetime]?.open,
+      );
+      assert.equal((await lifetimeAccess.read(makeRequest())).status, "missing");
+      assert.equal(gateway.connections.length, beforeLifetime + 2);
+      await lifetimeAccess.close();
+      await waitUntil("timed connections finish closing", () =>
+        gateway.connections.slice(beforeIdle).every(({ open }) => !open),
+      );
+    },
+  );
+
+  await context.test(
+    "closing access cancels a pending handshake and in-flight reads on a dropped reused socket retry once",
+    async (t) => {
+      const before = gateway.connections.length;
+      const access = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/stale-and-close`,
+        nativeAgentId: "main",
+        apiKey: "stale-key",
+      }));
+      t.after(() => {
+        connectHandler = undefined;
+        rpcHandler = undefined;
+        return access.close();
+      });
+
+      // Establish a pooled connection, then drop the socket only once the second read actually
+      // reaches the already-established connection so the retry branch is guaranteed to run.
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      assert.equal(gateway.connections.length, before + 1);
+      const warmConnection = gateway.connections[before];
+      assert.ok(warmConnection);
+      let droppedWarmRpc = false;
+      const receivedBeforeRetry = gateway.received.length;
+      rpcHandler = (_rpc, reply, connection) => {
+        if (!droppedWarmRpc && connection === warmConnection) {
+          droppedWarmRpc = true;
+          connection.peer.terminate();
+          return;
+        }
+        reply();
+      };
+      const recoveredRead = await access.read(makeRequest());
+      rpcHandler = undefined;
+      assert.equal(droppedWarmRpc, true);
+      assert.equal(recoveredRead.status, "missing");
+      assert.equal(gateway.connections.length, before + 2);
+      const retryRpcs = gateway.received.slice(receivedBeforeRetry);
+      assert.equal(retryRpcs.length, 2);
+      assert.equal(retryRpcs[0]?.connection, warmConnection);
+      assert.equal(retryRpcs[1]?.connection, gateway.connections[before + 1]);
+
+      // Shutdown cancels an in-flight handshake promptly.
+      const pendingAccess = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/pending-shutdown`,
+        nativeAgentId: "main",
+        apiKey: "pending-key",
+      }));
+      const entered = Promise.withResolvers<void>();
+      connectHandler = () => entered.resolve();
+      const pending = pendingAccess.read(makeRequest());
+      await entered.promise;
+      await pendingAccess.close();
+      assert.deepEqual(await pending, { status: "unavailable" });
+      connectHandler = undefined;
+    },
+  );
+
+  await context.test(
+    "retries refresh rotated keys and never replace a newer pooled revision slot",
+    async (t) => {
+      const before = gateway.connections.length;
+      let currentKey = "rotate-key-v1";
+      const access = createNativeWorkspaceFilesAccess(() => ({
+        url: `wss://127.0.0.1:${gateway.port}/retry-cutover`,
+        nativeAgentId: "main",
+        apiKey: currentKey,
+      }));
+      t.after(() => {
+        connectHandler = undefined;
+        rpcHandler = undefined;
+        return access.close();
+      });
+
+      // 1. Overlapping key rotation + read retry: retry re-resolves the new key and reuses
+      //    the already-installed k2 slot instead of dialing retired k1 or replacing k2.
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      const k1Connection = gateway.connections[before];
+      assert.ok(k1Connection);
+      const k1RpcEntered = Promise.withResolvers<void>();
+      rpcHandler = (_rpc, reply, connection) => {
+        if (connection === k1Connection) {
+          k1RpcEntered.resolve();
+          return;
+        }
+        reply();
+      };
+      const inFlightRead = access.read(makeRequest());
+      await k1RpcEntered.promise;
+
+      currentKey = "rotate-key-v2";
+      assert.equal((await access.read(makeRequest())).status, "missing");
+      assert.equal(gateway.connections.length, before + 2);
+      const k2Connection = gateway.connections[before + 1];
+      assert.ok(k2Connection);
+      assert.equal(k2Connection.apiKey, "rotate-key-v2");
+
+      // Dropping k1 mid-flight causes inFlightRead to retry against the live k2 slot (0 new dials).
+      k1Connection.peer.terminate();
+      assert.equal((await inFlightRead).status, "missing");
+      assert.equal(gateway.connections.length, before + 2);
+      assert.equal(k2Connection.open, true);
+
+      // 2. Overlapping revision cutover + read retry: rev1's retry must not displace rev2's slot.
+      const rev2 = {
+        ...makeRequest().revision,
+        id: "rev_00000000-0000-4000-8000-000000000002",
+        revision: 2,
+      };
+      const rev1RpcEntered = Promise.withResolvers<void>();
+      let droppedRev1 = false;
+      rpcHandler = (_rpc, reply, connection) => {
+        if (!droppedRev1 && connection === k2Connection) {
+          droppedRev1 = true;
+          rev1RpcEntered.resolve();
+          return;
+        }
+        reply();
+      };
+      const rev1Read = access.read(makeRequest());
+      await rev1RpcEntered.promise;
+
+      // Install a newer slot for rev2 while rev1's read is still in flight on k2Connection.
+      assert.equal((await access.read(makeRequest({ revision: rev2 }))).status, "missing");
+      assert.equal(gateway.connections.length, before + 3);
+      const rev2Connection = gateway.connections[before + 2];
+      assert.ok(rev2Connection);
+
+      // Dropping rev1's socket triggers a one-shot retry that closes on release and leaves rev2 intact.
+      k2Connection.peer.terminate();
+      assert.equal((await rev1Read).status, "missing");
+      assert.equal(gateway.connections.length, before + 4);
+      const oneShotConnection = gateway.connections[before + 3];
+      assert.ok(oneShotConnection);
+      await waitUntil("one-shot retry connection closes on release", () => !oneShotConnection.open);
+      assert.equal(rev2Connection.open, true);
+
+      // Subsequent rev2 reads continue reusing rev2Connection with zero new dials.
+      assert.equal((await access.read(makeRequest({ revision: rev2 }))).status, "missing");
+      assert.equal(gateway.connections.length, before + 4);
+      rpcHandler = undefined;
+    },
+  );
 });
 
 test("Agent workspace file reads refuse provider content OCC would not accept in a write", async () => {
