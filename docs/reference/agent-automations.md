@@ -11,6 +11,11 @@ Open a running Agent, select **Automations**, then select **New automation**.
 Enter a name, prompt, and schedule. Clear **Enabled** to save a paused job.
 From the list, open **Run history** or edit, enable, pause, or delete a job.
 
+For **One time**, enter a time that exists in the browser's time zone. The
+Console rejects times skipped by a daylight-saving transition. For **Repeating
+interval**, enter a duration that converts to a positive whole number of
+milliseconds. For example, 1.001 seconds is 1001 milliseconds.
+
 The Console saves jobs in the Agent's native Gateway. Teammates with
 `agent:administer` can see the same jobs in the OpenClaw Control UI's
 **Automations** tab. Scheduled jobs created through OCC use the Gateway's

@@ -392,6 +392,7 @@ interface MountedTab {
   resumeDrafts?(): void;
   showBlock?(): void;
   refresh?(): void;
+  servingChanged?(): void;
   applyOperate?(allowed: boolean | undefined): void;
   applyLogVisibility?(): void;
   nodes?: ChildNode[];
@@ -3112,6 +3113,8 @@ export async function renderAgentDetail(
           // Another current version keeps the editors, so a reader typing keeps focus, caret
           // and edits; files without unsaved edits are reread from it (finding 1836).
           mountedTab.refresh?.();
+        } else if (mountedTab.id === "automations") {
+          mountedTab.servingChanged?.();
         } else if (
           mountedTab.pending === 0 &&
           content.querySelector(".direct-credentials-status") !== null
@@ -6263,7 +6266,7 @@ export async function renderAgentDetail(
       const automations = renderAgentAutomations(
         tabContext,
         path,
-        () => currentRuntimeState === "running",
+        () => currentRuntimeState === "running" && Boolean(currentRevisionId),
         callerPermissions?.operate,
         (writing) => {
           automationWrite = writing;
@@ -6273,7 +6276,7 @@ export async function renderAgentDetail(
         },
       );
       state.applyOperate = automations.applyOperate;
-      state.refresh = automations.refresh;
+      state.servingChanged = automations.servingChanged;
       state.reusable = false;
       content.append(automations.section);
       state.loading = false;

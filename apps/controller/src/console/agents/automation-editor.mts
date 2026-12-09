@@ -91,9 +91,44 @@ export function automationChanges(
   };
 }
 
+function localWallTime(date: Date) {
+  return date.valueOf() - date.getTimezoneOffset() * 60_000;
+}
+
 function localDateTime(value: string) {
-  const date = new Date(value);
-  return new Date(date.valueOf() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, -1);
+  return new Date(localWallTime(new Date(value))).toISOString().slice(0, -1);
+}
+
+function oneTimeInstant(value: string) {
+  const instant = new Date(value);
+  // A local parse moves times in a daylight-saving gap forward. Interpret the same fields
+  // as UTC for the comparison so seconds and fractional-second formatting do not matter.
+  if (localWallTime(instant) !== Date.parse(value + "Z")) {
+    throw new Error("That date and time does not exist in your time zone. Choose another time.");
+  }
+  return instant.toISOString();
+}
+
+function intervalMilliseconds(value: string, unit: string): number | undefined {
+  const parts = /^([0-9]*)(?:[.]([0-9]*))?(?:e([+-]?[0-9]+))?$/i.exec(value);
+  if (!parts) {
+    return;
+  }
+  const [, whole = "", fraction = "", exponent = "0"] = parts;
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const shift = Number(exponent) - fraction.length;
+  if (!digits || !Number.isSafeInteger(shift) || shift > 15) {
+    return;
+  }
+  // Multiply the decimal coefficient before moving its point. Never round a fractional result
+  // or build a huge power of ten from an exponent supplied in the number field.
+  const scaled = (BigInt(digits) * BigInt(unit)).toString();
+  const end = scaled.length + shift;
+  if (end < 1 || end > 16 || (shift < 0 && /[1-9]/.test(scaled.slice(end)))) {
+    return;
+  }
+  const result = Number(shift < 0 ? scaled.slice(0, end) : scaled.padEnd(end, "0"));
+  return Number.isSafeInteger(result) && result > 0 ? result : undefined;
 }
 
 function option(value: string, label: string) {
@@ -111,7 +146,7 @@ export function automationEditor(initial?: AutomationFields) {
     option("cron", "Cron expression"),
     option("at", "One time"),
   );
-  const interval = element("input", { type: "number", min: 0.001, step: "any" });
+  const interval = element("input", { type: "number", min: 0, step: "any" });
   const units = element(
     "select",
     {},
@@ -198,7 +233,7 @@ export function automationEditor(initial?: AutomationFields) {
       schedule =
         initial?.schedule.kind === "at" && at.value === initialDateField
           ? initial.schedule
-          : { kind: "at", at: new Date(at.value).toISOString() };
+          : { kind: "at", at: oneTimeInstant(at.value) };
     } else if (kind.value === "cron") {
       if (!expr.value.trim()) {
         throw new Error("Enter a cron expression.");
@@ -209,8 +244,8 @@ export function automationEditor(initial?: AutomationFields) {
         ...(tz.value.trim() ? { tz: tz.value.trim() } : {}),
       };
     } else {
-      const everyMs = interval.valueAsNumber * Number(units.value);
-      if (!Number.isSafeInteger(everyMs) || everyMs < 1) {
+      const everyMs = intervalMilliseconds(interval.value, units.value);
+      if (everyMs === undefined) {
         throw new Error("Enter a positive interval in whole milliseconds.");
       }
       schedule = { kind: "every", everyMs };

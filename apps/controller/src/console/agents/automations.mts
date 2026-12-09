@@ -95,10 +95,10 @@ export function renderAgentAutomations(
   );
   let offset = 0;
   let read = 0;
-  let loading = false;
   let hasList = false;
   let access = allowed;
   let dialog: HTMLDialogElement | undefined;
+  let submitted: { modal: HTMLDialogElement; retire(): void } | undefined;
 
   function updateControls() {
     const reason =
@@ -144,7 +144,6 @@ export function renderAgentAutomations(
     access = false;
     hasList = false;
     read += 1;
-    loading = false;
     dialog?.close();
     jobs.replaceChildren();
     feedback.replaceChildren();
@@ -234,14 +233,13 @@ export function renderAgentAutomations(
   }
 
   async function load(start: number) {
+    const version = ++read;
     hasList = false;
     updateControls();
     if (!active() || !running()) {
       jobs.replaceChildren();
       return;
     }
-    const version = ++read;
-    loading = true;
     jobs.replaceChildren(statusBlock("info", null, "Loading automations…"));
     try {
       const page = resultPage(
@@ -288,10 +286,6 @@ export function renderAgentAutomations(
       if (active() && read === version) {
         showReadError(cause, jobs, () => void load(start));
       }
-    } finally {
-      if (read === version) {
-        loading = false;
-      }
     }
   }
 
@@ -309,6 +303,9 @@ export function renderAgentAutomations(
         modal.remove();
         if (dialog === modal) {
           dialog = undefined;
+        }
+        if (submitted?.modal === modal) {
+          submitted = undefined;
         }
         if (active()) {
           (opener.isConnected ? opener : create).focus();
@@ -340,9 +337,19 @@ export function renderAgentAutomations(
     unknownOutcome?: string | undefined;
   }) {
     const result = element("div");
+    const runtimeNote = element(
+      "p",
+      { className: "hint", hidden: true },
+      "The Agent’s runtime changed. Close this dialog to check the current automations.",
+    );
     const cancel = button("Cancel", () => modal.close());
-    form.append(result, element("div", { className: "dialog-actions" }, cancel, submit));
+    form.append(
+      result,
+      runtimeNote,
+      element("div", { className: "dialog-actions" }, cancel, submit),
+    );
     let writing = false;
+    let retired = false;
     modal.addEventListener("cancel", (event) => {
       if (writing) {
         event.preventDefault();
@@ -350,7 +357,7 @@ export function renderAgentAutomations(
     });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (writing || submit.disabled || !active()) {
+      if (writing || retired || submit.disabled || !active() || !running()) {
         return;
       }
       let write: ReturnType<typeof request>;
@@ -371,6 +378,14 @@ export function renderAgentAutomations(
         return;
       }
       writing = true;
+      submitted = {
+        modal,
+        retire() {
+          retired = true;
+          submit.disabled = true;
+          runtimeNote.hidden = false;
+        },
+      };
       onWriting(true);
       cancel.disabled = true;
       submit.disabled = true;
@@ -416,7 +431,7 @@ export function renderAgentAutomations(
         writing = false;
         onWriting(false);
         cancel.disabled = false;
-        submit.disabled = !retryable;
+        submit.disabled = retired || !retryable;
       }
     });
     modal.append(form);
@@ -628,10 +643,15 @@ export function renderAgentAutomations(
   void load(0);
   return {
     section,
-    refresh() {
-      if (!loading && !dialog?.open) {
-        void load(offset);
+    servingChanged() {
+      // A submitted dialog owns its outcome. Do not close it or let it send again using stale data.
+      if (submitted && submitted.modal === dialog) {
+        submitted.retire();
+      } else {
+        dialog?.close();
       }
+      offset = 0;
+      void load(offset);
     },
     applyOperate(next: boolean | undefined) {
       if (next === false) {

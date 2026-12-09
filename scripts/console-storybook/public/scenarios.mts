@@ -311,7 +311,8 @@ const authoredScenarios = {
       "Choose New automation. Enter a name and prompt, and turn Enabled off before creating it.",
       "Check that the new job is Paused. Open Run history, then close it and edit the job.",
       "Delete the sample job and verify its row disappears.",
-      "Start a new automation. Set Repeat every to 0, then switch to Cron expression. Enter a valid expression and create the job. The inactive interval does not block the save.",
+      "Start a new automation. Set Repeat every to -1, then switch to Cron expression. Enter a valid expression and create the job. The inactive interval does not block the save.",
+      "Create an automation with a repeating interval of 1.001 seconds. The list shows Every 1001 ms.",
     ],
   } satisfies LocalScenario,
   agentAutomationsEmpty: {

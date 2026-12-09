@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103"
 ---
 
 # Agent automation request flow
@@ -44,9 +44,16 @@ If the session is missing or expired, sign-in returns to the requested Agent
 and Automations tab. The tab requests the Agent’s paged list. The editor
 retains entered values when the operator changes schedule types, but only
 fields for the selected type can block the save or appear in the request.
-Before editing a job, the tab reads its current configuration revision. Enable, pause,
-and delete also send the revision so a concurrent change prevents a stale write.
-The Console clears the list when OCC refuses access.
+The editor rejects a one-time local time skipped by a clock change and
+converts repeating intervals exactly to whole milliseconds.
+
+Before editing a job, the tab reads its current configuration revision.
+Enable, pause, and delete also send the revision so a concurrent change
+prevents a stale write. When the Agent stops or its serving revision changes,
+the tab discards old list responses and closes unsent dialogs. The active
+panel reloads the list when a version can serve requests. A dialog with a
+submitted write preserves its outcome, but cannot submit again after the
+runtime changes. The Console clears the list when OCC refuses access.
 
 ### 2. OCC dispatches the operation
 
@@ -90,5 +97,6 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-09 03:17: Refresh Automations on runtime changes and validate schedule times and intervals. (authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103 - 88ed1f31cbb58d2b3e31e4e17ceaf6e9170e5ea1)
 - 2026-12-08 22:58: Preserve the Automations sign-in return and validate only the selected schedule type. (authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f - d1af3a90b1a8e4b149c8f90378260081c43dab74)
 - 2026-12-08 13:59: Document the Console tab and shared Gateway job store. (authoring-run/e8abbed7-2eba-4639-9af5-2d64445b3e5d - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
