@@ -99,7 +99,7 @@ try {
     stat(directory + "/.oce-archive-probe-12345678-1234-1234-1234-123456789abc"),
     { code: "ENOENT" },
   );
-  await writeFile(directory + "/fill", Buffer.alloc(9 * 1024 * 1024)).catch((error) =>
+  await writeFile(directory + "/fill", Buffer.alloc(33 * 1024 * 1024)).catch((error) =>
     assert.equal(error.code, "ENOSPC"),
   );
   assert.equal(await status(8080), "full");

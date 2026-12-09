@@ -1069,7 +1069,8 @@ test(
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--tmpfs",
-        "/archive:rw,uid=1000,gid=1000,mode=0700,size=8m",
+        // Larger than the 16 MiB write reserve, so the writer can record the volume identity.
+        "/archive:rw,uid=1000,gid=1000,mode=0700,size=32m",
         process.env.OCC_TEST_PRODUCTION_IMAGE!,
         "--input-type=module",
         "--eval",
