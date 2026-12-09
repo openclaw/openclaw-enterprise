@@ -19,7 +19,7 @@ When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer
 - Source: `packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker`
 - Source: `packages/occ/src/state/audit-archive-segment.ts:encodeArchiveSegment`
 - Source: `migrations/0138_audit_archive.sql`
-- Assumptions: the operator has provisioned the `occ_archive_writer` role and its Secret, and the migrator has run `occ.provision_audit_archive_writer()`. See [archive settings](../reference/settings/audit-archive.md).
+- Assumptions: the operator has provisioned the `occ_archive_writer` role and its Secret, and a database administrator has run `occ.provision_audit_archive_writer()` as the migration role on this database. See [archive settings](../reference/settings/audit-archive.md).
 
 ## Flow
 
@@ -99,7 +99,7 @@ On restart, `packages/occ/src/state/postgres-audit-archive.ts:discard` removes a
 
 ## Changelog
 
-- 2026-12-09 20:27: Keep the writer and the reader in the one archive Pod with publication enabled.
+- 2026-12-09 20:27: Keep the writer and the reader in the one archive Pod with publication enabled; provisioning the writer is a manual step.
 
 - 2026-12-08 20:35: Trace the writer lock and isolated reader on the retained claim. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
 

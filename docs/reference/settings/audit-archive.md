@@ -118,12 +118,14 @@ A role created by a `CREATEROLE` administrator is accepted: PostgreSQL 16 and la
 such a role to its creator, which gives the writer nothing. Set its password with the
 existing operator credential workflow, without putting it in values or logs.
 
-After migration, the migrator runs `SELECT occ.provision_audit_archive_writer();`. It checks
+After migration, run `SELECT occ.provision_audit_archive_writer();` as the migration role.
+OCE never runs it: do this once on every new database. It checks
 the role and grants only what the writer uses: the three archive tables, the segment
 sequence, read access to audit metadata and retention settings, and the functions that
 resolve an event's Agent and hold an event during publication. It never grants read access
 to encrypted content payloads. Place the role's database URL in the dedicated Secret
-above. The writer refuses the shared application credential and any role that fails these
+above, in the shape `postgresql://occ_archive_writer:<url-encoded-password>@<postgres-host>:5432/<database>`
+with the same TLS options as the application URL. The writer refuses the shared application credential and any role that fails these
 checks with `AUDIT_ARCHIVE_WRITER_ROLE`. Migration preflight accepts exactly this grant set.
 
 A PostgreSQL logical dump does not create roles: recreate the writer role on the restore
