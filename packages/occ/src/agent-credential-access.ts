@@ -9,7 +9,6 @@ import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
   isDirectTemplateDnsHost,
-  isSecretHarnessAuth,
   isStandardHttpMethod,
   normalizeOpenClawConfigEnvironmentKey,
   validRequestPath,
@@ -31,7 +30,6 @@ import {
   type RevisionHarnessDescriptor,
   type SandboxDriver,
   type SecretBindings,
-  type SecretReference,
   type StandardHttpMethod,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -47,8 +45,6 @@ import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-opera
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { ConnectionTemplateReadRepository } from "./ports/connection-templates.ts";
-
-type AgentOperateSource = SecretReference | CredentialSourceReference;
 
 /** The Template reads that qualify a template-associated Source. */
 export interface DirectTemplateReads {
@@ -209,16 +205,14 @@ function agentOperateSources(
   secretBindings: SecretBindings,
   pluginBindings: readonly SelectedPluginBinding[],
 ) {
-  const referenced = new Map<string, AgentOperateSource>();
-  const add = (kind: AgentOperateSource["kind"], id: string): void => {
+  const referenced = new Map<string, CredentialSourceReference>();
+  const add = (kind: CredentialSourceReference["kind"], id: string): void => {
     referenced.set(`${kind}\u0000${id}`, { kind, namespaceId: agent.namespaceId, id });
   };
   for (const binding of Object.values(secretBindings)) {
     add(binding.source.kind, binding.source.id);
   }
-  if (isSecretHarnessAuth(agent.harnessAuth)) {
-    add("secret", agent.harnessAuth.source.id);
-  } else if (agent.harnessAuth?.method === "credential_source") {
+  if (agent.harnessAuth?.method === "credential_source") {
     add("credential_source", agent.harnessAuth.sourceId);
   }
   if (agent.networkProxy?.credentialSourceId !== undefined) {
@@ -597,8 +591,6 @@ export function createAgentCredentialAccess({
     const explicit = agent.credentialSources ?? [];
     const auth = agent.harnessAuth;
     const modelOnly =
-      harness.id === "openclaw" &&
-      harness.mode === "embedded" &&
       auth?.method === "credential_source" &&
       explicit.every(({ sourceId }) => sourceId === auth.sourceId);
     if (sandbox === undefined && (selected.length > 0 || (!modelOnly && explicit.length > 0))) {
@@ -713,7 +705,7 @@ export function createAgentCredentialAccess({
     state: PlatformUnitOfWork,
     namespaceId: string,
     agent: Readonly<Agent>,
-    sources: readonly AgentOperateSource[],
+    sources: readonly CredentialSourceReference[],
   ): Promise<readonly Readonly<AccessBinding>[]> {
     const created: Readonly<AccessBinding>[] = [];
     if (sources.length === 0) {
@@ -725,68 +717,62 @@ export function createAgentCredentialAccess({
         "The selected IAM Driver does not support provisioning policy transactions.",
       );
     }
-    for (const resourceKind of ["secret", "credential_source"] as const) {
-      const matching = sources.filter((source) => source.kind === resourceKind);
-      if (matching.length === 0) {
+    const resourceKind = "credential_source";
+    const roleId = `role_${namespaceId}_agent_${resourceKind}_operate`;
+    const existingRole = await state.iamPolicy.getRole(namespaceId, roleId);
+    if (
+      existingRole !== undefined &&
+      (existingRole.namespaceId !== namespaceId ||
+        existingRole.permissions.length !== 1 ||
+        existingRole.permissions[0]?.action !== "operate" ||
+        existingRole.permissions[0]?.resourceKind !== resourceKind)
+    ) {
+      throw new ResourceConflictError(
+        `The provisioning Role does not have the exact Namespace and credential source permission.`,
+      );
+    }
+    if (existingRole === undefined) {
+      await iamPolicyOperation(() =>
+        driver.createNamespaceRole!(
+          { policy: state.iamPolicy },
+          {
+            id: roleId,
+            namespaceId,
+            name: `Agent credential source operate`,
+            permissions: [{ action: "operate", resourceKind }],
+          },
+        ),
+      );
+    }
+    const bindings = await state.iamPolicy.listAccessBindings(namespaceId);
+    for (const source of sources) {
+      const exists = bindings.some(
+        (binding) =>
+          binding.subjectKind === "identity" &&
+          binding.subjectId === agent.servicePrincipalId &&
+          binding.roleId === roleId &&
+          binding.resourceKind === resourceKind &&
+          binding.resourceId === source.id,
+      );
+      if (exists) {
         continue;
       }
-      const displayName = resourceKind === "secret" ? "Secret" : "credential source";
-      const roleId = `role_${namespaceId}_agent_${resourceKind}_operate`;
-      const existingRole = await state.iamPolicy.getRole(namespaceId, roleId);
-      if (
-        existingRole !== undefined &&
-        (existingRole.namespaceId !== namespaceId ||
-          existingRole.permissions.length !== 1 ||
-          existingRole.permissions[0]?.action !== "operate" ||
-          existingRole.permissions[0]?.resourceKind !== resourceKind)
-      ) {
-        throw new ResourceConflictError(
-          `The provisioning Role does not have the exact Namespace and ${displayName} permission.`,
-        );
-      }
-      if (existingRole === undefined) {
+      created.push(
         await iamPolicyOperation(() =>
-          driver.createNamespaceRole!(
+          driver.createNamespaceAccessBinding!(
             { policy: state.iamPolicy },
             {
-              id: roleId,
+              id: `binding_${agent.id}_${source.id}_operate`,
               namespaceId,
-              name: `Agent ${displayName} operate`,
-              permissions: [{ action: "operate", resourceKind }],
+              subjectKind: "identity",
+              subjectId: agent.servicePrincipalId,
+              roleId,
+              resourceKind,
+              resourceId: source.id,
             },
           ),
-        );
-      }
-      const bindings = await state.iamPolicy.listAccessBindings(namespaceId);
-      for (const source of matching) {
-        const exists = bindings.some(
-          (binding) =>
-            binding.subjectKind === "identity" &&
-            binding.subjectId === agent.servicePrincipalId &&
-            binding.roleId === roleId &&
-            binding.resourceKind === resourceKind &&
-            binding.resourceId === source.id,
-        );
-        if (exists) {
-          continue;
-        }
-        created.push(
-          await iamPolicyOperation(() =>
-            driver.createNamespaceAccessBinding!(
-              { policy: state.iamPolicy },
-              {
-                id: `binding_${agent.id}_${source.id}_operate`,
-                namespaceId,
-                subjectKind: "identity",
-                subjectId: agent.servicePrincipalId,
-                roleId,
-                resourceKind,
-                resourceId: source.id,
-              },
-            ),
-          ),
-        );
-      }
+        ),
+      );
     }
     return created;
   }
@@ -851,7 +837,7 @@ export function createAgentCredentialAccess({
     if (iamPolicy.occBindingDriver("createNamespaceAccessBinding") === undefined) {
       return;
     }
-    const missing: AgentOperateSource[] = [];
+    const missing: CredentialSourceReference[] = [];
     for (const source of agentOperateSources(agent, secretBindings, pluginBindings)) {
       const caller = (await authority.authorizationDecision(principalId, "operate", source))
         .decision;
@@ -883,7 +869,7 @@ export function createAgentCredentialAccess({
         source: "occ",
         action: "openclaw.iam.access_bindings.create",
         resource: {
-          kind: binding.resourceKind as "secret" | "credential_source",
+          kind: "credential_source",
           id: binding.resourceId as string,
           namespaceId: agent.namespaceId,
         },

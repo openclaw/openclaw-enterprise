@@ -53,39 +53,30 @@ version, and removes runtime credentials before a claim-protected database
 finalizer removes the Agent, Agent revisions, service principal, API keys, exact IAM
 references, and Agent work rows. The function records durable success evidence;
 an expired claim or failed external cleanup leaves the rows intact for safe
-retry. Namespace-owned Configurations and Secrets are not Agent teardown state.
+retry. Deleting the Agent leaves its Namespace Configurations and Credential Sources intact.
 
 ## AgentRevision lifecycle
 
-An authorized bodyless Agent deployment reads its exact Namespace-owned native
-Configuration and permits the selected SandboxDriver to transform a copy before
-validation. It snapshots the admitted document, including unresolved inline
-SecretRefs, alongside the native-selected Harness identity,
-server-approved version, explicit Agent execution mode, and Compute
-implementation. The required Agent `harnessAuth` selects either an OCC Secret
-API-key source or an issued managed ChatGPT account. The version freezes the
-Secret reference and selected Driver, or the account's exact access-token
-reference and verified private Backend binding. OCC separately authorizes the
-Configuration and harness source before queueing one version operation in the
-same transaction. The source Configuration identity and generation remain pinned even when the
-admitted copy differs. Later Configuration, account, or Agent placement changes
-never mutate a saved version; see [Agent references and deployment](../agents/deployment.md#versions-and-deployment).
-PostgreSQL enforces the exact admitted snapshot shape, so the worker trusts
-persisted structure instead of revalidating it.
+OCC reads the selected Configuration. The Sandbox Driver can transform a copy
+before validation. Each [revision](../agents/deployment.md#versions-and-deployment)
+records the Configuration ID and generation, the admitted copy, its credential
+bindings, the Harness and version, the execution mode and the selected Drivers.
+OCC checks [development mode](../agents/deployment.md#development-mode) for
+this deployment and saves the choice. It authorizes the Configuration and
+Sources before queuing the operation in the same transaction. PostgreSQL
+enforces the revision structure. Later draft edits cannot change it.
 
-Before processing that operation, the worker reloads current IAM policy,
-reauthorizes the original actor for the exact Agent and Configuration, and
-checks the frozen harness source. API-key delivery requires exact Secret
-`operate` for both actor and Agent service principal; managed ChatGPT delivery
-requires actor `read` on the exact account and matching credential/Backend
-ownership. It also checks the owning ready Namespace, stable Agent service
-principal, and approved Harness, version, mode, and Compute implementation.
-These checks use the immutable version, not a later Agent draft. Revoked source
-access fails permanently with `AUTHORIZATION_DENIED`, records attributable
-deployment-denial audit evidence, and blocks activation.
-The [harness credential flow](../../flows/native-service-account-credential-delivery.md)
-owns the complete source-resolution sequence. Production accepts dedicated
-Codex and embedded OpenClaw. Dedicated Codex prepares the workload for its
+Before launch or recovery, the Worker checks the saved revision against the
+current placement and IAM policy. It reauthorizes the deployer for the Agent
+and Configuration. Both the deployer and the Agent service principal need
+`operate` on each bound Source. The Worker checks the Source owner, Namespace
+readiness, Agent identity, Harness version, execution mode and Compute Driver.
+If IAM revokes access, the Worker refuses activation with
+`AUTHORIZATION_DENIED` and records the denial in the audit log.
+See [Harness credential delivery](../../flows/native-service-account-credential-delivery.md)
+for the checks on each recipient.
+
+Dedicated Codex prepares the workload for its
 version before the Agent Service selects it. Embedded OpenClaw replaces and
 checks the shared Agent gateway during activation. The worker records the exact
 selected version, activates the Kubernetes route when applicable, and retires the

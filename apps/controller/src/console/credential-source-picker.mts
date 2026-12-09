@@ -4,22 +4,28 @@ import {
   readCredentialSourceMetadata,
   type CredentialSourceSummary,
 } from "./credential-source-metadata.mjs";
-import { button, element, field, replaceChildrenIfChanged, setUnavailable } from "./dom.mjs";
+import {
+  button,
+  element,
+  field,
+  replaceChildrenIfChanged,
+  setDescription,
+  setUnavailable,
+} from "./dom.mjs";
 import type { createDraftStore } from "./drafts.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 
 type PickerContext = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired"> & {
   namespaceId: string;
+  sourceListOwner?: object;
 };
 
-// A panel can render one picker for every referenced Slack credential. Share only the pending
-// list read; a later explicit refresh must still make a fresh authorized request.
-const pendingSourceLists = new WeakMap<
-  PickerContext,
-  { namespaceId: string; read: Promise<unknown> }
->();
+// The Agent page and its active tab wrap requests separately. Their pickers can share
+// an in-flight read on that page. A later refresh checks access again.
+const pendingSourceLists = new WeakMap<object, { namespaceId: string; read: Promise<unknown> }>();
 function readSourceList(context: PickerContext) {
-  const pending = pendingSourceLists.get(context);
+  const owner = context.sourceListOwner ?? context;
+  const pending = pendingSourceLists.get(owner);
   if (pending?.namespaceId === context.namespaceId) {
     return pending.read;
   }
@@ -27,11 +33,11 @@ function readSourceList(context: PickerContext) {
   const read = context
     .request(`/namespaces/${encodeURIComponent(namespaceId)}/credential-sources`)
     .finally(() => {
-      if (pendingSourceLists.get(context)?.read === read) {
-        pendingSourceLists.delete(context);
+      if (pendingSourceLists.get(owner)?.read === read) {
+        pendingSourceLists.delete(owner);
       }
     });
-  pendingSourceLists.set(context, { namespaceId, read });
+  pendingSourceLists.set(owner, { namespaceId, read });
   return read;
 }
 
@@ -84,8 +90,8 @@ export function createCredentialSourcePicker<Criteria>(
   let disabled = false;
   let disabledReason: HTMLElement | null = null;
   let required = true;
+  const hint = element("p", { id: `${options.id}-status`, className: "hint", role: "status" });
   const select = element("select", { id: options.id });
-  const hint = element("p", { className: "hint", role: "status" });
   const listLabel = options.listLabel ?? "Source list";
   const retry = button(`Retry ${listLabel}`, () => void load(true), { tone: "ghost", size: "sm" });
   retry.hidden = true;
@@ -147,6 +153,7 @@ export function createCredentialSourcePicker<Criteria>(
     }
     replaceChildrenIfChanged(select, choices);
     select.value = creating ? addNewValue : (selected?.id ?? "");
+    setDescription(select, hint.id, !disabled);
     setUnavailable(
       select,
       disabled || (!loaded && !selected && addNewLabel === undefined),
@@ -245,7 +252,8 @@ export function createCredentialSourcePicker<Criteria>(
   return {
     field,
     control: select,
-    setActive(value: boolean, nextCriteria = criteria) {
+    setActive(value: boolean, ...criteriaChange: [] | [Criteria | undefined]) {
+      const nextCriteria = criteriaChange.length === 0 ? criteria : criteriaChange[0];
       active = value;
       field.hidden = !value;
       if (nextCriteria !== criteria) {
@@ -325,21 +333,41 @@ export function createCredentialSourcePicker<Criteria>(
     get source() {
       return acceptedSelection();
     },
+    get summary(): CredentialSourceSummary | undefined {
+      const source = acceptedSelection();
+      if (!source) {
+        return undefined;
+      }
+      return (
+        (confirmedCreated?.id === source.id ? confirmedCreated : undefined) ??
+        sources.find((item) => item.id === source.id)
+      );
+    },
   };
 }
 
 /** Select or enroll a ready static Source without coupling enrollment to its consumer. */
-export function createInlineStaticCredentialSourcePicker(
+export function createInlineStaticCredentialSourcePicker<Criteria = never>(
   context: PickerContext & { drafts?: ReturnType<ReturnType<typeof createDraftStore>["scope"]> },
   body: HTMLElement,
   options: {
     id: string;
     label: string;
     initial: CredentialSourceReference | null;
+    currentId?: string | null;
     inputClassName: string;
     deliveryHint: string;
     loadOnFocus?: boolean;
     listLabel?: string;
+    criteria?: Criteria;
+    selection?: {
+      eligible(source: CredentialSourceSummary, criteria: Criteria | undefined): boolean;
+      listStatus(hasEligible: boolean, criteria: Criteria | undefined): string;
+      listFailure(cause: unknown): string;
+    };
+    enrollmentPreset?(): "openai" | "codex-pat" | undefined;
+    enrollmentAllowed?(): boolean;
+    beforeEnroll?(): Promise<void>;
     onChange(source: CredentialSourceReference | null): void;
     onPending(pending: boolean): void;
   },
@@ -348,19 +376,31 @@ export function createInlineStaticCredentialSourcePicker(
   const enrollmentKey = `credential-source-create-${id}`;
   const retained = context.drafts?.get(enrollmentKey);
   let unresolvedName = typeof retained === "string" ? retained : undefined;
-  const picker = createCredentialSourcePicker(context, {
-    ...staticCredentialSourceSelection,
-    listStatus: (hasEligible) =>
-      hasEligible
+  const currentId =
+    options.currentId === undefined ? initial?.id : (options.currentId ?? undefined);
+  const selection: NonNullable<typeof options.selection> =
+    options.selection ?? staticCredentialSourceSelection;
+  const picker = createCredentialSourcePicker<Criteria>(context, {
+    ...selection,
+    listStatus: (hasEligible, criteria) => {
+      if (options.selection) {
+        const status = selection.listStatus(hasEligible, criteria);
+        return !hasEligible && (options.enrollmentAllowed?.() ?? true)
+          ? `${status} Select Add new credential… to create one here.`
+          : status;
+      }
+      return hasEligible
         ? staticCredentialSourceSelection.listStatus(true)
-        : "No ready static Credential Sources are readable in this Namespace. Select Add new credential… to create one here.",
+        : "No ready static Credential Sources are readable in this Namespace. Select Add new credential… to create one here.";
+    },
     id,
     label,
     addNew: { label: "Add new credential…" },
     initial,
+    ...(options.criteria === undefined ? {} : { criteria: options.criteria }),
     loadOnFocus: options.loadOnFocus ?? false,
     ...(options.listLabel === undefined ? {} : { listLabel: options.listLabel }),
-    ...(initial ? { currentId: initial.id } : {}),
+    ...(currentId === undefined ? {} : { currentId }),
     onChange: (source) => {
       options.onChange(source);
       feedback.textContent = "";
@@ -400,15 +440,19 @@ export function createInlineStaticCredentialSourcePicker(
   picker.field.append(enrollment, feedback);
   function renderEnrollment() {
     const blocked = unresolvedName !== undefined;
+    const allowed = options.enrollmentAllowed?.() ?? true;
     enrollment.hidden = !picker.creating;
     if (!picker.creating) {
       sourceName.value = "";
+      sourceName.setCustomValidity("");
       token.value = "";
     }
     sourceName.required = picker.creating;
     token.required = picker.creating;
-    create.disabled = blocked;
-    picker.setAddNewDisabled(blocked);
+    sourceName.disabled = !allowed;
+    token.disabled = !allowed;
+    create.disabled = blocked || !allowed;
+    picker.setAddNewDisabled(blocked || !allowed);
     if (blocked) {
       feedback.textContent = `The credential save for "${unresolvedName}" could not be confirmed. Check Credential Sources and the credential owner, then reload this page before creating another Source.`;
     }
@@ -441,13 +485,22 @@ export function createInlineStaticCredentialSourcePicker(
     };
     dialog?.addEventListener("cancel", preventCancel, true);
     feedback.textContent = "Creating credential…";
+    let custodyStarted = false;
     try {
+      await options.beforeEnroll?.();
+      const preset = options.enrollmentPreset?.();
+      custodyStarted = true;
       const request = context.request(
         `/namespaces/${encodeURIComponent(context.namespaceId)}/credential-sources`,
         {
           method: "POST",
           expectedStatus: 201,
-          body: { name: requestedName, type: "static", secret: token.value },
+          body: {
+            name: requestedName,
+            type: "static",
+            secret: token.value,
+            ...(preset === undefined ? {} : { config: { provider_preset: preset } }),
+          },
         },
       );
       token.value = "";
@@ -457,7 +510,9 @@ export function createInlineStaticCredentialSourcePicker(
         !source ||
         source.name !== requestedName ||
         source.type !== "static" ||
-        source.state !== "ready"
+        source.state !== "ready" ||
+        source.modelPreset !== preset ||
+        source.connectionTemplateId !== undefined
       ) {
         throw new Error("The create response did not confirm the requested Source.");
       }
@@ -465,10 +520,17 @@ export function createInlineStaticCredentialSourcePicker(
       sourceName.value = "";
       feedback.textContent = `Credential Source created: ${source.id}. Using it requires exact Source operate permission.`;
     } catch (cause) {
-      token.value = "";
+      if (custodyStarted) {
+        token.value = "";
+      }
       const { status } = requestFailure(cause);
       if (status === 401) {
         context.onExpired();
+      } else if (!custodyStarted) {
+        feedback.textContent =
+          namedDenial(cause) ??
+          requestFailure(cause).serverMessage ??
+          (cause instanceof Error ? cause.message : "The credential plan could not be checked.");
       } else if (status === 403) {
         feedback.textContent =
           namedDenial(cause) ?? "You need Credential Source create on this Namespace.";
@@ -507,5 +569,5 @@ export function createInlineStaticCredentialSourcePicker(
     }
   });
   renderEnrollment();
-  return picker;
+  return Object.assign(picker, { refreshEnrollment: renderEnrollment });
 }

@@ -145,6 +145,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     this.sandbox = selection.sandbox;
   }
 
+  canAttachNativeSources(
+    sandbox: SandboxDriver | undefined,
+    backend: Backend<OpenShellGateway>,
+  ): boolean {
+    return this.nativeSourceOwner && this.sandbox === sandbox && this.backend === backend;
+  }
+
   /** Retire delivery copies for an OCC-owned Source. */
   async retireSource(
     namespace: Readonly<Namespace>,
@@ -308,6 +315,111 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
   }
 
+  private async providerRecipients(
+    client: OpenShellGatewayClient,
+    workspace: string,
+    providerName: string,
+    signal: AbortSignal,
+  ) {
+    if (!client.listSandboxes) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const sandboxes = await client.listSandboxes(workspace, signal);
+    const ids = new Set<string>();
+    const recipients: { sandbox: OpenShellSandboxResponse; sandboxId: string }[] = [];
+    for (const sandbox of sandboxes) {
+      const sandboxId = sandbox.id;
+      const providers = sandbox.spec?.providers ?? [];
+      if (
+        !sandboxId ||
+        ids.has(sandboxId) ||
+        sandbox.workspace !== workspace ||
+        !sandbox.spec ||
+        !Array.isArray(providers) ||
+        !providers.every((name) => typeof name === "string" && name.length > 0)
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      ids.add(sandboxId);
+      if (providers.includes(providerName)) {
+        recipients.push({ sandbox, sandboxId });
+      }
+    }
+    return recipients;
+  }
+
+  /** Observe the actual recipients after an explicit native GitHub refresh. No token is read. */
+  async nativeRepositoryRefreshReady(
+    namespace: Readonly<Namespace>,
+    sourceRef: CredentialSourceReference,
+    readRevision: (
+      agentId: string,
+      revisionId: string,
+    ) => Promise<Readonly<AgentRevision> | undefined>,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const workspace = openShellWorkspaceName(namespace);
+    const provider = await this.readNativeSource(sourceRef, signal);
+    if (namespace.id !== sourceRef.namespaceId || workspace !== provider.workspace) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    const client = this.backend.client.clientForNamespace(namespace.name);
+    const recipients = await this.providerRecipients(client, workspace, provider.name, signal);
+    for (const { sandbox, sandboxId } of recipients) {
+      if (sandbox.configurationActivated === false) {
+        continue;
+      }
+      const agentId = sandbox.annotations["openclaw.dev/agent-id"];
+      const revisionId = sandbox.annotations["openclaw.dev/revision-id"];
+      if (!agentId || !revisionId) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      const revision = await readRevision(agentId, revisionId);
+      if (
+        !revision ||
+        revision.namespaceId !== namespace.id ||
+        !revision.credentialDeployment?.bindings.some(
+          (binding) =>
+            binding.consumer.kind === "repository" &&
+            isDeepStrictEqual(binding.sourceRef, sourceRef) &&
+            this.providerName(binding) === provider.name,
+        )
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      const result = await this.getDeploymentStatus(
+        { namespace, revision, signal },
+        {
+          targetRef: { namespaceId: namespace.id, agentId, revisionId, sandboxId },
+          configurationId: revision.configurationId,
+        },
+      );
+      if (result.state !== "ready") {
+        return false;
+      }
+    }
+    // An attachment can change while the Provider version stays fixed.
+    const generation = (
+      recipients: Awaited<ReturnType<OpenShellCredentialProxyDriver["providerRecipients"]>>,
+    ) =>
+      new Map(
+        recipients.map(({ sandboxId, sandbox }) => [
+          sandboxId,
+          [
+            sandbox.name,
+            sandbox.annotations["openclaw.dev/revision-id"],
+            sandbox.spec?.provider_attachment_epoch,
+            sandbox.configurationActivated,
+          ],
+        ]),
+      );
+    const after = await this.providerRecipients(client, workspace, provider.name, signal);
+    return (
+      isDeepStrictEqual(generation(recipients), generation(after)) &&
+      isDeepStrictEqual(provider, await this.readNativeSource(sourceRef, signal))
+    );
+  }
+
   private async pushCredentialUpdate(
     input: Parameters<typeof updateOccTokenServiceProviderCopy>[0] & {
       readonly client: OpenShellGatewayClient;
@@ -320,33 +432,6 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
     const repositoryProvider =
       input.name === openShellProjectedCredentialProviderName(input.sourceRef.id, "GITHUB_TOKEN");
-    const listRecipients = async () => {
-      if (!client.listSandboxes) {
-        throw new OpenShellCredentialDeliveryRefusedError();
-      }
-      const sandboxes = await client.listSandboxes(workspace, signal);
-      const ids = new Set<string>();
-      const recipients: { sandbox: OpenShellSandboxResponse; sandboxId: string }[] = [];
-      for (const sandbox of sandboxes) {
-        const sandboxId = sandbox.id;
-        const providers = sandbox.spec?.providers ?? [];
-        if (
-          !sandboxId ||
-          ids.has(sandboxId) ||
-          sandbox.workspace !== workspace ||
-          !sandbox.spec ||
-          !Array.isArray(providers) ||
-          !providers.every((name) => typeof name === "string" && name.length > 0)
-        ) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
-        ids.add(sandboxId);
-        if (providers.includes(input.name)) {
-          recipients.push({ sandbox, sandboxId });
-        }
-      }
-      return recipients;
-    };
     const authorizeSource = (sandbox: OpenShellSandboxResponse) =>
       this.authorizedDeliveryTarget(input.namespace, input.sourceRef, input.name, sandbox, signal);
     const authorizeDelivery = async (sandbox: OpenShellSandboxResponse) => {
@@ -390,7 +475,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const listAuthorizedRecipients = async (
       authorize: (sandbox: OpenShellSandboxResponse) => Promise<unknown> = authorizeSource,
     ) => {
-      const recipients = await listRecipients();
+      const recipients = await this.providerRecipients(client, workspace, input.name, signal);
       for (const { sandbox } of recipients) {
         if (sandbox.configurationActivated !== false) {
           await authorize(sandbox);
@@ -1093,20 +1178,25 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           if (!sandbox.spec || (providers !== undefined && !Array.isArray(providers))) {
             throw new OpenShellCredentialDeliveryRefusedError();
           }
-          if (exactWithdrawal) {
-            await refused(() =>
-              routes.some(({ binding: candidate }) => candidate.consumer.kind === "repository")
-                ? this.withdrawRepositoryDeploymentRoute(
+          const verifyDetached =
+            exactWithdrawal &&
+            routes.some(({ binding: candidate }) => candidate.consumer.kind === "repository")
+              ? await refused(() =>
+                  this.withdrawRepositoryDeploymentRoute(
                     context,
                     expected,
                     binding.bindingRef,
                     routes,
-                  )
-                : this.sandbox.withdrawStagedCredentialRoute(
-                    context,
-                    expected.targetRef.sandboxId,
-                    binding.bindingRef,
                   ),
+                )
+              : undefined;
+          if (exactWithdrawal && !verifyDetached) {
+            await refused(() =>
+              this.sandbox.withdrawStagedCredentialRoute(
+                context,
+                expected.targetRef.sandboxId,
+                binding.bindingRef,
+              ),
             );
           }
           if (providers?.includes(providerName) || exactWithdrawal) {
@@ -1181,6 +1271,14 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
                 remaining?.includes(providerName)
               ) {
                 throw new OpenShellCredentialDeliveryRefusedError();
+              }
+              // Detach can recompose the effective policy after the route reduction.
+              if (verifyDetached) {
+                const retained = (providers ?? []).filter((name) => name !== providerName);
+                if (!isDeepStrictEqual([...(remaining ?? [])].sort(), retained.sort())) {
+                  throw new DependencyUnavailableError("The surviving Providers are unconfirmed.");
+                }
+                await refused(() => verifyDetached(after));
               }
             }
           }
@@ -1432,7 +1530,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     expected: CredentialDeploymentConfiguration,
     bindingRef: string,
     routes: readonly OpenShellCredentialRoute[],
-  ): Promise<void> {
+  ): Promise<(after: OpenShellSandboxResponse) => Promise<void>> {
     const target = await this.readSandboxTarget(context, expected);
     const client = target.client;
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
@@ -1477,44 +1575,74 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         context.signal,
       );
     }
-    const observed = await client.getPolicyStatus(request, context.signal);
-    const effective = await client.getSandboxConfig(target.workspace, target.name, context.signal);
-    const effectiveNetworks = asRecord(asRecord(effective.policy)?.network_policies);
-    if (observed.state !== "POLICY_STATUS_LOADED" || observed.activeVersion !== observed.version) {
-      throw new DependencyUnavailableError(
-        "The effective reduced credential policy is unconfirmed.",
+    const verify = async (sandbox: OpenShellSandboxResponse, detached: boolean) => {
+      const observed = await client.getPolicyStatus!(request, context.signal);
+      const effective = await client.getSandboxConfig!(
+        target.workspace,
+        target.name,
+        context.signal,
       );
-    }
-    if (!sameOpenShellPolicy(observed.policy, reduced)) {
-      if (observed.version === current.version && !sameOpenShellPolicy(current.policy, reduced)) {
-        throw new DependencyUnavailableError("The reduced credential policy is still loading.");
+      const effectiveNetworks = asRecord(asRecord(effective.policy)?.network_policies);
+      if (
+        observed.state !== "POLICY_STATUS_LOADED" ||
+        observed.activeVersion !== observed.version
+      ) {
+        throw new DependencyUnavailableError(
+          "The effective reduced credential policy is unconfirmed.",
+        );
       }
-      throw new SandboxNetworkPolicyConflictError("The loaded credential policy was not reduced.");
-    }
-    if (effective.version !== observed.version || effective.configuration_admitted !== true) {
-      throw new DependencyUnavailableError(
-        "The reduced credential configuration is still loading.",
-      );
-    }
-    if (
-      effective.configuration_error ||
-      effective.workspace !== target.workspace ||
-      !effectiveNetworks ||
-      !this.repositoryEffectivePolicyMatches(
-        observed.policy,
-        effective.policy,
-        context,
-        target.sandbox,
-        routes,
-      ) ||
-      (retained.length > 0 &&
-        !openShellPushedPolicyMatches(observed.policy, effective.policy, retained)) ||
-      overlapsSelected(effectiveNetworks)
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The effective reduced policy is unsafe or retained credential delivery is not ready.",
-      );
-    }
+      if (!sameOpenShellPolicy(observed.policy, reduced)) {
+        if (
+          detached ||
+          (observed.version === current.version && !sameOpenShellPolicy(current.policy, reduced))
+        ) {
+          throw new DependencyUnavailableError("The reduced credential policy is still loading.");
+        }
+        throw new SandboxNetworkPolicyConflictError(
+          "The loaded credential policy was not reduced.",
+        );
+      }
+      if (
+        effective.version !== observed.version ||
+        effective.configuration_admitted !== true ||
+        (detached &&
+          (!sandbox.spec?.provider_attachment_epoch ||
+            effective.provider_attachment_epoch !== sandbox.spec.provider_attachment_epoch))
+      ) {
+        throw new DependencyUnavailableError(
+          "The reduced credential configuration is still loading.",
+        );
+      }
+      if (
+        effective.configuration_error ||
+        effective.workspace !== target.workspace ||
+        !effectiveNetworks ||
+        !this.repositoryEffectivePolicyMatches(
+          observed.policy,
+          effective.policy,
+          context,
+          sandbox,
+          routes,
+        ) ||
+        (retained.length > 0 &&
+          !openShellPushedPolicyMatches(observed.policy, effective.policy, retained)) ||
+        overlapsSelected(effectiveNetworks)
+      ) {
+        if (detached) {
+          throw new DependencyUnavailableError("The detached credential policy is unconfirmed.");
+        }
+        throw new SandboxNetworkPolicyConflictError(
+          "The effective reduced policy is unsafe or retained credential delivery is not ready.",
+        );
+      }
+    };
+    const selected = routes.find(({ binding }) => binding.bindingRef === bindingRef);
+    const attached = target.sandbox.spec?.providers;
+    await verify(
+      target.sandbox,
+      !!selected && Array.isArray(attached) && !attached.includes(selected.provider),
+    );
+    return (after) => verify(after, true);
   }
 
   private sandboxScope(context: CredentialDeploymentContext) {

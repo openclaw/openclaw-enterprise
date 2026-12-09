@@ -96,6 +96,31 @@
 true
 {{- end -}}
 {{- end -}}
+{{- /* Argo renders every revision as an install. Only the first sync may bootstrap. */ -}}
+{{- define "openclaw.initializationMode" -}}
+{{- if not (hasKey .Values.installation "argoCD") -}}
+{{- ternary "bootstrap" "upgrade" .Release.IsInstall -}}
+{{- else -}}
+{{- $argo := .Values.installation.argoCD -}}
+{{- if or (not (kindIs "map" $argo)) (not (has $argo.phase (list "bootstrap" "verify"))) -}}
+{{- fail "installation.argoCD.phase must be bootstrap or verify" -}}
+{{- end -}}
+{{- if or .Release.IsUpgrade .Values.installation.attemptId .Values.installation.upgradeAttemptId .Values.preprovisionedNamespace (ne .Values.database.upgradeMigration "hook") -}}
+{{- fail "installation.argoCD requires a dedicated Argo CD installation without Helm release operations, separate migrations or a preprovisioned Namespace" -}}
+{{- end -}}
+{{- if or (ne (len $argo) 2) (not (kindIs "string" $argo.installationId)) -}}
+{{- fail "installation.argoCD requires exactly phase and installationId" -}}
+{{- end -}}
+{{- if eq $argo.phase "bootstrap" -}}
+{{- if or $argo.installationId (ne (toString .Values.worker.replicaCount) "0") -}}
+{{- fail "Argo bootstrap requires an empty installationId and worker.replicaCount=0" -}}
+{{- end -}}
+{{- else if not (regexMatch "^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" $argo.installationId) -}}
+{{- fail "Argo verify requires phase and the recorded installation.argoCD.installationId" -}}
+{{- end -}}
+{{- $argo.phase -}}
+{{- end -}}
+{{- end -}}
 {{- define "openclaw.validate" -}}
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled -}}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . -}}
@@ -107,7 +132,22 @@ true
 {{- if or (hasKey .Values "egressAuthority") (hasKey .Values "openshellGit") -}}{{- fail "egressAuthority and openshellGit are retired; select native TokenService delivery in Installation configuration" -}}{{- end -}}
 {{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
+{{- /* A misspelled restriction would give the API the operator key. */ -}}
+{{- if omit .Values.backend.openshell "clientSecretName" "operatorSecretName" "operatorWorkerOnly" -}}
+{{- fail "Unknown backend.openshell setting. Use clientSecretName, operatorSecretName and operatorWorkerOnly." -}}
+{{- end -}}
+{{- if not (kindIs "bool" .Values.backend.openshell.operatorWorkerOnly) -}}{{- fail "backend.openshell.operatorWorkerOnly must be a boolean" -}}{{- end -}}
+{{- if and .Values.backend.openshell.operatorWorkerOnly (not .Values.backend.openshell.operatorSecretName) -}}{{- fail "backend.openshell.operatorWorkerOnly requires backend.openshell.operatorSecretName" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- if and (hasKey .Values.controlPlaneAudit "requireDisclosureReceipt") (not (kindIs "bool" .Values.controlPlaneAudit.requireDisclosureReceipt)) -}}{{- fail "controlPlaneAudit.requireDisclosureReceipt must be a boolean" -}}{{- end -}}
+{{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
+{{- if not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}{{- fail "controlPlaneAudit.contentEncryptionSecretName must be a string" -}}{{- end -}}
+{{- if or (not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionSecretKey)) (not .Values.controlPlaneAudit.contentEncryptionSecretKey) -}}{{- fail "controlPlaneAudit.contentEncryptionSecretKey must be a non-empty string" -}}{{- end -}}
+{{- if or (not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey)) (not .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey) -}}{{- fail "controlPlaneAudit.contentEncryptionPreviousSecretsKey must be a non-empty string" -}}{{- end -}}
+{{- if eq .Values.controlPlaneAudit.contentEncryptionSecretKey .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey -}}{{- fail "controlPlaneAudit.contentEncryptionPreviousSecretsKey must differ from controlPlaneAudit.contentEncryptionSecretKey" -}}{{- end -}}
+{{- end -}}
+{{- /* TODO: Remove the unused exporter templates when the OpenShell audit receiver and bindings are removed. */ -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}{{- fail "controlPlaneAudit.openShellExporterSecret is retired; remove it from the Helm values. Gateway runtime audit remains supported" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}
@@ -157,6 +197,7 @@ true
 {{- end -}}
 {{- if not .Values.installation.secretName -}}{{- fail "installation.secretName must name the operator-created installation startup Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "installation.key" "value" .Values.installation.key) -}}
+{{- if not (kindIs "bool" .Values.installation.provisionSecretStore) -}}{{- fail "installation.provisionSecretStore must be a boolean" -}}{{- end -}}
 {{- if not .Values.database.secretName -}}{{- fail "database.secretName must name the operator-created database URL Secret" -}}{{- end -}}
 {{- if or (not .Values.auth.secretName) (not .Values.auth.secretKey) -}}{{- fail "auth must reference an operator-created Better Auth signing Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "auth.secretKey" "value" .Values.auth.secretKey) -}}
@@ -168,10 +209,34 @@ true
 {{- $external := or (and $google $google.enabled) (and $oidc $oidc.enabled) -}}
 {{- if and $recoveryUserId (not $external) -}}{{- fail "auth.recoveryUserId requires auth.google.enabled or auth.oidc.enabled" -}}{{- end -}}
 {{- $passwordSignIn := toString (default "all" .Values.auth.passwordSignIn) -}}
+{{- $scim := default dict .Values.auth.scim -}}
+{{- if $scim.enabled -}}
+{{- if or (not $scim.source) (not $oidc.enabled) (not $recoveryUserId) (ne $passwordSignIn "recovery-only") -}}{{- fail "auth.scim requires a named source, guarded OIDC and recovery-only password sign-in" -}}{{- end -}}
+{{- if and (eq $scim.anchor "oid") (or (not (regexMatch "^https://login[.]microsoftonline[.]com/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/v2[.]0$" $oidc.issuer)) (contains "/00000000-0000-0000-0000-000000000000/" $oidc.issuer)) -}}{{- fail "auth.scim oid requires a tenant-specific Entra v2 issuer" -}}{{- end -}}
+{{- end -}}
 {{- if not (has $passwordSignIn (list "all" "recovery-only")) -}}{{- fail "auth.passwordSignIn must be all or recovery-only" -}}{{- end -}}
 {{- if and (eq $passwordSignIn "recovery-only") (not $external) -}}{{- fail "auth.passwordSignIn: recovery-only requires auth.google.enabled or auth.oidc.enabled" -}}{{- end -}}
 {{- /* JavaScript's trim for the allowlists below and the OIDC URLs: ASCII whitespace, Unicode Zs, U+2028, U+2029 and U+FEFF. Go's TrimSpace also drops U+0085, which the API keeps and then rejects, and keeps U+FEFF, which the API trims. The rendered env keeps the value as written. Go's lower maps U+0130 (İ) to i, but JavaScript's toLowerCase maps it to i and U+0307, which the API then refuses, so the allowlists below map it that way first. */ -}}
 {{- $jsTrim := "^[\\t\\n\\x0B\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+|[\\t\\n\\x0B\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+$" -}}
+{{- $oidcScopeConfig := default dict $oidc -}}
+{{- $oidcScopes := list -}}
+{{- $oidcScopeValue := "" -}}
+{{- if hasKey $oidcScopeConfig "scopes" -}}
+{{- include "openclaw.requireString" (dict "label" "auth.oidc.scopes" "value" $oidcScopeConfig.scopes) -}}
+{{- $oidcScopeValue = $oidcScopeConfig.scopes -}}
+{{- end -}}
+{{- if ne $oidcScopeValue "" -}}
+{{- if not $oidcScopeConfig.enabled -}}{{- fail "auth.oidc.scopes requires auth.oidc.enabled: true" -}}{{- end -}}
+{{- $trimmedScopes := regexReplaceAll $jsTrim $oidcScopeValue "" -}}
+{{- range $scope := splitList " " $trimmedScopes -}}
+{{- if $scope -}}
+{{- if not (regexMatch "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$" $scope) -}}{{- fail "auth.oidc.scopes must contain space-delimited OAuth scope tokens" -}}{{- end -}}
+{{- $oidcScopes = append $oidcScopes $scope -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has "openid" $oidcScopes) -}}{{- fail "auth.oidc.scopes must include openid" -}}{{- end -}}
+{{- end -}}
+{{- if and $scim.enabled (eq $scim.anchor "oid") $oidcScopes (not (has "profile" $oidcScopes)) -}}{{- fail "auth.scim oid requires the profile scope" -}}{{- end -}}
 {{- /* Allowlists are checked whether or not their provider is enabled, as the API does, and
 an allowlist without its provider is refused: the API treats it as a startup error. */ -}}
 {{- $googleLists := default dict $google -}}
@@ -556,7 +621,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if $repositoryBroker -}}
 {{- include "openclaw.validateImageReference" (dict "label" "repositoryCredentials.image" "image" $credentials.image) -}}
 {{- $serviceName := include "openclaw.repositoryCredentials.serviceName" . -}}
-{{- if and .Release.IsUpgrade (not $credentials.serviceName) -}}
+{{- if and (or .Release.IsUpgrade (eq (include "openclaw.initializationMode" .) "verify")) (not $credentials.serviceName) -}}
 {{- fail "repositoryCredentials.serviceName must be explicit during upgrades; keep the current Service name until active repository sessions drain, then switch deliberately" -}}
 {{- end -}}
 {{- if or (gt (len $serviceName) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $serviceName)) -}}
@@ -618,6 +683,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if and $routing.enabled (not $routing.private.issuerRef.name) -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "installation.secretName" .Values.installation.secretName) (list "database.secretName" .Values.database.secretName) (list "auth.secretName" .Values.auth.secretName)) -}}
+{{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
+{{- $roles = append $roles (list "controlPlaneAudit.contentEncryptionSecretName" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}
+{{- end -}}
+{{- /* Reserve the bootstrap Secret even when Argo verifies without mounting it. */ -}}
 {{- if .Release.IsInstall -}}{{- $roles = append $roles (list "bootstrap.credentials.secretName" .Values.bootstrap.credentials.secretName) -}}{{- end -}}
 {{- if $routing.enabled -}}{{- $roles = append $roles (list "gatewayRouting.private.tlsSecretName" (include "openclaw.gatewayRouting.tlsSecretName" .)) -}}{{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}{{- $roles = append $roles (list "backend.chatgpt.secretName" .Values.backend.chatgpt.secretName) -}}{{- end -}}
@@ -828,6 +897,10 @@ capabilities:
 {{/* API and worker startup and the Installation check use the same chart listener
      settings when they compose the selected Drivers. */}}
 {{- define "openclaw.listenerEnv" -}}
+{{- if not .Values.installation.provisionSecretStore }}
+- name: OCC_CHART_SECRET_STORE
+  value: "false"
+{{- end }}
 - name: OCC_CHART_OPENSHELL_OPERATOR_DIR
   value: {{ if .Values.backend.openshell.operatorSecretName }}{{ include "openclaw.openShellOperatorDir" . | quote }}{{ else }}""{{ end }}
 - name: OCC_CHART_STRANDS_BOX_WORKER_READINESS

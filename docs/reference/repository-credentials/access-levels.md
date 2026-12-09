@@ -77,9 +77,8 @@ routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
 
 ### Optional Installation limit across Clients
 
-By default, no extra limit applies. An Installation administrator can limit a
-repository across all Clients through the API. The Client form shows applicable
-limits but cannot change them.
+Installation administrators can limit a repository across Clients through the API.
+The Client form only displays them.
 
 Read `GET /credential-clients/:credentialClientId/github-app/installations/:installationId/repositories`.
 To cap grants at Read, send a separate `PUT` to the same path. Copy the current
@@ -92,12 +91,12 @@ To cap grants at Read, send a separate `PUT` to the same path. Copy the current
 }
 ```
 
-Use `none` to deny managed access. [Public Git reads](#public-git-reads) are independent.
-The denial follows the repository ID across renames
-and persists even with no grants. Use `null` to remove the limit. A reduction
-narrows existing grants and can trigger withdrawal. Raising or clearing a
-limit restores nothing automatically. Submit Namespace edits in a separate
-request with `changes`.
+Use `none` to deny managed access by repository ID across renames and grant
+removal. [Public Git reads](#public-git-reads) are independent. Use `null` to
+remove the limit. Lower limits narrow grants and can trigger withdrawal.
+Deploy rejects saved Write selections above a Read limit and explains why.
+After raising or clearing a limit, grant access again, then Stop and deploy
+Agents whose access was withdrawn. Submit Namespace `changes` separately.
 
 ## Find the GitHub App Source for an Agent revision
 
@@ -112,8 +111,8 @@ The Agent draft can omit the Source. Use the saved revision ID.
    `data.clientId` and the current repositories and permissions in `data.scope`.
 
 Deploy can reuse a matching `ready` Source if the caller can operate it.
-Overlapping first deployments can create separate Sources. A caller who can
-create Sources but cannot operate the existing one may also need another.
+Concurrent first deployments or callers who can create but cannot operate that
+Source may need separate Sources.
 
 If you cannot verify the ID, ask an operator with read access before acting.
 Never delete a Source because repositories match. Rotation can affect other
@@ -215,7 +214,7 @@ repositoryNetworkPolicyCeiling:
 ### Native Git delivery
 
 [Set up](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
-Dedicated Codex or Dedicated OpenClaw (service mode) with a TokenService
+Dedicated Codex or Dedicated OpenClaw with a TokenService
 model Source, Kubernetes Compute and paired OpenShell Sandbox and Credential
 Proxy. Administrators must trust configured images without build-time approval.
 OCC checks images, Workspace route, Drivers and grants.
@@ -225,10 +224,11 @@ For each repository, set `nativeGit: "v1"` on its Namespace
 Omit [`repositoryNetworkPolicy`](../sandbox-policies.md#repository-network-policy),
 even `[]`. OCC checks repository identities, registry and Installation ceiling.
 
-Any Sandbox process (`/**`) can use **Read-only Git** for discovery, clone
-and fetch. **Read/write Git** adds push. Earlier revisions keep their executable
-restrictions. Credential Proxy injects TokenService’s installation token only
-on approved Git and pull request creation requests.
+Any Sandbox process (`/**`) can send admitted Git and pull request creation
+requests. Earlier revisions keep their executable restrictions until redeployed.
+**Read-only Git** permits discovery, clone and fetch. **Read/write Git** adds
+push. Credential Proxy injects TokenService’s installation token only on
+approved requests.
 
 Stop before redeploying. Removing repositories, downgrading access or changing
 Clients [withdraws managed Git](../../guides/credential-proxy.md#withdraw-repository-access).
@@ -258,37 +258,46 @@ grant to remove the rule.
 
 ### GitHub Actions download egress
 
-OCC admits storage access when the GitHub App Source and Namespace registry
-permit Actions read or write, and Namespace and Agent API limits allow the same
-verified repository. Deployment enrollment requests only Actions read. The repository
-integration declares generic GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations).
-OCC freezes the approved policy in the Agent revision, separately from ordinary
-Agent additions and credential injection. Overlap with any injected host, port
-and path fails admission. Operators do not add these hosts to the Agent ceiling.
+OCC admits Actions access when the Source and Namespace registry permit Actions
+read or write, and Namespace and Agent API limits allow the same verified
+repository. Enrollment requests Actions read only.
 
-Finding runs, jobs and signed URLs requires separate authenticated GitHub API
-access. Storage grants permit GET on any path of 141 exact hosts at TCP 443:
-`results-receiver.actions.githubusercontent.com` and
-`productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
-They require no preceding redirect and do not bind a request to a run or
-repository. GitHub and its storage service authorize the download.
+Credentialed GET requests use `api.github.com:443`:
+`/repos/OWNER/REPO/actions/runs/**`, `/repos/OWNER/REPO/actions/jobs/**` and
+`/repos/OWNER/REPO/actions/artifacts/**`. The verified `OWNER/REPO` scopes each
+family's root and descendants: metadata, discovery and download redirects.
+Other Actions families and writes remain excluded. Use the
+managed `GITHUB_TOKEN` placeholder with `gh api`. No GitHub credential is injected
+on storage redirects.
 
-[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) uses
-`/usr/local/bin/gh`, inspected HTTP and explicit HEAD denial. Use verified HTTPS:
-[OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) tracks
-plaintext HTTP accepted on inspected port 443. Set
-`policy.deploymentNetworkGrants: false` to disable new admission.
+GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations)
+permit any path on TCP 443 at `results-receiver.actions.githubusercontent.com`
+and `productionresultssa*.blob.core.windows.net`. Revisions freeze these separately
+from additions and credential injection. Overlap with an injected host, port and
+path fails admission; no Agent ceiling entry is needed.
 
-[Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject,
-GET-only Cedar rules and no credential blocks. It requires
-`allowRepositoryAccess: true` and `public-https-443` mode. Set
-`allowActionsDownloads: false` to disable new admission; `pinned-endpoints`
-disables downloads entirely.
+The star matches zero or more characters within one DNS label, including the
+unsuffixed `productionresultssa` account, but excludes extra labels. The prefix
+extends the former inventory; GitHub's exclusive ownership is unverified.
+Access requires no preceding redirect and is not bound to a run or repository.
+GitHub storage authorizes downloads.
 
-Rules remain absent while idle and are removed with the repository binding,
+[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) restricts
+API and storage requests to `/usr/local/bin/gh`, with HTTP inspection and HEAD
+denial. Use verified HTTPS: [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+tracks plaintext HTTP accepted on inspected port 443.
+`policy.deploymentNetworkGrants: false` disables new admission.
+
+[Stock Strands Box](../drivers/strands-box.md) applies GET-only Cedar rules
+to the whole Agent. Downloads use no GitHub credentials and require an eligible
+repository grant and `public-https-443`. API access requires `api.github.com:443`.
+`policy.deploymentNetworkGrants: false` blocks new admission.
+`pinned-endpoints` blocks downloads.
+
+Rules stay absent while idle and are removed with the repository binding,
 including Stop. Admission-only opt-outs preserve saved grants during recovery
-while Source, Namespace and Agent authority still covers the same repository.
-Recovery never expands the saved hosts or subject.
+while Source, Namespace and Agent authority covers that repository.
+Recovery preserves older exact grants and never expands saved requests or subjects.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
@@ -301,25 +310,24 @@ The GitHub App and Namespace registration must allow `pull_requests: write`.
 Namespace `apiLimits` can withhold creation while Git Write remains available.
 `pull_requests: read` or `none` withholds creation. `default: none` also
 withholds it unless `pull_requests: write` overrides the default.
+Console-managed grants accept only `pull_requests: write`. Omit it to withhold creation.
 The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.
 
-The Proxy rule covers `/usr/local/bin/gh` and one operation at
-`api.github.com:443`, `POST /repos/{owner}/{repo}/pulls`. Use `gh api` with
-an authorized head and base. The GitHub endpoint also accepts an `issue` field
-to create a pull request from an issue in the target repository.
+The Proxy rule covers `POST /repos/{owner}/{repo}/pulls` on `api.github.com:443`.
+On OpenShell, any Sandbox process can send it (`/**`, like issue creation);
+earlier revisions keep `/usr/local/bin/gh` until redeployed. Use `gh api` or
+another HTTP client with an authorized head and base, or pass `issue` to
+convert an issue in the target repository.
 
-Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
-match descendants of `gh`. These temporary exceptions apply to the exact
-publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
+Stock OpenShell can inject the token on matching plaintext HTTP port 443 on
+this exact route (temporary exception; stock `gh` uses verified TLS).
+[RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
 
-The executable rule above applies to OpenShell. On
-[managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
-`policy.network.endpoints` must allow `api.github.com` on port `443`. If the
-Agent revision permits pull request creation for a repository, any process in
-its Sandbox can send that request. Box separately limits which programs the
-shell can start.
+On [managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
+`policy.network.endpoints` must allow `api.github.com:443`. When permitted,
+any Sandbox process can send that request; Box separately limits shell programs.
 
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).

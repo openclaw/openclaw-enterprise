@@ -69,7 +69,7 @@ test(
   readsHostedCapabilitiesWithoutSecret,
 );
 test(
-  "Mixed Installation targets each Harness catalog before reading a discovery Secret",
+  "Mixed Installation targets each Harness catalog without a caller-selected credential",
   usesEachHarnessCatalog,
 );
 test(
@@ -124,10 +124,10 @@ async function usesSelectedDriver(t: TestContext) {
     await fixture.controller.transact(async (unit) => ({
       agents: await unit.namespaces.hasAgents(fixture.namespace.id),
       configurations: await unit.namespaces.hasConfigurations(fixture.namespace.id),
-      secrets: await unit.namespaces.hasSecrets(fixture.namespace.id),
+      sources: await unit.namespaces.hasCredentialSources(fixture.namespace.id),
       serviceAccounts: await unit.serviceAccounts.listServiceAccounts(fixture.namespace.id),
     })),
-    { agents: false, configurations: false, secrets: false, serviceAccounts: [] },
+    { agents: false, configurations: false, sources: false, serviceAccounts: [] },
   );
   assert.equal(
     JSON.stringify([catalog.body, details.body, fixture.auditSink.events]).includes(accessToken),

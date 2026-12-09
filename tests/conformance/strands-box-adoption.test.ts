@@ -18,7 +18,12 @@ import {
   tlsPinnedWorkspaceSetupCode,
 } from "../fixtures/kubernetes-provider-endpoint.mjs";
 import { selection } from "../fixtures/strands-box.ts";
-import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  apiKeyAuth,
+  gatewayRouting,
+  routedRevision,
+  tenant,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Resource = KubernetesObject & {
   metadata: NonNullable<KubernetesObject["metadata"]>;
@@ -627,16 +632,18 @@ test("Strands Box checks the ConfigMap found after a create conflict", async () 
 });
 
 test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBlock.except rules without DNS lookups", async () => {
-  // Empty excludedCidrs array [] is still refused under public-https-443.
-  assert.throws(
-    () =>
-      harness(undefined, gatewayRouting, {
-        endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
-        egressMode: "public-https-443",
-        excludedCidrs: [],
-      }),
-    { name: "ConfigurationValidationError" },
-  );
+  // Empty excludedCidrs array [] and IPv4-mapped IPv6 CIDRs are refused under public-https-443.
+  for (const excludedCidrs of [[], ["::ffff:0:0/96"], ["::ffff:10.0.0.0/104"]]) {
+    assert.throws(
+      () =>
+        harness(undefined, gatewayRouting, {
+          endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+          egressMode: "public-https-443",
+          excludedCidrs,
+        }),
+      { name: "ConfigurationValidationError" },
+    );
+  }
 
   // Omitted excludedCidrs succeeds under public-https-443 and applies all built-in IPv4/IPv6 exclusions.
   const builtInOnly = harness(undefined, gatewayRouting, {
@@ -756,7 +763,7 @@ test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBl
   await assert.rejects(pinnedReceiver.provision(), /endpoint rule differs/);
 });
 
-test("Strands Box preserves pre-change input hash for interrupted receiver recovery across upgrades", async () => {
+test("Strands Box recovers an interrupted receiver with the pinned endpoint policy hash", async () => {
   const preChangeOptions = {
     kubernetes: {
       seccompProfile: "strands.json",
@@ -789,7 +796,7 @@ test("Strands Box preserves pre-change input hash for interrupted receiver recov
   );
   assert.ok(!f.resources.has(f.deployment));
 
-  // Retrying after upgrade adopts the retained pre-change ConfigMap and completes preparation.
+  // Retrying adopts the retained ConfigMap and completes preparation.
   delete f.effects.beforeCreate;
   assert.deepEqual(await f.provision(), f.ref);
   assert.equal(
@@ -822,9 +829,12 @@ test("Strands Box preserves pre-change input hash for interrupted receiver recov
   await assert.rejects(f.provision(), /is not adoptable/);
 });
 
-test("Strands Box cuts over retained and interrupted stock deployments from main while failing closed on tampered policies", async () => {
+test("Strands Box updates retained and interrupted stock deployments from pinned egress and refuses changed policies", async () => {
   const fixture = providerEndpointFixture({
     servicePrincipalCredentials: { mode: "disabled" },
+    revisionOverrides: {
+      harnessAuth: { ...apiKeyAuth, startup: { delivery: "interceptor", loginMode: "api_key" } },
+    },
     gatewayRouting,
   });
   Object.assign(fixture.sandbox, { implementation: "strands-box" });
@@ -969,8 +979,7 @@ test("Strands Box cuts over retained and interrupted stock deployments from main
     };
   }
 
-  // Generate a complete set of baseline resources first, then simulate pre-change main resources
-  // carrying expectedPreChangeHash and strict /32 endpoint rules.
+  // Use the current Source binding and simulate the earlier pinned policy and hash.
   const baseline = stockHarness();
   await baseline.provision();
   const makePreChangeResources = () => {
@@ -1000,7 +1009,7 @@ test("Strands Box cuts over retained and interrupted stock deployments from main
     return preChange;
   };
 
-  // 1) Interrupted stock deployment from main (ConfigMap + pinned NetworkPolicy exist before Deployment):
+  // 1) Interrupted stock deployment with pinned egress (ConfigMap + pinned NetworkPolicy exist before Deployment):
   const interrupted = stockHarness();
   const preChangeAll = makePreChangeResources();
   interrupted.resources.set(
@@ -1047,7 +1056,7 @@ test("Strands Box cuts over retained and interrupted stock deployments from main
     },
   ]);
 
-  // 2) Retained/completed stock deployment from main (Deployment + Services + pinned NetworkPolicy):
+  // 2) Retained/completed stock deployment with pinned egress (Deployment + Services + pinned NetworkPolicy):
   const retained = stockHarness();
   for (const [id, resource] of makePreChangeResources().entries()) {
     retained.resources.set(id, resource);

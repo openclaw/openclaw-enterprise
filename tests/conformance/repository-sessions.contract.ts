@@ -7,7 +7,6 @@ import type {
   HarnessExecutionMode,
   Namespace,
   RepositoryRevisionState,
-  Secret,
 } from "@openclaw-enterprise/contracts";
 import type { RepositorySessionRepository } from "../../packages/occ/src/ports/repository-sessions.ts";
 import type { ConfigurationOwnership } from "../../packages/occ/src/ports/configurations.ts";
@@ -47,22 +46,8 @@ export async function seedSessionRevision(
     generation: 1,
     createdAt,
   } satisfies ConfigurationOwnership;
-  const secret = {
-    id: `sec_${randomUUID()}`,
-    namespaceId: namespace.id,
-    name: `model-key-${randomUUID()}`,
-    driverId: "kubernetes-secret",
-    backendRef: {
-      namespaceName: `ns-${randomUUID().slice(0, 8)}`,
-      name: `agent-${randomUUID().slice(0, 8)}.credentials`,
-      key: "value",
-      uid: randomUUID(),
-    },
-    createdAt,
-  } satisfies Secret;
   const harnessAuth = {
-    method: "api_key",
-    source: { kind: "secret", namespaceId: namespace.id, id: secret.id },
+    method: "runtime",
   } satisfies HarnessAuthBinding;
   const agent = {
     id: `agt_${randomUUID()}`,
@@ -88,13 +73,14 @@ export async function seedSessionRevision(
     id: `rev_${randomUUID()}`,
     namespaceId: namespace.id,
     agentId: agent.id,
+    development: true,
     revision: 1,
     configurationId: configuration.id,
     configurationKind: "agent",
     configurationGeneration: 1,
     gatewayManagedMode: agent.gatewayManagedMode,
     backendId: null,
-    harnessAuth: { ...harnessAuth, secretDriverId: secret.driverId },
+    harnessAuth,
     configuration: { agents: { defaults: { model: "openai/gpt-fixture" } } },
     harness: {
       id: "openclaw",
@@ -119,7 +105,6 @@ export async function seedSessionRevision(
     // A ready Namespace and admitted revision represent a runtime that may open sessions.
     await unit.namespaces.createNamespace(namespace);
     await unit.configurations.createConfiguration(configuration);
-    await unit.secrets.createSecret(secret);
     await unit.agents.createAgent({ ...agent, desiredRuntimeState: "stopped", status: "active" });
     await unit.revisions.createRevision(revision);
     await unit.agents.transitionAgentDesiredRuntimeState(

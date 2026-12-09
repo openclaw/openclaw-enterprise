@@ -12,7 +12,7 @@ type Assert<T extends true> = T;
 export type ExactCoreTables = Assert<
   Equal<
     keyof CoreResourceSchemaV1,
-    "installation" | "namespaces" | "configurations" | "secrets" | "serviceAccounts"
+    "installation" | "namespaces" | "configurations" | "serviceAccounts"
   >
 >;
 export type ExactAuthTables = Assert<

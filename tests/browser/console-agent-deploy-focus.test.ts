@@ -44,6 +44,7 @@ test("A reader who leaves the held heading during an admitted deployment is not 
   const admitted = await holdRequests(t, page, `${fixture.origin}${path}/deploy`, {
     method: "POST",
   });
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).focus();
   await page.keyboard.press("Enter");
   await admitted.requested;

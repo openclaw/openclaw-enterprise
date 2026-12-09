@@ -3,12 +3,15 @@
 Open **Pages/Create Agent → Codex with model Credential Source**. The story fills a
 dummy OpenAI API key in a masked field after selecting **Add new credential…** under
 **Model credential**. Select **Create Agent**. Confirm that the request log shows
-`POST …/credential-sources` before the Agent draft save, with no `POST …/secrets`.
+`POST …/credential-sources` before the Agent draft save.
 The draft uses the returned Credential Source ID. The response does not contain
 the entered key. Deploying this draft is a separate action.
 
-Also inspect these changed states:
+Also inspect these changed states.
 
+- **Dedicated model delivery unavailable** explains why you cannot add a key.
+  Select **Service Accounts** and confirm that the form also keeps the token
+  field hidden.
 - **Credential Source creation denied** shows a simulated permission refusal.
 - **Credential Source outcome unknown** shows a simulated TokenService outage and clears the entered key.
 - **Credential Source creation pending** shows the submitting state while the request waits.
@@ -20,16 +23,23 @@ the key directly. Create the draft and inspect its **Credentials** tab. Updating
 requires a managed redeploy; this story does not deploy the Agent. **Embedded Preset with a
 saved Credential Source** shows the same notice when a Preset fixes the Source.
 
-For a password Preset, another provider, or an Installation without Source delivery for the
-selected execution mode, use the visible **Model credential Secret** picker where supported.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Register a client from a saved template
+
+Open **Pages/Credentials → Connection templates**. Choose **Register client**
+on the Support MCP row. Check the issuer, token URL and callback. Cancel and
+check that focus returns to the same button. Repeat at phone width.
+Open registration on the Google OAuth starter. Check the issuer, token URL
+and setup instructions. Cancel, save the template and reopen registration.
+The form now shows the callback URL.
+Reporting API uses static credentials and has no registration action.
+
 ## Discover, create, and reuse a Source
 
-Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows readable static, OAuth, and protected Proxy Source metadata.
-Until all consumer workflows support Sources, the page also retains Namespace Secret controls.
-Confirm that the inventory does not show Proxy configuration or credential values.
+Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows metadata for readable Sources.
+Confirm that the inventory does not show credential values.
 Check that **Support OAuth** shows **Reconnect required** and still offers **Disconnect**.
 Open **Create Credential Source** with the keyboard. If you Tab to **Cancel** while templates load,
 focus should stay on **Cancel** when the form appears. Press Enter to close the dialog.
@@ -75,7 +85,7 @@ fixed destination. This story does not deploy the draft.
 Inspect these list and failure stories:
 
 - **Pages/Credentials → No readable Credential Sources** shows an empty Source inventory.
-- **Credential Sources loading** keeps Namespace Secret controls available while the Source collection waits.
+- **Credential Sources loading** shows the pending Source request.
 - **Pages/Create Agent → Existing Source list loading**, **Retry an unavailable Source list**,
   and **No eligible model Credential Source** show pending, retry, and missing-choice states.
 - **Pages/Credentials → Credential Source inventory denied** and **Credential Source

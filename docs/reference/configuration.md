@@ -16,8 +16,9 @@ trusted startup YAML, not in Agent Configurations.
 
 Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 `values` holds the native OpenClaw document, including `env`, `file`, and `exec`
-SecretRefs. The optional `secretBindings` field binds exact Namespace-owned
-Secrets or supported static CredentialSources to selected Gateway environment variables; the selected owner stores values separately. A reviewed Configuration Driver, bundled or installed, stores
+SecretRefs. The optional `secretBindings` field maps Gateway environment variables to
+ready static Credential Sources in the same Namespace. The selected TokenService
+stores the values separately. A reviewed Configuration Driver, bundled or installed, stores
 the native document in development and production. The bundled Kubernetes Driver stores
 `values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
 UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.

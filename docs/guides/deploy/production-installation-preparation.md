@@ -94,8 +94,7 @@ fi
 Use the controller from the same release as the runtime. Native Git does not
 require a controller built with approved runtime image digests. Select a
 Dedicated Codex or OpenClaw Agent, configure the paired OpenShell Sandbox and
-Credential Proxy, and grant repository access through the Agent API. Dedicated
-OpenClaw requires service mode. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+Credential Proxy, and grant repository access through the Agent API. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 and [manual Git verification](../../testing/manual-tests.md).
 
 ### Build through a package registry mirror
@@ -406,12 +405,13 @@ values. [Create the Secret after workspace setup](#prepare-workspace-access).
 Prepare these other Secret input files under `/secure/occ`, each holding one raw value
 without quotes or assignment.
 
-| File                  | Contents and source                                                                                                                                                                                                                       |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `occ-application-url` | PostgreSQL connection URL for the limited application role, used by bootstrap, the API, and the worker. Example shape: `postgresql://occ_app:<url-encoded-password>@<postgres-host>:5432/<database>`.                                     |
-| `occ-migration-url`   | URL for a separate schema-migration role on the same database. Example shape: `postgresql://occ_migrator:<url-encoded-password>@<postgres-host>:5432/<database>`. Obtain this credential separately; do not give it to the API or worker. |
-| `occ-database-ca.pem` | PostgreSQL root CA bundle for a database root missing from the base image trust store. Required only when `database.caSecretName` is set.                                                                                                 |
-| `occ-auth-secret`     | Random session-signing secret, separate from other credentials. Generate it once below and retain it across redeployments.                                                                                                                |
+| File                       | Contents and source                                                                                                                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `occ-application-url`      | PostgreSQL connection URL for the limited application role, used by bootstrap, the API, and the worker. Example shape: `postgresql://occ_app:<url-encoded-password>@<postgres-host>:5432/<database>`.                                        |
+| `occ-migration-url`        | URL for a separate schema-migration role on the same database. Example shape: `postgresql://occ_migrator:<url-encoded-password>@<postgres-host>:5432/<database>`. Obtain this credential separately; do not give it to the API or worker.    |
+| `occ-database-ca.pem`      | PostgreSQL root CA bundle for a database root missing from the base image trust store. Required only when `database.caSecretName` is set.                                                                                                    |
+| `occ-auth-secret`          | Random session-signing secret, separate from other credentials. Generate it once below and retain it across redeployments.                                                                                                                   |
+| `occ-audit-content-secret` | Optional dedicated secret for encrypting protected audit content (`controlPlaneAudit.contentEncryptionSecretName`). Recommended for production so rotating `occ-auth-secret` never invalidates retained content; omit only for simple demos. |
 
 In both database URLs, replace placeholders and preserve required TLS options. For managed PostgreSQL roots supplied through
 `database.caSecretName`, set `sslmode=verify-full` and `sslrootcert` to the
