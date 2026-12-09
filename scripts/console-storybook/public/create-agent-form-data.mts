@@ -10,10 +10,9 @@ export const tab = (
   id: "basics" | "configuration" | "plugins" | "channels" | "repositories" | "workspace",
 ): StoryAction => ({ selector: `#create-tab-${id}`, click: true });
 
-export const createModelSecret = (value: string): StoryAction[] => [
-  { selector: "#provider-credential-secret", value: "__openclaw_create_secret__" },
-  { selector: "#create-provider-credential-secret-value", value },
-  click("Create Secret"),
+export const createModelCredential = (value: string): StoryAction[] => [
+  { selector: "#agent-model-credential", value: "new" },
+  { selector: "#provider-api-key", value },
 ];
 
 export const managedStaticForm: StoryAction[] = [
@@ -24,15 +23,12 @@ export const managedStaticForm: StoryAction[] = [
   { selector: "#provider-api-key", value: "storybook-model-api-key" },
 ];
 
-// Guided provisioning still supports Namespace Secret authentication.
 export const provisionableForm: StoryAction[] = [
   ...form,
   { selector: "#agent-name", value: "Research assistant" },
   { selector: "#agent-model", value: "gpt-5.6-sol" },
-  { selector: "#provider-credential-secret", value: "sec_demo_model" },
+  { selector: "#agent-model-credential", value: "cs_00000000-0000-4000-8000-000000000020" },
 ];
-
-export const presetSecretsPath = "/namespaces/ns_00000000-0000-4000-8000-000000000001/secrets";
 
 export const addSlackBotSource: StoryAction[] = [
   { selector: "#slack-source-slack-bot-token", value: "new" },

@@ -9,9 +9,67 @@ import test from "node:test";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
+import { grantQaSource } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
+
+async function managedOpenClawPod(f, agent) {
+  const { managedHarnessPodSelector, assertManagedHarnessBinding } =
+    await import("../helpers/openshell-kubernetes-real.mjs");
+  // The managed workload keeps its identity across revisions. OCC identifies
+  // the active revision and the Sandbox identifies the worker that serves it.
+  const selector = managedHarnessPodSelector(agent.namespaceId, agent.id);
+  const pods = JSON.parse(await f.kubectl("get", "pods", "-A", "-l", selector, "-o", "json"));
+  const ready = pods.items.filter(
+    (pod) =>
+      !pod.metadata.deletionTimestamp &&
+      pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
+  );
+  assert.equal(ready.length, 1, "expected one Ready OpenShell worker");
+  const [pod] = ready;
+  const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
+  assert.ok(owner?.name, "OpenShell must own the worker");
+  const sandbox = await f.resource("sandboxes.agents.x-k8s.io", owner.name, pod.metadata.namespace);
+  assertManagedHarnessBinding(pod.metadata.namespace, agent.revision, sandbox, pod);
+  return pod;
+}
+
+function configureModelProvider(values, dedicated) {
+  // Dedicated OpenClaw accepts only openai/<model>. Use an explicit provider
+  // reference for the same staged Source. Embedded execution can also rename it.
+  if (dedicated) {
+    values.secrets = { providers: { model: { source: "env", allowlist: ["OPENAI_API_KEY"] } } };
+    values.models.providers.openai.apiKey = {
+      source: "env",
+      provider: "model",
+      id: "OPENAI_API_KEY",
+    };
+    return values.agents.defaults.model;
+  }
+  const model = values.agents.defaults.model;
+  const primary = typeof model === "string" ? model : model.primary;
+  const id = primary.slice(primary.indexOf("/") + 1);
+  const custom = `configured/${id}`;
+  values.models.providers = {
+    configured: {
+      ...values.models.providers.openai,
+      apiKey: {
+        source: "env",
+        provider: "default",
+        id: "OCE_MODEL_API_KEY",
+      },
+    },
+  };
+  values.agents.defaults.model = custom;
+  values.agents.defaults.models = {
+    [custom]: {
+      ...values.agents.defaults.models[primary],
+      agentRuntime: { id: "openclaw" },
+    },
+  };
+  return custom;
+}
 
 async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
@@ -33,7 +91,7 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
     },
   });
 
-  // An actor may deploy this Agent and operate its Harness Secret, but may not
+  // An actor may deploy this Agent and operate its model Source, but may not
   // operate the Gateway Source. The denied deploy must not change the revision.
   const principal = await f.api("POST", `${base}/iam/service-principals`, {});
   const role = await f.api("POST", `${base}/iam/roles`, {
@@ -43,14 +101,13 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
       { action: "operate", resourceKind: "agent" },
       { action: "deploy", resourceKind: "agent" },
       { action: "read", resourceKind: "configuration" },
-      { action: "operate", resourceKind: "secret" },
       { action: "read", resourceKind: "credential_source" },
     ],
   });
   for (const [resourceKind, resourceId] of [
     ["agent", agent.id],
     ["configuration", configuration.id],
-    ["secret", agent.harnessAuth.source.id],
+    ["credential_source", agent.harnessAuth.sourceId],
     ["credential_source", source.id],
   ]) {
     await f.api("POST", `${base}/iam/access-bindings`, {
@@ -61,6 +118,13 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
       resourceId,
     });
   }
+  await grantQaSource(
+    f,
+    agent.namespaceId,
+    principal.id,
+    agent.harnessAuth.sourceId,
+    `${agent.name}-model-use`,
+  );
   const key = await f.api("POST", "/api/auth/service-keys", {
     namespaceId: agent.namespaceId,
     servicePrincipalId: principal.id,
@@ -70,7 +134,9 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   const before = agent.revision.id;
   const denied = await fetch(`${f.apiUrl}${base}/agents/${agent.id}/deploy`, {
     method: "POST",
-    headers: { "x-api-key": key.key },
+    headers: { "x-api-key": key.key, "content-type": "application/json" },
+    // Match the unsandboxed QA deployment so admission reaches the Source permission check.
+    body: JSON.stringify({ development: true }),
     signal: AbortSignal.timeout(30_000),
   });
   assert.equal(denied.status, 403);
@@ -332,6 +398,26 @@ test(
         "openshell-optional-plugin-withdrawal",
       );
     }
+    if (selection.sandboxGithubActions) {
+      await stage(
+        context,
+        "kubernetes/Codex/OpenShell+StrandsBox",
+        "managed GitHub Actions logs and artifact bytes through real Agent turns",
+        async () => {
+          const env = { ...process.env, OCC_TEST_SANDBOX_ACTIONS_REAL: "1" };
+          delete env.NODE_TEST_CONTEXT;
+          const result = await promisify(execFile)(
+            process.execPath,
+            ["--test", "tests/integration/sandbox-github-actions-real.test.ts"],
+            { env, timeout: 1_800_000, maxBuffer: 1024 * 1024 },
+          );
+          assert.match(result.stdout, /\btests 2(?:\r?\n|$)/);
+          assert.match(result.stdout, /(?:skipped|skip) 0/);
+          context.diagnostic(result.stdout);
+        },
+        "sandbox-github-actions",
+      );
+    }
     if (selection.tokenServiceAgent) {
       await stage(
         context,
@@ -367,23 +453,14 @@ test(
         () => runOidcAgentChatScenario(context),
         "oidc-agent-chat",
       );
-      const { runNativeProfileUpgradeScenario } =
-        await import("../helpers/native-profile-upgrade.ts");
-      await stage(
-        context,
-        "kubernetes/OpenClaw",
-        "fixed pre-feature OCE installation upgrades the same retained Agent to delegated native profiles",
-        () => runNativeProfileUpgradeScenario(context),
-        "oidc-agent-chat-upgrade",
-      );
     }
     if (selection.templateResources) {
+      const { verifyOpenShellTemplateResources } =
+        await import("../helpers/openshell-template-resources.mjs");
       const inputs = JSON.parse(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
-      const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-template-resources.mjs");
-      for (const workspaceMode of ["operator", "managed"]) {
+      for (const workspaceMode of ["managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
           context,
@@ -582,6 +659,7 @@ test(
                   scenarios.push([
                     "model-ui",
                     async (agent, step) => {
+                      const dedicated = f.sandbox === "openshell";
                       // Retain the exact revision's redacted cause before ordinary Agent cleanup.
                       const modelStep = (title, action) =>
                         step(title, () => agent.native.withRuntimeFailureLogs(agent, action));
@@ -616,12 +694,22 @@ test(
                               ).activeRevisionId,
                               agent.revision.id,
                             );
+                            assert.equal(
+                              agent.revision.harness.mode,
+                              dedicated ? "dedicated" : "embedded",
+                            );
+                            const native = dedicated
+                              ? await managedOpenClawPod(f, agent)
+                              : gateway.pod;
+                            if (dedicated) {
+                              assert.notEqual(native.metadata.uid, gateway.pod.metadata.uid);
+                            }
                             await f.record(`${preset}-model`, {
                               agentId: agent.id,
                               revisionId: agent.revision.id,
                               gatewayManagedMode: agent.revision.gatewayManagedMode,
                               podUid: gateway.pod.metadata.uid,
-                              nativePodUid: gateway.pod.metadata.uid,
+                              nativePodUid: native.metadata.uid,
                               images: gateway.pod.status.containerStatuses.map(
                                 ({ name, imageID }) => ({
                                   name,
@@ -637,38 +725,25 @@ test(
                         },
                       );
                       await step(
-                        "embedded configured-provider Source and real model turn",
+                        dedicated
+                          ? "dedicated configured-provider Source and real model turn"
+                          : "embedded configured-provider Source and real model turn",
                         async () => {
-                          // Keep the admitted model and Source, changing only the logical provider.
                           const values = structuredClone(agent.configuration.values);
-                          const selected = values.agents.defaults.model;
-                          const primary =
-                            typeof selected === "string" ? selected : selected.primary;
-                          const id = primary.slice(primary.indexOf("/") + 1);
-                          const custom = `configured/${id}`;
-                          values.models.providers = {
-                            configured: {
-                              ...values.models.providers.openai,
-                              apiKey: {
-                                source: "env",
-                                provider: "default",
-                                id: "OCE_MODEL_API_KEY",
-                              },
-                            },
-                          };
-                          values.agents.defaults.model = custom;
-                          values.agents.defaults.models = {
-                            [custom]: {
-                              ...values.agents.defaults.models[primary],
-                              agentRuntime: { id: "openclaw" },
-                            },
-                          };
+                          const custom = configureModelProvider(values, dedicated);
+                          const previousRevision = agent.revision.id;
+                          // An active staged credential cannot be replaced in place.
+                          if (dedicated) {
+                            await stopQaAgent(f, agent);
+                          }
                           await f.api(
                             "PATCH",
                             `/namespaces/${agent.namespaceId}/configurations/${agent.configuration.id}`,
                             { values },
                           );
                           await f.deployAndWait(agent);
+                          assert.notEqual(agent.revision.id, previousRevision);
+                          assert.deepEqual(agent.revision.harnessAuth, agent.harnessAuth);
                           const gateway = await f.gatewayUrl(agent);
                           try {
                             await assertGatewayModelTurn({
@@ -685,7 +760,7 @@ test(
                           } finally {
                             await gateway.close();
                           }
-                          await f.record("embedded-configured-provider", {
+                          await f.record(`${agent.revision.harness.mode}-configured-provider`, {
                             agentId: agent.id,
                             revisionId: agent.revision.id,
                             model: custom,
@@ -745,7 +820,7 @@ test(
                               false,
                             );
                             assert.ok(baseline.includes('model_provider = "openai-compatible"'));
-                            assert.equal(agent.harnessAuth.method, "api_key");
+                            assert.equal(agent.harnessAuth.method, "credential_source");
                           },
                         );
                         for (const enabled of [false, true]) {

@@ -62,58 +62,24 @@ the console. Use the operator workflow for those Agents.
 
 ### Harness authentication
 
-**Authentication source** determines how the harness gets model credentials:
+**Authentication source** selects how the Harness authenticates with the model provider.
 
-| Choice                           | Required input and effect                                                                                         |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **None**                         | No binding; deployment remains blocked.                                                                           |
-| **API key**                      | Select a Namespace Secret containing the API key, or create one through the picker.                               |
-| **Service Accounts**             | Select a Namespace Secret containing a service account token; available for the Codex Harness.                    |
-| **Credential Source**            | Select a compatible ready Source; Embedded OpenClaw requires supported static Source delivery.                    |
-| **ChatGPT OAuth (Experimental)** | Codex Harness only: sign in through a device code; see [credential lifecycle](../deploy/credential-lifecycle.md). |
-| **Operator-managed credentials** | Credentials configured on the runtime host; OCC does not validate them.                                           |
-| **ChatGPT service account**      | Select an already issued account in this Namespace. This selector does not create an account.                     |
+| Choice                           | Input                                                                                                            |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **API key**                      | Select a compatible ready static Credential Source, or create one with a write-only API key.                     |
+| **Service Accounts**             | For Codex, select or create an imported static `codex-pat` Credential Source.                                    |
+| **Credential Source**            | Select a compatible existing model Source, including supported built-in Codex OAuth.                             |
+| **ChatGPT OAuth (Experimental)** | Complete the supported Codex device-code sign-in. See [credential lifecycle](../deploy/credential-lifecycle.md). |
+| **Operator-managed credentials** | Use credentials configured by the runtime operator.                                                              |
+| **ChatGPT service account**      | Select an already issued account in the Namespace.                                                               |
 
-For Embedded OpenClaw, use a ready static Credential Source in the Agent Namespace. This option appears only when the Installation reports support for direct model Source delivery. Source `read` permits discovery; saving the binding requires exact Source `operate`. Embedded is a testing mode: the Gateway and its tools can read the usable model key, and Connection Template routes do not restrict its use. A credential update requires a managed redeployment. Renewable Sources are unavailable in this mode.
+The selected delivery profile determines compatibility. A managed Proxy requires its matching model preset or supported OAuth login. The older interceptor accepts only a plain static API key Source.
 
-In any Secret picker, typing a Secret's exact name selects it when you press
-Enter or leave the field, as choosing its suggestion does; other text restores
-the bound Secret.
-Choose **Refresh Secret list** to find a Secret created in another tab or retry a
-failed list read. It preserves your search, focus, and staged choices without saving.
-The highlighted Secret stays highlighted by identity; if removed, choose again before
-pressing Enter. Refresh is unavailable while a read is pending; repeated activation is not queued.
-Existing access restrictions still apply.
+For direct Codex and Embedded OpenClaw, select [Development mode](../../reference/agents/deployment.md#development-mode) each time you deploy. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded OpenClaw accepts static API keys, including approved static Template Sources. It rejects PATs and renewable credentials. Its Gateway and tools can read the key directly, so Template routes cannot restrict its use.
 
-**Save authentication source** saves the Agent binding for a future deployment.
-It needs Agent `update`, Configuration `read`, `operate` on each Secret and credential source
-that the Agent and its Configuration bind, and `read` on a ChatGPT service account it uses;
-without them, the source is read-only and a note names what is missing.
-For API keys and Service Accounts tokens, it also grants the Agent access to
-that exact Secret. Granting needs Installation `administer`. When a member saves
-the source, the binding saves, but the member's session sends no grant. The form
-stays editable and says that deploying checks the Agent's access: if the Agent
-cannot use the Secret, ask an Installation administrator to give the Agent
-`operate` on it, for example by opening the Agent's Credentials and selecting
-**Save authentication source**. **Deploy new version** stays available. When an administrator opens Credentials, the tab reads Namespace IAM, says
-when that grant is missing and holds **Deploy new version** until it is granted.
-When your access no longer includes updating this Agent, the warning asks an
-Installation administrator to grant it.
-If the grant was already in place, **Reload authentication source** clears the
-warning. If a grant request is refused or its outcome is lost, the console says
-so and offers **Retry credential access**.
-The retry checks the saved binding and does not resave it. If the
-binding changed, or the save outcome is unknown, use **Reload authentication source** first.
-Deploying needs exact `operate` on each referenced Source and any direct Harness Secret.
-A denied Harness Secret disables **Deploy new version** and names the readable Secret.
-A bound Secret you cannot read is not named: the button is disabled and asks for
-Secret `read` and `operate` on it. The Secret field says its name is unavailable.
-Other deployment authorization failures remain visible beside **Deploy new version**;
-check both your deployment permission and the Agent's credential access.
-Changing between **API key** and **Service Accounts** clears the selected Secret
-so a token is not silently reused for another authentication method. The account
-availability message describes discovery, not model readiness.
-See [harness authentication](../../reference/harness-execution.md#harness-authentication).
+Source `read` permits discovery. Saving an existing binding requires Agent `update`, Configuration `read`, exact Source `operate`, and any other existing bound-resource authority checked by the API. A known Source reference does not require metadata discovery. **Save authentication source** saves the canonical Source binding for a future deployment and preserves unrelated Source bindings. Source updates require a redeployment.
+
+Deployment admission checks exact caller Source authority and delegates Agent access where native transactional IAM supports it. The Console retains explicit Source grant and **Retry credential access** for managed profiles that require it. After an uncertain save, use **Reload authentication source** before retrying. Saving a Source or grant does not establish provider acceptance or runtime readiness. See [Harness authentication](../../reference/harness-execution.md#harness-authentication).
 
 <a id="channel-secrets" class="anchor-alias"></a>
 

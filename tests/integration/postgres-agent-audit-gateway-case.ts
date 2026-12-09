@@ -26,6 +26,7 @@ import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs
 import { selfSigned } from "../helpers/certificates.ts";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { checkManagedMcpAudit } from "./postgres-agent-audit-mcp-case.ts";
 import { checkOpenShellHeadroom, checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
 import { checkToolAudit } from "./postgres-agent-audit-tools-case.ts";
@@ -147,7 +148,7 @@ export async function checkGatewayAudit(
     codex: AgentRevision;
     replacementId: string;
     actorId: string;
-    readPage: (agentId: string, cursor?: string) => Promise<AgentAuditPage>;
+    readPage: (agentId: string, cursor?: string, projectionVersion?: 6) => Promise<AgentAuditPage>;
     warnings: () => readonly Readonly<Record<string, unknown>>[];
   },
 ) {
@@ -456,6 +457,10 @@ export async function checkGatewayAudit(
   const replayRoute = `${route}/replay`;
 
   // A revocation waits for an append that has already authenticated on this credential.
+  await waitUntil(
+    "earlier background audit deliveries to settle",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   await withPool(migrationUrl, async (migrator) => {
     const holder = await migrator.connect();
     let pending: ReturnType<typeof post> | undefined;
@@ -641,7 +646,7 @@ export async function checkGatewayAudit(
     token: replacement.token,
     agentId: revision.agentId,
     revisionId: replacementId,
-    readPage: (cursor?: string) => input.readPage(revision.agentId, cursor),
+    readPage: (cursor, version) => input.readPage(revision.agentId, cursor, version),
   });
   const linkedEvent = events.find(
     (entry) =>
@@ -686,7 +691,14 @@ export async function checkGatewayAudit(
     requestId: `req_${randomUUID()}`,
     details: { ...terminal.details, completionIdHash: unmatchedHash },
   };
+  const expectRecorded = (id: string) =>
+    waitUntil(
+      "the chat observation to reach PostgreSQL",
+      async () =>
+        (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [id])).rowCount === 1,
+    );
   await state.auditSink.append(unmatched);
+  await expectRecorded(unmatched.id);
   const unmatchedEvent = (await input.readPage(revision.agentId)).events.find(
     (entry) => entry.id === unmatched.id,
   );
@@ -694,6 +706,7 @@ export async function checkGatewayAudit(
   assert.equal(unmatchedEvent.completionIdHash, unmatchedHash);
   assert.equal(unmatchedEvent.turnId, undefined);
   await state.auditSink.append(terminal);
+  await expectRecorded(terminal.id);
   const pending = (await input.readPage(revision.agentId)).events.find(
     (entry) => entry.event === "http_chat" && entry.requestId === requestId,
   );
@@ -864,14 +877,22 @@ export async function checkGatewayAudit(
   );
   // The Sandbox case ends by removing this grant. Restore it for the headroom cases below.
   await state.registerGatewayRuntimeGrant(replacement.grant, registration(replacement.token));
+  // Events and content descriptors share the metadata budget. Measure both before
+  // each case because writes and PostgreSQL maintenance can change their sizes.
+  const startAtUsage = async (percent: bigint) => {
+    const used = await pool.query<{ bytes: string }>(
+      "SELECT occ.audit_metadata_used_bytes()::text AS bytes",
+    );
+    return input.startCappedApp((BigInt(used.rows[0]!.bytes) * 100n) / percent);
+  };
   await checkOpenShellHeadroom({
     pool,
     state,
     revision: { ...revision, id: replacementId },
-    startCapped: async (maxBytes) => {
-      const capped = await input.startCappedApp(maxBytes);
+    startCapped: async () => {
+      const capped = await startAtUsage(80n);
       const listener = await startListener(t, capped.app);
-      return { post: listener.post, postResponse: listener.postResponse, pool: capped.pool };
+      return { postResponse: listener.postResponse, state: capped.state };
     },
     post,
     gateway: {
@@ -881,21 +902,20 @@ export async function checkGatewayAudit(
     warnings: input.warnings,
   });
 
-  // Gateway rows stop at 90 % of the shared audit storage limit. Size the limit so the
-  // table is already past 90 % but below the limit: the Gateway row is refused with a
-  // status it retries, and a Control Plane covered row still fits.
-  const used = await pool.query<{ size: string }>(
-    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
-  );
-  const capped = await input.startCappedApp((BigInt(used.rows[0]!.size) * 10n) / 9n);
+  // At 90% Gateway writes stop, but a Control Plane observation must still fit.
+  const capped = await startAtUsage(90n);
   const cappedReceiver = await startListener(t, capped.app);
   const refused = { ...envelope(), ...session, action: "openclaw.runtime.session.started" };
-  assert.equal(await cappedReceiver.post(refused, replacement.token), 503);
+  const rejection = await cappedReceiver.postResponse(refused, replacement.token);
+  assert.equal(rejection.status, 503, rejection.body);
+  assert.equal(JSON.parse(rejection.body).error.code, "DEPENDENCY_UNAVAILABLE");
   const headroomChat = { ...terminal, id: `aud_${randomUUID()}`, requestId: `req_${randomUUID()}` };
   await capped.state.auditSink.append(headroomChat);
-  assert.equal(
-    (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id])).rowCount,
-    1,
+  await waitUntil(
+    "the headroom chat observation to reach PostgreSQL",
+    async () =>
+      (await capped.pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id]))
+        .rowCount === 1,
   );
   // The refused event is intact and stores normally under the default limit.
   assert.equal(await post(refused, replacement.token), 204);

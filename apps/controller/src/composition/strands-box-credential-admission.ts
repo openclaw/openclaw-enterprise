@@ -1,127 +1,29 @@
-import { isDeepStrictEqual } from "node:util";
 import {
-  isCanonicalRepositoryGrantList,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AgentRevision,
-  type DeploymentRequestMatch,
-  type RepositoryNetworkGrant,
+  type RepositoryAccess,
 } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-enterprise/occ";
 
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
-import {
-  githubCredentialRule,
-  githubIssueCreationRequest,
-  githubRepositoryReadForAgent,
-  type GitHubRepositoryRegistry,
-} from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
-import { gitOperationsForGrant } from "../drivers/sandbox/strands-box/config.ts";
 import {
   STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
   validateStockRevision,
 } from "../drivers/sandbox/strands-box/model.ts";
-import { resolveStagedRepositoryEligibility } from "./openshell-credential-admission.ts";
 
-function hasEmptyRepositorySelection(repositoryAccess: unknown): boolean {
+function hasEmptyRepositorySelection(access: RepositoryAccess | undefined): boolean {
+  // OCC validates saved assignments. An editor can remove every repository
+  // while keeping the versioned Client and installation for future selections.
   return (
-    repositoryAccess === undefined ||
-    isDeepStrictEqual(repositoryAccess, {
-      defaultProfile: "github-repository",
-      repositories: [],
-    })
+    access === undefined ||
+    (access.defaultProfile === "github-repository" &&
+      access.repositories.length === 0 &&
+      (access.githubAppClientId === undefined ||
+        (access.githubInstallationId !== undefined && access.assignmentVersion !== undefined)))
   );
-}
-
-/** Build whole-Agent Git smart-HTTP request matches for canonical GitHub repository grants. */
-export function strandsBoxRepositoryCredentialRequests(
-  grants: readonly RepositoryNetworkGrant[],
-): readonly DeploymentRequestMatch[] {
-  if (
-    !isCanonicalRepositoryGrantList(grants) ||
-    grants.length === 0 ||
-    grants.some(
-      ({ apiLimits }) =>
-        (apiLimits?.issues !== undefined && apiLimits.issues !== "none") ||
-        (apiLimits?.pull_requests !== undefined && apiLimits.pull_requests !== "none"),
-    )
-  ) {
-    throw new Error("Expected finite canonical Git-only repository grants.");
-  }
-  return grants.flatMap(({ repository, access }) =>
-    gitOperationsForGrant(repository, access).map((operation): DeploymentRequestMatch => ({
-      subject: "agent",
-      host: "github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", ...operation },
-    })),
-  );
-}
-
-export function strandsBoxPullRequestCreationRequest(repository: string): DeploymentRequestMatch {
-  return {
-    subject: "agent",
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },
-  };
-}
-
-export function strandsBoxRepositoryMetadataRequest(repository: string): DeploymentRequestMatch {
-  return {
-    subject: "agent",
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}` },
-  };
-}
-
-export function hasGitHubApiEndpoint(sandbox: StrandsBoxSandboxDriver) {
-  return sandbox.configuredNetworkEndpoints.some(
-    ({ host, ports }) => host === "api.github.com" && ports.includes(443),
-  );
-}
-
-/** Revalidate a GitHub App Source and Agent grants for whole-Agent Strands Box delivery. */
-export function admitStrandsBoxRepositoryCredentials(
-  registry: GitHubRepositoryRegistry | undefined,
-  input: Parameters<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>>[0],
-): ReturnType<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>> {
-  try {
-    const sandbox = input.sandbox;
-    if (
-      !(sandbox instanceof StrandsBoxSandboxDriver) ||
-      !sandbox.agentResponsesGrant?.allowRepositoryAccess
-    ) {
-      return undefined;
-    }
-    const eligibility = resolveStagedRepositoryEligibility(registry, input);
-    if (!eligibility) {
-      return undefined;
-    }
-    const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
-    const apiEndpointConfigured = hasGitHubApiEndpoint(sandbox);
-    const apiRequests = apiEndpointConfigured
-      ? [
-          ...eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest),
-          ...eligibility.issueRepositories.map((repository) =>
-            githubIssueCreationRequest(repository, { subject: "agent" }),
-          ),
-          ...eligibility.reads.map(githubRepositoryReadForAgent),
-        ]
-      : [];
-    const publicNetworkRequests = apiEndpointConfigured
-      ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
-      : [];
-    return {
-      credentialRequests: [...gitRequests, ...apiRequests].map(githubCredentialRule),
-      publicNetworkRequests,
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 type GrantInput = Parameters<NonNullable<ControllerOptions["agentModelGrant"]>>[0];
@@ -144,11 +46,17 @@ export function strandsBoxAgentModelGrant({
       return false;
     }
     try {
+      const egressMode =
+        sandbox instanceof StrandsBoxSandboxDriver ? sandbox.networkEgressMode : undefined;
       return (
         validateStockRevision(revision, {
           endpoints:
             sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
           allowRepositoryAccess: grant.allowRepositoryAccess,
+          // Saved-revision reconciliation preserves frozen Actions downloads even if the
+          // admission-only opt-out (grant.allowActionsDownloads: false) is later toggled.
+          allowActionsDownloads: grant.allowRepositoryAccess && egressMode === "public-https-443",
+          egressMode,
         }).sourceId === grant.sourceId
       );
     } catch {
@@ -161,9 +69,8 @@ export function strandsBoxAgentModelGrant({
     "agentId" in agent
       ? matchesRevision(agent)
       : (() => {
-          const hasRepository = !hasEmptyRepositorySelection(agent.repositoryAccess);
           const validRepositorySelection =
-            !hasRepository ||
+            hasEmptyRepositorySelection(agent.repositoryAccess) ||
             (grant.allowRepositoryAccess &&
               typeof agent.repositoryAccess?.githubAppClientId === "string" &&
               agent.repositoryAccess.githubAppClientId.length > 0 &&
@@ -204,7 +111,7 @@ export function strandsBoxAgentModelGrant({
 
 type DeploymentSupportInput = Parameters<
   NonNullable<ControllerOptions["supportsCredentialDeployment"]>
->[0];
+>[0] & { readonly enforceAdmissionOptOut?: boolean };
 
 export function supportsStrandsBoxCredentialDeployment(input: DeploymentSupportInput): boolean {
   const { sandbox, proxy } = input;
@@ -222,14 +129,22 @@ export function supportsStrandsBoxPair({
   grant,
   policy,
   explain,
+  enforceAdmissionOptOut,
+  deploymentGrants,
 }: {
   sandbox: StrandsBoxSandboxDriver;
   proxy: StrandsBoxCredentialProxyDriver;
   grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
   policy: DeploymentSupportInput["policy"];
   explain?: DeploymentSupportInput["explain"];
+  enforceAdmissionOptOut?: boolean;
+  deploymentGrants?: DeploymentSupportInput["deploymentGrants"];
 }): boolean {
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
+  const allowActionsDownloads =
+    enforceAdmissionOptOut === false
+      ? grant.allowRepositoryAccess && sandbox.networkEgressMode === "public-https-443"
+      : grant.allowActionsDownloads;
   return (
     proxy.isPairedWith(sandbox) &&
     model?.sourceRef.id === grant.sourceId &&
@@ -240,6 +155,9 @@ export function supportsStrandsBoxPair({
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
       ...(explain ? { explain } : {}),
+      allowActionsDownloads,
+      deploymentGrants,
+      egressMode: sandbox.networkEgressMode,
     })
   );
 }

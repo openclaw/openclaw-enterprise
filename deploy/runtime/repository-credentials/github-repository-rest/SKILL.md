@@ -1,6 +1,6 @@
 ---
 name: github-repository-rest
-description: Read this skill first to open a GitHub pull request or draft PR. Use gh api for publication. Also covers reading private issues and pull requests on OpenShell and creating issues when authorized.
+description: Read this skill first for GitHub Actions logs and artifacts, private issues and pull requests, or to open a pull request or draft PR. Use gh api for publication and downloads with the managed credential placeholder.
 ---
 
 ## Prepare the credential placeholder
@@ -20,6 +20,38 @@ if [ -z "$marker" ]; then
   exit 1
 fi
 ```
+
+## Download GitHub Actions logs and artifacts
+
+Use the managed placeholder prepared above and the verified `owner/repo` from
+the Agent's Repositories selection. The Actions grant permits GET requests in
+the run, job and artifact families. It does not permit workflow changes or
+other write requests. Keep response headers and signed download URLs out of
+tool output and chat.
+
+For a selected run, list its artifacts without printing download URLs:
+
+```sh
+GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
+  "repos/$repo/actions/runs/$run_id/artifacts" \
+  --jq '.artifacts[] | {id, name, expired}'
+```
+
+Download a selected job's log and an unexpired artifact to new files in a private
+directory. Preserve raw bytes with `--allow-escape-sequences` only when redirecting
+to these files; never send that output to the terminal or chat.
+
+```sh
+umask 077
+GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET --allow-escape-sequences \
+  "repos/$repo/actions/jobs/$job_id/logs" > "$log_file"
+GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET --allow-escape-sequences \
+  "repos/$repo/actions/artifacts/$artifact_id/zip" > "$artifact_zip"
+```
+
+Use positive decimal IDs returned by GitHub. `gh` follows the download redirect;
+the storage request uses no GitHub credential. Stop on a denied request, missing
+placeholder or expired artifact. Do not substitute another credential or host.
 
 ## Read private issues and pull requests
 

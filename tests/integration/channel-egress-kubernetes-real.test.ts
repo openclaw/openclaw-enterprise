@@ -115,7 +115,11 @@ async function readDeploymentStatus(request: Request, agentPath: string, revisio
   );
   const status = work.status;
   if (status === "queued" || status === "running") {
-    return status;
+    const nextAttemptAt = asRecord(work.progress)?.nextAttemptAt;
+    return {
+      status,
+      nextAttemptAt: typeof nextAttemptAt === "string" ? Date.parse(nextAttemptAt) : null,
+    };
   }
   assert.ok(status === "succeeded", "Gateway deployment failed or returned an unknown status.");
   const current = await request("GET", agentPath).catch(() =>
@@ -129,7 +133,7 @@ async function readDeploymentStatus(request: Request, agentPath: string, revisio
       agent.activeRevisionId === revisionId,
     "The completed Gateway deployment must be active.",
   );
-  return status;
+  return { status, nextAttemptAt: null };
 }
 
 // The worker can replace a prepared Gateway after publishing the active revision.
@@ -139,16 +143,35 @@ async function waitForDeployment(
   revisionId: string,
   phase?: "Agent A's replacement" | "the queued candidate's retry",
 ) {
+  // The two deliberate refusals can leave the candidate in PostgreSQL backoff
+  // even after a listener is free. Allow at most one queue backoff in total.
+  const queuedCandidate = phase === "the queued candidate's retry";
+  const deploymentMs = 240_000;
+  const maxBackoffMs = 300_000;
+  const startedAt = Date.now();
+  let backoffMs = 0;
   let description = "Gateway deployment to finish";
   await waitFor(
     () => description,
     async () => {
-      const status = await readDeploymentStatus(request, agentPath, revisionId);
+      const { status, nextAttemptAt } = await readDeploymentStatus(request, agentPath, revisionId);
       if (phase) {
         description = `${phase} to finish (last Gateway deployment status was ${status})`;
       }
+      if (queuedCandidate && status !== "succeeded") {
+        const now = Date.now();
+        if (nextAttemptAt !== null && nextAttemptAt > now) {
+          backoffMs = Math.max(backoffMs, Math.min(nextAttemptAt - now, maxBackoffMs));
+          description += `, next attempt at ${new Date(nextAttemptAt).toISOString()}`;
+        }
+        assert.ok(
+          now - startedAt < deploymentMs + backoffMs,
+          `Timed out waiting for ${description}.`,
+        );
+      }
       return status === "succeeded";
     },
+    queuedCandidate ? deploymentMs + maxBackoffMs : undefined,
   );
 }
 
@@ -440,6 +463,7 @@ test(
           configurationId: record(created.data).id,
           executionMode: "dedicated",
           harnessAuth: agentA.harnessAuth,
+          credentialSources: agentA.credentialSources,
           ...(typeof agentA.gatewayManagedMode === "boolean"
             ? { gatewayManagedMode: agentA.gatewayManagedMode }
             : {}),
@@ -459,6 +483,7 @@ test(
         const deployed = await topology.adminRequest(
           "POST",
           `/namespaces/${namespaceId}/agents/${id}/deploy`,
+          { development: true },
         );
         assert.equal(deployed.status, 202);
         return { id, revisionId: text(record(deployed.data).id) };
@@ -467,6 +492,7 @@ test(
     const originalRules = new SlackChannelDriver().enableRouting();
     const slackAddress = (await lookup("slack.com", { family: 4 })).address;
     const slackNetwork = `${slackAddress.split(".").slice(0, 3).join(".")}.0/24`;
+    assert.ok(topology.approvedClient, "The private address denial needs the approved client Pod.");
     const privatePodAddress = text(
       record(record(await resource("pod", topology.approvedClient, platformNamespace)).status)
         .podIP,
@@ -852,6 +878,7 @@ test(
     const replacement = await topology.adminRequest(
       "POST",
       `/namespaces/${namespaceId}/agents/${agentAId}/deploy`,
+      { development: true },
     );
     assert.equal(replacement.status, 202);
     const replacementId = text(record(replacement.data).id);
@@ -968,8 +995,8 @@ test(
     let details = "the retried Gateway";
     const observe = async () => {
       assert.ok(
-        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId)) ===
-          "succeeded",
+        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId))
+          .status === "succeeded",
         "The retried deployment must remain complete.",
       );
       assert.ok(
@@ -1354,7 +1381,7 @@ test(
       async () => (await listWorkerPods()).length === 0,
     );
     const beforeValidation = proxy.observations.length;
-    const deployed = await topology.request("POST", `${path}/deploy`);
+    const deployed = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(deployed.status, 202);
     assert.equal(
       proxy.observations.length,
@@ -1751,6 +1778,7 @@ test(
       configurationId: peerConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: agent.harnessAuth,
+      credentialSources: agent.credentialSources,
       ...(typeof agent.gatewayManagedMode === "boolean"
         ? { gatewayManagedMode: agent.gatewayManagedMode }
         : {}),
@@ -1763,7 +1791,9 @@ test(
       (await topology.adminRequest("POST", `${peerPath}/runtime-credentials`, {})).status,
       200,
     );
-    const peerDeploy = await topology.adminRequest("POST", `${peerPath}/deploy`);
+    const peerDeploy = await topology.adminRequest("POST", `${peerPath}/deploy`, {
+      development: true,
+    });
     assert.equal(peerDeploy.status, 202);
     await waitForDeployment(topology.adminRequest, peerPath, peerDeploy.data.id);
     const peerPods = rows(
@@ -2074,7 +2104,7 @@ test(
       (await topology.request("PATCH", path, { networkProxy: badSelection })).status,
       200,
     );
-    const badDeploy = await topology.request("POST", `${path}/deploy`);
+    const badDeploy = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(badDeploy.status, 202);
     await waitForDeployment(topology.request, path, badDeploy.data.id);
     const badPod = await waitFor("bad-certificate Gateway readiness", async () => {
@@ -2143,7 +2173,7 @@ test(
     assert.equal(cleared.status, 200);
     const retained = await topology.request("GET", `${path}/revisions/${deployed.data.id}`);
     assert.deepEqual(retained.data.networkProxy, selection);
-    const recovery = await topology.request("POST", `${path}/deploy`);
+    const recovery = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(recovery.status, 202);
     await waitForDeployment(topology.request, path, recovery.data.id);
     const recovered = await topology.request("GET", `${path}/revisions/${recovery.data.id}`);
@@ -2292,7 +2322,7 @@ test(
       ).status,
       200,
     );
-    const refused = await topology.adminRequest("POST", `${path}/deploy`);
+    const refused = await topology.adminRequest("POST", `${path}/deploy`, { development: true });
     assert.equal(refused.status, 202);
     const refusedId = text(refused.data.id);
     await waitFor("Compute to refuse malformed Basic material", async () => {

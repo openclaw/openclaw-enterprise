@@ -11,6 +11,7 @@ import { PERMISSION_ACTIONS, RESOURCE_KINDS } from "../../packages/contracts/src
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { listen } from "../helpers/listen.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 import {
@@ -21,7 +22,6 @@ import {
   BUNDLE_FORMAT,
   checkImport,
   createOccApi,
-  currentHarnessAuth,
   discardTenants,
   exportTenants,
   importTenants,
@@ -78,7 +78,16 @@ async function createFixture() {
     administratorPermissions: RESOURCE_KINDS.flatMap((resourceKind) =>
       PERMISSION_ACTIONS.map((action) => ({ action, resourceKind })),
     ),
-    computeDriver: createReadyComputeDriver("compute-split-layout-tenants"),
+    // The restore exercises OCC draft admission and persistence. The fixture
+    // represents a Compute installation that admits this proxy endpoint.
+    computeDriver: createReadyComputeDriver("compute-split-layout-tenants", {
+      async admitGatewayChannelProxy({ url }: { url: string }) {
+        assert.equal(url, "https://proxy.example:8443");
+        return "fixture-endpoint";
+      },
+    }),
+    gatewayStartupSourceDelivery: (compute, owner) =>
+      compute.id === "compute-split-layout-tenants" && owner.implementation === "occ/token-service",
     secretDriver: createTestSecretDriver(),
   });
   const bootstrap = await request(fixture.app, "/installation/bootstrap", {
@@ -92,6 +101,7 @@ async function createFixture() {
   });
   const controller = fixture.controller;
   assert.ok(controller instanceof OpenClawController);
+  await ensureStaticTokenService(controller, fixture.platformState);
   return { ...fixture, api, controller };
 }
 
@@ -141,9 +151,10 @@ async function seedTenant(fixture: Fixture) {
   const namespace = await created(fixture, "/namespaces", { name: "team-a" });
   await markReady(fixture, namespace.id);
   const base = `/namespaces/${namespace.id}`;
-  const secret = await created(fixture, `${base}/secrets`, {
+  const source = await created(fixture, `${base}/credential-sources`, {
     name: "model-key",
-    value: "old-value",
+    type: "static",
+    secret: "old-value",
   });
   const configuration = await created(fixture, `${base}/configurations`, {
     kind: "agent",
@@ -152,9 +163,10 @@ async function seedTenant(fixture: Fixture) {
   const createdAgent = await created(fixture, `${base}/agents`, {
     name: "a1",
     harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: secret.id },
+      method: "credential_source",
+      sourceId: source.id,
     },
+    credentialSources: [{ sourceId: source.id }],
     configurationId: configuration.id,
   });
   const agent = { ...createdAgent, servicePrincipalId: string(createdAgent.servicePrincipalId) };
@@ -170,10 +182,10 @@ async function seedTenant(fixture: Fixture) {
     resourceKind: "configuration",
     resourceId: configuration.id,
   });
-  return { namespace, secret, configuration, agent, role, binding };
+  return { namespace, source, configuration, agent, role, binding };
 }
 
-test("export reads every tenant resource the import needs, without Secret values", async () => {
+test("export reads every tenant resource the import needs, without Source values", async () => {
   const fixture = await createFixture();
   const seeded = await seedTenant(fixture);
   const bundle = await exportTenants(fixture.api);
@@ -181,7 +193,10 @@ test("export reads every tenant resource the import needs, without Secret values
   const tenant = bundle.namespaces.find(({ name }) => name === "team-a");
   assert.ok(tenant);
   assert.equal(tenant.id, seeded.namespace.id);
-  assert.deepEqual(tenant.secrets, [{ id: seeded.secret.id, name: "model-key" }]);
+  assert.deepEqual(
+    tenant.credentialSources.map(({ id, name }) => ({ id, name })),
+    [{ id: seeded.source.id, name: "model-key" }],
+  );
   assert.doesNotMatch(JSON.stringify(bundle), /old-value/u);
   assert.deepEqual(
     tenant.configurations.map(({ id }) => id),
@@ -198,8 +213,8 @@ test("export reads every tenant resource the import needs, without Secret values
         id: seeded.agent.id,
         configurationId: seeded.configuration.id,
         harnessAuth: {
-          method: "api_key",
-          source: { kind: "secret", namespaceId: seeded.namespace.id, id: seeded.secret.id },
+          method: "credential_source",
+          sourceId: seeded.source.id,
         },
       },
     ],
@@ -326,22 +341,6 @@ test("export reads every tenant resource the import needs, without Secret values
     [{ action: "read", resourceKind: " " }],
     Array.from({ length: 65 }, () => ({ action: "read", resourceKind: "configuration" })),
   ];
-  const sourceId = "cs_00000000-0000-4000-8000-000000000001";
-  // This fixture selects no Credential Gateway. The source is a local bundle
-  // record shaped by CredentialSourceSchema, not proof of source registration.
-  const offlineSource = {
-    id: sourceId,
-    namespaceId: seeded.namespace.id,
-    name: "model-account",
-    type: "openai",
-    ownerCapability: "credential_gateway",
-    config: {},
-    secrets: {
-      api_key: { kind: "secret", namespaceId: seeded.namespace.id, id: seeded.secret.id },
-    },
-    state: "ready",
-    ref: { kind: "credential_source", namespaceId: seeded.namespace.id, id: sourceId },
-  };
   const incompleteFields = [
     ...invalidPermissions.map((value) => ({
       field: "roles" as const,
@@ -377,9 +376,6 @@ test("export reads every tenant resource the import needs, without Secret values
   for (const { field, property, value, diagnostic } of incompleteFields) {
     const incomplete = structuredClone(bundle);
     const selected = incomplete.namespaces.find(({ id }) => id === seeded.namespace.id)!;
-    if (field === "credentialSources") {
-      selected.credentialSources = [structuredClone(offlineSource)];
-    }
     const record = selected[field][0]!;
     if (value === undefined) {
       delete record[property];
@@ -479,6 +475,19 @@ test("export reads every tenant resource the import needs, without Secret values
 test("import re-creates tenants under new IDs, waits for readiness, and resumes", async () => {
   const fixture = await createFixture();
   const seeded = await seedTenant(fixture);
+  const proxy = await created(fixture, `/namespaces/${seeded.namespace.id}/credential-sources`, {
+    name: "proxy-account",
+    type: "static",
+    secret: "old-proxy-value",
+  });
+  const proxyUrl = "https://proxy.example:8443";
+  await fixture.api.expect(
+    "PATCH",
+    `/namespaces/${seeded.namespace.id}/agents/${seeded.agent.id}`,
+    {
+      networkProxy: { url: proxyUrl, credentialSourceId: proxy.id },
+    },
+  );
   const account = await created(fixture, `/namespaces/${seeded.namespace.id}/service-accounts`, {
     name: "managed-harness",
   });
@@ -493,29 +502,20 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
       },
     },
   });
-  const legacyPreset = await created(fixture, `/namespaces/${seeded.namespace.id}/presets`, {
-    name: "released-managed-harness-preset",
-    template: preset.template,
-  });
   const bundle = await exportTenants(fixture.api);
-  // The released bundle used this retired spelling; the importer upgrades it to codex_pat.
-  const legacyPresetResource = bundle.namespaces
-    .find(({ id }) => id === seeded.namespace.id)
-    ?.presets.find(({ id }) => id === legacyPreset.id);
-  assert.ok(legacyPresetResource);
-  const legacyTemplate = object(object(legacyPresetResource.template).agent);
-  legacyTemplate.harnessAuth = {
-    method: "chatgpt_service_account",
-    serviceAccountId: account.id,
-  };
   const others = bundle.namespaces.map(({ name }) => name).filter((name) => name !== "team-a");
   assert.ok(others.length > 0, "bootstrap's default Namespace is in the bundle too");
   // A deleted Namespace's name stays reserved, so the copy is renamed; the rest are skipped.
   const names = { "team-a": "team-a restored" };
   const scope = { names, skip: others };
-  assert.deepEqual(checkImport(bundle, {}), ["no value for Secret team-a/model-key"]);
-  await assert.rejects(importTenants(fixture.api, bundle, {}, scope), /no value for Secret/u);
-  const values = { "team-a": { "model-key": "new-value" } };
+  assert.deepEqual(checkImport(bundle, { "team-a": { "proxy-account": "new-proxy-value" } }), [
+    "no value for Credential Source team-a/model-key",
+  ]);
+  await assert.rejects(
+    importTenants(fixture.api, bundle, {}, scope),
+    /no value for Credential Source/u,
+  );
+  const values = { "team-a": { "model-key": "new-value", "proxy-account": "new-proxy-value" } };
   let saved: SavedState = { ids: {}, deployed: [] };
   const options = {
     ...scope,
@@ -540,22 +540,30 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
   assert.deepEqual(first.pendingNamespaces, [`team-a restored (${namespaceId})`]);
 
   await markReady(fixture, namespaceId);
-  // An earlier run created this Secret but stopped before saving its ID.
-  const interrupted = await created(fixture, `/namespaces/${namespaceId}/secrets`, {
+  // An earlier run created this Source but stopped before saving its ID.
+  const interrupted = await created(fixture, `/namespaces/${namespaceId}/credential-sources`, {
     name: "model-key",
-    value: "new-value",
+    type: "static",
+    secret: "new-value",
   });
+  await assert.rejects(
+    importTenants(fixture.api, bundle, values, { ...options, state: saved }),
+    /Verify the restored Source/u,
+  );
+  saved.ids[seeded.source.id] = interrupted.id;
   const second = await importTenants(fixture.api, bundle, values, { ...options, state: saved });
   assert.equal(second.complete, true);
   const namespaces = resources((await request(fixture.app, "/namespaces")).payload.data);
   assert.equal(namespaces.filter(({ name }) => name === "team-a restored").length, 1);
 
   const base = `/namespaces/${namespaceId}`;
-  const secrets = resources((await request(fixture.app, `${base}/secrets`)).payload.data);
-  assert.deepEqual(
-    secrets.map(({ id, name }) => ({ id, name })),
-    [{ id: interrupted.id, name: "model-key" }],
+  const sources = resources(
+    (await request(fixture.app, `${base}/credential-sources`)).payload.data,
   );
+  assert.deepEqual(Object.fromEntries(sources.map(({ id, name }) => [name, id])), {
+    "model-key": interrupted.id,
+    "proxy-account": saved.ids[proxy.id],
+  });
   const configuration = createdResource(
     (await request(fixture.app, `${base}/configurations/${saved.ids[seeded.configuration.id]}`))
       .payload.data,
@@ -565,9 +573,10 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
     (await request(fixture.app, `${base}/agents/${saved.ids[seeded.agent.id]}`)).payload.data,
   );
   assert.deepEqual(agent.harnessAuth, {
-    method: "api_key",
-    source: { kind: "secret", namespaceId, id: saved.ids[seeded.secret.id] },
+    method: "credential_source",
+    sourceId: saved.ids[seeded.source.id],
   });
+  assert.deepEqual(agent.networkProxy, { url: proxyUrl, credentialSourceId: saved.ids[proxy.id] });
   assert.equal(agent.name, "a1");
   assert.equal(agent.configurationId, configuration.id);
   assert.notEqual(agent.servicePrincipalId, seeded.agent.servicePrincipalId);
@@ -583,9 +592,9 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
     ),
   );
 
-  for (const original of [preset, legacyPreset]) {
+  {
     const restored = createdResource(
-      (await request(fixture.app, `${base}/presets/${saved.ids[original.id]}`)).payload.data,
+      (await request(fixture.app, `${base}/presets/${saved.ids[preset.id]}`)).payload.data,
     );
     assert.deepEqual(object(object(restored.template).agent).harnessAuth, {
       method: "codex_pat",
@@ -613,15 +622,6 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
     resources((await request(fixture.app, `${base}/service-accounts`)).payload.data).length,
     1,
   );
-  for (const original of [preset, legacyPreset]) {
-    const restored = createdResource(
-      (await request(fixture.app, `${base}/presets/${saved.ids[original.id]}`)).payload.data,
-    );
-    assert.equal(
-      object(object(object(object(restored.template).agent).harnessAuth).source).id,
-      saved.ids[account.id],
-    );
-  }
 
   // A run that stopped after creating the Agent, before saving its principal or binding.
   const bindingCount = bindings.length;
@@ -700,11 +700,9 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
       state: { ids: {}, deployed: [] },
       names: { "team-a": "team-a restored" },
     }),
-    /Namespace team-a restored already exists and holds Agents or Secrets; add --rename/u,
+    /Namespace team-a restored already exists and holds Agents or Credential Sources; add --rename/u,
   );
 
-  // Simulate an accepted deploy with a lost response envelope at the importer's HTTP
-  // boundary. This checks the resume state without starting a runtime.
   const rollout = structuredClone(bundle);
   const rolloutAgent = rollout.namespaces
     .find(({ id }) => id === seeded.namespace.id)
@@ -712,6 +710,14 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
   assert.ok(rolloutAgent);
   rolloutAgent.desiredRuntimeState = "running";
   const deployPath = `${base}/agents/${saved.ids[seeded.agent.id]}/deploy`;
+  // Tenant import cannot opt an Agent into development mode on its operator's behalf.
+  const refused = await importTenants(fixture.api, rollout, values, { ...options, state: saved });
+  assert.equal(refused.failedDeploys.length, 1);
+  assert.match(refused.failedDeploys[0]!, /development/u);
+  assert.deepEqual(saved.deployed, []);
+
+  // Simulate an accepted deploy with a lost response envelope at the importer's HTTP
+  // boundary. This checks the resume state without starting a runtime.
   const damagedDeploys = [
     { status: 202, body: {}, diagnostic: "HTTP 202 returned no data envelope." },
     {
@@ -898,7 +904,7 @@ test("import command exits 4 while bindings need manual recovery, again on rerun
     return main([
       "import",
       ...["--bundle", join(directory, `${name}.json`)],
-      ...["--secret-values", join(directory, "values.json")],
+      ...["--source-values", join(directory, "values.json")],
       ...["--map", join(directory, `${name}-map.json`)],
       ...["--rename", `team-a=${name}`],
       "--no-deploy",
@@ -1249,7 +1255,11 @@ test("import requires own object mappings and restores literal names or explicit
   const namespace = await created(source, "/namespaces", { name: "__proto__" });
   await markReady(source, namespace.id);
   for (const name of ["constructor", "0"]) {
-    await created(source, `/namespaces/${namespace.id}/secrets`, { name, value: "source" });
+    await created(source, `/namespaces/${namespace.id}/credential-sources`, {
+      name,
+      type: "static",
+      secret: "source",
+    });
   }
   const bundle = await exportTenants(source.api);
   bundle.namespaces = bundle.namespaces.filter(({ id }) => id === namespace.id);
@@ -1271,8 +1281,10 @@ test("import requires own object mappings and restores literal names or explicit
   ];
   for (const [invalid, missing] of invalidCases) {
     await assert.rejects(importTenants(destination.api, bundle, invalid, options), {
-      message: bundle.namespaces[0]!.secrets.filter(({ name }) => missing.includes(name))
-        .map(({ name }) => `no value for Secret __proto__/${name}`)
+      message: bundle.namespaces[0]!.credentialSources.filter(({ name }) =>
+        missing.includes(string(name)),
+      )
+        .map(({ name }) => `no value for Credential Source __proto__/${name}`)
         .join("\n"),
     });
     assert.deepEqual(state, { ids: {}, deployed: [] });
@@ -1281,7 +1293,7 @@ test("import requires own object mappings and restores literal names or explicit
   }
   assert.deepEqual(
     checkImport(bundle, JSON.parse('{"__proto__":{"constructor":"restored","0":""}}')),
-    [],
+    ["no value for Credential Source __proto__/0"],
   );
 
   // Ignore inherited renames; an explicit own __proto__ rename must still work.
@@ -1301,17 +1313,74 @@ test("import requires own object mappings and restores literal names or explicit
     assert.equal(result.complete, true);
     assert.equal(restored.ids[namespace.id], target.id);
     assert.equal(restored.ids["unused-opaque-source"], " ");
-    const secrets = resources(
-      (await destination.api.expect("GET", `/namespaces/${target.id}/secrets`)).data,
+    const sources = resources(
+      (await destination.api.expect("GET", `/namespaces/${target.id}/credential-sources`)).data,
     );
     assert.deepEqual(
-      secrets.map(({ id, name }) => ({ id, name })),
-      bundle.namespaces[0]!.secrets.map((secret) => ({
-        id: restored.ids[secret.id],
-        name: secret.name,
+      sources.map(({ id, name }) => ({ id, name })),
+      bundle.namespaces[0]!.credentialSources.map((source) => ({
+        id: restored.ids[string(source.id)],
+        name: source.name,
       })),
     );
   }
+});
+
+test("export, discard and import refuse controllers that still have Namespace Secrets", async () => {
+  const fixture = await createFixture();
+  const seeded = await seedTenant(fixture);
+  const bundle = await exportTenants(fixture.api);
+  // Simulate only the older permissions envelope. It always includes Secrets,
+  // even when the caller cannot create one.
+  let writesOnOldRelease = 0;
+  const oldRelease = createOccApi({
+    baseUrl: "https://console.oce.localhost",
+    async fetchImpl(url, init) {
+      if (init.method !== "GET") {
+        writesOnOldRelease += 1;
+      }
+      const response = await asAdministrator(fixture)(url, init);
+      if (!new URL(url).pathname.endsWith("/permissions")) {
+        return response;
+      }
+      const envelope = object((await response.json()) as unknown);
+      object(envelope.data).secrets = { create: false };
+      return Response.json(envelope);
+    },
+  });
+  await assert.rejects(exportTenants(oldRelease), /retired Namespace Secrets/u);
+  await assert.rejects(
+    discardTenants(oldRelease, bundle, { allowUnreadWorkspaceFiles: true, timeoutMs: 0 }),
+    /retired Namespace Secrets/u,
+  );
+  // An older destination can still hold Secrets when its Agent and Source lists
+  // are empty. Refuse adoption, resume and a new name before the first write.
+  const target = bundle.namespaces.find(({ name }) => name !== "team-a");
+  assert.ok(target);
+  for (const [name, ids] of [
+    [target.name, {}],
+    [target.name, { [seeded.namespace.id]: target.id }],
+    ["new-name", {}],
+  ] as const) {
+    const state = { ids, deployed: [] };
+    const before = structuredClone(state);
+    await assert.rejects(
+      importTenants(
+        oldRelease,
+        bundle,
+        { "team-a": { "model-key": "restored" } },
+        {
+          state,
+          skip: [target.name],
+          names: { "team-a": name },
+          save: () => assert.fail("refused import wrote the ID map"),
+        },
+      ),
+      /retired Namespace Secrets/u,
+    );
+    assert.deepEqual(state, before);
+  }
+  assert.equal(writesOnOldRelease, 0);
 });
 
 test("discard refuses a stale bundle or one missing workspace files, before deleting", async () => {
@@ -1327,6 +1396,7 @@ test("discard refuses a stale bundle or one missing workspace files, before dele
     discard(),
     /lacks workspace files of team-a\/a1; deploy those Agents and export again/u,
   );
+
   // Damage only the workspace HTTP response. Neither an unverified 404 nor
   // mixed success/error data proves that the source files can be discarded.
   for (const damage of ["unverified-404", "mixed-success", "wrong-file-name", "verified-404"]) {
@@ -1382,9 +1452,21 @@ test("discard refuses a stale bundle or one missing workspace files, before dele
     );
     assert.equal(deletes, 0);
   }
-  await created(fixture, `/namespaces/${seeded.namespace.id}/secrets`, {
+  const template = await created(fixture, "/connection-templates", {
+    displayName: "Local",
+    namespaceId: seeded.namespace.id,
+    mode: "static",
+    destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
+  });
+  await assert.rejects(
+    discard({ allowUnreadWorkspaceFiles: true }),
+    /owns resources in \/connection-templates/u,
+  );
+  await fixture.api.expect("DELETE", `/connection-templates/${template.id}`, undefined, [204]);
+  await created(fixture, `/namespaces/${seeded.namespace.id}/credential-sources`, {
     name: "late",
-    value: "x",
+    type: "static",
+    secret: "x",
   });
   await assert.rejects(
     discard({ allowUnreadWorkspaceFiles: true }),
@@ -1394,13 +1476,14 @@ test("discard refuses a stale bundle or one missing workspace files, before dele
     (await request(fixture.app, `/namespaces/${seeded.namespace.id}/agents`)).payload.data,
   );
   assert.equal(agents.length, 1);
-  const secrets = resources(
-    (await request(fixture.app, `/namespaces/${seeded.namespace.id}/secrets`)).payload.data,
+  const sources = resources(
+    (await request(fixture.app, `/namespaces/${seeded.namespace.id}/credential-sources`)).payload
+      .data,
   );
-  assert.equal(secrets.length, 2);
+  assert.equal(sources.length, 2);
 });
 
-test("remap replaces exact IDs only, and the retired ChatGPT method becomes a service-account PAT", () => {
+test("remap replaces exact IDs only", () => {
   const ids = new Map([
     ["ns_old", "ns_new"],
     ["sa_old", "sa_new"],
@@ -1410,21 +1493,6 @@ test("remap replaces exact IDs only, and the retired ChatGPT method becomes a se
     b: { c: "sa_new" },
     d: 1,
   });
-  assert.deepEqual(
-    remap(
-      currentHarnessAuth(
-        { method: "chatgpt_service_account", serviceAccountId: "sa_old" },
-        "ns_old",
-      ),
-      ids,
-    ),
-    {
-      method: "codex_pat",
-      source: { kind: "service_account", namespaceId: "ns_new", id: "sa_new" },
-    },
-  );
-  const runtime = { method: "runtime" };
-  assert.equal(currentHarnessAuth(runtime, "ns_old"), runtime);
 });
 
 test("import refuses non-array destination inventories before adopting a populated Namespace", async () => {
@@ -1446,7 +1514,7 @@ test("import refuses non-array destination inventories before adopting a populat
     name: "existing-agent",
     configurationId: configuration.id,
   });
-  assert.deepEqual((await fixture.api.expect("GET", `${base}/secrets`)).data, []);
+  assert.deepEqual((await fixture.api.expect("GET", `${base}/credential-sources`)).data, []);
   const before = (await fixture.api.expect("GET", `${base}/agents`)).data;
 
   for (const data of [null, "", "not-an-array", {}, 0, false]) {
@@ -1529,13 +1597,13 @@ test("import refuses non-array destination inventories before adopting a populat
       assert.equal(childOnlyWrites, 0);
       assert.equal(childOnlySaves, 0);
       assert.ok(error instanceof Error);
-      assert.match(error.message, /already exists and holds Agents or Secrets/u);
+      assert.match(error.message, /already exists and holds Agents or Credential Sources/u);
       return true;
     },
   );
   assert.deepEqual(childOnlyState, childOnlyBefore);
   assert.deepEqual((await fixture.api.expect("GET", `${base}/agents`)).data, before);
-  assert.deepEqual((await fixture.api.expect("GET", `${base}/secrets`)).data, []);
+  assert.deepEqual((await fixture.api.expect("GET", `${base}/credential-sources`)).data, []);
 
   // A genuinely empty, ready destination still follows the normal import path.
   const empty = await created(fixture, "/namespaces", { name: "empty-destination" });
@@ -1650,7 +1718,7 @@ test("command redacts malformed private JSON before issuing requests", async (t)
       path: join(directory, "key.json"),
       contents: { data: { key: "synthetic-service-key" } },
     },
-    "Secret-values file": { path: join(directory, "values.json"), contents: {} },
+    "Source-values file": { path: join(directory, "values.json"), contents: {} },
     "ID map": { path: join(directory, "map.json"), contents: { ids: {}, deployed: [] } },
   };
   let requests = 0;
@@ -1679,8 +1747,8 @@ test("command redacts malformed private JSON before issuing requests", async (t)
           "import",
           "--bundle",
           files.bundle.path,
-          "--secret-values",
-          files["Secret-values file"].path,
+          "--source-values",
+          files["Source-values file"].path,
           "--map",
           files["ID map"].path,
           "--no-deploy",

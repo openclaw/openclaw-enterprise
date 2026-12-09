@@ -11,7 +11,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
-import type { HarnessAuthSnapshot } from "../../packages/contracts/src/index.ts";
+import type {
+  Namespace,
+  ComputeRevisionContext,
+  HarnessExecutionMode,
+  HarnessAuthSnapshot,
+} from "../../packages/contracts/src/index.ts";
 import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import { followContainerLog } from "./container-log-capture.ts";
 import { createInstallationDriverConfiguration } from "./installation-driver-configuration.ts";
@@ -773,38 +778,94 @@ export function createKubernetesInstallationConfiguration({
   };
 }
 
-/** Provision only a synthetic fixture credential through the actual owning Secret Driver. */
-export async function createKubernetesFixtureHarnessAuth({
-  authentication,
-  namespaceId,
-}: {
-  authentication: KubernetesAuthentication;
-  namespaceId: string;
-}) {
+// Exercise real Source custody and revision staging against the disposable
+// Namespace. The Compute suite supplies the Worker authorization decision.
+export async function createKubernetesFixtureHarnessAuth(
+  authentication: KubernetesAuthentication,
+  owner: Namespace,
+) {
+  const { kubernetesNamespaceName } =
+    await import("../../apps/controller/src/drivers/compute/kubernetes/index.ts");
   const { KubernetesSecretDriver } =
     await import("../../apps/controller/src/drivers/secret/kubernetes/index.ts");
-  const driver = new KubernetesSecretDriver({ authentication });
-  const identity = { id: `sec_${randomUUID()}`, namespaceId, name: "Kubernetes fixture model key" };
-  const backendRef = await driver.create(identity, `fixture-only-${randomUUID()}`);
-  const snapshot = {
-    method: "api_key",
-    source: { kind: "secret", namespaceId, id: identity.id },
-    secretDriverId: driver.id,
-  } satisfies HarnessAuthSnapshot;
-  return {
-    snapshot,
-    context: {
-      secretEnvironment: [],
-      harnessAuth: {
-        ...snapshot,
-        backendRef: await driver.resolve({
-          ...identity,
-          driverId: driver.id,
-          createdAt: new Date().toISOString(),
-          backendRef,
-        }),
-      },
+  const { OCCTokenServiceDriver } =
+    await import("../../apps/controller/src/drivers/token-service/occ/driver.ts");
+  const { InMemoryPlatformState } = await import("../../packages/occ/src/index.ts");
+  const installationId = `ins_${randomUUID()}`;
+  const tokenServiceInstanceId = randomUUID();
+  const state = new InMemoryPlatformState();
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: installationId,
+      name: "Compute fixture",
+      createdAt: owner.createdAt,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: tokenServiceInstanceId,
+      driverId: "occ",
+      storeIdentity: installationId,
+    });
+    await unit.namespaces.createNamespace(owner);
+  });
+  const storage = new KubernetesSecretDriver(
+    { authentication },
+    { installationSecretNamespace: owner.existingNamespace ?? kubernetesNamespaceName(owner.id) },
+  );
+  const service = new OCCTokenServiceDriver(
+    "occ",
+    installationId,
+    storage,
+    tokenServiceInstanceId,
+    state,
+  );
+  const namespaceId = owner.id;
+  const { id } = await service.createSource(
+    {
+      type: "static",
+      namespaceId,
+      name: "Fixture model",
+      config: {},
+      lifecycleConfig: { settings: {} },
+      secret: `fixture-only-${randomUUID()}`,
     },
+    AbortSignal.timeout(30000),
+  );
+  const sourceRef = { kind: "credential_source", namespaceId, id } as const;
+  const authorize = async () => {};
+  const resolve = async (signal: AbortSignal) => {
+    const { credential, version } = await service.resolveCredential(
+      { sourceRef, tokenServiceInstanceId },
+      signal,
+    );
+    assert.ok(version);
+    return { value: credential, version };
+  };
+  return (mode: HarnessExecutionMode) => {
+    const snapshot = {
+      method: "credential_source",
+      sourceId: id,
+      sourceType: "static",
+      tokenServiceInstanceId,
+      ...(mode === "dedicated" && { startup: { delivery: "direct", loginMode: "api_key" } }),
+    } satisfies HarnessAuthSnapshot;
+    const context: ComputeRevisionContext =
+      mode === "dedicated"
+        ? {
+            harnessAuth: snapshot,
+            harnessStartupCredential: { authorize, resolve },
+          }
+        : {
+            harnessAuth: snapshot,
+            gatewayStartupCredentials: {
+              authorize,
+              async resolve(signal, key) {
+                assert.ok(key);
+                const { value, version } = await resolve(signal);
+                return { [key]: { value, sourceVersion: version } };
+              },
+            },
+          };
+    return { snapshot, context };
   };
 }
 

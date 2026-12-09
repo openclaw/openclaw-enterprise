@@ -26,7 +26,7 @@ import {
 export const forwardedEnv = [
   "CI_FIXTURE_SCENARIO",
   "CI_FIXTURE_KUBERNETES_SERVER_VERSION",
-  "OCC_POSTGRES_PORT",
+  "OPENCLAW_CI_POSTGRES_PORT",
   "OPENCLAW_CI_POSTGRES_SOCKET_DIR",
   "CI_FIXTURE_LANE",
   "CI_FIXTURE_ATTACHED_POSTGRES_PORT",
@@ -371,7 +371,7 @@ async function fakeCommand({
       assert.match(project, /^openclaw_ci_pg_/);
       if (equals(args.slice(5), ["up", "-d", "--wait"])) {
         // Podman Compose needs an explicitly empty host port; Docker Compose uses 0.
-        assert.equal(env.OCC_POSTGRES_PORT, command === "podman" ? "" : "0");
+        assert.equal(env.OPENCLAW_CI_POSTGRES_PORT, command === "podman" ? "" : "0");
         const port = 45000 + postgresServers.size;
         // Only the final mapping has a socket. Looking up the old port must fail at SQL setup.
         const attachedPort = Number(env.CI_FIXTURE_ATTACHED_POSTGRES_PORT ?? port);

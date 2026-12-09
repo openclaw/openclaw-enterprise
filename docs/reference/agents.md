@@ -143,23 +143,22 @@ create a provider account or issue a PAT.
 `harnessAuth` selects how an Agent obtains model credentials. Creation
 omission stores `null`; PATCH omission preserves the binding and explicit `null`
 clears it. Both supported topologies require a valid binding at deployment.
-A managed source must belong to the Agent's exact Namespace:
+Select a ready Credential Source in the Agent's Namespace. For example,
+include these fields in the Agent request, replacing the example ID in both places.
 
 ```json
 {
   "harnessAuth": {
-    "method": "api_key",
-    "source": {
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000"
-    }
-  }
+    "method": "credential_source",
+    "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+  },
+  "credentialSources": [{ "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }]
 }
 ```
 
-For a service account token, use `"method": "codex_pat"` with its Secret `source`.
-This requires dedicated Codex.
+The Installation determines [how the Harness uses the credential](harness-execution.md#harness-authentication).
+For direct startup, choose a static Source. Opt in to [development mode](agents/deployment.md#development-mode) on deployment.
+Only Dedicated Codex accepts the `codex-pat` preset.
 
 Personal [Codex OAuth device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login)
 is **Experimental**. Bind the returned credential source with
@@ -178,10 +177,7 @@ saved Agent revision or provisioning plan still blocks migration. For draft
 bindings and requests that never created an Agent, see
 [clear legacy bindings](settings/operations.md#clear-legacy-managed-pat-bindings-before-0049).
 
-For dedicated OpenClaw or Codex, use
-`{ "method": "credential_source", "sourceId": "cs_…" }` with a supported
-TokenService and its compatible Sandbox and Credential Proxy. List it in
-`credentialSources`; see [Source grants](credential-sources.md#bind-a-source-to-an-agent).
+For managed Dedicated execution, select a compatible Sandbox and Credential Proxy.
 
 Replacing a revision from or to managed credential delivery currently returns `409` before queueing. Complete Stop before deploying again. See [implementation status](credential-sources.md#implementation-status).
 
@@ -191,20 +187,15 @@ delivers them and performs no authentication or model probe, so readiness does
 not prove model access. The snapshot records only the method, so host credential
 changes can affect existing versions. Agent and Configuration authorization,
 topology checks, and process readiness remain required; no credential-source
-permission is needed. Kubernetes and Docker reject this method. See
+permission is needed. See
 [SSH credentials](drivers/ssh-compute.md#credentials-and-supported-boundaries).
 
-API-key and imported PAT bindings require the actor's exact Secret `operate`. That includes
-the Secret the Agent already uses: every draft update checks it, including one that replaces it. Deployment also
-requires the Agent service principal's exact Secret `operate`. Managed PAT binding
-requires the actor's exact account `read`, including the current account on every draft update. There is no implied account grant for the Agent
-principal. Each consumer of a shared source is authorized independently.
-
-Deployment freezes binding references; dispatch rechecks source ownership and
-actor/Agent grants. Draft changes take effect only on deployment. Public
-responses omit credential values and private backend/account metadata. See
-[supported providers, topologies, and credential delivery](harness-execution.md#harness-authentication) and
-[Secret consumption grants](drivers/kubernetes-secret.md#bind-a-direct-harness-secret).
+An update checks the caller's `credential_source:operate` permission on the
+current and requested Sources. Deployment also requires the Agent's own
+[Source grants](credential-sources.md#bind-a-source-to-an-agent). The Worker
+rechecks ownership and grants. Each revision records its binding. Deploy
+again to apply draft changes. Public responses omit credential values and
+private storage addresses.
 
 ## Plugin selections
 
@@ -310,7 +301,7 @@ Compute, retires every version, and removes runtime credentials. It
 atomically deletes the Agent, its Agent revisions, service principal, API keys, and
 exact IAM bindings and restrictions. Kubernetes retirement waits for owned Pods
 and removes owned artifacts, including workspace data. Namespace Configurations
-and Secrets survive. See [Credential Source implementation status](credential-sources.md#implementation-status) for managed credential retirement. Deletion releases its name;
+and Credential Sources survive. See [Credential Source implementation status](credential-sources.md#implementation-status) for managed credential retirement. Deletion releases its name;
 [repository cleanup](repository-credentials.md#repo-driver-contract) continues independently.
 
 Permanent failure or exhausted attempts leave the Agent `deleting`.
@@ -346,8 +337,7 @@ The public API has no Agent revision mutation/deletion or explicit rollback endp
 Controller API authentication for Agent service principals remains unavailable.
 The [OpenShell SandboxDriver](drivers/openshell-sandbox.md) requires Kubernetes
 Compute with dedicated Codex or worker-capable native OpenClaw. The paired
-Credential Proxy delivers managed model credentials. Direct model Secret
-delivery into that Sandbox is unsupported.
+Credential Proxy delivers managed model credentials. Direct model delivery into that Sandbox is unsupported.
 
 ## Failure semantics
 

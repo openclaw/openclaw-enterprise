@@ -1,8 +1,4 @@
-import type {
-  AgentRevision,
-  ComputeRevisionContext,
-  HarnessAuthSnapshot,
-} from "../../packages/contracts/src/index.ts";
+import type { AgentRevision, ComputeRevisionContext } from "../../packages/contracts/src/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 import assert from "node:assert/strict";
@@ -18,6 +14,7 @@ import { withNativeAdminGateway } from "../helpers/harness-configuration.ts";
 import {
   admitRevisionHarness,
   apiKeyAuth,
+  patAuth,
   authContext,
   digest,
   gatewayRouting,
@@ -53,11 +50,7 @@ export function checkExactAccountTokenEgress() {
     namespaceId: tenant.id,
     agentId: "agent-account-token",
     servicePrincipalId: "service-principal-account-token",
-    harnessAuth: {
-      ...apiKeyAuth,
-      method: "api_key",
-      source: { ...apiKeyAuth.source, kind: "secret" },
-    },
+    harnessAuth: apiKeyAuth,
   };
   const namespace = kubernetesNamespaceName(tenant.id);
   const digest = (value: string, length: number) =>
@@ -244,51 +237,17 @@ type CredentialWorkspace = {
     workspaceSetup: NonNullable<ComputeRevisionContext["workspaceSetup"]>;
   };
 };
-type ModelCredentialMethod = Extract<
-  ComputeRevisionContext["harnessAuth"],
-  {
-    source: { kind: "secret" };
-  }
->["method"];
-
-function modelAuthBindings(fixture: CredentialWorkspace, method: ModelCredentialMethod) {
-  assert.equal(fixture.revision.harnessAuth.method, "api_key");
-  const harnessAuth =
-    method === "api_key"
-      ? { ...fixture.revision.harnessAuth }
-      : ({ ...fixture.revision.harnessAuth, method } satisfies HarnessAuthSnapshot);
-  const backendRef = asRecord(asRecord(fixture.context.harnessAuth)?.backendRef);
-  assert.ok(
-    typeof backendRef?.namespaceName === "string" &&
-      typeof backendRef.name === "string" &&
-      typeof backendRef.key === "string" &&
-      typeof backendRef.uid === "string",
-    "the fixture must resolve the canonical model credential",
-  );
-  return {
-    harnessAuth,
-    resolvedHarnessAuth: {
-      ...harnessAuth,
-      backendRef: {
-        namespaceName: backendRef.namespaceName,
-        name: backendRef.name,
-        key: backendRef.key,
-        uid: backendRef.uid,
-      },
-    } satisfies ComputeRevisionContext["harnessAuth"],
-  };
-}
+type ModelCredentialMethod = "api_key" | "codex_pat";
 
 export async function checkDedicatedModelCredentialPreparation(method: ModelCredentialMethod) {
   const fixture: CredentialWorkspace = workspaceSetupFixture(false);
   const { namespace, objects, records } = fixture;
   const driver = concreteComputeDriver(fixture.driver);
-  const { harnessAuth, resolvedHarnessAuth } = modelAuthBindings(fixture, method);
+  const harnessAuth = method === "api_key" ? apiKeyAuth : patAuth;
   const revision = { ...fixture.revision, compute: { ...fixture.revision.compute }, harnessAuth };
   admitRevisionHarness(driver, revision);
 
   const modelEnvironment = method === "api_key" ? "OPENAI_API_KEY" : "CODEX_ACCESS_TOKEN";
-  const controlNamespace = kubernetesNamespaceName(tenant.id);
   const source = {
     kind: "credential_source",
     namespaceId: tenant.id,
@@ -296,12 +255,12 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
   } as const;
   const preparedRevision: AgentRevision = {
     ...revision,
-    gatewayTokenServiceInstanceId: randomUUID(),
+    gatewayTokenServiceInstanceId: harnessAuth.tokenServiceInstanceId,
     secretBindings: { SLACK_BOT_TOKEN: { source } },
   };
   const preparedContext: ComputeRevisionContext = {
     ...fixture.context,
-    harnessAuth: resolvedHarnessAuth,
+    ...authContext(revision),
     gatewayStartupCredentials: {
       async authorize() {},
       async resolve() {
@@ -416,21 +375,20 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
   assert.deepEqual(Object.keys(material.data).sort(), [modelEnvironment, "app-server-token"]);
   assert.equal(JSON.stringify(harness).includes(channel.metadata.name), false);
   assert.equal(JSON.stringify(harness).includes("gateway-password"), false);
-  const model = observedResource(objects.get(`Secret:${controlNamespace}:occ-model-key`), "Secret");
-  assert.ok(model.data);
-  assert.equal(material.data[modelEnvironment], model.data.value);
-
-  // Replacing the canonical Secret invalidates the admitted UID before another Deployment write.
-  const writesBefore = records.length;
-  model.metadata.uid = "replaced-model-source";
-  await assert.rejects(
-    driver.prepareRevision(preparedRevision, preparedContext),
-    /credential source identity changed/,
-  );
   assert.equal(
-    records.slice(writesBefore).some(({ kind }) => kind === "Deployment"),
-    false,
+    material.data[modelEnvironment],
+    Buffer.from("fixture-model-key").toString("base64"),
   );
+  // A revision retry must reuse the exact staged key, even after the Source changes.
+  await driver.prepareRevision(preparedRevision, {
+    ...preparedContext,
+    harnessStartupCredential: {
+      async authorize() {},
+      async resolve() {
+        throw new Error("The model was already staged");
+      },
+    },
+  });
 
   const gatewayClaim = observedResource(
     values.find(
@@ -490,10 +448,8 @@ export async function checkStoppedRevisionCredentialCleanup(embedded: boolean) {
     gatewayRouting,
   });
   const { driver, namespace, objects } = fixture;
-  const { harnessAuth, resolvedHarnessAuth } = modelAuthBindings(fixture, "api_key");
   const revision = {
     ...fixture.revision,
-    harnessAuth,
     configuration: withNativeAdminGateway(
       fixture.revision.configuration,
       "https://agent.example.test",
@@ -501,12 +457,12 @@ export async function checkStoppedRevisionCredentialCleanup(embedded: boolean) {
   };
   const context: ComputeRevisionContext = {
     ...fixture.context,
-    harnessAuth: resolvedHarnessAuth,
+    ...authContext(revision),
   };
   await driver.prepareRevision(revision, context);
   const agentDigest = digest(revision.agentId);
   const revisionDigest = digest(revision.id);
-  const credentialCopy = `Secret:harness-secrets-${agentDigest}-${revisionDigest}`;
+  const credentialCopy = `Secret:${embedded ? "gateway" : "harness"}-secrets-${agentDigest}-${revisionDigest}`;
   const revisionScoped = () =>
     [...objects.values()]
       .filter(
@@ -527,12 +483,6 @@ export async function checkStoppedRevisionCredentialCleanup(embedded: boolean) {
   // A stopped revision keeps no copy of its credentials; preparing it again re-projects them.
   assert.deepEqual(revisionScoped(), []);
   assert.ok(objects.has(`Namespace::${namespace}`));
-  assert.ok(
-    [...objects.values()].some(
-      ({ kind, metadata }) => kind === "Secret" && metadata.name === "occ-model-key",
-    ),
-    "the canonical control-plane source is retained",
-  );
   await driver.prepareRevision(revision, context);
   assert.ok(revisionScoped().includes(credentialCopy));
 }
