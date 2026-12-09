@@ -100,49 +100,31 @@ async function upgradeWithLookup(
   const directory = await mkdtemp(join(tmpdir(), "oce-helm-lookup-"));
   const server = createServer((request, reply) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-    let value: unknown;
-    if (path === "/api/v1") {
-      value = {
-        kind: "APIResourceList",
-        groupVersion: "v1",
-        resources: [
-          {
-            name: "configmaps",
-            singularName: "configmap",
-            namespaced: true,
-            kind: "ConfigMap",
-            verbs: ["get"],
-          },
-          {
-            name: "persistentvolumeclaims",
-            singularName: "persistentvolumeclaim",
-            namespaced: true,
-            kind: "PersistentVolumeClaim",
-            verbs: ["get"],
-          },
-        ],
-      };
-    } else if (path === "/apis/batch/v1") {
-      value = {
-        kind: "APIResourceList",
-        groupVersion: "batch/v1",
-        resources: [
-          { name: "jobs", singularName: "job", namespaced: true, kind: "Job", verbs: ["get"] },
-        ],
-      };
-    } else if (
-      path === "/api/v1/namespaces/openclaw-system/configmaps/openclaw-enterprise-audit-archive"
-    ) {
-      value = identity;
-    } else if (
-      path ===
-      "/api/v1/namespaces/openclaw-system/persistentvolumeclaims/openclaw-enterprise-audit-archive"
-    ) {
-      value = retained;
-    } else {
-      reply.writeHead(404).end();
-      return;
-    }
+    const namespaced = "/api/v1/namespaces/openclaw-system";
+    const discovery: Record<string, [string, string][]> = {
+      "/api/v1": [
+        ["configmaps", "ConfigMap"],
+        ["persistentvolumeclaims", "PersistentVolumeClaim"],
+      ],
+      "/apis/batch/v1": [["jobs", "Job"]],
+    };
+    const value: unknown =
+      path in discovery
+        ? {
+            kind: "APIResourceList",
+            groupVersion: path.replace(/^\/apis?\//u, ""),
+            resources: discovery[path]!.map(([name, kind]) => ({
+              name,
+              singularName: name.slice(0, -1),
+              namespaced: true,
+              kind,
+              verbs: ["get"],
+            })),
+          }
+        : {
+            [`${namespaced}/configmaps/openclaw-enterprise-audit-archive`]: identity,
+            [`${namespaced}/persistentvolumeclaims/openclaw-enterprise-audit-archive`]: retained,
+          }[path];
     if (!value) {
       reply.writeHead(404).end();
       return;
