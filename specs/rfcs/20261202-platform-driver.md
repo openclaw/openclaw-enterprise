@@ -400,21 +400,18 @@ and authority checks. Track readiness, withdrawal and cleanup separately.
 
 ## Withdrawal and recovery
 
-The [Worker](../../apps/controller/src/worker.ts) verifies execution authority
-and any required assignment and Secret version before projection, activation
-and repair. Check pending and running revisions every 60 seconds during
-healthy reconciliation. Queue known changes immediately.
+Check authority and pinned inputs at deployment, before stopping predecessors,
+projecting private data, activating or repairing. Defer deployment if checks
+are unavailable. Approved Pods keep serving and can restart during outages.
 
-- **Allowed.** Renew the [execution lease](https://github.com/openclaw/openclaw-enterprise/blob/ba0014d615f89616d83d27d6cf84286e3b0d2ecf/docs/reference/drivers/platform.md#execution-limits)
-  for 150 seconds to cover projection delays. Compute enforces the lease
-  independently of probes, including across container restarts.
-- **Unavailable.** If authority checks fail temporarily, block starts and lease
-  renewal. Retry. At lease expiry, stop the sidecars and Harness. Outages can delay cleanup.
-- **Withdrawn.** An execution denial or a withdrawn or replaced OCE assignment
-  permanently withdraws the revision. Persist withdrawal and queue cleanup
-  under release-only authority even if the deployer loses access. Check
-  revision identity to preserve successors and later stops. Copied credentials
-  can remain valid until expiry.
+The [Worker](../../apps/controller/src/worker.ts) checks running revisions
+every 60 seconds. Queue known changes immediately. Reconcile on recovery.
+Confirmed execution denial, assignment rotation or withdrawal permanently
+withdraws the affected revision. Persist release-only cleanup even if the
+deployer loses access. Preserve successors and later stops.
+
+Outages can delay revocation. Credential expiry is independent.
+Copies can remain usable until expiry.
 
 ## Simplifications
 
@@ -445,10 +442,11 @@ sidecar, broker and protected HTTP service are test fixtures.
   of expired credentials. Interrupt renewal through expiry. Verify readiness
   loss and recovery without Harness restart. Stall the daemon and verify
   only it restarts.
-- **AC-5. Cleanup.** Stop the Worker through lease expiry. Verify termination
-  and blocked restart. Withdraw during preparation and execution. Restart
-  interrupted cleanup. Check reverse order, redacted audit and successor
-  survival. Deploy `[]` and verify removal of sidecars, mounts and routes.
+- **AC-5. Continuity and cleanup.** Stop the Worker for over 150 seconds.
+  Verify continued service and container restart. Revoke access during the
+  outage. Recover and drain only the affected revision. Test withdrawal during
+  preparation, interrupted cleanup, reverse order, redacted audit and successor
+  survival. Deploy `[]` to remove sidecars, mounts and routes.
 - **AC-6. Imports.** Separately import a synthetic private file. Reject
   unauthorized imports and mismatched assignments. Verify guarded retries,
   sidecar-only access without user or Agent Secret `operate`, rotation,
@@ -487,6 +485,8 @@ broker results separately. These checks gate only Kerberos qualification.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 — Replace the execution lease with deployment checks and reconciliation of confirmed revocations.
 
 - 2026-12-08 17:09 PST — Gate Platform Driver delivery on Kubernetes integration and qualify Kerberos separately.
 - 2026-12-08 16:53 PST — Register Platform Drivers by ID and manifest path.
