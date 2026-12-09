@@ -54,7 +54,7 @@ For the runtime recipe:
 - **Slim build base:** `corepack` and the GNU core and find utilities.
 - **Runtime base:** Node.js with full ICU as a regular file at
   `/usr/local/bin/node`; the user `node` with UID and GID 1000 and the home
-  directory `/home/node`; `/usr/bin/tini`, `/usr/bin/git`, `/usr/bin/curl`, and
+  directory `/home/node`; `/bin/bash`, `/usr/bin/tini`, `/usr/bin/git`, `/usr/bin/curl`, and
   `/usr/bin/flock`; `tar`, `gzip`, `grep`, `prlimit`, `ps`, and the GNU core and
   find utilities; an SSH client; Python 3; CA certificates; `libstdc++` and
   `libgomp`. When you [select Cargo](../../../deploy/runtime/README.md#select-optional-native-tools),

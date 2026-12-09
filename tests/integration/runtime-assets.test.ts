@@ -95,7 +95,13 @@ test("final image inventory measures selected native download clients and reject
   await rm(node);
   await assert.rejects(readRuntimeDownloadClients(selection, root), { code: "ENOENT" });
   await writeFile(node, native, { mode: 0o755 });
-  // Apt with one method missing or dangling is a broken base, not a base without apt.
+  // Installed apt tools with both methods missing are a broken base, not a base without apt.
+  for (const tool of ["usr/bin/apt", "usr/bin/apt-get"]) {
+    await writeFile(join(root, tool), native, { mode: 0o755 });
+    await assert.rejects(readRuntimeDownloadClients(selection, root), { code: "ENOENT" });
+    await rm(join(root, tool));
+  }
+  // The same holds for apt with one method missing or dangling.
   await mkdir(join(http, ".."), { recursive: true });
   await writeFile(http, native, { mode: 0o755 });
   await assert.rejects(readRuntimeDownloadClients(selection, root), { code: "ENOENT" });

@@ -11,6 +11,7 @@ const aptClients = [
   ["/usr/lib/apt/methods/http", "/usr/lib/apt/methods/http"],
   ["/usr/lib/apt/methods/https", "/usr/lib/apt/methods/http"],
 ] as const;
+const aptTools = ["/usr/bin/apt", "/usr/bin/apt-get"];
 const requiredClients = [
   ["/usr/bin/curl", "/usr/bin/curl"],
   ...aptClients,
@@ -84,10 +85,10 @@ export async function readRuntimeDownloadClients(
   const root = await realpath(imageRoot);
   const clients: Partial<Record<string, RuntimeDownloadClient>> = {};
   // A base without apt has no apt client to record. An unrecorded client gets no network
-  // allowance, and the release projection still requires the full selection. Apt with a
-  // missing method is a broken base: it fails below like any other missing client.
+  // allowance, and the release projection still requires the full selection. An apt tool or
+  // method without the others is a broken base: it fails below like any other missing client.
   const absent = await Promise.all(
-    aptClients.map(([path]) =>
+    [...aptTools, ...aptClients.map(([path]) => path)].map((path) =>
       lstat(join(root, path)).then(
         () => false,
         (error: NodeJS.ErrnoException) => error.code === "ENOENT",
