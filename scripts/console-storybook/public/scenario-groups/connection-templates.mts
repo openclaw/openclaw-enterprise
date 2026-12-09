@@ -201,7 +201,7 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "On this shared Client, add Operations to acme/site without changing Engineering. Installation policy allows only Read on handbook and blocks payroll. Review installations to approve another account.",
+      "On this shared Client, add Operations to acme/site without changing Engineering. Installation policy limits grants to Read on handbook and blocks grants on payroll. Check the note about public Git reads. Review installations to approve another account.",
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",

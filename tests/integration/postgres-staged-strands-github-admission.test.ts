@@ -26,7 +26,6 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
-import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -526,15 +525,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     });
     const omit = "omit" in scenario ? scenario.omit : undefined;
     const boxOptions = boxSelection(k8sNamespace, "amd64");
-    const makeBoxRuntime = async (
-      agentGrant: {
-        profile: "openai-responses";
-        agentId: string;
-        sourceId: string;
-        allowRepositoryAccess?: boolean;
-      },
-      access: "read" | "write" = "write",
-    ) => {
+    const makeBoxRuntime = async (access: "read" | "write" = "write") => {
       const installation = {
         ...baseInstallation,
         backend: [backend],
@@ -560,7 +551,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 ...boxOptions.kubernetes,
                 stockLauncher: {
                   namespace: k8sNamespace,
-                  agentGrants: [agentGrant],
                 },
               },
               policy: {
@@ -642,13 +632,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       };
     };
 
-    // Bootstrap with a placeholder grant first so we can enroll Sources & save the Agent.
-    const bootstrap = await makeBoxRuntime({
-      profile: "openai-responses",
-      agentId: randomUUID(),
-      sourceId: randomUUID(),
-      allowRepositoryAccess: true,
-    });
+    // Enroll and deploy through one Installation, before any Agent or Source IDs exist.
+    const bootstrap = await makeBoxRuntime();
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const register = async (runtime: typeof bootstrap, reviewed?: object) => {
       const client = await runtime.request("POST", "/credential-clients", {
@@ -720,14 +705,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.equal(agentRes.statusCode, 201, agentRes.body);
     const agentId: string = agentRes.json().data.id;
 
-    // Now compose with the real Agent + model Source grant enabling repository access.
-    const agentGrant = {
-      profile: "openai-responses",
-      agentId,
-      sourceId: modelSourceId,
-      allowRepositoryAccess: true,
-    } as const;
-    const active = await makeBoxRuntime(agentGrant);
+    const active = bootstrap;
     // The Kubernetes fixture needs the real admitted revision ID. Hold the already
     // started Worker's idle health callback until that fixture can accept requests.
     const ready = Promise.withResolvers<void>();
@@ -2590,7 +2568,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             pendingActivation.mock.restore();
             const atLimit = await pool.query(
               `UPDATE occ.controller_work
-               SET state = 'queued',
+               SET state = 'queued', claim_token = NULL, lease_expires_at = NULL,
                    attempt_count = 4,
                    available_at = clock_timestamp(),
                    updated_at = clock_timestamp()
@@ -2632,7 +2610,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             pendingActivation.mock.restore();
             const exhausted = await pool.query(
               `UPDATE occ.controller_work
-               SET state = 'queued',
+               SET state = 'queued', claim_token = NULL, lease_expires_at = NULL,
                    attempt_count = 5,
                    available_at = clock_timestamp(),
                    updated_at = clock_timestamp()
@@ -3314,7 +3292,17 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         [revisionId, namespaceId, agentId],
       );
 
-    await markRevisionRunning();
+    // Let the Worker prepare this Box and pin its listener to the Pod before
+    // exercising renewal with the Worker offline.
+    const harness = await attachHarness(revision);
+    const servingWorker = makeWorker();
+    await servingWorker.start();
+    try {
+      const work = await settled(`agent_revision:${revisionId}:reconcile`);
+      assert.equal(work.state, "succeeded");
+    } finally {
+      await servingWorker.stop();
+    }
     await assertRenewal(true, "Running revision, ready Source and IAM grant must allow renewal");
 
     // (a) Revoked IAM grant immediately blocks renewal while Worker is offline.
@@ -3346,24 +3334,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     await markRevisionRunning();
     await assertRenewal(true);
 
-    // With the Worker offline, seed the Box target from the saved revision.
-    const harness = await attachHarness(revision);
-    const { client: kube, labels } = await sandbox.stagedScope(namespaceId);
-    const stockStaged = validateStockRevision(revision, active.boxConfig);
-    await kube.create({
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: {
-        name: harness.harnessName,
-        namespace: k8sNamespace,
-        labels: {
-          ...labels,
-          "openclaw.dev/agent": agentId,
-          "openclaw.dev/revision": revisionId,
-        },
-      },
-      data: { "workload.json": JSON.stringify({ stockStaged }) },
-    });
+    const { client: kube } = await sandbox.stagedScope(namespaceId);
     const rotatePath = `${base}/credential-sources/${sourceId}/rotate`;
     const readLatestMint = async () => {
       const receipt = await readReceipt();
@@ -3429,7 +3400,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     // Neither permits delivery to this revision's write routes under the new ceiling.
     for (const allowed of [{ ...permissions, workflows: "write" }, permissions]) {
       await writeRegistry(allowed);
-      const restricted = await makeBoxRuntime(agentGrant, "read");
+      const restricted = await makeBoxRuntime("read");
       const retained = await attachHarness(revision, restricted.runtime, harness.retainedObjects);
       const prior = github.issuesOfTokens.length;
       const refusedWrite = await restricted.request("POST", rotatePath);
@@ -3714,6 +3685,27 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         JSON.stringify({ ...(await readReceipt()), renewalLeadMs: undefined }),
       );
       await renewAtBoundary(45_000, 3_600_000);
+
+      // Keep delivery unavailable into the next normal mint window. The first
+      // scan retries the committed version. The next must mint for other Boxes
+      // while more than the minimum 45 seconds of lifetime remain.
+      recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
+      try {
+        const refused = await active.request("POST", rotatePath);
+        assert.equal(refused.statusCode, 503, refused.body);
+        const pending = await readReceipt();
+        const issued = github.issuesOfTokens.length;
+        await advance(Date.parse(pending.expiresAt) - Date.now() - 90_000);
+        assert.equal((await boxOwner.maintainGitSources(100)).deliveryFailed, true);
+        assert.equal(github.issuesOfTokens.length, issued);
+        assert.equal((await boxOwner.maintainGitSources(100)).deliveryFailed, true);
+        assert.equal(github.issuesOfTokens.length, issued + 1);
+        assert.notEqual((await readReceipt()).version, pending.version);
+      } finally {
+        recipientLabels["openclaw.dev/revision"] = revisionId;
+      }
+      await boxOwner.maintainGitSources(100);
+      assert.equal(readRefreshSecretToken()?.version, (await readReceipt()).version);
 
       // One millisecond past the midpoint, unchanged B has just missed the mint floor.
       // Keep the exact version and its projection. Resume at the ordinary deadline.
@@ -4437,7 +4429,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       [namespaceId, agentId],
     );
 
-    const coexistBox = await makeBoxRuntime(agentGrant);
+    const coexistBox = await makeBoxRuntime();
     // Read has no PR route. Even when OCC deduplicates the identical GET, the
     // repository metadata request must stay public. Write also tests a subtree
     // that covers both metadata and PR creation.

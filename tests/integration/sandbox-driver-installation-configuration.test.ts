@@ -59,6 +59,15 @@ test("guarded stock tenant admission refuses managed Source grants", async (t) =
   const namespaceName = kubernetesNamespaceName(namespaceId);
   installation.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace = namespaceName;
 
+  // An old allowlist must never be silently discarded.
+  const old = structuredClone(installation);
+  Object.assign(old.drivers.sandbox.configuration.kubernetes.stockLauncher, {
+    agentGrants: [
+      { profile: "openai-responses", agentId: "previous-agent", sourceId: "previous-source" },
+    ],
+  });
+  await assert.rejects(loadInstallationFile(t, old), /Review Agent and Source permissions/);
+
   // The same managed Source installation remains valid outside the dedicated-key pilot.
   await loadInstallationFile(t, installation);
   Object.assign(installation.drivers.compute.configuration, {
@@ -69,7 +78,10 @@ test("guarded stock tenant admission refuses managed Source grants", async (t) =
       policyVersion: "v1.36",
     },
   });
-  await assert.rejects(loadInstallationFile(t, installation), /dedicated key without agentGrants/);
+  await assert.rejects(
+    loadInstallationFile(t, installation),
+    /dedicated key without Credential Proxy/,
+  );
 });
 
 test("startup rejects OpenShell network values outside the v0.1 protocol enums", (t) =>

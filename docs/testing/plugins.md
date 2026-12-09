@@ -91,6 +91,43 @@ The [delivery plan](../../specs/plans/20261105-dedicated-openclaw-plugin-import.
 distinguishes earlier runs with patched Gateways from this runtime. A Console
 preview or saved release is insufficient evidence of deployment.
 
+### Check companion files on a dedicated Harness
+
+Use the [disposable k3d model setup](kubernetes.md#kubernetes-model-turns-and-secrets).
+Run each Harness with its own runtime policy. Start with dedicated OpenClaw.
+Repeat on dedicated Codex when the release is selectable there. Record an
+admission refusal as blocked. Keep the Harness mounts and tool policy unchanged.
+
+```bash
+probe=tests/fixtures/imported-skill-companions.ts
+work=$(mktemp -d)
+node "$probe" make "$work/plugin.tgz"
+```
+
+1. Import the generated Claude archive. Check the digest and both skill names,
+   publish the release and deploy it to a fresh Agent. Verify the active revision
+   and confirm the Harness Pod has no imported skill mount.
+2. Send the two printed prompts in separate, fresh [Gateway TUI sessions](../guides/deploy/production-tui.md).
+   Save their full keys as `READ_SESSION` and `REFUSAL_SESSION` (for example,
+   `agent:main:$TUI_SESSION`). Set `HARNESS` to `openclaw` or `codex`.
+3. Compare the read reply with the two lines below, in order. The refusal reply
+   must contain neither line. Check the Gateway transcript with the same
+   `OCC_TEST_KUBERNETES_KUBECONFIG` and `OCC_TEST_KUBERNETES_CONTEXT`.
+
+```bash
+for side in east west; do
+  tar -xOf "$work/plugin.tgz" "skills/companion-$side/references/nested/marker.txt"
+done
+node "$probe" check "$work/plugin.tgz" "$HARNESS" "$GATEWAY_NAMESPACE" \
+  "$REVISION_ID" "$READ_SESSION" "$REFUSAL_SESSION"
+```
+
+Require a read-only Gateway release, successful `skills_read` calls for both
+instruction files and both nested UTF-8 files, and a rejected path into the
+other skill. A placement can allow instructions alone. Record the image digests,
+revision, release digest and result for each Harness. Remove the temporary
+archive and disposable resources after both checks.
+
 ## Native startup metadata reads
 
 After credential authorization under the [contribution policy](../../CONTRIBUTING.md), inject `CODEX_ACCESS_TOKEN` without printing it. Set `OCC_TEST_KUBERNETES_AGENT_IMAGE` to an available immutable image containing Codex `0.164.0`, and start Docker.

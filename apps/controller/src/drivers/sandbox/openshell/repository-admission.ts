@@ -8,7 +8,7 @@ export function openShellRepositoryRequestScope(
   return {
     git: { binary: "/**" },
     api: {
-      publication: { binary: "/usr/local/bin/gh" },
+      publication: { binary: "/**" },
       read: { binary: "/**" },
       metadata: { binary: "/usr/bin/curl" },
     },

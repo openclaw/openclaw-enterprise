@@ -1645,6 +1645,7 @@ export function createAgentDetailScenarios({
           "The permission answer denies Agent and Configuration update and deploy. The draft says it is read-only with this access, the Configuration tab shows the saved JSON with no editor, and the draft card has no editor's checklist. The API still decides.",
         steps: [
           "Read the notice: Version draft · read-only with your access.",
+          "Open Repositories. Check that the empty draft distinguishes repository selections from public Git reads. Return to Configuration.",
           "Find no Edit Configuration button; View native Configuration opens the saved JSON.",
           "The draft card reads Version draft, with Deploy unavailable and its reason, and no Prepare this version steps. Tab reaches Deploy new version: it looks unavailable, its description is the reason, and Enter or Space does nothing.",
         ],
@@ -2320,7 +2321,7 @@ export function createAgentDetailScenarios({
         description:
           "The Installation has no Repo Driver: for an Installation administrator the tab links the setup guide and offers no Retry. Save repository access stays hidden while the stale binding remains.",
         steps: [
-          "Remove application. Save repository access appears, and the status says to save to continue without repository access.",
+          "Remove application. Save repository access appears, and the status says to save to continue without repository grants.",
         ],
         gap: "Simulated UI proof only; this preview does not configure a Repo Driver.",
       },

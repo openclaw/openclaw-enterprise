@@ -49,7 +49,7 @@ export const FIRST_REPOSITORY_DEPLOYMENT_WARNING =
 
 // An Installation without repository access (no Repo Driver selected, or draft-only discovery).
 const REPOSITORY_ACCESS_NOT_CONFIGURED =
-  "This Installation has no repository access, so this Agent cannot use repositories.";
+  "This Installation has no managed repository access configured.";
 // Create Agent holds the new-Agent read until the permission answer allows Agent create: the API
 // refuses it otherwise, and audits each refusal (finding 2909).
 const REPOSITORY_CHOICES_HELD = "Repository choices load after your permission check.";
@@ -562,6 +562,11 @@ export function createRepositoryFields(
       tabindex: "-1",
     },
     element("h2", { id: "repository-selection-title" }, "Repository access"),
+    element(
+      "p",
+      { className: "hint" },
+      "Network policy may allow the Agent to clone and fetch public repositories without a grant.",
+    ),
     status,
     retry,
     account,
@@ -692,7 +697,7 @@ export function createRepositoryFields(
       case "held":
         return REPOSITORY_CHOICES_HELD;
       case "not-configured":
-        return "Repository availability cannot be verified because repository access is not available in this Installation's configuration.";
+        return "Set up managed repository access in this Installation to verify the selection.";
       default:
         return "Repository availability cannot be verified. Retry repository choices.";
     }
@@ -1804,7 +1809,7 @@ export function createRepositoryFields(
 
   function accountStatus(accounts: GitHubInstallation[]) {
     if (!accounts.length) {
-      const next = requiresRepositories() ? "" : " You can continue without repositories.";
+      const next = requiresRepositories() ? "" : " You can continue without repository grants.";
       return `No GitHub account is available. Ask an Installation administrator to assign access.${next}`;
     }
     if (!selectedInstallationId) {
@@ -1826,14 +1831,14 @@ export function createRepositoryFields(
       validation.textContent = conflict ?? "";
       validation.hidden = !conflict;
     } else if (!state.options.length) {
-      const next = requiresRepositories() ? "" : " You can continue without repository access.";
+      const next = requiresRepositories() ? "" : " You can continue without repository grants.";
       status.textContent = `No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories.${next}`;
     } else if (scoped()) {
       status.textContent = "Select approved repositories and choose Git read or write access.";
     } else {
       status.textContent = requiresRepositories()
         ? "Select current repositories and an authorization level."
-        : "Select repositories for this Agent. Leave all unselected to continue without repository access.";
+        : "Select repositories for this Agent. Leave all unselected to continue without repository grants.";
     }
   }
 
@@ -1844,11 +1849,11 @@ export function createRepositoryFields(
     setStatusTone(status, null);
     const next =
       state.selected.size > 0
-        ? ` Remove the selected repositories${initial.agentId ? " and save" : ""} to continue without repository access.`
+        ? ` Remove the selected repositories${initial.agentId ? " and save" : ""} to continue without repository grants.`
         : !initial.agentId
-          ? " You can continue without repository access."
+          ? " You can continue without repository grants."
           : isDirty()
-            ? " Save to continue without repository access."
+            ? " Save to continue without repository grants."
             : "";
     status.replaceChildren(
       `${REPOSITORY_ACCESS_NOT_CONFIGURED} `,

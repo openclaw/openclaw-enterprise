@@ -217,11 +217,10 @@ list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
 TokenService holds the installation token. Credential Proxy injects it only
-on the Agent's admitted Git and pull request creation requests. On OpenShell,
-any process in the Sandbox can send the Git requests: each Git route names `/**`,
-not a list of Git executables. A revision deployed earlier keeps its executables
-until the next deployment. Read-only permits Git discovery, clone, and fetch.
-Read/write also permits push.
+on admitted Git and pull request creation requests. On OpenShell, any Sandbox
+process can send them (`/**`, not Git executables or `gh`); earlier revisions
+keep their executables until redeployed. Read-only permits discovery, clone,
+and fetch; Read/write adds push.
 
 Stop a running Agent before deploying changed grants. Removing repositories,
 downgrading Read/write to Read-only, or changing the GitHub App Client
@@ -282,11 +281,11 @@ denial. Use verified HTTPS: [OpenShell #6138](https://github.com/ai-openshell/op
 tracks plaintext HTTP accepted on inspected port 443.
 `policy.deploymentNetworkGrants: false` disables new admission.
 
-[Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject and
-GET-only Cedar rules. It requires `api.github.com:443` for API access,
-`allowRepositoryAccess: true` and `public-https-443` mode.
-`allowActionsDownloads: false` disables new admission; `pinned-endpoints`
-disables downloads entirely.
+[Stock Strands Box](../drivers/strands-box.md) applies GET-only Cedar rules
+to the whole Agent. Downloads use no GitHub credentials and require an eligible
+repository grant and `public-https-443`. API access requires `api.github.com:443`.
+`policy.deploymentNetworkGrants: false` blocks new admission.
+`pinned-endpoints` blocks downloads.
 
 Rules stay absent while idle and are removed with the repository binding,
 including Stop. Admission-only opt-outs preserve saved grants during recovery
@@ -309,21 +308,19 @@ The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.
 
-The Proxy rule covers `/usr/local/bin/gh` and one operation at
-`api.github.com:443`, `POST /repos/{owner}/{repo}/pulls`. Use `gh api` with
-an authorized head and base. The GitHub endpoint also accepts an `issue` field
-to create a pull request from an issue in the target repository.
+The Proxy rule covers `POST /repos/{owner}/{repo}/pulls` on `api.github.com:443`.
+On OpenShell, any Sandbox process can send it (`/**`, like issue creation);
+earlier revisions keep `/usr/local/bin/gh` until redeployed. Use `gh api` or
+another HTTP client with an authorized head and base, or pass `issue` to
+convert an issue in the target repository.
 
-Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
-match descendants of `gh`. These temporary exceptions apply to the exact
-publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
+Stock OpenShell can inject the token on matching plaintext HTTP port 443 on
+this exact route (temporary exception; stock `gh` uses verified TLS).
+[RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
 
-The executable rule above applies to OpenShell. On
-[managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
-`policy.network.endpoints` must allow `api.github.com` on port `443`. If the
-Agent revision permits pull request creation for a repository, any process in
-its Sandbox can send that request. Box separately limits which programs the
-shell can start.
+On [managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
+`policy.network.endpoints` must allow `api.github.com:443`. When permitted,
+any Sandbox process can send that request; Box separately limits shell programs.
 
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).

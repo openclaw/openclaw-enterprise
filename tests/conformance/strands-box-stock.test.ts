@@ -584,7 +584,7 @@ test("stock configuration rejects overlapping destinations and foreign profiles"
   for (const endpoints of [
     [],
     [endpoint, endpoint],
-    [endpoint, { host: "github.com", ports: [443] }],
+    [endpoint, { host: "github.com", ports: [80] }],
     [{ host: "*.openai.com", ports: [443] }],
     [{ ...endpoint, ports: [443, 80] }],
   ]) {
@@ -743,14 +743,9 @@ test("a held stock revision projects material only on its launcher and refuses m
     assert.deepEqual(users, [["box-workload", true, undefined]]);
   }
   const refused = { code: "SANDBOX_HARNESS_UNSUPPORTED" };
-  assert.throws(() => render(staged), refused);
-  assert.throws(() => render(context, stagedOptions), refused);
+
   assert.throws(
     () => render({ ...staged, requirements: context.requirements }, stagedOptions),
-    refused,
-  );
-  assert.throws(
-    () => render({ ...staged, revision: { ...staged.revision, agentId: "other" } }, stagedOptions),
     refused,
   );
   // An executable-only authorization cannot become a grant to every process.
@@ -963,25 +958,12 @@ test("receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault b
   assert.notEqual(rejected.status, 0);
 });
 
-test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfig, and refresh Secret while refusing plugin bindings", async () => {
+test("staged Box with repository access renders GitHub Git, PR API, gitconfig, and refresh Secret while refusing plugin bindings", async () => {
   const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
     await stagedStockFixture();
   const repoSourceId = "src-github-app-1";
-  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const repoOptions = {
     ...stagedOptions,
-    kubernetes: {
-      ...stagedOptions.kubernetes,
-      stockLauncher: {
-        ...stagedOptions.kubernetes.stockLauncher!,
-        agentGrants: [
-          {
-            ...grant,
-            allowRepositoryAccess: true,
-          },
-        ],
-      },
-    },
     policy: {
       ...stagedOptions.policy,
       network: {
@@ -1293,7 +1275,6 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   // Frozen rules must keep the canonical repository and read-only method.
   const capabilities = {
     endpoints: repoOptions.policy.network.endpoints,
-    allowRepositoryAccess: true,
   };
   for (const [method, path] of [
     ["POST", "/repositories/42/issues/**"],
@@ -1371,7 +1352,6 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         ...repoOptions.policy.network.endpoints,
         { host: "api.vendor.example", ports: [443] },
       ],
-      allowRepositoryAccess: true,
     }),
     false,
   );
@@ -2618,16 +2598,8 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
 test("staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps", async () => {
   const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
     await stagedStockFixture();
-  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const apiOptions = {
     ...stagedOptions,
-    kubernetes: {
-      ...stagedOptions.kubernetes,
-      stockLauncher: {
-        ...stagedOptions.kubernetes.stockLauncher!,
-        agentGrants: [grant],
-      },
-    },
     policy: {
       ...stagedOptions.policy,
       network: {
@@ -2642,37 +2614,17 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   assert.deepEqual(validateConfiguration(apiOptions), []);
   assert.equal(validStockConfiguration(apiOptions), true);
 
-  // Without agentGrants, extra DNS endpoints remain rejected.
-  const withoutGrantsOptions = {
-    ...apiOptions,
-    kubernetes: {
-      ...apiOptions.kubernetes,
-      stockLauncher: { namespace: apiOptions.kubernetes.stockLauncher!.namespace },
-    },
-  };
-  assert.equal(validStockConfiguration(withoutGrantsOptions), false);
-  assert.notEqual(validateConfiguration(withoutGrantsOptions).length, 0);
-
-  // Unknown keys on agentGrants[0] (including legacy allowManagedApiSources) are rejected.
-  for (const unknownGrant of [
-    { ...grant, allowManagedApiSources: true },
-    { ...grant, unknownFlag: true },
-  ]) {
-    const invalidGrantOptions = {
-      ...apiOptions,
-      kubernetes: {
-        ...apiOptions.kubernetes,
-        stockLauncher: {
-          ...apiOptions.kubernetes.stockLauncher!,
-          agentGrants: [unknownGrant],
-        },
-      },
-    } as typeof apiOptions;
-    assert.equal(validStockConfiguration(invalidGrantOptions), false);
-    assert.notEqual(validateConfiguration(invalidGrantOptions).length, 0);
-  }
-
-  // With agentGrants, IPv4 literals, wildcards, and non-443 ports are still rejected.
+  // Only managed delivery may configure additional endpoints.
+  assert.throws(
+    () =>
+      new StrandsBoxSandboxDriver(apiOptions, {
+        id: "stock",
+        authentication: { mode: "inCluster" },
+        routing: gatewayRouting,
+        dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      }),
+    /dedicated-key/,
+  );
   for (const invalidEndpoint of [
     { host: "10.0.0.10", ports: [443] },
     { host: "127.0.0.1", ports: [443] },
@@ -3106,7 +3058,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
               ],
             },
           },
-          { endpoints: ghEndpoints, allowRepositoryAccess: true },
+          { endpoints: ghEndpoints },
         ),
         expected,
         `${access} publish=${publish} direct=${path}`,
@@ -3149,6 +3101,7 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
       },
     },
     {
+      managed: true,
       id: staged.revision.sandboxDriverId!,
       authentication: { mode: "inCluster" },
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
@@ -3284,20 +3237,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   const base = selection("oce-tenant");
   const stockWithRepo = {
     ...base,
-    kubernetes: {
-      ...base.kubernetes,
-      stockLauncher: {
-        namespace: "oce-tenant",
-        agentGrants: [
-          {
-            profile: "openai-responses" as const,
-            agentId: "agent-1",
-            sourceId: "source-1",
-            allowRepositoryAccess: true,
-          },
-        ],
-      },
-    },
     policy: {
       network: {
         endpoints: [
@@ -3320,7 +3259,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   };
 
   // Stock Box defaults to public-https-443 with omitted egressMode and omitted excludedCidrs,
-  // enabling Actions downloads by default when allowRepositoryAccess is true.
+  // enabling Actions downloads by default for eligible repositories.
   const defaultStockWithRepo = {
     ...stockWithRepo,
     policy: {
@@ -3330,9 +3269,12 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   };
   assert.deepEqual(validateConfiguration(defaultStockWithRepo), []);
-  const defaultStockDriver = new StrandsBoxSandboxDriver(defaultStockWithRepo, driverSelection);
+  const defaultStockDriver = new StrandsBoxSandboxDriver(defaultStockWithRepo, {
+    ...driverSelection,
+    managed: true,
+  });
   assert.equal(defaultStockDriver.networkEgressMode, "public-https-443");
-  assert.equal(defaultStockDriver.agentResponsesGrant?.allowActionsDownloads, true);
+  assert.equal(defaultStockDriver.deploymentNetworkGrantsEnabled, true);
   const genericGrant = {
     ...githubActionsDownloadGrants("agent")[0]!,
     host: "assets-*.downloads.example.test",
@@ -3377,7 +3319,8 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   };
   assert.deepEqual(validateConfiguration(explicitPublicNoCidrs), []);
   assert.equal(
-    new StrandsBoxSandboxDriver(explicitPublicNoCidrs, driverSelection).networkEgressMode,
+    new StrandsBoxSandboxDriver(explicitPublicNoCidrs, { ...driverSelection, managed: true })
+      .networkEgressMode,
     "public-https-443",
   );
 
@@ -3392,9 +3335,12 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   };
   assert.deepEqual(validateConfiguration(pinnedOptOut), []);
-  const pinnedOptOutDriver = new StrandsBoxSandboxDriver(pinnedOptOut, driverSelection);
+  const pinnedOptOutDriver = new StrandsBoxSandboxDriver(pinnedOptOut, {
+    ...driverSelection,
+    managed: true,
+  });
   assert.equal(pinnedOptOutDriver.networkEgressMode, "pinned-endpoints");
-  assert.equal(pinnedOptOutDriver.agentResponsesGrant?.allowActionsDownloads, false);
+  assert.equal(pinnedOptOutDriver.deploymentNetworkGrantsEnabled, false);
 
   // Receiver mode (no stockLauncher) still defaults to pinned-endpoints and accepts non-443 ports.
   const receiverDefault = {
@@ -3479,7 +3425,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   ]);
 
-  // Invalid excludedCidrs, non-443 ports, and mismatched allowActionsDownloads are rejected.
+  // Invalid excludedCidrs and non-443 ports are rejected.
   assert.ok(
     validateConfiguration({
       ...stockWithRepo,
@@ -3541,33 +3487,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       },
     }).length > 0,
   );
-  assert.ok(
-    validateConfiguration({
-      ...stockWithRepo,
-      kubernetes: {
-        ...stockWithRepo.kubernetes,
-        stockLauncher: {
-          namespace: "oce-tenant",
-          agentGrants: [
-            {
-              profile: "openai-responses",
-              agentId: "agent-1",
-              sourceId: "source-1",
-              allowRepositoryAccess: true,
-              allowActionsDownloads: true,
-            },
-          ],
-        },
-      },
-      policy: {
-        network: {
-          endpoints: stockWithRepo.policy.network.endpoints,
-          egressMode: "pinned-endpoints",
-        },
-      },
-    }).length > 0,
-  );
-
   const publicEgress = strandsBoxPublicHttps443Egress([
     "10.0.0.0/8",
     "198.19.0.0/16",
@@ -3643,7 +3562,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     supportsStockPolicy(policy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
-      allowRepositoryAccess: true,
     }),
     true,
   );
@@ -3651,7 +3569,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     supportsStockPolicy(policy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
-      allowRepositoryAccess: true,
       egressMode: "public-https-443",
     }),
     true,
@@ -3660,7 +3577,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     supportsStockPolicy(policy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
-      allowRepositoryAccess: true,
       egressMode: "pinned-endpoints",
     }),
     false,
@@ -3669,7 +3585,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     supportsStockPolicy(policy, {
       deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
-      allowRepositoryAccess: true,
       egressMode: "public-https-443",
       allowActionsDownloads: false,
     }),
@@ -3696,7 +3611,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       {
         deploymentGrants: githubActionsDownloadGrants("agent"),
         endpoints: stockWithRepo.policy.network.endpoints,
-        allowRepositoryAccess: true,
         egressMode: "public-https-443",
       },
     ),
@@ -3732,7 +3646,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
   assert.doesNotMatch(toml, /results-receiver|blob\.core\.windows\.net/u);
 
-  // Saved-revision recovery preserves frozen Actions downloads when allowActionsDownloads is toggled to false.
+  // Saved-revision recovery preserves frozen Actions downloads when deploymentNetworkGrants is turned off.
   const {
     staged,
     deployment: stagedDeployment,
@@ -3740,24 +3654,11 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     route,
     sourceId,
   } = await stagedStockFixture();
-  const stagedGrant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const optedOutOptions = {
     ...stagedOptions,
-    kubernetes: {
-      ...stagedOptions.kubernetes,
-      stockLauncher: {
-        ...stagedOptions.kubernetes.stockLauncher!,
-        agentGrants: [
-          {
-            ...stagedGrant,
-            allowRepositoryAccess: true,
-            allowActionsDownloads: false,
-          },
-        ],
-      },
-    },
     policy: {
       ...stagedOptions.policy,
+      deploymentNetworkGrants: false,
       network: {
         endpoints: [
           { host: "api.openai.com", ports: [443] },
@@ -3849,9 +3750,10 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     /results-receiver|blob\.core\.windows\.net/u,
   );
 
-  // Fresh admission honors allowActionsDownloads: false; Worker recovery preserves the saved revision.
+  // Fresh admission honors deploymentNetworkGrants: false; Worker recovery preserves the saved revision.
   const optedOutDriver = new StrandsBoxSandboxDriver(optedOutOptions, {
     ...driverSelection,
+    managed: true,
     id: staged.revision.sandboxDriverId!,
   });
   const optedOutProxy = new StrandsBoxCredentialProxyDriver(optedOutDriver);
