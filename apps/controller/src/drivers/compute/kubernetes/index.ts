@@ -25,7 +25,7 @@ import {
   recordWorkspaceNodeObservation,
 } from "../../../gateway/workspace-node-observation.ts";
 
-import { ConfigurationFailure, OwnershipFailure } from "./failures.ts";
+import { ConfigurationFailure, OwnershipFailure, RevisionSnapshotConflict } from "./failures.ts";
 import {
   createHarnessRuntime,
   type HarnessNamespace as KubernetesNamespaceAddress,
@@ -1030,7 +1030,9 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
     return {
       code: "KUBERNETES_OWNERSHIP_CONFLICT",
       stage: failure.stage,
-      errorClass: "OwnershipFailure",
+      // The same class the worker's completion logs as its cause.
+      errorClass:
+        cause instanceof RevisionSnapshotConflict ? "RevisionSnapshotConflict" : "OwnershipFailure",
       message: cause.message,
     };
   }
@@ -20131,15 +20133,23 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           Object.entries(annotations).some(
             ([name, value]) => existing.metadata.annotations?.[name] !== value,
           ) ||
-          ![desired.data ?? {}, ...earlierConfigMapData].some(
-            (data) =>
-              Object.keys(existingData).length === Object.keys(data).length &&
-              Object.entries(data).every(([name, value]) => existingData[name] === value),
-          ) ||
           Object.keys(existing.binaryData ?? {}).length !== 0
         ) {
           throw new OwnershipFailure(
             `Refusing invalid immutable Kubernetes ConfigMap ${desired.metadata.name}.`,
+          );
+        }
+        if (
+          ![desired.data ?? {}, ...earlierConfigMapData].some(
+            (data) =>
+              Object.keys(existingData).length === Object.keys(data).length &&
+              Object.entries(data).every(([name, value]) => existingData[name] === value),
+          )
+        ) {
+          // Every immutable ConfigMap is named for one revision. Its data renders from that
+          // revision and from inputs outside it (Installation settings, provider endpoints).
+          throw new RevisionSnapshotConflict(
+            `Refusing invalid immutable Kubernetes ConfigMap ${desired.metadata.name}: its data differs from this revision's current rendering.`,
           );
         }
         return;
