@@ -1,4 +1,5 @@
-import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
+import { buildSandboxInstallation, modelAdmission } from "./sandbox-driver-installation-fixture.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import {
   createHarnessKey,
   createSlackValidationFixture,
@@ -856,9 +857,43 @@ async function pluginArchive(files) {
   return (await packed).toString("base64");
 }
 
-test("a publisher selects a local Codex marketplace package and retains its reviewed skills", async () => {
-  const { controller, fixture, namespace } = await readyNamespaceFixture("plugin-codex");
-  fixture.controller.installPluginDrivers([new OCCPluginDriver(), new CodexPluginDriver()]);
+test("a publisher selects a local Codex marketplace package and retains its reviewed skills", async (t) => {
+  const installation = buildSandboxInstallation();
+  const policy = installation.drivers.sandbox.configuration.policy;
+  const artifactRule = "codex-artifact-downloads";
+  policy.codexArtifactRuleNames = [artifactRule];
+  policy.networkPolicies.push({
+    name: artifactRule,
+    binaries: OPEN_SHELL_CODEX_BINARIES.map((path) => ({ path })),
+    endpoints: [
+      {
+        host: "artifacts.example.org",
+        ports: [443],
+        protocol: "rest",
+        enforcement: "enforce",
+        access: "read_only",
+      },
+    ],
+  });
+  const model = await modelAdmission(t, installation);
+  const computeDriver = createTestKubernetesComputeDriver("compute-codex-skills", {
+    ...model.selection,
+    gatewayRuntime: true,
+  });
+  computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
+  const controller = await configuredController({
+    computeDriver,
+    modelOptions: model.options,
+  });
+  const { fixture } = controller;
+  await bootstrap(controller);
+  const namespace = await createNamespace(controller, "plugin-codex");
+  await fixture.platformState.transact((state) =>
+    state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
+  );
+  const codex = new CodexPluginDriver();
+  fixture.controller.installPluginDrivers([new OCCPluginDriver(), codex]);
+  model.install(fixture.controller);
   const path = `/namespaces/${namespace.id}/plugin-releases`;
   const source = { source: "local", path: "./plugins/notes" };
   const index = JSON.stringify({
@@ -884,6 +919,10 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     [
       "repo/plugins/portable/skills/check/SKILL.md",
       "---\nname: check\ndescription: Check a draft.\n---\n",
+    ],
+    [
+      "repo/plugins/portable/skills/check/references/logo.png",
+      Buffer.from([0x89, 0x50, 0x4e, 0x47]),
     ],
     [
       "repo/plugins/remote-only/.codex-plugin/plugin.json",
@@ -938,7 +977,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
     body: { archiveBase64, marketplaceEntry: "notes", digest, archiveSha256 },
   });
   assert.equal(published.status, 200, JSON.stringify(published.body));
-  // Codex identifies the package format. The existing OpenClaw catalog owns this release.
+  // Both Harness catalogs use the same immutable release identity.
   const catalog = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
     body: { harnessId: "openclaw", q: digest.slice(0, 12) },
   });
@@ -953,11 +992,133 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   );
   assert.equal(Buffer.from(reference.contentBase64, "base64").toString(), guide);
   assert.equal(reference.executable, false);
+
+  await t.test(
+    "a dedicated Codex Agent admits just the imported skills with an API key",
+    async () => {
+      // These releases are usable on OpenClaw. One has no skill and the other includes
+      // a binary companion without an executable bit. Neither can run on Codex.
+      for (const [marketplaceEntry, review] of [
+        ["remote-only", remote],
+        ["portable", portable],
+      ]) {
+        const sibling = await controller.request("POST", path, {
+          body: {
+            archiveBase64,
+            marketplaceEntry,
+            digest: review.data.digest,
+            archiveSha256: review.data.archiveSha256,
+          },
+        });
+        assert.equal(sibling.status, 200, JSON.stringify(sibling.body));
+      }
+      const agents = `/namespaces/${namespace.id}/agents`;
+      const pluginId = `occ-import:${digest}`;
+      const plugins = { [pluginId]: { enabled: true } };
+      // A Namespace reader can discover the mixed release's skills without a hosted account.
+      const local = await controller.request("POST", agents + "/plugins", {
+        body: { harnessId: "codex" },
+      });
+      assert.equal(local.status, 200, JSON.stringify(local.body));
+      assert.deepEqual(
+        local.data.plugins.map(({ id }) => id),
+        [pluginId],
+      );
+      assert.equal(local.data.plugins[0].policyScope, "enablement_only");
+      const binary = await controller.request("POST", agents + "/plugins/details", {
+        body: { harnessId: "codex", pluginId: `occ-import:${portable.data.digest}` },
+      });
+      assertApiError(binary, 400, "INVALID_REQUEST");
+      const native = await controller.request("POST", agents + "/plugins/details", {
+        body: { harnessId: "codex", pluginId: linearPluginId },
+      });
+      assertApiError(native, 400, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
+      const values = createHarnessConfiguration("codex", "gpt-5.1");
+      const preflight = (namespaceId) =>
+        controller.request("POST", `/namespaces/${namespaceId}/agents/validate`, {
+          body: { executionMode: "dedicated", configuration: { kind: "agent", values }, plugins },
+        });
+      const other = await createNamespace(controller, "no-codex-import");
+      await fixture.platformState.transact((state) =>
+        state.namespaces.transitionNamespaceStatus(other.id, "provisioning", "ready"),
+      );
+      const unknown = await preflight(other.id);
+      assertApiError(unknown, 400, "INVALID_REQUEST");
+      assert.match(unknown.body.error.message, /unavailable in this Namespace/);
+      const allowed = await preflight(namespace.id);
+      assert.equal(allowed.status, 204, JSON.stringify(allowed.body));
+      const configuration = await createConfiguration(controller, namespace.id, values);
+      const configurationId = configuration.id;
+      const created = await controller.request("POST", agents, {
+        body: { name: "Notes", configurationId, executionMode: "dedicated", plugins },
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      const agent = `${agents}/${created.data.id}`;
+      await bindHarnessKey(fixture, namespace.id, created.data);
+      const saved = await controller.request("POST", agent + "/plugins", { body: {} });
+      assert.equal(saved.status, 200, JSON.stringify(saved.body));
+      assert.deepEqual(saved.data.plugins, local.data.plugins);
+      const details = await controller.request("POST", agent + "/plugins/details", {
+        body: { pluginId },
+      });
+      assert.equal(details.status, 200, JSON.stringify(details.body));
+      assert.deepEqual(details.data, local.data.plugins[0]);
+      const server = await controller.request("PATCH", agent, {
+        body: {
+          configurationId,
+          plugins: {
+            [pluginId]: {
+              enabled: true,
+              driverPolicy: {
+                releaseSha256: digest,
+                servers: { notes: { sourceId: "unavailable", toolNames: ["read_notes"] } },
+              },
+            },
+          },
+        },
+      });
+      assertApiError(server, 400, "INVALID_REQUEST");
+      assert.match(server.body.error.message, /skill enablement only/);
+      // The refused edit must leave the skills-only selection deployable. No hosted
+      // account, MCP binding or package contents should enter the resulting revision.
+      const deploy = async () => {
+        const deployed = await controller.request("POST", agent + "/deploy", {
+          body: { development: true },
+        });
+        assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
+        return fixture.platformState.read((view) =>
+          view.revisions.findRevision(namespace.id, created.data.id, deployed.data.id),
+        );
+      };
+      const revision = await deploy();
+      assert.equal(revision.plugins.driver.id, codex.id);
+      assert.deepEqual(revision.plugins.plugins, plugins);
+      assert.equal(revision.plugins.importedReleases[pluginId].digest, digest);
+      assert.ok(revision.sandboxPolicy.defaults["model-egress"]);
+      assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule), false);
+      assert.equal(JSON.stringify(revision).includes("contentBase64"), false);
+      assert.deepEqual(
+        revision.credentialDeployment?.bindings.filter(
+          ({ consumer }) => consumer.kind === "plugin",
+        ) ?? [],
+        [],
+      );
+      // A disabled selection stays editable but must leave no pin for the Worker to load.
+      const disabled = { [pluginId]: { enabled: false } };
+      const edited = await controller.request("PATCH", agent, {
+        body: { configurationId, plugins: disabled },
+      });
+      assert.equal(edited.status, 200, JSON.stringify(edited.body));
+      const replacement = await deploy();
+      assert.deepEqual(replacement.plugins.plugins, disabled);
+      assert.equal(replacement.plugins.importedReleases, undefined);
+    },
+  );
 });
 
 test("Codex upload honors declared paths and refuses unsafe or unreadable skill files", async () => {
   const { controller, fixture, namespace } = await readyNamespaceFixture("plugin-codex-paths");
-  fixture.controller.installPluginDrivers([new OCCPluginDriver(), new CodexPluginDriver()]);
+  fixture.controller.installPluginDrivers([new CodexPluginDriver()]);
   const preview = async (overrides, ...extra) => {
     const archiveBase64 = await pluginArchive([
       [
@@ -1216,10 +1377,10 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     });
   };
   assert.equal((await create(other.id)).status, 400);
-  // The release exists here, but only the OpenClaw catalog owns imported selections.
+  // This package includes an executable helper. Only the OpenClaw Agent can use it.
   const wrongHarness = await create(ns.id, "codex");
   assert.equal(wrongHarness.status, 400, JSON.stringify(wrongHarness.body));
-  assert.match(wrongHarness.body.error.message, /imported plugin release is unavailable/);
+  assert.match(wrongHarness.body.error.message, /text-only skills/);
   const agent = await create(ns.id);
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
   // A disabled imported selection still belongs to the Namespace catalog. It must not be

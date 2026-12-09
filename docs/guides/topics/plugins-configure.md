@@ -54,10 +54,12 @@ check the effective policy and a normal Agent turn; a saved selection alone does
 not prove approval routing. See the [approval policy](../../reference/agent-plugins.md#approval-policy)
 and [runtime proof limits](../../reference/drivers/plugin-bundled.md#native-mappings-and-limits).
 
-## Import a plugin for a dedicated OpenClaw Agent
+<a id="import-a-plugin-for-a-dedicated-openclaw-agent" class="anchor-alias"></a>
 
-Use Kubernetes Compute with the OpenClaw Plugin Driver. Review the package
-before publication. Its scripts can run with the Agent's permissions. The
+## Import a plugin for a dedicated Agent
+
+Use Kubernetes Compute and the Plugin Driver for the Agent’s Harness.
+Review the package before publication. On OpenClaw, its scripts can run with the Agent’s permissions. The
 Gateway can select a same-name workspace skill over the imported skill.
 
 1. Open **Namespaces** and select **Import plugin** on the destination
@@ -70,11 +72,12 @@ Gateway can select a same-name workspace skill over the imported skill.
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. In **Configure plugins**, select the release.
-   A skill-only release needs no account. For each hosted server you enable,
+   On Codex, choose a release with text skills and leave server bindings off.
+   Imported skills need no hosted account. On OpenClaw, for each server you enable,
    select an approved Source, then [load and select tools](#configure-a-hosted-mcp-plugin).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
-   For a mixed release, check both. If a skill gives an unexpected result, check
+   For a mixed release on OpenClaw, check both. If a skill gives an unexpected result, check
    the workspace for a skill with the same name.
 
 See [Namespace plugin releases](../../reference/namespace-plugin-releases.md)

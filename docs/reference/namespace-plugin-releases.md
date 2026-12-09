@@ -17,13 +17,26 @@ A published release retains `SKILL.md`, supporting files, and executable modes. 
 This workflow requires a published Namespace package. Direct URL entry and
 Agent-owned MCP instances are a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
-Use the OpenClaw Plugin Driver on a dedicated OpenClaw Agent with Kubernetes
-Compute. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
+Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and the
+matching Plugin Driver. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
 release in the Agent's Namespace. A new publication does not change a running
 Agent. Select its digest and deploy a new Agent revision to change the files or
 server descriptors. Removing a release takes effect on the next deployment.
 
 ## Skill selection
+
+On dedicated Codex, select a release with `{"enabled": true}`. The release must
+include at least one skill. Every skill must contain `SKILL.md` and only
+non-executable UTF-8 files without NUL bytes. Each supporting file can contain
+up to 256 KiB. OCC rejects conflicting skill names across enabled releases.
+A mixed release contributes its skills only. Codex rejects imported server
+bindings and tool overrides. No hosted plugin account is required for these
+skills. A model credential is still required.
+
+The Gateway registers the reconstructed directory in `skills.load.extraDirs`.
+Companion reads use `skills_read` with the skill name and relative path, subject
+to the Gateway tool policy and the Harness’s result limits. The Harness Pod
+receives no additional skill mount.
 
 Compute supplies the selected skill files to the Gateway as read-only content.
 The release digest identifies those files. The Gateway still uses native skill
@@ -35,7 +48,7 @@ source may execute.
 
 ## Hosted MCP servers
 
-Each server in a release has a fixed HTTPS URL. Register an approved
+Dedicated OpenClaw can enable servers from an imported release. Each server has a fixed HTTPS URL. Register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
 A Static Template must permit POST to the server path. An OAuth Template

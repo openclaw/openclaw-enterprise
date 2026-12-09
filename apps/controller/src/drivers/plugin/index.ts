@@ -3,7 +3,10 @@ import { validateImportedSkillSize } from "./imported-skill-size.ts";
 import { describeManagedDeployment, describeImportedDeployment } from "./managed-deployment.ts";
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
+  codexHostedSelections,
+  hasTextOnlyPluginSkills,
   importedPluginDigest,
+  isSkillOnlyPluginSelection,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
   type ErrorDetail,
@@ -420,6 +423,25 @@ function splitOpenClawSelections(selections: PluginDesiredState) {
   return { managed, native, imported };
 }
 
+function validateImportedSkills(
+  selections: PluginDesiredState,
+  releases: Readonly<Record<string, InspectedPluginPackage>> | undefined,
+  skillNames = new Set<string>(),
+) {
+  const skills = Object.entries(selections).flatMap(([id, selection]) =>
+    selection.enabled && importedPluginDigest(id) ? (releases?.[id]?.skills ?? []) : [],
+  );
+  for (const { name } of skills) {
+    if (skillNames.has(name)) {
+      throw new ConfigurationHarnessError(
+        `Two enabled plugins provide the skill "${name}". Select one of them.`,
+      );
+    }
+    skillNames.add(name);
+  }
+  validateImportedSkillSize(skills);
+}
+
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
@@ -473,20 +495,8 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
           "An imported release supports enablement and reviewed MCP server bindings.",
         );
       }
-      if (selection.enabled) {
-        for (const { name } of releases?.[id]?.skills ?? []) {
-          if (skillNames.has(name)) {
-            throw new ConfigurationHarnessError(
-              `Two enabled plugins provide the skill "${name}". Select one of them.`,
-            );
-          }
-          skillNames.add(name);
-        }
-      }
     }
-    validateImportedSkillSize(
-      imported.flatMap((id) => (selections[id]!.enabled ? (releases?.[id]?.skills ?? []) : [])),
-    );
+    validateImportedSkills(selections, releases, skillNames);
     this.validate("openclaw", native, defaultApprovers);
     for (const pkg of managed) {
       const policy = selections[pkg.id]!;
@@ -675,6 +685,8 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
 
 export class CodexPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "codex" as const;
+  readonly inspectPackage = inspectPluginPackage;
+  readonly importedSkillsOnly = true;
   static readonly configurationSchema = CODEX_CONFIGURATION_SCHEMA;
   // TODO: gate all_actions/write_actions on enforceable session constraints before this draft ships.
   // A permissive native session can bypass app-level review despite translation.
@@ -697,8 +709,30 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     driverPolicySchema: CODEX_POLICY_SCHEMA,
   });
 
-  validatePolicies(selections: PluginDesiredState, defaultApprovers?: PluginApprovers): void {
-    this.validate("codex", selections, defaultApprovers);
+  validatePolicies(
+    selections: PluginDesiredState,
+    defaultApprovers?: PluginApprovers,
+    releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  ): void {
+    for (const [id, selection] of Object.entries(selections)) {
+      const digest = importedPluginDigest(id);
+      if (!digest) {
+        continue;
+      }
+      if (!isSkillOnlyPluginSelection(selection)) {
+        throw new ConfigurationHarnessError(
+          "Imported Codex selections support skill enablement only. Remove MCP server bindings and tool policies.",
+        );
+      }
+      const release = releases?.[id];
+      if (!release || release.digest !== digest || !hasTextOnlyPluginSkills(release)) {
+        throw new ConfigurationHarnessError(
+          "Codex requires a published release with text-only skills and supporting files of at most 256 KiB each.",
+        );
+      }
+    }
+    validateImportedSkills(selections, releases);
+    this.validate("codex", codexHostedSelections(selections), defaultApprovers);
     // Admission-only check: runtime translation still renders already-admitted revisions unchanged.
     // TODO(policySubject): remove with the capability gate above.
     if (
@@ -712,8 +746,25 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     }
   }
 
+  validatePlacement(
+    selections: PluginDesiredState,
+    harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
+    computeImplementation: string,
+  ): void {
+    if (
+      Object.keys(selections).some((id) => importedPluginDigest(id)) &&
+      (harness.id !== "codex" ||
+        harness.mode !== "dedicated" ||
+        !["occ/kubernetes", "kubernetes-local"].includes(computeImplementation))
+    ) {
+      throw new ConfigurationHarnessError(
+        "Imported skills require a dedicated Codex Agent on Kubernetes Compute.",
+      );
+    }
+  }
+
   hostedAccountRequests(selections: PluginDesiredState) {
-    const entries = Object.entries(selections);
+    const entries = Object.entries(codexHostedSelections(selections));
     if (!entries.some(([, selection]) => selection.enabled)) {
       return [];
     }

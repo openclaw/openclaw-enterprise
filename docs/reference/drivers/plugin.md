@@ -76,11 +76,12 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 
 ### Package import
 
-OpenClaw reports components, omissions and a digest without executing the package.
+Both bundled Drivers can inspect packages without running their code.
 Preview and publication require `publish_plugins` on the Namespace. Selecting a
 [published release](../namespace-plugin-releases.md) requires `read` there.
-Imported releases have separate rules. Check the entry’s `policyScope` and
-use `driverPolicy` for server bindings and tool overrides.
+Drivers with `importedSkillsOnly` expose imported skills as `enablement_only`.
+The Codex Driver checks the selected release’s text files. The OpenClaw Driver
+also accepts `driverPolicy` for reviewed server bindings and tool overrides.
 
 ### Selection and catalogs
 

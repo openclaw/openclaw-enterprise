@@ -12,6 +12,7 @@ export async function importedPluginPackage(
     mcpUrl?: string;
     secondMcpUrl?: string;
     skillName?: string | null;
+    executable?: boolean;
     referencePages?: readonly string[];
   } = {},
 ): Promise<string> {
@@ -31,20 +32,26 @@ export async function importedPluginPackage(
   if (skillName !== null) {
     const skill = join(root, "skills", skillName);
     await mkdir(join(skill, "references"), { recursive: true });
-    await mkdir(join(skill, "scripts"));
+    const instructions =
+      options.executable === false
+        ? "Read references/marker.txt beside these instructions and return its contents."
+        : "Run the executable scripts/read-marker beside these instructions and return its output.";
     await writeFile(
       join(skill, "SKILL.md"),
-      `---\nname: ${skillName}\ndescription: Read the installed release marker from a supporting file.\n---\nRun the executable scripts/read-marker beside these instructions and return its output.\n`,
+      `---\nname: ${skillName}\ndescription: Read the installed release marker from a supporting file.\n---\n${instructions}\n`,
     );
     await writeFile(join(skill, "references", "marker.txt"), marker);
     for (const [index, page] of referencePages.entries()) {
       await writeFile(join(skill, "references", `page-${index}.txt`), page);
     }
-    await writeFile(
-      join(skill, "scripts", "read-marker"),
-      '#!/bin/sh\nprintf "IMPORT_SCRIPT_RESULT="\nexec cat "$(dirname "$0")/../references/marker.txt"\n',
-      { mode: 0o755 },
-    );
+    if (options.executable !== false) {
+      await mkdir(join(skill, "scripts"));
+      await writeFile(
+        join(skill, "scripts", "read-marker"),
+        '#!/bin/sh\nprintf "IMPORT_SCRIPT_RESULT="\nexec cat "$(dirname "$0")/../references/marker.txt"\n',
+        { mode: 0o755 },
+      );
+    }
     entries.push("skills");
   }
   if (mcpUrl) {

@@ -62,6 +62,8 @@ import type { GatewayRuntimeAuditGrant } from "@openclaw-enterprise/occ";
 import {
   requireConfiguration,
   ConfigurationValidationError,
+  codexHostedSelections,
+  hasTextOnlyPluginSkills,
   importedPluginDigest,
 } from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
@@ -793,6 +795,12 @@ interface PluginRuntimeSnapshot {
   readonly name: string;
   readonly importedMaterial?: ImportedPluginMaterial;
   readonly runtime: PluginRuntimeSpec;
+}
+
+// Codex reports hosted plugin installations. Its Gateway verifies imported skills separately.
+function statusPluginSelections(revision: AgentRevision) {
+  const selections = revision.plugins?.plugins ?? {};
+  return revision.harness.id === "codex" ? codexHostedSelections(selections) : selections;
 }
 
 // Gateway and Harness derive the same MCP endpoint, alias and selected tools from the
@@ -12439,7 +12447,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     revision: AgentRevision,
     warnings: readonly unknown[],
   ): readonly PluginDeploymentWarning[] {
-    const admitted = revision.plugins?.plugins ?? {};
+    const admitted = statusPluginSelections(revision);
     const byPlugin = new Map<string, PluginDeploymentWarning>();
     for (const warning of warnings) {
       const diagnostic = asRecord(warning);
@@ -13026,7 +13034,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     const failures = this.normalizePluginWarnings(revision, status.failures);
     const failurePluginIds = new Set(failures.map((failure) => failure.pluginId));
-    const admitted = revision.plugins?.plugins ?? {};
+    const admitted = statusPluginSelections(revision);
     const reportedSuccessfulPluginIds = status.successfulPluginIds as readonly string[];
     const successfulPluginIds = [...new Set(reportedSuccessfulPluginIds)];
     const enabledPluginIds = new Set(
@@ -17366,13 +17374,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     const name = `plugin-runtime-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
     if (
-      runtime.kind === "openclaw" &&
-      Object.entries(runtime.selections).some(
-        ([id, selection]) => selection.enabled && importedPluginDigest(id),
-      ) &&
-      (revision.harness.id !== "openclaw" || revision.harness.mode !== "dedicated")
+      Object.keys(runtime.importedReleases ?? {}).length &&
+      revision.harness.mode !== "dedicated"
     ) {
-      throw new ConfigurationFailure("Imported plugins require a dedicated OpenClaw Harness.");
+      throw new ConfigurationFailure(
+        "Imported plugins require a dedicated OpenClaw or Codex Harness.",
+      );
     }
     return { name, runtime };
   }
@@ -17381,28 +17388,19 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     snapshot: PluginRuntimeSnapshot | undefined,
     context: ComputeRevisionContext | undefined,
   ): Promise<PluginRuntimeSnapshot | undefined> {
-    const importedIds =
-      snapshot?.runtime.kind === "openclaw"
-        ? Object.entries(snapshot.runtime.selections)
-            .filter(([id, selection]) => selection.enabled && importedPluginDigest(id))
-            .map(([id]) => id)
-        : [];
-    if (!snapshot || importedIds.length === 0) {
+    // Revision validation requires exactly one pin for each enabled import on either Harness.
+    const admitted = snapshot?.runtime.importedReleases;
+    if (!snapshot || !admitted || Object.keys(admitted).length === 0) {
       return snapshot;
     }
     const releases = await context?.loadImportedPluginReleases?.();
-    const admitted =
-      snapshot.runtime.kind === "openclaw" ? snapshot.runtime.importedReleases : undefined;
     if (
       !releases ||
-      !admitted ||
-      Object.keys(releases).length !== importedIds.length ||
-      !importedIds.every((id) => {
+      Object.keys(releases).length !== Object.keys(admitted).length ||
+      !Object.entries(admitted).every(([id, pin]) => {
         const release = releases[id];
-        const pin = admitted[id];
         return (
           release !== undefined &&
-          pin !== undefined &&
           release.digest === importedPluginDigest(id) &&
           pin.digest === release.digest &&
           pin.name === release.name &&
@@ -17413,6 +17411,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       throw new ConfigurationFailure(
         "The imported plugin material does not match the admitted release pins.",
       );
+    }
+    if (
+      snapshot.runtime.kind === "codex" &&
+      !Object.values(releases).every(hasTextOnlyPluginSkills)
+    ) {
+      throw new ConfigurationFailure("Imported plugins on Codex require text-only skills.");
     }
     try {
       return { ...snapshot, importedMaterial: importedPluginMaterial(snapshot.name, releases) };
@@ -17973,9 +17977,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.options.executionCluster?.network.pluginStatusProxySourceCidrs ??
       this.options.network.pluginStatusProxySourceCidrs ??
       [];
-    const enabledPluginIds = Object.entries(revision.plugins?.plugins ?? {})
-      .filter(([, selection]) => selection.enabled)
-      .map(([pluginId]) => pluginId);
     const policies =
       statusProxySourceCidrs.length > 0
         ? [
@@ -18020,7 +18021,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     // The private runtime diagnostics endpoint uses the same proxy even when
     // no plugins are enabled; its ingress must follow workload placement.
     if (
-      enabledPluginIds.length === 0 ||
+      !Object.values(statusPluginSelections(revision)).some((selection) => selection.enabled) ||
       revision.harness.mode === "embedded" ||
       this.options.runtime === undefined
     ) {

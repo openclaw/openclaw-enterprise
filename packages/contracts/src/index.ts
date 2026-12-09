@@ -1047,6 +1047,19 @@ export function importedPluginDigest(id: string): string | undefined {
   return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
 }
 
+/** The Gateway owns imported skills. Only native selections reach Codex account and install APIs. */
+export function codexHostedSelections(selections: PluginDesiredState): PluginDesiredState {
+  return Object.fromEntries(Object.entries(selections).filter(([id]) => !importedPluginDigest(id)));
+}
+
+/** An imported skill has no native tool overrides, approval policy or MCP credentials. */
+export function isSkillOnlyPluginSelection(selection: PluginDesiredSelection): boolean {
+  return (
+    typeof selection.enabled === "boolean" &&
+    Object.keys(selection).every((key) => key === "enabled")
+  );
+}
+
 export interface PluginRevisionState {
   /** Compact metadata only. Full skill content stays in the immutable Namespace release. */
   readonly importedReleases?: Readonly<Record<string, PluginConnectionRelease>>;
@@ -1123,6 +1136,14 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
     const selections = normalizePluginDesiredState(record.plugins, (message) => {
       throw new Error(message);
     });
+    if (
+      record.driver.implementation === CODEX_PLUGIN_DRIVER_IMPLEMENTATION &&
+      Object.entries(selections ?? {}).some(
+        ([id, selection]) => importedPluginDigest(id) && !isSkillOnlyPluginSelection(selection),
+      )
+    ) {
+      return false;
+    }
     const pins = asRecord(record.importedReleases);
     const ids = Object.keys(selections ?? {}).filter(
       (id) => selections?.[id]?.enabled && importedPluginDigest(id),
@@ -1852,6 +1873,8 @@ export type {
 } from "./drivers/sandbox/index.ts";
 export {
   canonicalPluginPackageContent,
+  hasTextOnlyPluginSkills,
+  pluginSkillTextError,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";
 export type {

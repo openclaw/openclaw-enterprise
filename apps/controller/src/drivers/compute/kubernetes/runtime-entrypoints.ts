@@ -3064,16 +3064,18 @@ function configureManagedMcpPolicy(config, installs) {
 
 function installGatewayPlugins(runtime, failures, installs) {
   const selections = { ...runtime.manifest.selections };
-  const importedIds = Object.keys(selections).filter((id) => id.startsWith("occ-import:")).sort();
+  const codex = runtime.manifest.kind === "codex";
+  const importedIds = codex ? runtime.manifest.importedPluginIds ?? []
+    : Object.keys(selections).filter((id) => id.startsWith("occ-import:")).sort();
   if (installs.length === 0 && importedIds.length === 0) return installOpenClawPlugins(runtime, failures);
 
   // The init container verified these release bytes and mounted the output read-only.
-  const selectedImports = importedIds.filter((id) => selections[id].enabled);
+  const selectedImports = codex ? importedIds : importedIds.filter((id) => selections[id].enabled);
   let hasImportedSkills = false;
   if (selectedImports.length) {
     const material = JSON.parse(pluginReadFileSync("/run/oce/imported-plugins/release.json", "utf8"));
     if (JSON.stringify(material.ids) !== JSON.stringify(selectedImports)) throw new Error("The imported plugin material does not match this Agent revision.");
-    if (typeof material.hasSkills !== "boolean") throw new Error("Invalid imported plugin material.");
+    if (typeof material.hasSkills !== "boolean" || (codex && !material.hasSkills)) throw new Error("Invalid imported plugin material.");
     hasImportedSkills = material.hasSkills;
   }
   // Only native packages go through OpenClaw's installer. Managed releases are in the image.
@@ -3092,7 +3094,7 @@ function installGatewayPlugins(runtime, failures, installs) {
     load.extraDirs = [...new Set([...(load.extraDirs ?? []), "/run/oce/imported-plugins/skills"])];
     writeOpenClawConfig(config);
   }
-  result.successfulPluginIds.push(...selectedImports);
+  if (!codex) result.successfulPluginIds.push(...selectedImports);
   for (const { id, release, skills: skillsDirectory, skill } of installs) {
     if (skill || (skillsDirectory && config.skills?.load?.extraDirs?.includes(skillsDirectory))) {
       const skills = config.skills ??= {};

@@ -3,6 +3,7 @@ import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
+  hasTextOnlyPluginSkills,
   isCanonicalRepositoryNetworkPolicy,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -938,7 +939,12 @@ interface PlatformSnapshot {
   readonly presets: Map<string, Readonly<Preset>>;
   readonly pluginReleases: Map<
     string,
-    { namespaceId: string; actorId: string; release: Readonly<InspectedPluginPackage> }
+    {
+      namespaceId: string;
+      actorId: string;
+      release: Readonly<InspectedPluginPackage>;
+      hasTextOnlySkills: boolean;
+    }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly gitCleanup: Map<string, number>;
@@ -1636,9 +1642,13 @@ function repositories(
   const pluginReleases: PluginReleaseRepository = {
     find: async (namespaceId, digest) =>
       snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
-    list: async (namespaceId) =>
+    list: async (namespaceId, options) =>
       Array.from(snapshot.pluginReleases.values())
-        .filter((item) => item.namespaceId === namespaceId)
+        .filter(
+          (item) =>
+            item.namespaceId === namespaceId &&
+            (!options?.textSkillsOnly || item.hasTextOnlySkills),
+        )
         .map(({ release: { name, digest, description, version, mcpServers } }) => ({
           mcpServers,
           name,
@@ -1649,7 +1659,12 @@ function repositories(
     publish: async (namespaceId, actorId, release) => {
       const key = agentKey(namespaceId, release.digest);
       if (!snapshot.pluginReleases.has(key)) {
-        snapshot.pluginReleases.set(key, { namespaceId, actorId, release: immutableCopy(release) });
+        snapshot.pluginReleases.set(key, {
+          namespaceId,
+          actorId,
+          release: immutableCopy(release),
+          hasTextOnlySkills: hasTextOnlyPluginSkills(release),
+        });
       }
     },
     purgeNamespace: async (namespaceId) => {

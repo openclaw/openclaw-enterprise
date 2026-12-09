@@ -23,7 +23,10 @@ import { OpenClawController, type UpdateAgentInput } from "../../packages/occ/sr
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
-import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
+import {
+  CodexPluginDriver,
+  OCCPluginDriver,
+} from "../../apps/controller/src/drivers/plugin/index.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   managedCliInstalls,
@@ -532,7 +535,7 @@ test(
     assert.equal(await native.activateTokenServiceInstance(owner.id, storeIdentity), instanceId);
     installSelectedSandboxDrivers(native, runtime);
     const realPluginDriver = new OCCPluginDriver();
-    native.installPluginDrivers([realPluginDriver]);
+    native.installPluginDrivers([realPluginDriver, new CodexPluginDriver()]);
     const app = createApp(native);
     const model = await inject(
       "POST",
@@ -1254,12 +1257,8 @@ test(
 
     // A different server is absent from the bundled catalog. Publish its descriptor and
     // skill, then resolve a real TokenService Source for just this endpoint through the API.
-    const publishImport = async (endpoint: string, withSkill: boolean, secondMcpUrl?: string) => {
-      const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", {
-        mcpUrl: endpoint,
-        ...(secondMcpUrl ? { secondMcpUrl } : {}),
-        skillName: withSkill ? "import-probe" : null,
-      });
+    const publishImport = async (options: Parameters<typeof importedPluginPackage>[2]) => {
+      const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", options);
       const releases = `${path}/plugin-releases`;
       const preview = await inject("POST", `${releases}/preview`, { archiveBase64 }, app);
       assert.equal(preview.statusCode, 200, preview.body);
@@ -1273,7 +1272,7 @@ test(
       assert.equal(published.statusCode, 200, published.body);
       return { digest, id: `occ-import:${digest}` };
     };
-    const custom = await publishImport(importedUrl, true);
+    const custom = await publishImport({ mcpUrl: importedUrl });
     const customTemplate = await inject(
       "POST",
       "/connection-templates",
@@ -1421,7 +1420,7 @@ test(
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.
-    const oauthImport = await publishImport(slack.url, false);
+    const oauthImport = await publishImport({ mcpUrl: slack.url, skillName: null });
     const oauthTools = await readImported(oauthImport.id, sourceId);
     assert.equal(oauthTools.statusCode, 200, oauthTools.body);
     assert.ok(
@@ -1454,7 +1453,11 @@ test(
 
     // The editor has no personal operate grant for either Source. Revoking the
     // Agent's grant for one server must not also hide or revoke the other.
-    const pair = await publishImport(importedUrl, false, slack.url);
+    const pair = await publishImport({
+      mcpUrl: importedUrl,
+      skillName: null,
+      secondMcpUrl: slack.url,
+    });
     const paired = await inject(
       "PATCH",
       customPath,
@@ -1539,6 +1542,66 @@ test(
       importedMethods.length,
       callsBeforeUnselected,
       "an old release cannot reuse a saved grant",
+    );
+
+    await t.test(
+      "a Codex Agent with an API key discovers only releases with text skills",
+      async () => {
+        // The same Namespace already has executable and MCP-only releases. PostgreSQL
+        // must also distinguish a binary companion from text with the same file mode.
+        const mixed = await publishImport({ mcpUrl: importedUrl, executable: false });
+        await publishImport({
+          mcpUrl: importedUrl,
+          executable: false,
+          referencePages: ["binary\0companion"],
+        });
+        const codex = await inject("POST", `${path}/configurations`, {
+          kind: "agent",
+          values: createHarnessConfiguration("codex", "gpt-5.1"),
+        });
+        assert.equal(codex.statusCode, 201, codex.body);
+        const created = await inject(
+          "POST",
+          `${path}/agents`,
+          {
+            name: "Local skills",
+            executionMode: "dedicated",
+            configurationId: codex.json().data.id,
+            harnessAuth: { method: "credential_source", sourceId: modelId },
+            credentialSources: explicit,
+          },
+          app,
+        );
+        assert.equal(created.statusCode, 201, created.body);
+        const catalog = `${path}/agents/${created.json().data.id}/plugins`;
+        const calls = importedMethods.length;
+        // Before deployment the Agent has no delegation to use its model Source.
+        // Requesting that Source explicitly must still enforce the operate grant.
+        const denied = await inject(
+          "POST",
+          catalog,
+          { credentialSource: { kind: "credential_source", namespaceId, id: modelId } },
+          app,
+        );
+        assert.equal(denied.statusCode, 403, denied.body);
+        const listed = await inject("POST", catalog, {}, app);
+        assert.equal(listed.statusCode, 200, listed.body);
+        const entries = listed.json().data.plugins;
+        assert.deepEqual(
+          entries.map(({ id }: { id: string }) => id),
+          [mixed.id],
+        );
+        const details = await inject("POST", catalog + "/details", { pluginId: mixed.id }, app);
+        assert.equal(details.statusCode, 200, details.body);
+        assert.deepEqual(details.json().data, entries[0]);
+        assert.equal(entries[0].policyScope, "enablement_only");
+        assert.deepEqual(entries[0].tools, []);
+        assert.equal(
+          importedMethods.length,
+          calls,
+          "skill discovery must not contact the MCP server",
+        );
+      },
     );
 
     // Once the Agent clears its saved selections, its queued revisions still protect

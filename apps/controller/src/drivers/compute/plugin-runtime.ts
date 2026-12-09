@@ -1,6 +1,7 @@
 import {
   type AgentRevision,
   assertExecutionAdmission,
+  codexHostedSelections,
   CODEX_PLUGIN_DRIVER_IMPLEMENTATION,
   OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   type PluginDesiredState,
@@ -68,6 +69,7 @@ export type PluginRuntimeSpec =
   | {
       readonly kind: "codex";
       readonly selections: PluginDesiredState;
+      readonly importedReleases?: NonNullable<AgentRevision["plugins"]>["importedReleases"];
       readonly approvalPolicy?: string | undefined;
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
@@ -173,7 +175,8 @@ export function pluginRuntimeSpecForRevision(
     state.driver.implementation === "occ/codex-plugin"
       ? {
           kind: "codex",
-          selections: state.plugins,
+          selections: codexHostedSelections(state.plugins),
+          ...(state.importedReleases && { importedReleases: state.importedReleases }),
           approvalPolicy: codexSessionApprovalPolicy(revision),
           ...(revision.egressPlan === undefined
             ? {}
@@ -332,9 +335,12 @@ export function pluginRuntimeEnvironment(
 }
 
 function runtimeManifest(runtime: PluginRuntimeSpec): Readonly<Record<string, unknown>> {
+  const importedPluginIds =
+    runtime.kind === "codex" ? Object.keys(runtime.importedReleases ?? {}).sort() : [];
   return {
     kind: runtime.kind,
     selections: runtime.selections,
+    ...(importedPluginIds.length > 0 && { importedPluginIds }),
     ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
       ? { egressEnrollment: runtime.egressEnrollment }
       : {}),

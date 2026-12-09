@@ -35,7 +35,8 @@ import {
   workspaceNodeBinding,
   WORKSPACE_NODE_BINDING_PATH,
 } from "../helpers/plugin-runtime.ts";
-import { tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { apiKeyAuth, authContext, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { codexGatewayConfig } from "./plugin-runtime-policy-fixture.ts";
 import {
   nativeHarnessResource,
   nativeSandboxIdentity,
@@ -358,6 +359,123 @@ function inventorySkill(name: string, example: string): ImportedPluginSkill {
       file("references/examples/item.md", example),
     ],
   };
+}
+
+export async function checkCodexImportedSkills(
+  createFixture: (options: {
+    revision: Pick<AgentRevision, "plugins">;
+    context: ComputeRevisionContext;
+  }) => DedicatedDeployFixture,
+) {
+  const skills = [
+    inventorySkill("inventory-count", "Quantité disponible — 42\n"),
+    inventorySkill("inventory-order", "発注数 — 17\n"),
+  ];
+  const deploy = (
+    selected: readonly ImportedPluginSkill[],
+    hosted: PluginDesiredState = {},
+    selection: PluginDesiredSelection = { enabled: true },
+  ) => {
+    const content = {
+      format: "claude" as const,
+      name: "Inventory",
+      skills: selected,
+      mcpServers: [{ name: "inventory", url: "https://inventory.example.test/api/mcp" }],
+      unsupported: [],
+    };
+    const digest = createHash("sha256")
+      .update(canonicalPluginPackageContent(content))
+      .digest("hex");
+    const id = `occ-import:${digest}`;
+    const release = { ...content, digest, archiveSha256: "b".repeat(64) };
+    return createFixture({
+      revision: {
+        plugins: {
+          driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
+          plugins: { ...hosted, [id]: selection },
+          importedReleases: {
+            [id]: { digest, name: content.name, mcpServers: content.mcpServers },
+          },
+        },
+      },
+      context: {
+        ...authContext({ harnessAuth: apiKeyAuth }),
+        loadImportedPluginReleases: async () => ({ [id]: release }),
+      },
+    });
+  };
+
+  // A previously published release may contain only an MCP or a non-text companion.
+  await assert.rejects(deploy([]).prepare, /require text-only skills/);
+  await assert.rejects(
+    deploy([inventorySkill("inventory-count", "bad\0text")]).prepare,
+    /require text-only skills/,
+  );
+  // A persisted revision must not smuggle imported server policy through a native selection.
+  await assert.rejects(
+    deploy(skills, {}, { enabled: true, driverPolicy: { servers: {} } }).prepare,
+    /plugin selections are invalid/,
+  );
+  const fixture = deploy(skills);
+  assert.equal((await fixture.prepare()).ready, false);
+  const { pod, container } = templateContainer(
+    renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
+  );
+  const harness = templateContainer(
+    renderedRecord(fixture.read("Deployment", fixture.agentName).spec, "Harness spec").template,
+  );
+  const [mountedPath, manifest] = mountedRuntime(fixture, pod, container);
+  const [releasePath, metadata] = await prepareImportedRelease(fixture, pod, container, skills);
+  assert.deepEqual(renderedRecord(JSON.parse(manifest), "Codex manifest").selections, {});
+  assert.equal(
+    renderedRecords(harness.container.volumeMounts, "Harness mount").some(
+      ({ mountPath }) => mountPath === posix.dirname(releasePath),
+    ),
+    false,
+  );
+  const allowsPeerStatus = (deployment: DedicatedDeployFixture) =>
+    [...deployment.objects.values()].some(
+      ({ kind, metadata }) =>
+        kind === "NetworkPolicy" && metadata.name.startsWith("allow-plugin-status-gateway-"),
+    );
+  assert.equal(allowsPeerStatus(fixture), false);
+  const launch = (material: string) =>
+    runOpenClawRuntimeHelper(undefined, [], {
+      baseConfig: codexGatewayConfig().config,
+      files: [
+        [mountedPath, manifest],
+        [releasePath, material],
+      ],
+      env: {
+        APP_SERVER_URL: "ws://harness.example.test:18790",
+        OPENCLAW_PLUGIN_RUNTIME_MANIFEST: mountedPath,
+      },
+    });
+  const started = await launch(metadata);
+  assert.partialDeepStrictEqual(launchedConfiguration(started.files), {
+    skills: { load: { extraDirs: [posix.join(posix.dirname(releasePath), "skills")] } },
+    tools: { gatewayPolicy: { allow: ["skills_read"] } },
+  });
+  await assert.rejects(
+    async () => launch(JSON.stringify({ ids: [], hasSkills: true })),
+    /does not match this Agent revision/,
+  );
+
+  // The Harness reports only its hosted plugin. A skills-only deployment must skip that
+  // report, while the mixed deployment requires it without waiting for any imported IDs.
+  async function finishDeployment(deployment: DedicatedDeployFixture) {
+    deployment.markWorkloadsReady();
+    await deployment.prepare();
+    deployment.state.connected = true;
+    assert.equal((await deployment.prepare()).ready, true);
+  }
+  await finishDeployment(fixture);
+  const mixed = deploy(skills, {
+    "codex-plugin:example": { enabled: true, toolDefaults: { approval: "provider_default" } },
+  });
+  assert.equal((await mixed.prepare()).ready, false);
+  assert.equal(allowsPeerStatus(mixed), true);
+  await finishDeployment(mixed);
 }
 
 async function checkImportedSelection(

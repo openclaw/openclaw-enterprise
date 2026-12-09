@@ -7,7 +7,10 @@ export type PluginReleaseSummary = Pick<
 
 export interface PluginReleaseReadRepository {
   find(namespaceId: string, digest: string): Promise<Readonly<InspectedPluginPackage> | undefined>;
-  list(namespaceId: string): Promise<readonly PluginReleaseSummary[]>;
+  list(
+    namespaceId: string,
+    options?: { readonly textSkillsOnly?: boolean },
+  ): Promise<readonly PluginReleaseSummary[]>;
 }
 
 export interface PluginReleaseRepository extends PluginReleaseReadRepository {

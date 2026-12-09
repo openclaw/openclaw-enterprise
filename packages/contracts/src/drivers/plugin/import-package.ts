@@ -1,3 +1,5 @@
+import { isUtf8 } from "node:buffer";
+
 /** Malformed package detail suitable for display. Never include supplied file contents or credentials. */
 export class PluginPackageInspectionError extends Error {}
 
@@ -36,6 +38,36 @@ export type PluginConnectionRelease = Pick<
   InspectedPluginPackage,
   "name" | "digest" | "mcpServers"
 >;
+
+/** Applies both to newly inspected files and to releases published for another Harness. */
+export function pluginSkillTextError(
+  path: string,
+  executable: boolean,
+  bytes: Uint8Array,
+): string | undefined {
+  if (executable || bytes.includes(0) || !isUtf8(bytes)) {
+    return "Codex skills require non-executable UTF-8 text files.";
+  }
+  if (path !== "SKILL.md" && bytes.length > 256 * 1024) {
+    return "Codex skill supporting files must each fit the Gateway read limit of 256 KiB.";
+  }
+  return undefined;
+}
+
+export function hasTextOnlyPluginSkills(release: Pick<InspectedPluginPackage, "skills">): boolean {
+  return (
+    release.skills.length > 0 &&
+    release.skills.every(
+      ({ files }) =>
+        files.some(({ path }) => path === "SKILL.md") &&
+        files.every(
+          ({ path, executable, contentBase64 }) =>
+            pluginSkillTextError(path, executable, Buffer.from(contentBase64, "base64")) ===
+            undefined,
+        ),
+    )
+  );
+}
 
 /** The same release content must hash identically before and after a JSONB round trip. */
 export function canonicalPluginPackageContent(

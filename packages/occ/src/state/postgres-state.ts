@@ -6,7 +6,10 @@ import type {
 } from "@openclaw-enterprise/audit";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
-import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import {
+  hasTextOnlyPluginSkills,
+  type PreparedTokenCurrentProof,
+} from "@openclaw-enterprise/contracts";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
@@ -120,7 +123,7 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
-import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
+import type { PluginReleaseRepository, PluginReleaseSummary } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
@@ -1624,31 +1627,52 @@ export class PostgresPlatformState implements PlatformStateStore {
     const pluginReleases: PluginReleaseRepository = {
       find: async (namespaceId, digest) => {
         const result = await client.query(
-          "SELECT document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          "SELECT document - 'hasTextOnlySkills' AS document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
           [namespaceId, digest],
         );
         return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
       },
-      list: async (namespaceId) =>
-        decodeQueryRows(
+      list: async (namespaceId, options) => {
+        const rows = decodeQueryRows(
           await client.query(
             `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
-          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary FROM occ.plugin_releases
+          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary,
+          document->'hasTextOnlySkills' AS text_skills FROM occ.plugin_releases
           WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
             [namespaceId],
           ),
-        ).map(
-          (row) =>
-            row.summary as Pick<
-              InspectedPluginPackage,
-              "name" | "description" | "digest" | "version" | "mcpServers"
-            >,
-        ),
+        );
+        const releases: PluginReleaseSummary[] = [];
+        for (const row of rows) {
+          const summary = row.summary as PluginReleaseSummary;
+          if (options?.textSkillsOnly && row.text_skills !== true) {
+            if (row.text_skills === false) {
+              continue;
+            }
+            // Releases published before the eligibility flag are immutable. Check one
+            // legacy document at a time without loading the catalog's files into memory.
+            const release = await pluginReleases.find(namespaceId, summary.digest);
+            if (!release || !hasTextOnlyPluginSkills(release)) {
+              continue;
+            }
+          }
+          releases.push(summary);
+        }
+        return releases;
+      },
       publish: async (namespaceId, actorId, release) => {
         await client.query(
           `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
            ON CONFLICT (namespace_id, digest) DO NOTHING`,
-          [namespaceId, release.digest, actorId, JSON.stringify(release)],
+          [
+            namespaceId,
+            release.digest,
+            actorId,
+            JSON.stringify({
+              ...release,
+              hasTextOnlySkills: hasTextOnlyPluginSkills(release),
+            }),
+          ],
         );
       },
       purgeNamespace: async (namespaceId) => {

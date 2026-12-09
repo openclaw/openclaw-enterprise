@@ -5,6 +5,7 @@ import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
   startupCodexLogin,
+  hasTextOnlyPluginSkills,
   importedPluginDigest,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   pathCovered,
@@ -114,6 +115,7 @@ function hostedAccount(
 const PLUGIN_ID_SHAPE = /^[A-Za-z0-9._~:@-]{1,253}$/u;
 
 function importedCatalogEntry(
+  driver: PluginDriver,
   release: Pick<
     InspectedPluginPackage,
     "name" | "version" | "description" | "digest" | "mcpServers"
@@ -121,7 +123,9 @@ function importedCatalogEntry(
 ): PluginCatalogEntry {
   return {
     id: `occ-import:${release.digest}`,
-    ...(release.mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    ...((driver.importedSkillsOnly || release.mcpServers.length === 0) && {
+      policyScope: "enablement_only" as const,
+    }),
     name: [release.name, release.version, `(${release.digest.slice(0, 12)})`]
       .filter(Boolean)
       .join(" "),
@@ -203,19 +207,31 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
-    const page = await driver.discoverCatalog!(input, signal);
+    // A missing account may still leave a local catalog. Never call a hosted provider
+    // without its credential, or use a local release to satisfy a hosted cursor.
+    const page =
+      input.accessToken !== undefined || driver.discoveryCredential === "none"
+        ? await driver.discoverCatalog!(input, signal)
+        : undefined;
     const namespace = { kind: "namespace" as const, id: namespaceId, namespaceId };
-    if (!driver.inspectPackage || input.cursor || !(await canRead(principalId, namespace))) {
-      return page;
+    const releases =
+      driver.inspectPackage && !input.cursor && (await canRead(principalId, namespace))
+        ? await read((state) =>
+            state.pluginReleases.list(namespaceId, {
+              textSkillsOnly: driver.importedSkillsOnly === true,
+            }),
+          )
+        : [];
+    if (!page && !releases.length) {
+      throw new PluginDiscoveryError("credentials_rejected");
     }
-    const releases = await read((state) => state.pluginReleases.list(namespaceId));
     const query = input.q?.toLowerCase() ?? "";
     return {
-      ...page,
+      ...(page ?? { nextCursor: null }),
       plugins: [
-        ...page.plugins,
+        ...(page?.plugins ?? []),
         ...releases
-          .map(importedCatalogEntry)
+          .map((release) => importedCatalogEntry(driver, release))
           .filter((entry) =>
             [entry.id, entry.name, entry.description ?? ""].some((value) =>
               value.toLowerCase().includes(query),
@@ -234,14 +250,21 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   ): Promise<PluginCatalogEntry> {
     const digest = importedPluginDigest(input.pluginId);
     if (!driver.inspectPackage || !digest) {
+      if (input.accessToken === undefined && driver.discoveryCredential !== "none") {
+        throw new PluginDiscoveryError("credentials_rejected");
+      }
       return driver.getCatalogPlugin!(input, signal);
     }
     await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
     const release = await read((state) => state.pluginReleases.find(namespaceId, digest));
-    if (!release) {
+    if (
+      !release ||
+      release.digest !== digest ||
+      (driver.importedSkillsOnly && !hasTextOnlyPluginSkills(release))
+    ) {
       throw new PluginPolicyValidationError("unknownPlugin", driver.id, input.pluginId);
     }
-    return importedCatalogEntry(release);
+    return importedCatalogEntry(driver, release);
   }
 
   async function discoverAgentPlugins(
@@ -267,9 +290,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           );
         }
         return (authentication) => {
-          if (authentication.accessToken === undefined && driver.discoveryCredential !== "none") {
-            throw new PluginDiscoveryError("credentials_rejected");
-          }
           return namespacePluginCatalog(
             principalId,
             namespaceId,
@@ -334,9 +354,6 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         );
       }
       return (authentication) => {
-        if (authentication.accessToken === undefined && driver.discoveryCredential !== "none") {
-          throw new PluginDiscoveryError("credentials_rejected");
-        }
         return namespacePluginEntry(
           principalId,
           namespaceId,
@@ -835,6 +852,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       },
       input.credentialSource,
       signal,
+      input.pluginId,
     );
     dependencies.validatePluginPlacement(driver, { [entry.id]: { enabled: true } }, harness);
     return entry;
@@ -1120,9 +1138,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     ) => (authentication: PluginDiscoveryAuthentication) => Promise<T>,
     credentialSource?: CredentialSourceReference,
     signal?: AbortSignal,
+    pluginId?: string,
   ) {
     const readTarget = () =>
-      savedDiscoveryTarget(principalId, namespaceId, agentId, credentialSource);
+      savedDiscoveryTarget(principalId, namespaceId, agentId, credentialSource, pluginId);
     const { driver, harness, source, credential } = await readTarget();
     const validateCurrent = async () => {
       const current = await readTarget();
@@ -1155,6 +1174,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     namespaceId: string,
     agentId: string,
     credentialSource?: CredentialSourceReference,
+    pluginId?: string,
   ) {
     return withSavedPluginTarget(
       principalId,
@@ -1171,14 +1191,26 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             "Saved plugin discovery requires a dedicated Agent.",
           );
         }
-        if (credentialSource === undefined && target.driver.discoveryCredential === "none") {
-          return {
-            ...target,
-            source: undefined,
-            credential: {},
-          };
+        const local = { ...target, source: undefined, credential: {} };
+        if (
+          credentialSource === undefined &&
+          (driver.discoveryCredential === "none" ||
+            (driver.inspectPackage && pluginId !== undefined && importedPluginDigest(pluginId)))
+        ) {
+          return local;
         }
         const binding = harnessAuthBinding(agent.harnessAuth);
+        // As in saved capabilities, classify the model login using metadata alone. An
+        // API-key Agent needs no Source delegation to browse its Namespace's skills.
+        const implicitCatalog =
+          driver.importedSkillsOnly && credentialSource === undefined && pluginId === undefined;
+        const modelSource =
+          implicitCatalog && binding?.method === "credential_source"
+            ? await state.credentialSources.findCredentialSource(namespaceId, binding.sourceId)
+            : undefined;
+        if (implicitCatalog && (!modelSource || !hostedAccount(modelSource))) {
+          return local;
+        }
         if (
           credentialSource !== undefined &&
           target.driver.discoveryCredential !== "none" &&
@@ -1210,10 +1242,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             throw new ResourceStateConflictError("Choose a credential source bound to this Agent.");
           }
           await authorize(agent.servicePrincipalId, "operate", reference);
-          const source = await state.credentialSources.findCredentialSource(
-            namespaceId,
-            reference.id,
-          );
+          const source =
+            modelSource ??
+            (await state.credentialSources.findCredentialSource(namespaceId, reference.id));
           if (source?.state !== "ready") {
             throw new ScopeViolationError("The Agent's plugin credential source is unavailable.");
           }

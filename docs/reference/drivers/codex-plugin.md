@@ -22,7 +22,9 @@ Compute prepares the native Codex runtime and the selected-only OpenClaw bridge.
 The [Agent plugin reference](../agent-plugins.md) owns the shared Agent API and
 policy fields.
 
-The Driver supports two discovery sources. `hosted`, the default, searches the
+On Kubernetes, the Driver also accepts [text skills from Namespace releases](../namespace-plugin-releases.md#skill-selection). The Gateway loads these skills by digest. They do not trigger a hosted install, account lookup or plugin download grant. A release can include remote servers, but Codex uses only its skills.
+
+The Driver supports two native discovery sources. `hosted`, the default, searches the
 ChatGPT plugin service's GLOBAL catalog using a TokenService Source for a Codex
 personal access token (PAT) or Codex OAuth login. `openai-curated` searches recorded
 catalog entries without a discovery credential. Both use selection IDs of the
@@ -62,8 +64,8 @@ same selection ID. See the [Agent lifecycle](../agent-plugins.md#lifecycle).
 A Dedicated Codex Agent uses its model Source for hosted plugins. With
 [ChatGPT device login](../credential-sources.md#codex-account-model-requests)
 or a [Codex PAT](../credential-sources/managed-static.md#codex-pat), OCC adds
-the requests below to the model binding when you enable at least one plugin.
-OCC skips these requests for API keys and Agents with no enabled plugins.
+the requests below to the model binding when you enable at least one hosted plugin.
+OCC skips these requests for API keys and Agents with no enabled hosted plugins.
 
 All paths start with `/backend-api/ps/` on `chatgpt.com:443`.
 
@@ -228,9 +230,9 @@ and [Codex policy](../agent-plugins.md#codex-specific-policy).
 
 ## Limits
 
-- OCE accepts only the curated remote marketplace. Arbitrary marketplace names,
+- For native installs, OCE accepts only the curated remote marketplace. Arbitrary marketplace names,
   plugin sources, versions, and external Plugin Driver packages are rejected.
-- Supported releases contain concrete apps, skills, or both. Reported hooks,
+- Native releases contain concrete apps, skills, or both. Reported hooks,
   plugin MCP servers, scheduled tasks, and template-only releases are unsupported.
   Startup checks metadata, not bundle contents; selecting a package activates its
   complete native bundle, including unreported components. There is no component

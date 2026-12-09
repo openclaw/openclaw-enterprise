@@ -143,6 +143,7 @@ import {
 } from "./kubernetes-workspace-node-activation-cases.ts";
 import { createEmbeddedReplacementKubernetesFixture } from "./kubernetes-embedded-replacement-fixture.ts";
 import {
+  checkCodexImportedSkills,
   checkManagedReleaseDelivery,
   stagedManagedRelease,
   managedSandbox,
@@ -3258,6 +3259,10 @@ test(
 
 test("dedicated OpenClaw delivers managed releases and selected MCP tools without a Sandbox provider file", async () => {
   await checkManagedReleaseDelivery(dedicatedFirstDeployFixture);
+});
+
+test("dedicated Codex loads imported skills on the Gateway independently of hosted plugins", async () => {
+  await checkCodexImportedSkills(dedicatedFirstDeployFixture);
 });
 
 test(

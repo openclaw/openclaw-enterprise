@@ -11,7 +11,7 @@ selection and approval fields.
 | `occ-plugin`   | `occ/openclaw-plugin` | Embedded OpenClaw Diffs; dedicated OpenClaw managed CLI and MCP packages on Kubernetes | [OpenClaw Plugin Driver](openclaw-plugin.md) |
 | `codex-plugin` | `occ/codex-plugin`    | Dedicated Codex apps and skills from `openai-curated-remote`                           | [Codex Plugin Driver](codex-plugin.md)       |
 
-Dedicated OpenClaw can also select [Namespace releases](../namespace-plugin-releases.md) with imported skills and hosted MCP servers.
+Both dedicated Harnesses can select [Namespace releases](../namespace-plugin-releases.md) on Kubernetes. Codex accepts text skills. OpenClaw also supports hosted MCP servers.
 
 ## Selection and catalogs
 

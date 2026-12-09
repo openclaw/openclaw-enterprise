@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +7,7 @@ import { parseDocument } from "yaml";
 import {
   PluginPackageInspectionError,
   canonicalPluginPackageContent,
+  pluginSkillTextError,
   isAllowedSecretBindingDestination,
   type ImportedMcpServer,
   type ImportedPluginSkill,
@@ -234,11 +234,9 @@ function readSkillFiles(
   const skillFiles = children.map(([path, file]) => {
     const relative = path.slice(dir.length);
     if (format === "codex") {
-      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
-        invalid("Codex skills require non-executable UTF-8 text files.");
-      }
-      if (relative !== "SKILL.md" && file.bytes.length > 256 * 1024) {
-        invalid("Codex skill supporting files must each fit the Gateway read limit of 256 KiB.");
+      const error = pluginSkillTextError(relative, file.executable, file.bytes);
+      if (error) {
+        invalid(error);
       }
     }
     const parts = relative.split("/");
