@@ -1549,13 +1549,16 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
             gateway.volumeMounts.find(({ name }) => name === config.name)?.mountPath,
             "/etc/openclaw",
           );
-          const browser = await fixture.driver.getGatewayBrowserRequest(
-            fixture.revision,
-            { installationId: "installation-a", principalId: "principal-a", mode: "chat" },
-            AbortSignal.timeout(1000),
+          // Staged preparation publishes no browser rules, so no transport resolves before
+          // activation.
+          await assert.rejects(
+            fixture.driver.getGatewayBrowserRequest(
+              fixture.revision,
+              { installationId: "installation-a", principalId: "principal-a", mode: "chat" },
+              AbortSignal.timeout(1000),
+            ),
+            { name: "DependencyUnavailableError" },
           );
-          assert.match(browser.endpoint, /\/native-browser\//);
-          assert.equal(browser.headers["x-openclaw-scopes"], "operator.sessions.write");
           assert.equal(
             baseConfig.gateway.auth.trustedProxy.delegation.credentialFile,
             "/var/run/openclaw/browser-delegation/browser-key",
@@ -2736,7 +2739,21 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   markReady(gatewayName);
   state.gatewayWorkspaceNodeId = "node-1";
   assert.equal((await prepare()).ready, true);
+  // The Gateway serves this revision and holds its browser credential, but activation has not
+  // published the browser rules. The endpoint would answer 404, so no transport resolves.
+  const browserRequest = () =>
+    driver.getGatewayBrowserRequest(
+      revision,
+      { installationId: "installation-a", principalId: "principal-a", mode: "admin" },
+      AbortSignal.timeout(1000),
+    );
+  // The fixed message names the route, so operator logs do not point at the credential.
+  await assert.rejects(browserRequest(), {
+    name: "DependencyUnavailableError",
+    message: "The Agent browser route is unpublished.",
+  });
   await driver.activateRevision(revision, context);
+  assert.equal((await browserRequest()).endpoint, driver.getGatewayBrowserEndpoint(revision));
   assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
   assert.equal(objects.has(key("HTTPRoute", chatName)), true);
   assert.ok(
@@ -2770,6 +2787,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
       "reconciliation must preserve the published delegated browser route",
     );
   }
+  assert.equal((await browserRequest()).endpoint, driver.getGatewayBrowserEndpoint(revision));
 
   // Stop removes the Harness before its target-bound Proxy deployment. A real Proxy failure
   // retains only the target ID so a later ordinary Stop can retry the removal.
