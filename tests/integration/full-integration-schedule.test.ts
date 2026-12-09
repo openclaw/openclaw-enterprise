@@ -1327,6 +1327,30 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       }
     });
   }
+  await t.test(
+    "a lost jobs retry can recover the original attempt and preserve cooldown",
+    async (t) => {
+      const history = previousRun({ startedAgo: 40, finishedAgo: 30 });
+      let jobsReads = 0;
+      t.mock.method(globalThis, "fetch", async (url: string) => {
+        const path = url.slice(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}`.length);
+        if (path === "/actions/runs/99/attempts/1/jobs?per_page=100") {
+          jobsReads++;
+          if (jobsReads === 1) {
+            return new Response(null, { status: 502 });
+          }
+          if (jobsReads === 2) {
+            throw new DOMException("Timed out", "TimeoutError");
+          }
+        }
+        return Response.json(
+          await history({ path, repository: env.GITHUB_REPOSITORY, token: env.GITHUB_TOKEN }),
+        );
+      });
+      assert.deepEqual(await validateFullIntegrationPreflight({ env }), skipped("cooldown"));
+      assert.equal(jobsReads, 3);
+    },
+  );
   await t.test("manual approval does not retry an unavailable GitHub read", async (t) => {
     const fetch = t.mock.method(
       globalThis,
@@ -1417,6 +1441,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     [[main(), "broken-body"], "artifacts-body"],
     [[main(), page, 503, "offline"], "attempt-retry-transport"],
     [[main(), page, run, 503, 403], "jobs-retry-http-403"],
+    [[main(), page, run, 502, 504, 503], "jobs-retry-http-503"],
   ] as const) {
     await t.test(failure, (t) => {
       checkFailedRead(t, responses, `admission-markers-request-failed-${failure}`);
