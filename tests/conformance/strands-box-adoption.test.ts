@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import {
+  STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
+  STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT,
+} from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import {
   KubernetesObjectApi,
   PatchStrategy,
@@ -12,7 +17,13 @@ import {
   providerEndpointFixture,
   tlsPinnedWorkspaceSetupCode,
 } from "../fixtures/kubernetes-provider-endpoint.mjs";
-import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { selection } from "../fixtures/strands-box.ts";
+import {
+  apiKeyAuth,
+  gatewayRouting,
+  routedRevision,
+  tenant,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Resource = KubernetesObject & {
   metadata: NonNullable<KubernetesObject["metadata"]>;
@@ -25,7 +36,13 @@ type Resource = KubernetesObject & {
 type Context = Parameters<StrandsBoxSandboxDriver["provisionHarness"]>[0];
 type Routing = ConstructorParameters<typeof StrandsBoxSandboxDriver>[1]["routing"];
 
-function harness(prepared?: Context, routing: Routing = gatewayRouting) {
+function harness(
+  prepared?: Context,
+  routing: Routing = gatewayRouting,
+  network: ConstructorParameters<typeof StrandsBoxSandboxDriver>[0]["policy"]["network"] = {
+    endpoints: [{ host: "127.0.0.2", ports: [31443] }],
+  },
+) {
   const driver = new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -33,7 +50,7 @@ function harness(prepared?: Context, routing: Routing = gatewayRouting) {
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
       },
-      policy: { network: { endpoints: [{ host: "127.0.0.2", ports: [31443] }] } },
+      policy: { network },
     },
     {
       id: prepared?.revision.sandboxDriverId ?? "strands",
@@ -135,6 +152,12 @@ function harness(prepared?: Context, routing: Routing = gatewayRouting) {
       ) {
         throw conflict();
       }
+      if (patch.metadata.annotations) {
+        current.metadata.annotations = {
+          ...current.metadata.annotations,
+          ...patch.metadata.annotations,
+        };
+      }
       current.spec = { ...current.spec, ...patch.spec };
       current.metadata.resourceVersion = "2";
       effects.afterPatch?.(current);
@@ -174,6 +197,7 @@ function harness(prepared?: Context, routing: Routing = gatewayRouting) {
   };
   return {
     ref,
+    context,
     resources,
     creates,
     patches,
@@ -605,4 +629,483 @@ test("Strands Box checks the ConfigMap found after a create conflict", async () 
   await assert.rejects(f.provision(), /ConfigMap differs/);
   assert.deepEqual(f.creates, [f.configMap]);
   assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBlock.except rules without DNS lookups", async () => {
+  // Empty excludedCidrs array [] and IPv4-mapped IPv6 CIDRs are refused under public-https-443.
+  for (const excludedCidrs of [[], ["::ffff:0:0/96"], ["::ffff:10.0.0.0/104"]]) {
+    assert.throws(
+      () =>
+        harness(undefined, gatewayRouting, {
+          endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+          egressMode: "public-https-443",
+          excludedCidrs,
+        }),
+      { name: "ConfigurationValidationError" },
+    );
+  }
+
+  // Omitted excludedCidrs succeeds under public-https-443 and applies all built-in IPv4/IPv6 exclusions.
+  const builtInOnly = harness(undefined, gatewayRouting, {
+    endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+    egressMode: "public-https-443",
+  });
+  await builtInOnly.provision();
+  const builtInPolicy = builtInOnly.resources.get(builtInOnly.policy);
+  assert.ok(builtInPolicy?.spec?.egress);
+  const builtInIpRules = builtInPolicy.spec.egress.filter(
+    (rule) =>
+      Array.isArray((rule as { to?: unknown[] }).to) &&
+      (rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+  );
+  assert.deepEqual(builtInIpRules, [
+    {
+      to: [
+        { ipBlock: { cidr: "0.0.0.0/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT] } },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [{ ipBlock: { cidr: "::/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT] } }],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
+  await builtInOnly.provision();
+  assert.deepEqual(builtInOnly.patches, []);
+
+  // Cross-mode fail-closed check: a NetworkPolicy carrying /32 rules cannot be adopted under public-https-443.
+  const stalePinned = structuredClone(builtInPolicy);
+  stalePinned.spec!.egress = [
+    ...stalePinned.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    { to: [{ ipBlock: { cidr: "192.0.2.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ];
+  builtInOnly.resources.set(builtInOnly.policy, stalePinned);
+  await assert.rejects(builtInOnly.provision(), /public-https-443 egress rules differ/);
+
+  // Optional excludedCidrs are appended cleanly to the built-in ranges.
+  const f = harness(undefined, gatewayRouting, {
+    endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+    egressMode: "public-https-443",
+    excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"],
+  });
+
+  // Provisioning with an unresolvable host succeeds because public-https-443 skips DNS lookup().
+  await f.provision();
+  const storedPolicy = f.resources.get(f.policy);
+  assert.ok(storedPolicy?.spec?.egress);
+  const ipRules = storedPolicy.spec.egress.filter(
+    (rule) =>
+      Array.isArray((rule as { to?: unknown[] }).to) &&
+      (rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+  );
+  assert.deepEqual(ipRules, [
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "0.0.0.0/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT, "11.64.0.0/16", "198.19.0.0/16"],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "::/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
+
+  // Adoption of retained deployment succeeds cleanly with zero patches.
+  await f.provision();
+  assert.deepEqual(f.patches, []);
+
+  // Tampering with ipBlock.except fails adoption closed!
+  const tampered = structuredClone(storedPolicy);
+  const ipv4Rule = tampered.spec!.egress!.find(
+    (rule) =>
+      (rule as { to?: { ipBlock?: { cidr?: string } }[] }).to?.[0]?.ipBlock?.cidr === "0.0.0.0/0",
+  ) as { to: [{ ipBlock: { except: string[] } }] };
+  ipv4Rule.to[0].ipBlock.except = ["10.0.0.0/8"];
+  f.resources.set(f.policy, tampered);
+  await assert.rejects(f.provision(), /public-https-443 egress rules differ/);
+
+  // Cross-mode fail-closed check (reverse): a NetworkPolicy with 0.0.0.0/0 public-https-443 rules
+  // cannot be adopted under pinned-endpoints (receiver default).
+  const pinnedReceiver = harness();
+  await pinnedReceiver.provision();
+  const pinnedPolicy = structuredClone(pinnedReceiver.resources.get(pinnedReceiver.policy)!);
+  pinnedPolicy.spec!.egress = [
+    ...pinnedPolicy.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    {
+      to: [
+        { ipBlock: { cidr: "0.0.0.0/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT] } },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ];
+  pinnedReceiver.resources.set(pinnedReceiver.policy, pinnedPolicy);
+  await assert.rejects(pinnedReceiver.provision(), /endpoint rule differs/);
+});
+
+test("Strands Box recovers an interrupted receiver with the pinned endpoint policy hash", async () => {
+  const preChangeOptions = {
+    kubernetes: {
+      seccompProfile: "strands.json",
+      nodeSelector: { "kubernetes.io/arch": "arm64" },
+      controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+    },
+    policy: {
+      network: {
+        endpoints: [{ host: "127.0.0.2", ports: [31443] }],
+      },
+    },
+  };
+  const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
+  const f = harness();
+  const expectedPreChangeHash = createHash("sha256")
+    .update(JSON.stringify([4, f.context.requirements, preChangeOptions, dns, gatewayRouting]))
+    .digest("hex");
+
+  // Simulate an interrupted preparation that created the immutable ConfigMap and NetworkPolicy before upgrade.
+  f.effects.beforeCreate = (resource) => {
+    if (resource.kind === "Deployment") {
+      throw new Error("simulated interruption before Deployment create");
+    }
+  };
+  await assert.rejects(f.provision(), /simulated interruption/);
+  const retainedConfigMap = f.resources.get(f.configMap);
+  assert.equal(
+    retainedConfigMap?.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"],
+    expectedPreChangeHash,
+  );
+  assert.ok(!f.resources.has(f.deployment));
+
+  // Retrying adopts the retained ConfigMap and completes preparation.
+  delete f.effects.beforeCreate;
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.equal(
+    f.resources.get(f.deployment)?.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"],
+    expectedPreChangeHash,
+  );
+  assert.equal(
+    f.resources.get(f.policy)?.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"],
+    expectedPreChangeHash,
+  );
+
+  // Explicit egressMode: "pinned-endpoints" produces the identical pre-change hash.
+  const explicitPinned = harness(f.context, gatewayRouting, {
+    endpoints: [{ host: "127.0.0.2", ports: [31443] }],
+    egressMode: "pinned-endpoints",
+  });
+  for (const [id, resource] of f.resources.entries()) {
+    explicitPinned.resources.set(id, structuredClone(resource));
+  }
+  assert.deepEqual(await explicitPinned.provision(), explicitPinned.ref);
+  assert.deepEqual(explicitPinned.creates, []);
+  assert.deepEqual(explicitPinned.patches, []);
+
+  // Tampering with the retained hash still fails requireAdoptable closed.
+  const tamperedDeployment = structuredClone(f.resources.get(f.deployment)!);
+  tamperedDeployment.metadata.annotations!["openclaw.dev/strands-box-input-sha256"] = "0".repeat(
+    64,
+  );
+  f.resources.set(f.deployment, tamperedDeployment);
+  await assert.rejects(f.provision(), /is not adoptable/);
+});
+
+test("Strands Box updates retained and interrupted stock deployments from pinned egress and refuses changed policies", async () => {
+  const fixture = providerEndpointFixture({
+    servicePrincipalCredentials: { mode: "disabled" },
+    revisionOverrides: {
+      harnessAuth: { ...apiKeyAuth, startup: { delivery: "interceptor", loginMode: "api_key" } },
+    },
+    gatewayRouting,
+  });
+  Object.assign(fixture.sandbox, { implementation: "strands-box" });
+  Object.assign(fixture.revision.compute, {
+    admission: fixture.driver.admitRevision(fixture.revision),
+  });
+  await fixture.prepare();
+  fixture.setGatewayServing();
+  fixture.setSetupAvailable(true);
+  fixture.observePods([fixture.pod("ready")]);
+  assert.equal((await fixture.prepare()).ready, true);
+  const prepared: Context = fixture.provisions[0]!;
+  const stockSecrets = new Map<string, Resource>();
+  for (const name of ["OPENCLAW_NODE_SETUP_CODE", "APP_SERVER_TOKEN"]) {
+    const entry = prepared.requirements.environment.find((item) => item.name === name);
+    assert.ok(entry && "valueFrom" in entry);
+    const { name: secretName, key } = entry.valueFrom.secretKeyRef;
+    const secret = await fixture.core.readNamespacedSecret({ name: secretName });
+    assert.ok(secret.metadata);
+    const data: Record<string, string> = { ...secret.data };
+    if (name === "OPENCLAW_NODE_SETUP_CODE") {
+      const { namespaceId, agentId } = prepared.revision;
+      const url = `wss://${gatewayRouting.hostname}/namespaces/${namespaceId}/agents/${agentId}/node`;
+      data[key] = Buffer.from(tlsPinnedWorkspaceSetupCode(url, Date.now() + 600_000)).toString(
+        "base64",
+      );
+    }
+    stockSecrets.set(`Secret/${secretName}`, { ...secret, metadata: secret.metadata, data });
+  }
+  const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
+  const preChangeStockOptions = selection(prepared.namespace.name);
+  const expectedPreChangeHash = createHash("sha256")
+    .update(JSON.stringify([4, prepared.requirements, preChangeStockOptions, dns, gatewayRouting]))
+    .digest("hex");
+  const expectedNewHash = createHash("sha256")
+    .update(
+      JSON.stringify([
+        4,
+        prepared.requirements,
+        {
+          ...preChangeStockOptions,
+          policy: {
+            ...preChangeStockOptions.policy,
+            network: {
+              ...preChangeStockOptions.policy.network,
+              egressMode: "public-https-443",
+            },
+          },
+        },
+        dns,
+        gatewayRouting,
+      ]),
+    )
+    .digest("hex");
+  assert.notEqual(expectedPreChangeHash, expectedNewHash);
+
+  function stockHarness(options = preChangeStockOptions) {
+    const driver = new StrandsBoxSandboxDriver(options, {
+      id: prepared.revision.sandboxDriverId ?? "strands",
+      authentication: { mode: "inCluster" },
+      dns,
+      routing: gatewayRouting,
+    });
+    const ref = driver.harnessResource({
+      namespace: prepared.namespace,
+      revision: prepared.revision,
+    });
+    const resources = new Map<string, Resource>(
+      [...stockSecrets.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    );
+    const creates: string[] = [];
+    const patches: Resource[] = [];
+    const key = ({ kind, metadata }: Resource) => `${kind}/${metadata.name}`;
+    const notFound = () => Object.assign(new Error("not found"), { statusCode: 404 });
+    const response = (resource: Resource) => {
+      const copy = structuredClone(resource);
+      if (resource.kind === "NetworkPolicy" || resource.kind === "ConfigMap") {
+        return ObjectSerializer.deserialize(copy, `V1${resource.kind}`);
+      }
+      return copy;
+    };
+    const client = {
+      async read(reference: Resource) {
+        const resource = resources.get(key(reference));
+        if (!resource) {
+          throw notFound();
+        }
+        return response(resource);
+      },
+      async create(resource: Resource) {
+        const id = key(resource);
+        creates.push(id);
+        const stored: Resource =
+          resource.kind === "NetworkPolicy"
+            ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(resource, "V1NetworkPolicy")))
+            : structuredClone(resource);
+        stored.metadata.uid = `uid-${id}`;
+        stored.metadata.resourceVersion = "1";
+        resources.set(id, stored);
+        return response(stored);
+      },
+      async patch(
+        patch: Resource,
+        _pretty: string | undefined,
+        _dryRun: string | undefined,
+        _manager: string | undefined,
+        _force: boolean | undefined,
+        strategy: PatchStrategy,
+      ) {
+        patches.push(structuredClone(patch));
+        assert.equal(strategy, PatchStrategy.MergePatch);
+        const current = resources.get(key(patch));
+        assert.ok(current);
+        if (patch.metadata.annotations) {
+          current.metadata.annotations = {
+            ...current.metadata.annotations,
+            ...patch.metadata.annotations,
+          };
+        }
+        current.spec = { ...current.spec, ...patch.spec };
+        current.metadata.resourceVersion = "2";
+        return ObjectSerializer.deserialize(structuredClone(current), "V1NetworkPolicy");
+      },
+    };
+    Object.setPrototypeOf(client, KubernetesObjectApi.prototype);
+    const context: Context = {
+      ...prepared,
+      kubernetes: client,
+      signal: new AbortController().signal,
+    };
+    return {
+      ref,
+      resources,
+      creates,
+      patches,
+      configMap: `ConfigMap/${ref.resourceName}`,
+      deployment: `Deployment/${ref.resourceName}`,
+      policy: `NetworkPolicy/${ref.resourceName}`,
+      service: `Service/${ref.resourceName}`,
+      statusService: `Service/${ref.resourceName}-status`,
+      provision: () => driver.provisionHarness(context),
+    };
+  }
+
+  // Use the current Source binding and simulate the earlier pinned policy and hash.
+  const baseline = stockHarness();
+  await baseline.provision();
+  const makePreChangeResources = () => {
+    const preChange = new Map<string, Resource>();
+    for (const [id, resource] of baseline.resources.entries()) {
+      const clone = structuredClone(resource);
+      if (clone.metadata.annotations?.["openclaw.dev/strands-box-input-sha256"]) {
+        clone.metadata.annotations["openclaw.dev/strands-box-input-sha256"] = expectedPreChangeHash;
+      }
+      if (clone.kind === "NetworkPolicy" && clone.spec?.egress) {
+        clone.spec.egress = [
+          ...clone.spec.egress.filter(
+            (rule) =>
+              !Array.isArray((rule as { to?: unknown[] }).to) ||
+              !(rule as { to: { ipBlock?: unknown }[] }).to.some(
+                (peer) => peer.ipBlock !== undefined,
+              ),
+          ),
+          {
+            to: [{ ipBlock: { cidr: "198.51.100.42/32" } }],
+            ports: [{ protocol: "TCP", port: 443 }],
+          },
+        ];
+      }
+      preChange.set(id, clone);
+    }
+    return preChange;
+  };
+
+  // 1) Interrupted stock deployment with pinned egress (ConfigMap + pinned NetworkPolicy exist before Deployment):
+  const interrupted = stockHarness();
+  const preChangeAll = makePreChangeResources();
+  interrupted.resources.set(
+    interrupted.configMap,
+    structuredClone(preChangeAll.get(interrupted.configMap)!),
+  );
+  interrupted.resources.set(
+    interrupted.policy,
+    structuredClone(preChangeAll.get(interrupted.policy)!),
+  );
+  assert.deepEqual(await interrupted.provision(), interrupted.ref);
+  assert.equal(interrupted.patches.length, 1);
+  // All resources of the resumed pre-change revision share expectedPreChangeHash (matching immutable ConfigMap
+  // for maintainStagedHarness), while NetworkPolicy egress is cut over to public-https-443.
+  assert.equal(
+    interrupted.resources.get(interrupted.policy)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedPreChangeHash,
+  );
+  assert.equal(
+    interrupted.resources.get(interrupted.deployment)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedPreChangeHash,
+  );
+  const interruptedIpRules = interrupted.resources
+    .get(interrupted.policy)!
+    .spec!.egress!.filter(
+      (rule) =>
+        Array.isArray((rule as { to?: unknown[] }).to) &&
+        (rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    );
+  assert.deepEqual(interruptedIpRules, [
+    {
+      to: [
+        { ipBlock: { cidr: "0.0.0.0/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT] } },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [{ ipBlock: { cidr: "::/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT] } }],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
+
+  // 2) Retained/completed stock deployment with pinned egress (Deployment + Services + pinned NetworkPolicy):
+  const retained = stockHarness();
+  for (const [id, resource] of makePreChangeResources().entries()) {
+    retained.resources.set(id, resource);
+  }
+  assert.deepEqual(await retained.provision(), retained.ref);
+  assert.equal(retained.creates.length, 0);
+  assert.equal(retained.patches.length, 1);
+  assert.equal(
+    retained.resources.get(retained.policy)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedPreChangeHash,
+  );
+  // Subsequent reconcile after cutover is a clean no-op.
+  await retained.provision();
+  assert.equal(retained.patches.length, 1);
+
+  // 3) Tampered pre-change stock NetworkPolicy (/16 range even with expectedPreChangeHash) fails closed:
+  const tamperedPreChange = stockHarness();
+  for (const [id, resource] of makePreChangeResources().entries()) {
+    tamperedPreChange.resources.set(id, resource);
+  }
+  const badPrePolicy = tamperedPreChange.resources.get(tamperedPreChange.policy)!;
+  badPrePolicy.spec!.egress = [
+    ...badPrePolicy.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    { to: [{ ipBlock: { cidr: "198.51.0.0/16" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ];
+  await assert.rejects(tamperedPreChange.provision(), /public-https-443 egress rules differ/);
+
+  // 4) Fresh stock deployment (carrying expectedNewHash) refuses /32 pinned rules:
+  assert.equal(
+    baseline.resources.get(baseline.policy)?.metadata.annotations?.[
+      "openclaw.dev/strands-box-input-sha256"
+    ],
+    expectedNewHash,
+  );
+  const freshTampered = structuredClone(baseline.resources.get(baseline.policy)!);
+  freshTampered.spec!.egress = [
+    ...freshTampered.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    { to: [{ ipBlock: { cidr: "198.51.100.42/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ];
+  baseline.resources.set(baseline.policy, freshTampered);
+  await assert.rejects(baseline.provision(), /public-https-443 egress rules differ/);
 });

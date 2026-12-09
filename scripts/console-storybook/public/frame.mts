@@ -182,30 +182,6 @@ try {
       if (!hasValue(node)) {
         throw new Error(`Story action target has no editable value: ${JSON.stringify(action)}`);
       }
-      if (node.getAttribute("role") === "combobox" && !node.closest(".slack-directory-field")) {
-        node.focus();
-        node.value = action.value === "__openclaw_create_secret__" ? "" : action.value;
-        node.dispatchEvent(new Event("input", { bubbles: true }));
-        let option: Element | undefined;
-        while (Date.now() < deadline) {
-          const controls = node.getAttribute("aria-controls");
-          const menu = controls === null ? null : document.getElementById(controls);
-          option = Array.from(menu?.querySelectorAll('[role="option"]') ?? []).find((item) =>
-            action.value === "__openclaw_create_secret__"
-              ? item.classList.contains("secret-typeahead-create")
-              : !item.classList.contains("secret-typeahead-create"),
-          );
-          if (option) {
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 30));
-        }
-        if (!(option instanceof HTMLElement)) {
-          throw new Error(`Story Secret option unavailable: ${JSON.stringify(action)}`);
-        }
-        option.click();
-        continue;
-      }
       if (node instanceof HTMLSelectElement) {
         while (
           Date.now() < deadline &&

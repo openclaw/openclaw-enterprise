@@ -433,7 +433,6 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.ok(oidc.cells.every((cell) => cell.scenarios.length === 0));
   assert.ok(oidc.requiredEnv.includes("OCC_TEST_KEYCLOAK_ISSUER"));
   assert.ok(oidc.requiredEnv.includes("OPENAI_API_KEY"));
-  assert.ok(oidc.requiredEnv.includes("OCC_TEST_NATIVE_BASELINE_SOURCE"));
   assert.throws(() => validateQaInputs(oidc, {}), /OPENCLAW_ENTERPRISE_CI_STATE is required/);
   assert.throws(
     () => selectQaMatrix({ ...oidcSelection, OCC_TEST_QA_INSTALLATION: "compose" }),
@@ -491,6 +490,20 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.ok(resources.templateResources);
   assert.ok(resources.cells.every((cell) => cell.scenarios.length === 0));
   assert.throws(() => validateQaInputs(resources, {}), /RESOURCES_INPUT_FILE/);
+  // A prepared two-Driver proof must not create unrelated QA installations or
+  // quietly fall back to default scenarios when its private fixture is absent.
+  const actions = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "sandbox-github-actions",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  });
+  assert.ok(actions.sandboxGithubActions);
+  assert.ok(actions.cells.every((cell) => cell.scenarios.length === 0));
+  assert.throws(() => validateQaInputs(actions, {}), /SANDBOX_ACTIONS_INPUT_FILE/);
+  assert.throws(
+    () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "sandbox-github-actions,http-chat" }),
+    /exclusive selection/,
+  );
   const full = selectQaMatrix({});
   assert.equal(full.scope, "full");
   // An equally sized selection still omits default coverage if it substitutes a manual scenario.

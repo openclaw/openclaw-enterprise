@@ -285,7 +285,7 @@ export async function deployQaAgentAndWait(
   const revision = await f.api(
     "POST",
     base + "/deploy",
-    harnessOverrides === undefined ? undefined : { harnessOverrides },
+    { development: true, ...(harnessOverrides === undefined ? {} : { harnessOverrides }) },
     {
       // The Controller rejects a non-ready Namespace before admitting a
       // revision. Only that explicit reply leaves the previous stop in force.

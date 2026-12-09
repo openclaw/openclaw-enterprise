@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: 2026-12-04
-last_updated_session: authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # How OCC saves a connection template
@@ -29,7 +29,7 @@ graph TD
   Admin -->|Confidential client| Reserve["OCC reserves the Client and its store"]
   Reserve --> Secret["TokenService stores its secret"]
   Admin -->|Public client| Publish["OCC publishes the client registration"]
-  Secret -->|Commit receipt and audit| Publish
+  Secret -->|Commit receipt| Publish
   Secret -->|Publication fails| Recover["Worker checks the hidden reservation"]
   Recover -->|Failed registration in a deleting Namespace| Teardown["Confirm removal of the original store"]
   Publish -->|Delete unused public client| Removed["OCC removes the registration and audits success"]
@@ -60,7 +60,7 @@ The Console lists both template types. The editor sends the authentication metho
 
 For Static Templates, OCC validates and canonicalizes each complete method, host, port and path rule. Credential policies use the same path validator (`packages/contracts/src/request-path.ts:validRequestPath`). PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
 
-The repository stores the template identity and version 1. Changing settings adds an immutable version and makes it current. Renaming alone keeps the version. OCC commits each change with its audit record.
+The repository stores the template identity and version 1. Changing settings adds an immutable version and makes it current. Renaming alone keeps the version. [Audit delivery](audit-ledger.md) follows commit.
 
 For manual OAuth, OCC uses the HTTPS endpoints the administrator enters.
 **Use shared callback URL** defaults off. Enable it only for a provider that
@@ -97,9 +97,9 @@ Registration leaves the template unchanged.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
-`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. Independent commits preserve the cleanup reservation or the caller-supplied rotation request audit if a later step fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
+`createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. The cleanup reservation survives later failures. A rotation request observation can arrive even if rotation fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
 
-OCC saves the Client's scope and exact allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients, OCC passes the URLs to the selected TokenService. Before writing private material for a confidential Client or GitHub App, OCC reserves the Client ID, TokenService instance and any Driver-supplied external store ID. OCC locks the reservation, calls the Driver once and commits the receipt, publication and audit together. Listings omit both private references. Rotation and retirement use the original object. The bundled OCC Driver derives its address from the Client and needs no receipt.
+OCC saves the Client's scope and exact allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients, OCC passes the URLs to the selected TokenService. Before writing private material for a confidential Client or GitHub App, OCC reserves the Client ID, TokenService instance and any Driver-supplied external store ID. OCC locks the reservation, calls the Driver once and commits the receipt and publication together. Listings omit both private references. Rotation and retirement use the original object. The bundled OCC Driver derives its address from the Client and needs no receipt.
 
 Confidential OAuth code exchange and refresh use the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
@@ -123,7 +123,7 @@ out publication and regular cleanup. In
 checks for orphans before participant cleanup. OCC releases the reservation only
 after the Driver confirms removal of the original store.
 
-OCC audits regular cleanup in the same transaction as the retry or deletion. If the Worker cannot confirm removal, OCC schedules a retry after 60 seconds and records `failure`. Deleting the registration records `success`. Both `openclaw.credential_clients.cleanup` events identify the Client by `credentialClientId`. The actor is unresolved because the hidden registration does not identify the requester.
+OCC stages a cleanup observation when scheduling a retry or deleting the registration. If the Worker cannot confirm removal, OCC schedules a retry after 60 seconds and records `failure`. Deleting the registration records `success`. Both `openclaw.credential_clients.cleanup` events identify the Client by `credentialClientId`. The actor is unresolved because the hidden registration does not identify the requester.
 
 ### 3. Authorize the account in the browser
 
@@ -222,7 +222,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 - For a hidden Client, follow [registration recovery](../reference/connection-templates.md#recover-an-interrupted-client-registration). The PostgreSQL cases in `tests/integration/postgres-connection-templates.test.ts` exercise publication, concurrent deletion and a blocked handoff. They do not verify a remote Gateway.
 
-- If registration or rotation raises `ResourceConflictError` with `cannot run in a controller transaction`, call the lifecycle method outside that transaction. Preserve the independent reservation commit and any caller-supplied audit commit.
+- If registration or rotation raises `ResourceConflictError` with `cannot run in a controller transaction`, call the lifecycle method outside that transaction. Keep the reservation transaction independent.
 
 - If the callback redirects with `unknown_session`, start consent again in the signed-in browser that opened it. An expired or consumed attempt cannot complete.
 - For `issuer_required` or `issuer_mismatch`, check the provider's success and error responses against the saved issuer. If a manual provider omits `iss`, disable sharing, register the displayed URL and restart consent.
@@ -240,6 +240,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-04 20:20: Trace public registration scopes and native MCP renewal. (authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579 - c9faf773b2bb8e5e0cf24782d68a3a600fc34725)
 - 2026-12-03 23:10: Explain how an OAuth template can supply client settings before its callback is available. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - ebbe548d4d22620251cc2ed45d4e88c20ab607df)
