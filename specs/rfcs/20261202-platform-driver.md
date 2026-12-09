@@ -49,17 +49,17 @@ creation and Key Distribution Center (KDC) provisioning.
 
 ## Proposal
 
-### Four lifecycle hooks
+### Routing declaration and four lifecycle hooks
 
-Add `platform` to the [Driver registry](../../packages/contracts/src/drivers/index.ts).
-The ordered Installation list `drivers.platform` defaults to empty. Each
-unique ID selects a bundled implementation or a reviewed, pinned package.
-Prepare selected Drivers in Installation order. If a registration disappears,
-block dependent work and report which registration to restore.
+Add `platform` to the [registry](../../packages/contracts/src/drivers/index.ts).
+`drivers.platform` defaults to `[]`. Unique IDs select bundled or reviewed,
+pinned packages. Prepare in Installation order. Missing registrations block
+dependent work. Report which ID to restore.
 
 ```ts
 interface PlatformDriver extends Driver {
   readonly capability: "platform";
+  enableRouting(): readonly NetworkDestinationRule[];
   ensureNamespace(context: PlatformNamespaceContext): Promise<void>;
   prepareRevision(context: PlatformRevisionContext): Promise<RuntimeContribution>;
   cleanupRevision(context: PlatformRevisionContext): Promise<void>;
@@ -67,24 +67,39 @@ interface PlatformDriver extends Driver {
 }
 ```
 
-Pass Installation, Namespace, registration, trusted settings, Secret operations
-and cancellation signal. Revision hooks also receive Agent and revision IDs
-and frozen inputs. All hooks must tolerate retries and Worker restarts.
+Hooks receive Installation, Namespace, registration, settings, Secret operations
+and cancellation. Revision hooks add Agent and revision IDs and frozen inputs.
+Support retries across Worker restarts.
 
-1. **Setup.** Adapt Namespace hooks to the [coordinator](../../packages/occ/src/namespace-lifecycle.ts).
-   After Compute and existing participants, run Platform registrations once
-   in Installation order. New Namespaces wait. For existing Namespaces, queue
-   setup under Installation authority. Retry independently. Keep unrelated
-   Agents available.
-2. **Prepare.** After admission, the Worker calls `prepareRevision` on each
-   selection. Only this hook builds the contribution. Compute validates the
-   combined requirements against Restrictions before launch.
+1. **Setup.** Use the [Namespace coordinator](../../packages/occ/src/namespace-lifecycle.ts).
+   Run each registration once after existing participants in Installation
+   order. New Namespaces wait. Queue existing Namespaces under Installation
+   authority. Retry independently without blocking unrelated Agents.
+2. **Prepare.** Only `prepareRevision` builds contributions after admission.
+   Compute checks combined Restrictions before launch.
 3. **Clean up.** On stop, replacement, withdrawal or terminal failure, Compute
    stops consumers and removes runtime copies. OpenClaw Control Plane (OCC)
-   calls `cleanupRevision` in reverse order, including interrupted preparations.
-   Use saved scope to find owned resources. Retry failures. Absence is success.
+   cleans up by saved scope in reverse order, including interrupted preparations.
+   Retry failures. Absence is success.
 4. **Delete.** After revisions drain, call `deleteNamespace` in reverse order
-   before Compute releases infrastructure. Preserve operator-owned resources.
+   before Compute releases infrastructure. Preserve operator assets.
+
+### Declare network destinations
+
+Use the [Channel Driver signature](../../packages/contracts/src/drivers/channel/index.ts).
+Each registration binds its own manifest. `enableRouting()` deterministically
+returns its `destinations` or `[]` without reading credentials or changing
+infrastructure. At admission, OCC calls only selected registrations.
+[Normalize](../../packages/contracts/src/network-destination.ts), deduplicate
+and freeze their TCP rules. Reject exceptions and invalid rules.
+
+Compute checks Installation restrictions and enforces the frozen union through
+[existing network controls](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md)
+before Pod startup. Reject unsupported or denied routes before replacement.
+An empty list adds no access. Scope grants to the revision’s Harness Pod.
+Preserve Gateway policy and baseline DNS. NetworkPolicy covers the whole Pod.
+Require Sandbox enforcement for narrower access. Remove revision grants
+after consumers stop.
 
 ### Register a Kubernetes manifest
 
@@ -109,18 +124,15 @@ just `version`, `volumes` and `harness.volumeMounts`.
 | `volumes`        | Size-limited memory volumes, approved immutable Namespace ConfigMaps, private file inputs and projected ServiceAccount tokens.                                                                                        |
 | `harness`        | Read-only data mounts and non-secret environment values.                                                                                                                                                              |
 
-Compute renders sidecars with `restartPolicy: Always`. Support optional
-[Kubernetes probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
-on sidecars. A `startupProbe` gates initial startup of subsequent containers.
-A failed `readinessProbe` makes the Pod unready and can interrupt Service
-traffic. It leaves the Harness running. Repeated startup or liveness failures
-restart only the affected sidecar. Reject probes on one-time init containers.
+Set `restartPolicy: Always` on sidecars. Optional [probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/)
+gate initial startup, affect Pod readiness and Service traffic, or restart
+an unhealthy sidecar. Readiness failures leave the Harness running.
+Reject probes on one-time init containers.
 
-Compute scopes container and volume names to the registration and revision. Reject
-reserved or overlapping paths, duplicate variables, undeclared volumes,
-host access, privilege escalation and changes to workload identity.
-Compute owns security settings and the Pod template. Roll out a replacement
-through the existing deployment flow. Never modify a running Pod.
+Compute owns the Pod template and security settings. Scope names per
+registration and revision. Reject reserved or overlapping paths, duplicate
+variables, undeclared volumes, host access, privilege escalation and identity
+changes. Redeploy to apply edits.
 
 ### Project a ServiceAccount token
 
@@ -143,26 +155,23 @@ sidecars:
       - { name: broker-identity, mountPath: /run/identity, readOnly: true }
 ```
 
-Compute validates the audience and requested lifetime against Installation
-policy. Require one approved audience and a relative path inside the volume.
-Reject API server or OCE audiences, other projection sources, additional
-consumers and `subPath`. Mount the directory read-only. Keep OCE’s own
-[service principal projection](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-separate. Fail deployment if Compute cannot isolate the mount.
-
-The kubelet rotates the token. The sidecar reopens the file before each
-authentication. Freeze only the projection settings. Never persist or log
-token bytes. Token refresh does not renew the OCE execution lease.
+Validate audience and lifetime against Installation policy. Require a relative
+path within the volume. Reject API server or OCE audiences, mixed sources,
+other consumers and `subPath`. Isolate the read-only directory from [OCE’s
+projection](../../apps/controller/src/drivers/compute/kubernetes/index.ts) or fail.
+The kubelet rotates tokens. Reopen the file before authentication. Freeze
+settings only. Never persist or log tokens. Rotation cannot renew execution
+authority.
 
 ### Kerberos reference configuration
 
 Ship a manifest, replaceable daemon and provisioning workflow. The customer
 provisions directory accounts. Choose one keytab source per registration.
 
-**Customer broker.** Use the projection above. The broker verifies the token
-and binds the Pod’s ServiceAccount to a distinct directory principal per Agent
-and environment. The daemon fetches the keytab into private memory and
-refreshes it without redeployment. On denial, remove the cache immediately.
+**Customer broker.** Add the broker’s HTTPS destination and token projection.
+The broker verifies the token and maps the Pod’s ServiceAccount to a unique
+principal per Agent and environment. The daemon refreshes the keytab in
+private memory without redeployment. On denial, remove the cache immediately.
 On temporary failure, retry and discard expired tickets.
 
 Omit `credential`, the input volume and its mount, `KRB5_KTNAME` and the
@@ -238,6 +247,11 @@ This proposed `kerberos.yaml` uses an operator-approved ConfigMap containing
 
 ```yaml
 version: 1
+destinations:
+  - destination: { kind: dns, name: kdc.example.test, match: exact }
+    ports: [88]
+  - destination: { kind: dns, name: reports.example.test, match: exact }
+    ports: [443]
 credential:
   name: keytab
   format: kerberos-keytab
@@ -292,23 +306,20 @@ harness:
 ```
 
 `prepareRevision` returns a typed `RuntimeContribution` with the pinned
-file reference, ownership, mode, limits and destinations. Only `renew` gets
+file reference, ownership, mode and limits. Only `renew` gets
 the keytab (`0440`) and approved subject in `OCE_PRINCIPAL`. Before projection,
-verify Sandbox isolation. Pod network policy alone cannot separate daemon
-KDC access from Harness service access.
+verify Sandbox isolation. Configure the KDC client for TCP. UDP requires
+a separate policy decision.
 
-The reference daemon renews or reacquires its TGT. Verify the client and
-service before atomically publishing only the approved service ticket.
-Mount the directory to see replacements. Customers can supply
-a daemon that shares a TGT for dynamic service access. This grants tools
-broader authority and requires explicit operator approval in the registration.
-The Driver never parses the cache.
+The daemon renews or reacquires its TGT, verifies client and service, then
+atomically publishes only the approved ticket. Directory mounts expose
+replacements. Sharing a TGT for dynamic access grants broader authority
+and requires explicit operator approval.
 
-The example image supplies both probe commands. `check-cache` verifies
-a usable service ticket. `check-health` checks daemon progress independently
-of ticket validity and KDC availability. The daemon removes expired tickets.
-Applications retry or fail authenticated calls when credentials are missing.
-OCE never inspects the cache.
+The image’s `check-cache` verifies ticket usability. `check-health` checks
+daemon progress independently of KDC availability. The daemon removes
+expired tickets. Applications retry or fail authenticated calls. OCE never
+inspects the cache.
 
 ## Interface changes
 
@@ -404,9 +415,8 @@ healthy reconciliation. Queue known changes immediately.
 
 ## Simplifications
 
-One Driver handles file mounts and sidecars. Credential formats, broker
-protocols and ticket policy stay outside the Driver. Reuse Namespace
-coordination and revision retirement.
+Reuse Channel destination rules. Keep broker protocols, credential formats
+and ticket policy outside the Driver.
 
 ## Acceptance Criteria
 
@@ -435,8 +445,8 @@ service. AC-2 through AC-5 use the imported keytab example.
   original deployment receipt without relaunching. Redeploy with the new key.
 - **AC-5. Cleanup.** With healthy probes, stop the Worker through lease expiry.
   Verify termination, blocked restart and recovery. Separately withdraw
-  during preparation and execution. Interrupt
-  cleanup and restart the Worker. Verify timing, redacted audit, reverse
+  during preparation and execution. Interrupt cleanup and restart the Worker.
+  Verify timing, redacted audit, reverse
   cleanup, removed projections and caches, and preserved successors and
   external keys. Deploy `[]` and check mounts disappear. Delete an undeployed
   Agent and verify import cleanup before Namespace deletion.
@@ -446,17 +456,18 @@ service. AC-2 through AC-5 use the imported keytab example.
   as the same principal. Verify no keytab entered OCE or a Kubernetes Secret.
   Reject a sibling identity. Verify cache loss during a broker outage
   changes readiness without terminating the Harness.
+- **AC-7. Routing.** Verify selected registrations combine without duplicate
+  grants. Reach the KDC, service and configured broker. Reject forbidden or
+  unenforceable destinations. Verify unselected Agents and the Gateway gain
+  no access. Retry from frozen rules and verify cleanup preserves successors.
 
 ## Delivery and verification
 
-Start implementation from the latest upstream `main`. The earlier
-[Kerberos prototype](https://github.com/openclaw/openclaw-enterprise/pull/7784)
-built runtime settings during admission. This proposal moves that result to
-`prepareRevision`. AC-1 through AC-6 need fresh evidence.
-
-Submit the contract for review before implementation. Write a separate plan
-for the shared contract and selection, then qualify Kerberos in one Installation.
-To stop rollout, stop affected Agents and retain the registration for cleanup.
+Submit for review before implementation. Plan against upstream `main`.
+The [prototype](https://github.com/openclaw/openclaw-enterprise/pull/7784)
+built runtime settings at admission. Only `prepareRevision` builds them here.
+Qualify AC-1 through AC-7 in one Installation. Stop affected Agents to halt
+rollout. Retain registrations for cleanup.
 
 ## Future work
 
@@ -471,6 +482,7 @@ To stop rollout, stop affected Agents and retain the registration for cleanup.
 
 ## Changelog
 
+- 2026-12-08 16:43 PST — Declare Platform destinations with the Channel Driver’s `enableRouting()` signature.
 - 2026-12-08 16:23 PST — Use Kubernetes sidecar probes for startup, readiness and liveness. Keep workload authorization independent.
 - 2026-12-08 16:14 PST — Add sidecar token projection and separate the Kerberos reference configuration from the Driver contract.
 - 2026-12-08 13:53 PST — Use one Kubernetes manifest Driver for sidecars and data mounts. Configure Kerberos as its first example.
