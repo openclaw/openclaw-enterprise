@@ -664,7 +664,11 @@ test("Agent creation recovers from stale authoritative admission without replaci
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
   await openCreateTab(page, "repositories");
-  await page.getByText("Select repositories for this Agent.", { exact: false }).waitFor();
+  const statuses = page.getByRole("status");
+  const optional = statuses.filter({ hasText: "Leave all unselected" });
+  const locked = statuses.filter({ hasText: "Repository choices are locked." });
+  const added = statuses.filter({ hasText: "example/application added." });
+  await optional.waitFor();
   await repositoryCheckbox(page, "example/application").click();
   await page.locator("#repository-default-git-read").check();
   await openCreateTab(page, "basics");
@@ -697,6 +701,9 @@ test("Agent creation recovers from stale authoritative admission without replaci
     )
     .waitFor();
   await openCreateTab(page, "repositories");
+  assert.equal(await locked.isVisible(), true);
+  assert.equal(await optional.count(), 0);
+  assert.equal(await added.isVisible(), true);
   assert.equal(
     await page.getByRole("button", { name: "Remove example/application" }).isDisabled(),
     true,
@@ -708,6 +715,8 @@ test("Agent creation recovers from stale authoritative admission without replaci
     .getByRole("alert")
     .filter({ hasText: /could not be reloaded because Agent creation is denied/ })
     .waitFor();
+  // Reload clears profile selections even when the new read fails.
+  assert.equal(await added.count(), 0);
   assert.equal(
     await page.getByRole("heading", { name: "Recover from a rejected Agent save" }).isVisible(),
     true,
@@ -808,6 +817,8 @@ test("Agent creation recovers from stale authoritative admission without replaci
   await page.getByText(/Repository choices reloaded/).waitFor();
   await waitForEnabled(repositoryCheckbox(page, "example/application"));
   assert.equal(await page.locator(".repository-card").count(), 0);
+  await statuses.filter({ hasText: "Select current repositories" }).waitFor();
+  assert.equal(await added.count(), 0);
   // Refreshing policy permits editing; it must not turn this saved attempt into an ordinary Agent.
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "Start a new draft" }).isVisible(), true);
@@ -818,6 +829,7 @@ test("Agent creation recovers from stale authoritative admission without replaci
   assert.equal(agentPostRequests(requests, namespace.id).length, 1);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 1);
   await repositoryCheckbox(page, "example/application").click();
+  await added.waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
   await page.locator("#repository-default-git-read").check();
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isEnabled(), true);
@@ -991,7 +1003,10 @@ test("Agent repository recovery with empty current policy requires an explicit n
   await startDraft.click();
   await useDefaultPreset(page);
   await openCreateTab(page, "repositories");
-  await page.getByText(/No approved repositories are available/).waitFor();
+  await page
+    .getByRole("status")
+    .filter({ hasText: /No approved repositories are available.*You can continue without/ })
+    .waitFor();
   await openCreateTab(page, "basics");
   const attempt = submittedBody<CreateAgentBody>(agentPostRequests(requests, namespace.id)[0]);
   assert.ok(attempt.harnessAuth?.method === "credential_source");
