@@ -29,7 +29,6 @@ import {
   kubernetesGatewayNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
 import {
   NETWORK_PROFILE_LABEL,
   ORDINARY_NETWORK_PROFILE,
