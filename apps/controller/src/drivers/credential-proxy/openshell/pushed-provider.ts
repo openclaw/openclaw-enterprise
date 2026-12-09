@@ -8,7 +8,13 @@ import type {
   CredentialSourceReference,
   ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
-import { ActivationPendingError, DependencyUnavailableError } from "@openclaw-enterprise/occ";
+import {
+  ActivationPendingError,
+  CredentialDeploymentAuthorizationError,
+  DependencyUnavailableError,
+  RepositoryCredentialAuthorityError,
+  WorkClaimLostError,
+} from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
   MANAGED_BY,
@@ -33,7 +39,7 @@ import {
 import { statusCode } from "../../../backends/openshell/gateway-errors.ts";
 import {
   openShellCredentialProviderName,
-  openShellHostedPluginMethodLimits,
+  openShellCredentialMethodLimits,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
@@ -337,7 +343,12 @@ export async function prepareOccTokenServiceProviderCopy(input: {
     resolved = await input.resolveCredential();
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") {
+    if (
+      (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") ||
+      error instanceof CredentialDeploymentAuthorizationError ||
+      error instanceof RepositoryCredentialAuthorityError ||
+      error instanceof WorkClaimLostError
+    ) {
       throw error;
     }
     refuse();
@@ -588,7 +599,7 @@ export function openShellPushedPolicyMatches(
             ...(route.protocol === "mcp" ? { mcp: route.mcp } : {}),
             enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
             rules: route.rules,
-            ...openShellHostedPluginMethodLimits(route),
+            ...openShellCredentialMethodLimits(route),
             credential_binding: { provider: route.provider },
             provider_credentialed: true,
           },

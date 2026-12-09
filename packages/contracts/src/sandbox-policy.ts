@@ -1,3 +1,5 @@
+import { validHostPattern, hostPatternCovered, isLabelGlob } from "./host-pattern.ts";
+import type { SandboxDeploymentNetworkGrant } from "./sandbox-deployment-network.ts";
 import { types } from "node:util";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { SandboxDriver, SandboxNetworkPolicyScope } from "./drivers/sandbox/index.ts";
@@ -29,10 +31,10 @@ export const SandboxNetworkGrantSchema = Type.Object(
     host: Type.String({
       title: "Destination hostname",
       description:
-        "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+        "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
       minLength: 1,
       maxLength: 253,
-      pattern: "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+      pattern: "^[a-z0-9*.-]+$",
     }),
     ports: Type.Array(
       Type.Object(
@@ -50,12 +52,13 @@ export const SandboxNetworkGrantSchema = Type.Object(
 
 export const SandboxNetworkGrantsSchema = Type.Array(SandboxNetworkGrantSchema, {
   title: "Network rules",
-  maxItems: 32,
+  maxItems: 16_384,
 });
 export type SandboxNetworkGrant = Type.Static<typeof SandboxNetworkGrantSchema>;
 
 /** The defaults are an opaque, nonsecret Driver snapshot. OCC never interprets provider syntax. */
 export interface SandboxPolicySnapshot {
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly driverId: string;
   readonly implementation: string;
   readonly version: number;
@@ -186,13 +189,6 @@ export function admitSandboxRepositoryNetworkPolicy(
   );
 }
 
-/** Explicit, nonsecret acknowledgement; only its validated snapshot is persisted. */
-export interface ProtectedCodexArtifactPolicyAdmission {
-  readonly purpose: "protected-codex-artifacts";
-  readonly declaredRuleNames: readonly string[];
-  readonly snapshot: SandboxPolicySnapshot;
-}
-
 export interface SandboxPolicyApplication {
   readonly id: string;
   readonly revisionId: string;
@@ -297,6 +293,135 @@ export const SandboxNetworkPolicyConfiguration = Object.freeze({
   },
 });
 
+/** Snapshot a validated ceiling once; each lookup visits only its exact and single-label hosts. */
+export function createSandboxNetworkGrantChecker(
+  ceiling: readonly Pick<SandboxNetworkGrant, "binary" | "host" | "ports">[],
+): (grant: Pick<SandboxNetworkGrant, "binary" | "host" | "ports">) => boolean {
+  const binaries = new Map<
+    string,
+    Map<string, Pick<SandboxNetworkGrant, "binary" | "host" | "ports">>
+  >();
+  for (const grant of ceiling) {
+    let hosts = binaries.get(grant.binary);
+    if (hosts === undefined) {
+      hosts = new Map();
+      binaries.set(grant.binary, hosts);
+    }
+    let entry = hosts.get(grant.host);
+    if (entry === undefined) {
+      entry = { binary: grant.binary, host: grant.host, ports: [] };
+      hosts.set(grant.host, entry);
+    }
+    entry.ports.push(...grant.ports.map(({ from, to }) => ({ from, to })));
+  }
+  let cacheIntervalLimit = 0;
+  // Combine duplicate and adjacent ranges once, including grants with different rule IDs.
+  for (const hosts of binaries.values()) {
+    for (const entry of hosts.values()) {
+      const merged: SandboxNetworkGrant["ports"] = [];
+      for (const range of entry.ports.sort((a, b) => a.from - b.from)) {
+        const previous = merged.at(-1);
+        if (previous !== undefined && range.from <= previous.to + 1) {
+          previous.to = Math.max(previous.to, range.to);
+        } else {
+          merged.push(range);
+        }
+      }
+      entry.ports = merged;
+      cacheIntervalLimit += merged.length;
+    }
+  }
+  const patternBinaries = new Set(
+    [...binaries]
+      .filter(([, hosts]) =>
+        [...hosts.keys()].some((host) => host.includes("*") && !/^\*\.[^*]+$/.test(host)),
+      )
+      .map(([binary]) => binary),
+  );
+  const coverage = new Map<string, readonly { from: number; to: number }[]>();
+  let cachedIntervals = 0;
+  return (grant) => {
+    if (
+      !isLabelGlob(grant.host) ||
+      grant.ports.length === 0 ||
+      grant.ports.some(({ from, to }) => from > to)
+    ) {
+      return false;
+    }
+    const hosts = binaries.get(grant.binary);
+    const exact = hosts?.get(grant.host);
+    if (patternBinaries.has(grant.binary)) {
+      const ports = [...(hosts?.values() ?? [])]
+        .filter((entry) => hostPatternCovered(grant.host, entry.host))
+        .flatMap((entry) => entry.ports)
+        .sort((a, b) => a.from - b.from);
+      return grant.ports.every(({ from, to }) => {
+        let next = from;
+        for (const range of ports) {
+          if (range.from > next) {
+            break;
+          }
+          next = Math.max(next, range.to + 1);
+          if (next > to) {
+            return true;
+          }
+        }
+        return false;
+      });
+    }
+    const dot = grant.host.indexOf(".");
+    const wildcard = dot > 0 ? hosts?.get(`*${grant.host.slice(dot)}`) : undefined;
+    if (exact === undefined && wildcard === undefined) {
+      return false;
+    }
+    // Cache only ceiling-owned keys; arbitrary submitted hostnames cannot grow this index.
+    const key = JSON.stringify([grant.binary, exact?.host ?? wildcard!.host]);
+    let ranges = coverage.get(key);
+    if (exact === undefined || wildcard === undefined) {
+      // Share the immutable snapshot when no exact/wildcard union is needed.
+      ranges = (exact ?? wildcard)!.ports;
+    }
+    if (ranges === undefined) {
+      // Compile a missing union; it contains at most all ceiling intervals.
+      const merged: { from: number; to: number }[] = [];
+      for (const range of [...(exact?.ports ?? []), ...(wildcard?.ports ?? [])].sort(
+        (a, b) => a.from - b.from,
+      )) {
+        const previous = merged.at(-1);
+        if (previous !== undefined && range.from <= previous.to + 1) {
+          previous.to = Math.max(previous.to, range.to);
+        } else {
+          merged.push({ ...range });
+        }
+      }
+      ranges = merged;
+      // Bound total retained intervals, not just keys: many exact hosts can share
+      // a large wildcard set. Evict oldest unions before retaining another copy.
+      while (cachedIntervals + ranges.length > cacheIntervalLimit) {
+        const [oldestKey, oldestRanges] = coverage.entries().next().value!;
+        coverage.delete(oldestKey);
+        cachedIntervals -= oldestRanges.length;
+      }
+      coverage.set(key, ranges);
+      cachedIntervals += ranges.length;
+    }
+    return grant.ports.every(({ from, to }) => {
+      // Find the last interval starting at or before the requested range.
+      let low = 0;
+      let high = ranges.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (ranges[middle]!.from <= from) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      return low > 0 && ranges[low - 1]!.to >= to;
+    });
+  };
+}
+
 export function validDnsHost(host: string): boolean {
   return (
     host.length <= 253 &&
@@ -318,11 +443,11 @@ export function networkMatchDetails(grant: DeploymentRequestMatch, path: string)
       message: "Use a normalized absolute executable path.",
     });
   }
-  if (!validDnsHost(grant.host.replace(/^\*\./, ""))) {
+  if (!validHostPattern(grant.host)) {
     details.push({
       path: `${path}/host`,
       code: "INVALID_VALUE",
-      message: "Use a valid DNS host or single-label wildcard.",
+      message: "Use a valid DNS hostname pattern supported by the selected Sandbox Driver.",
     });
   }
   grant.ports.forEach(({ from, to }, port) => {

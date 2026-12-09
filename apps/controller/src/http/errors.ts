@@ -27,6 +27,7 @@ import {
   CredentialWithdrawalNotFoundError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  GitHubDiscoveryUnavailableError,
   DeviceAuthorizationStartError,
   BrowserAuthorizationError,
   IAMAccessBindingRoleError,
@@ -55,8 +56,6 @@ import {
   RuntimeLogsError,
   ScopeViolationError,
   SecretBindingValidationError,
-  SecretDriverOwnershipError,
-  SecretValueError,
   ServiceAccountDriverNotConfiguredError,
   TokenServiceSourceInputError,
   type RuntimeLogsErrorCode,
@@ -84,7 +83,6 @@ export class RequestFailure extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: readonly ErrorDetail[];
-  registrationRetryAfterSeconds?: number;
   reason?: "revision_unavailable" | "message_unavailable";
   remainingResources?: readonly {
     kind: string;
@@ -188,18 +186,10 @@ export function responseHeaders(reply: FastifyReply, requestId: string): void {
 
 export function canonicalFailure(reply: FastifyReply, error: RequestFailure): void {
   responseHeaders(reply, reply.request.id);
-  if (error.registrationRetryAfterSeconds !== undefined) {
-    reply.header("retry-after", String(error.registrationRetryAfterSeconds));
-  }
-  const reason =
-    error.reason ??
-    (error.registrationRetryAfterSeconds === undefined
-      ? undefined
-      : "credential_registration_pending");
   reply.status(error.status).send({
     error: {
       code: error.code,
-      ...(reason === undefined ? {} : { reason }),
+      ...(error.reason === undefined ? {} : { reason: error.reason }),
       // Some messages come from Drivers or name submitted values; none may break the cap.
       message: capped(error.message),
       ...(error.details === undefined ? {} : { details: error.details }),
@@ -847,9 +837,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     // A fixed message naming the fix; raised only after the account's grant and lookup.
     return failure(409, "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED", error.message);
   }
-  if (error instanceof SecretValueError) {
-    return failure(400, "INVALID_REQUEST", error.message, [{ path: "/value", code: error.code }]);
-  }
   if (error instanceof PluginPackageInspectionError) {
     return failure(422, "INVALID_REQUEST", error.message);
   }
@@ -934,13 +921,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return result;
   }
   if (error instanceof BrowserAuthorizationError) {
-    if (error.code === "renewal_unsupported") {
-      return failure(
-        409,
-        "RESOURCE_CONFLICT",
-        "The selected TokenService cannot renew OAuth grants for this connection.",
-      );
-    }
     return failure(
       409,
       "RESOURCE_CONFLICT",
@@ -962,24 +942,18 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action.",
     );
   }
-  if (error instanceof SecretDriverOwnershipError) {
-    // A fixed message naming the path's fix; raised only after the Secret's grant and lookup.
-    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
-  }
   if (error instanceof CredentialSourceDriverError) {
     // A fixed message naming the fix; raised only after the source's grant and lookup.
     return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (error instanceof RetryLaterError) {
-    // A fixed message naming the wait or the restart; raised only after the caller's grant and
-    // lookup (finding 2536).
-    const result = failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
-    if (error.retryAfterSeconds !== undefined) {
-      result.registrationRetryAfterSeconds = error.retryAfterSeconds;
-    }
-    return result;
+    // A fixed message naming the retry or restart after the caller's grant and lookup.
+    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
-  if (error instanceof CredentialDeliveryFailedError) {
+  if (
+    error instanceof CredentialDeliveryFailedError ||
+    error instanceof GitHubDiscoveryUnavailableError
+  ) {
     return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (isDependencyUnavailable(error)) {

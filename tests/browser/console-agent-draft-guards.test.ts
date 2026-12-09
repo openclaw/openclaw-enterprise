@@ -8,13 +8,12 @@ import assert from "node:assert/strict";
 import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
 import {
-  InstalledDriver,
   OpenClawController,
   type PlatformStateStore,
   type NamespaceLifecycleBinding,
 } from "../../packages/occ/src/index.ts";
-import { prepareOpenShellRepositorySource } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { OpenShellProviderResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -23,25 +22,27 @@ import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-proto
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
-import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
-import type { Locator, Page, Response } from "playwright";
+import type { Locator, Response } from "playwright";
 import type { SandboxPolicyViewWire } from "../../packages/contracts/src/api/sandbox-policy.ts";
 import type {
   Agent,
   AgentRevision,
   Configuration,
   Namespace,
-  SecretMetadata,
   Permission,
+  RepositoryAccess,
+  RepositoryOptionListResponse,
   ResourceKind,
   ComputeDriver,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
+import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import {
   createGitHubProtocol,
   fixtureAppId,
+  fixtureInstallationId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -52,14 +53,12 @@ import { createConsoleRepositoryLaunchFixture } from "../helpers/console-reposit
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   routeFailedDeployment,
+  accessibleDescription,
   accessBindingPostRequests,
   AGENT_READ,
   apiRequests,
   createSlackSourceConsoleFixture,
   detailUrl,
-  expectNoText,
-  grantMember,
-  grantSecretOperate,
   hasFocus,
   holdRequests,
   login,
@@ -93,7 +92,6 @@ import {
   callerDenied,
   CHANNEL_SECRETS_CONFIGURATION_CHANGED,
   DEPENDENCY_UNAVAILABLE,
-  deployUnreadableSecrets,
   GENERIC_DENIAL,
   NAMESPACE_NOT_READY,
   READ_UNAVAILABLE,
@@ -105,8 +103,7 @@ import {
   MODEL_CREDENTIAL_REJECTED_RECORDED,
   NO_SANDBOX_DRIVER_NETWORK_POLICY,
 } from "../helpers/refusal-text.mjs";
-import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
-import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
+import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 // Legacy resource fields enter the suite as unknown; the checks below narrow them.
@@ -122,8 +119,8 @@ type PolicyConsoleFixture = Omit<
 
 type RepositoryConsoleFixture = Omit<
   Awaited<ReturnType<typeof createConsoleRepositoryLaunchFixture>>,
-  "namespace" | "modelSecret"
-> & { namespace: unknown; modelSecret: unknown };
+  "namespace" | "modelSource"
+> & { namespace: unknown; modelSource: unknown };
 
 // Legacy fixtures return untyped JSON. Check only the fields these scenarios consume.
 function record(value: unknown): Record<string, unknown> {
@@ -192,16 +189,12 @@ function agentFields(value: unknown): Pick<
   };
 }
 
-function secretFields(value: unknown): SecretMetadata {
+function sourceFields(value: unknown): { id: string } {
   const data = record(value);
   const ref = record(data.ref);
-  assert.equal(ref.kind, "secret");
-  return {
-    id: text(data.id),
-    name: text(data.name),
-    namespaceId: text(data.namespaceId),
-    ref: { kind: "secret", id: text(ref.id), namespaceId: text(ref.namespaceId) },
-  };
+  assert.equal(ref.kind, "credential_source");
+  assert.equal(ref.id, data.id);
+  return { id: text(data.id) };
 }
 
 for (const width of [1440, 390]) {
@@ -660,8 +653,11 @@ test("A policy read grant after the page loaded shows the policy on the first vi
   assert.equal(record(record(await (await answer).json()).data).sandboxPolicyRead, false);
   await settlePageRequests(page);
 
+  const policy = page.getByRole("tab", { name: "Policy denials", exact: true });
+  assert.equal(await policy.count(), 0);
   role.permissions.push({ action: "read", resourceKind: "sandbox_policy" });
-  await page.getByRole("tab", { name: "Policy denials", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await policy.click();
   const tab = page.locator(".sandbox-policy");
   await tab.getByText("0 explicit rules", { exact: true }).waitFor();
   await settlePageRequests(page);
@@ -983,126 +979,20 @@ test("Agent policy proposals preserve valid Unicode executable paths through rev
   assert.deepEqual(unchanged.additions, [grant]);
 });
 
-test("Agent policy under protected execution offers only removal of saved network rules", async (t) => {
-  const {
-    fixture,
-    namespace: rawNamespace,
-    agent: rawAgent,
-    base,
-  }: PolicyConsoleFixture = await createPolicyConsole(t, [delegatedPolicyGrant]);
-  const namespace = resource(rawNamespace);
-  const agent = agentFields(rawAgent);
-  // Rules saved before protected execution applied block every protected deploy. This fixture
-  // selects no Credential Proxy, so only the view's protectedExecution flag is set on the read;
-  // the removal itself goes through real HTTP, IAM and OCC admission.
-  const saved = await fixture.request("PUT", base, {
-    body: { expectedVersion: 1, additions: [delegatedPolicyGrant] },
-  });
-  assert.equal(saved.status, 200, JSON.stringify(saved.body));
-  const { page } = await newPage(t, fixture);
-  await page.route(`${fixture.origin}${base}`, async (route) => {
-    if (route.request().method() !== "GET") {
-      await route.continue();
-      return;
-    }
-    const response = await route.fetch();
-    const body = record(await response.json());
-    record(body.data).protectedExecution = true;
-    await route.fulfill({ response, json: body });
-  });
-  const requests = apiRequests(page, fixture.origin);
-  const read = page.waitForResponse(
-    (response) => response.request().method() === "GET" && response.url().endsWith(base),
-  );
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "policy"));
-  const readResponse = await read;
-  t.diagnostic(`Policy GET status: ${readResponse.status()}`);
-  assert.equal(readResponse.status(), 200);
-  await page.getByRole("button", { name: "Manage rules", exact: true }).click();
-  await page
-    .getByText(
-      "Protected execution uses Credential Proxy routes. You can remove saved network rules, but cannot add new ones. Saving does not change the running revision.",
-      { exact: true },
-    )
-    .waitFor();
-  // Neither adding a rule nor widening a saved rule is available under protected execution.
-  assert.equal(
-    await page.getByRole("button", { name: "Add rule", exact: true }).isVisible(),
-    false,
-  );
-  assert.equal(
-    await page.getByLabel("Actions for network rule 1", { exact: true }).isVisible(),
-    false,
-  );
-  const preview = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" && response.url().endsWith(`${base}/validate`),
-  );
-  await page.getByRole("button", { name: "Remove saved network rules", exact: true }).click();
-  const previewResponse = await preview;
-  t.diagnostic(`Policy preview POST status: ${previewResponse.status()}`);
-  assert.equal(previewResponse.status(), 200);
-  assert.deepEqual(record(await previewResponse.json()).data, {
-    success: true,
-    data: { additions: [] },
-  });
-  await page.getByRole("heading", { name: "Review policy changes", exact: true }).waitFor();
-  await page.getByRole("heading", { name: "Rules to remove · 1", exact: true }).waitFor();
-  assert.deepEqual(
-    pathRequests(requests, "POST", `${base}/validate`).map(({ body }) => body),
-    [{ expectedVersion: 2, additions: [] }],
-  );
-  // Removal is only a proposal until explicit Save; preview must preserve the saved grants.
-  assert.equal(pathRequests(requests, "PUT", base).length, 0);
-  const unchanged = await fixture.request("GET", base);
-  assert.equal(unchanged.status, 200);
-  const unchangedPolicy = record(record(unchanged.data).policy);
-  assert.equal(unchangedPolicy.version, 2);
-  assert.deepEqual(unchangedPolicy.additions, [delegatedPolicyGrant]);
-  assert.equal(
-    await page
-      .getByRole("button", { name: "Save and apply to current revision", exact: true })
-      .isDisabled(),
-    true,
-  );
-  const removal = page.waitForResponse(
-    (response) => response.request().method() === "PUT" && response.url().endsWith(base),
-  );
-  await page.getByRole("button", { name: "Save for later", exact: true }).click();
-  const removalResponse = await removal;
-  t.diagnostic(`Policy removal PUT status: ${removalResponse.status()}`);
-  assert.equal(removalResponse.status(), 200);
-  await page.getByText(/Policy v3 saved without network rules\./).waitFor();
-  assert.deepEqual(
-    pathRequests(requests, "PUT", base).map(({ body }) => body),
-    [{ expectedVersion: 2, additions: [] }],
-  );
-  const cleared = await fixture.request("GET", base);
-  t.diagnostic(`Policy readback GET status: ${cleared.status}`);
-  assert.equal(cleared.status, 200);
-  const clearedPolicy = record(record(cleared.data).policy);
-  assert.equal(clearedPolicy.version, 3);
-  assert.deepEqual(clearedPolicy.additions, []);
-  assert.equal(clearedPolicy.application, undefined);
-  assert.equal(pathRequests(requests, "POST", `${base}/apply`).length, 0);
-  assert.equal(
-    await page.getByRole("button", { name: "Remove saved network rules", exact: true }).count(),
-    0,
-  );
-  assert.equal(
-    await page.getByRole("button", { name: "Add rule", exact: true }).isVisible(),
-    false,
-  );
-});
-
 async function repositoryPolicyConsole(
   t: TestContext,
   {
     appId = "123",
     issuer,
+    live = false,
+    stateOwnedIAM = live,
+    agentProvisioning = true,
     modelCredentialSourcePresets,
   }: {
     appId?: string;
+    live?: boolean;
+    stateOwnedIAM?: boolean;
+    agentProvisioning?: boolean;
     issuer?: ConstructorParameters<typeof OCCTokenServiceDriver>[7];
     modelCredentialSourcePresets?: ReturnType<
       typeof installationControllerOptions
@@ -1145,10 +1035,8 @@ async function repositoryPolicyConsole(
   const workspaceProtocol = openShellWorkspaceProtocol();
   const providers = new Map<string, OpenShellProviderResponse>();
   const installation = await loadedProxyInstallation(t, {
-    profile: "repository",
     id: sandboxId,
-    registry,
-    tokenService: true,
+    ...(live ? { liveBackendId: registry.backendId } : { registry }),
     createOpenShellBackend: (definition) =>
       createOpenShellBackend(definition, {
         gatewayClient: completeOpenShellGatewayClient({
@@ -1184,10 +1072,10 @@ async function repositoryPolicyConsole(
         }),
       }),
   });
-  const owner = installation.protectedDriver;
+  const owner = installation.credentialDeliveryRegistration;
   const repositoryRegistry = installation.repositoryRegistry;
-  const { credentialDeliveryRegistration, repositoryAdmission } = installation;
-  assert.ok(owner && credentialDeliveryRegistration && repositoryAdmission);
+  const { repositoryAdmission } = installation;
+  assert.ok(owner && repositoryAdmission);
   t.after(() => owner.close());
   const sandbox = owner.require("sandbox");
   // The controller checks repository permissions, computes admission and saves through HTTP.
@@ -1198,7 +1086,6 @@ async function repositoryPolicyConsole(
     agent_revision: "rev",
     configuration: "cfg",
     credential_source: "cs",
-    secret: "sec",
     sandbox_policy: "sbp",
   };
   const namespaceLifecycleBindings: NamespaceLifecycleBinding[] = [];
@@ -1217,18 +1104,15 @@ async function repositoryPolicyConsole(
       return `${prefix}_${crypto.randomUUID()}`;
     },
     backends: [...backendFixtures, ...installation.installation.backend],
-    repositoryAdmission: {
-      backendId: repositoryAdmission.backendId,
-      policy: repositoryAdmission.policy,
-    },
-    ...(repositoryRegistry && {
-      prepareStagedRepositorySource: (
-        input: Parameters<typeof prepareOpenShellRepositorySource>[1],
-      ) => prepareOpenShellRepositorySource(repositoryRegistry, input),
-    }),
-    ...installationControllerOptions(installation.installation, repositoryRegistry),
+    repositoryAdmission: live
+      ? repositoryAdmission
+      : {
+          backendId: repositoryAdmission.backendId,
+          policy: repositoryAdmission.policy,
+        },
+    ...installationControllerOptions(installation, repositoryRegistry),
     ...(modelCredentialSourcePresets && { modelCredentialSourcePresets }),
-    repositoryNetworkPolicyCeiling: [...grants, limited],
+    ...(!live && { repositoryNetworkPolicyCeiling: [...grants, limited] }),
     sandboxNetworkPolicyCeiling: [
       {
         id: "console-codex-model",
@@ -1237,7 +1121,9 @@ async function repositoryPolicyConsole(
         ports: [{ from: 443, to: 443 }],
       },
     ],
-    agentProvisioning: true,
+    agentProvisioning,
+    stateOwnedIAM,
+    recordOperations: live,
     provisionedPeople: [],
     configurationDriver: createTestConfigurationDriver({
       id: "console-configuration",
@@ -1258,15 +1144,20 @@ async function repositoryPolicyConsole(
   assert.ok(state);
   const compute = controller.selectedDriver("compute");
   namespaceLifecycleBindings.push(sandboxNamespaceLifecycleBinding(compute, sandbox, owner));
-  controller.installDriver(owner, ["sandbox", "credential_proxy", "credential_proxy_delivery"]);
-  controller.registerDriver(repositoryAdmission.policy);
-  controller.selectDriver("repo", repositoryAdmission.policy.id);
-  const store = controller.selectedDriver("secret").privateSecrets;
-  assert.ok(store);
+  installSelectedSandboxDrivers(controller, installation);
+  if (!live) {
+    controller.registerDriver(repositoryAdmission.policy);
+    controller.selectDriver("repo", repositoryAdmission.policy.id);
+  }
+  const store = controller.selectedDriver("secret");
   const instance = await controller.activateTokenServiceInstance(
     "console-model-owner",
     crypto.randomUUID(),
   );
+  const githubApp = repositoryRegistry && {
+    registry: repositoryRegistry,
+    repositoryNetworkPolicyCeiling: [...grants, limited],
+  };
   const tokenService = new OCCTokenServiceDriver(
     "console-model-owner",
     controller.installation.id,
@@ -1276,13 +1167,20 @@ async function repositoryPolicyConsole(
     undefined,
     undefined,
     issuer,
-    repositoryRegistry && {
-      registry: repositoryRegistry,
-      repositoryNetworkPolicyCeiling: [...grants, limited],
-    },
+    githubApp ?? repositoryAdmission.live,
   );
   controller.registerDriver(tokenService);
   controller.selectDriver("token_service", tokenService.id);
+  const configure = (githubInstallationId?: string) =>
+    bindGitHubApp(
+      controller,
+      tokenService,
+      githubApp && githubInstallationId
+        ? { ...githubApp, registry: { ...githubApp.registry, githubInstallationId } }
+        : githubApp,
+      issuer,
+    );
+  configure();
   Object.assign(compute, {
     validateRepositoryCredentialSupport() {},
     validateWorkspaceSetup() {},
@@ -1293,7 +1191,6 @@ async function repositoryPolicyConsole(
     validateRepositoryCredentials() {},
     validateHarnessAuth() {},
     validateExecutionAdmission() {},
-    validateProtectedRepositoryNetworkPolicy() {},
     // This custom Compute fixture has no bundled native Git runtime inputs to freeze.
     snapshotRuntimeInputs() {
       return undefined;
@@ -1303,24 +1200,21 @@ async function repositoryPolicyConsole(
     | "validateRepositoryCredentials"
     | "validateHarnessAuth"
     | "validateExecutionAdmission"
-    | "validateProtectedRepositoryNetworkPolicy"
     | "snapshotRuntimeInputs"
   >);
   Object.assign(sandbox, {
     admitRepositoryNetworkPolicy: (_policy, network) => network.defaults,
-    validateProtectedRepositoryNetworkPolicy() {},
-  } satisfies Pick<
-    SandboxDriver,
-    "admitRepositoryNetworkPolicy" | "validateProtectedRepositoryNetworkPolicy"
-  >);
+  } satisfies Pick<SandboxDriver, "admitRepositoryNetworkPolicy">);
 
   const namespace = await fixture.createNamespace("Repository grants", { ready: true });
   assert.equal(namespace.id, namespaceId);
   return {
+    live,
     fixture,
     namespaceId,
     app,
     tooling,
+    configure,
   };
 }
 
@@ -1347,7 +1241,9 @@ async function openRepositoryCreate(
   await model.press("Tab");
   await openCreateTab(page, "repositories");
   const mode = page.getByLabel("Repository access mode");
-  await mode.waitFor();
+  if (!setup.live) {
+    await mode.waitFor();
+  }
   return { ...setup, page, requests, agents, mode };
 }
 
@@ -1355,7 +1251,7 @@ const firstRepositoryDeploymentWarning =
   /Deploying without a repository policy can require a new Agent to add per-repository access later\./;
 
 test("Create Agent keeps the Runtime details focus ring above the deployment warning", async (t) => {
-  // Service Accounts use a Secret in this installation. With no repository selected,
+  // Service Accounts use a stored Source in this installation. With no repository selected,
   // Create Agent offers deployment and the warning wraps in a short window.
   const { fixture, namespaceId, tooling } = await repositoryPolicyConsole(t, {
     modelCredentialSourcePresets: ["openai"],
@@ -1421,13 +1317,38 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
 test("Console requires a registered GitHub App Client for per-repository Agent access", async (t) => {
   const { page, requests, fixture, namespaceId, tooling } = await openRepositoryCreate(t);
   assert.equal(pathRequests(requests, "GET", "/credential-clients").length, 0);
-  const catalog = responseTo(page, "GET", fixture.origin + "/credential-clients");
+  const url = fixture.origin + "/credential-clients";
+  await page.route(
+    url,
+    (route) => route.fulfill(apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL)),
+    { times: 1 },
+  );
+  const refused = responseTo(page, "GET", url);
   await repositoryCheckbox(page, tooling.repository).click();
+  assert.equal((await refused).status(), 403);
+  const save = page.getByRole("button", { name: "Save Agent draft" });
+  const retry = page.getByRole("button", { name: "Retry GitHub App Clients" });
+  await retry.waitFor();
+  assert.equal(
+    await accessibleDescription(save),
+    "Retry the GitHub App Client list in Repositories.",
+  );
+
+  const pending = await holdRequests(t, page, url, { method: "GET", once: true });
+  await retry.press("Enter");
+  await pending.requested;
+  assert.equal(await accessibleDescription(save), "Waiting for the GitHub App Client list.");
+  const catalog = responseTo(page, "GET", url);
+  pending.release();
   assert.equal((await catalog).status(), 200);
   await page
     .getByText("Register a GitHub App Client in Credentials before saving repository access.")
     .waitFor();
-  assert.equal(await page.getByRole("button", { name: "Save Agent draft" }).isDisabled(), true);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(
+    await accessibleDescription(save),
+    "No GitHub App Client is available for this draft. See Repositories for setup.",
+  );
   assert.equal(await page.getByLabel("GitHub Source", { exact: true }).count(), 0);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespaceId}/credential-sources`).length,
@@ -1469,15 +1390,10 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   const otherClientId = await registerClient("Other repository App", otherNamespace.id);
   // A Client registered before the operator changed installations still belongs to the
   // same App and Namespace. Neither the picker nor a direct draft write may use it.
-  const owner = checkedController(fixture.controller).selectedDriver("token_service");
-  assert.ok(owner instanceof OCCTokenServiceDriver);
-  const previous = t.mock.getter(owner, "githubAppRegistration", () => ({
-    appId: fixtureAppId,
-    tokenUrl: apiOrigin + "/app/installations/999/access_tokens",
-  }));
+  setup.configure("999");
   const oldClientId = await registerClient("Previous installation", namespaceId);
-  previous.mock.restore();
-  const { page, agents } = await openRepositoryCreate(t, setup);
+  setup.configure();
+  const { page, agents, mode } = await openRepositoryCreate(t, setup);
   await repositoryCheckbox(page, tooling.repository).check();
   const clientSelect = page.getByLabel("GitHub App Client");
   async function checkScopedClientOptions() {
@@ -1489,10 +1405,26 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
     assert.equal(await option(oldClientId).count(), 0);
   }
   await checkScopedClientOptions();
-  await clientSelect.selectOption(clientId);
   await page.getByLabel(`GitHub access for ${tooling.repository}`).selectOption("read");
+  const save = page.getByRole("button", { name: "Save Agent draft" });
+  const reason = "Select a GitHub App Client in Repositories to save this draft.";
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await accessibleDescription(save), reason);
+  assert.equal(await page.getByText(reason, { exact: true }).isVisible(), true);
+  // Switching back can retain a repository that only supports profiles.
+  await mode.selectOption("profiles");
+  await repositoryCheckbox(page, "example/outside").check();
+  await mode.selectOption("scoped");
+  const repair = "Fix or remove unavailable selections in Repositories.";
+  assert.equal(await accessibleDescription(save), `${repair} ${reason}`);
+  await clientSelect.selectOption(clientId);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await accessibleDescription(save), repair);
+  await page.getByRole("button", { name: "Remove example/outside", exact: true }).press("Enter");
+  await waitForEnabled(save);
+  assert.equal(await accessibleDescription(save), "");
   const created = responseTo(page, "POST", `${fixture.origin}${agents}`);
-  await page.getByRole("button", { name: "Save Agent draft" }).click();
+  await save.click();
   const response = await created;
   assert.equal(response.status(), 201, await response.text());
   const agent = (await response.json()).data;
@@ -1539,8 +1471,831 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   );
 });
 
-test("Create Agent saves a Source-backed draft when eligible GitHub repositories stay unchecked", async (t) => {
-  const { fixture, page, mode, agents, namespaceId, requests } = await openRepositoryCreate(t);
+async function discoveryConsole(t: TestContext) {
+  const clock = createControlledClock();
+  const tls = await createTlsMaterial(t);
+  const github = createGitHubProtocol({
+    clock,
+    repository: "acme/site",
+    repositoryId: "73",
+    additionalPermissions: [
+      { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
+    ],
+    additionalRepositories: [{ repository: "acme/payroll", repositoryId: "74" }],
+  });
+  const account = github.installations[0]!;
+  github.installations.push({
+    ...account,
+    id: 42,
+    account: { ...account.account, id: 2, login: "example" },
+    target_id: 2,
+  });
+  const githubServer = createServer(tls, github.handleRequest);
+  const apiOrigin = await listen(t, githubServer);
+  const setup = await repositoryPolicyConsole(t, {
+    live: true,
+    // Clearing the account should still save a model-only draft when guided deployment is unavailable.
+    agentProvisioning: false,
+    issuer: { apiOrigin, ca: tls.cert, clock },
+  });
+  return { ...setup, github, githubServer, apiOrigin };
+}
+
+test("Console approves a discovered GitHub account and saves only assigned repositories by stable identity", async (t) => {
+  const setup = await discoveryConsole(t);
+  const { github, githubServer, apiOrigin } = setup;
+  const { fixture, namespaceId } = setup;
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.getByRole("button", { name: "Register client", exact: true }).waitFor();
+  await page.clock.install();
+  const form = page.getByRole("dialog", { name: "Register credential client" });
+  const file = form.getByLabel("Private key file");
+  const verify = async () => {
+    await file.setInputFiles({
+      name: "app.pem",
+      mimeType: "application/x-pem-file",
+      buffer: Buffer.from(github.privateKey.export({ type: "pkcs8", format: "pem" })),
+    });
+    await form.getByRole("button", { name: "Verify App" }).click();
+    await form.getByLabel("acme installation " + fixtureInstallationId).waitFor();
+  };
+  const open = async () => {
+    await page.getByRole("button", { name: "Register client", exact: true }).click();
+    await form.getByLabel("Client type").selectOption("github-app");
+    await form.getByLabel("GitHub App ID").fill(fixtureAppId);
+    await verify();
+  };
+  await open();
+  const register = form.getByRole("button", { name: "Register client", exact: true });
+  assert.equal(await register.isDisabled(), true);
+  await page.clock.fastForward(300_001);
+  await form.getByText(/key selection expired/).waitFor();
+  assert.equal(await file.inputValue(), "");
+  await verify();
+  await form.getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual((await fixture.request("GET", "/credential-clients")).data, []);
+
+  await open();
+  await form.getByLabel("acme installation " + fixtureInstallationId).check();
+  assert.equal(await form.getByLabel("example installation 42").isChecked(), false);
+  // Lose the reply after the real server commits. Reconcile by registration ID
+  // without resending the key or creating a duplicate Client.
+  await page.route(
+    fixture.origin + "/credential-clients",
+    async (route) => {
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await register.click();
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  await access.getByRole("button", { name: /acme\/site/ }).click();
+  const clients = (await fixture.request("GET", "/credential-clients")).data;
+  assert.equal(clients.length, 1);
+  assert.deepEqual(clients[0].allowedTokenUrls, [
+    apiOrigin + "/app/installations/" + fixtureInstallationId + "/access_tokens",
+  ]);
+  assert.equal(clients[0].namespaceId, namespaceId);
+  assert.equal(await access.getByRole("combobox").count(), 1);
+  await access.getByLabel("Repository grants", { exact: true }).selectOption("read");
+  await access.getByRole("button", { name: "Save repository access" }).click();
+  await access.getByText("Saved access for acme/site.").waitFor();
+  await access.getByRole("button", { name: "Close" }).click();
+
+  const { page: editor, agents } = await openRepositoryCreate(t, setup);
+  // The administrator can assign the account without selecting any repository.
+  await editor.getByLabel("GitHub account and Client").selectOption("0");
+  await editor.getByLabel(/Assign this account to the Agent/).check();
+  const created = responseTo(editor, "POST", fixture.origin + agents);
+  await editor.getByRole("button", { name: "Save Agent draft" }).click();
+  const reply = await created;
+  assert.equal(reply.status(), 201, await reply.text());
+  const agent = (await reply.json()).data;
+  assert.equal(agent.repositoryAccess.githubAppClientId, clients[0].id);
+  assert.equal(agent.repositoryAccess.githubInstallationId, fixtureInstallationId);
+  assert.deepEqual(agent.repositoryAccess.repositories, []);
+  await editor.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
+
+  await t.test("an assigned account alone cannot retry a rejected repository save", async (t) => {
+    const { page, requests } = await openRepositoryCreate(t, setup);
+    const name = page.getByLabel("Agent name", { exact: true });
+    await openCreateTab(page, "basics");
+    await name.fill("Site editor");
+    await openCreateTab(page, "repositories");
+    const account = page.getByLabel("GitHub account and Client");
+    await account.selectOption("0");
+    const assign = page.getByLabel(/Assign this account to the Agent/);
+    await assign.check();
+    const site = repositoryCheckbox(page, "acme/site");
+    await site.check();
+    const save = page.getByRole("button", { name: "Save Agent draft" });
+
+    // Refuse the real Agent POST only after the Configuration has been saved.
+    const configs = `/namespaces/${namespaceId}/configurations`;
+    const url = fixture.origin + agents;
+    const held = await holdRequests(t, page, url, { method: "POST", once: true });
+    const refused = responseTo(page, "POST", url);
+    const [config] = await Promise.all([
+      responseTo(page, "POST", fixture.origin + configs),
+      save.click(),
+    ]);
+    assert.equal(config.status(), 201);
+    const configurationId = resource(record(await config.json()).data).id;
+    await held.requested;
+    const denial = restrict(fixture.policy, "create", "agent", { namespaceId });
+    try {
+      held.release();
+      assert.equal((await refused).status(), 403);
+    } finally {
+      liftRestriction(fixture.policy, denial);
+    }
+    await page.getByRole("button", { name: "Reload repository choices" }).click();
+    await page.getByText(/Repository choices reloaded/).waitFor();
+    await openCreateTab(page, "repositories");
+    await page.getByRole("button", { name: "Remove acme/site" }).click();
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await assign.isVisible(), false);
+    assert.equal(await account.inputValue(), "0");
+    const reason = await accessibleDescription(save);
+    assert.match(reason, /Choose at least one approved repository.*Start a new draft/);
+    assert.equal(await page.getByText(reason, { exact: true }).isVisible(), true);
+    await save.press("Enter");
+    assert.ok(await hasFocus(save));
+    await openCreateTab(page, "basics");
+    await page
+      .locator("#create-agent-form")
+      .evaluate((form: HTMLFormElement) => form.requestSubmit());
+    assert.ok(await hasFocus(page.locator(".repository-selection")));
+    await settlePageRequests(page);
+    assert.equal(pathRequests(requests, "POST", agents).length, 1);
+
+    await site.check();
+    await waitForEnabled(save);
+    assert.equal(await accessibleDescription(save), "");
+    const retry = responseTo(page, "POST", url);
+    await save.press("Enter");
+    const saved = await retry;
+    assert.equal(saved.status(), 201);
+    const draft = record(record(await saved.json()).data);
+    assert.equal(draft.name, "Site editor");
+    assert.equal(draft.configurationId, configurationId);
+    const rows = items(record(draft.repositoryAccess).repositories);
+    assert.deepEqual(
+      rows.map((row) => record(row).repositoryRef),
+      ["73"],
+    );
+    assert.equal(pathRequests(requests, "POST", configs).length, 1);
+    assert.equal(pathRequests(requests, "POST", agents).length, 2);
+  });
+
+  await t.test("a stale GitHub Clear offers Reload draft on the first refused Save", async () => {
+    const agentPath = agents + "/" + agent.id;
+    const agentUrl = fixture.origin + agentPath;
+    const assigned = await fixture.request("GET", agentPath);
+    assert.equal(assigned.status, 200);
+    assert.deepEqual(assigned.data.repositoryAccess, agent.repositoryAccess);
+    const originalVersion = assigned.data.repositoryAssignmentVersion;
+    assert.match(originalVersion, /^[a-f0-9]{32}$/);
+
+    await editor.goto(String(detailUrl(fixture, namespaceId, agent.id, "draft", "repositories")));
+    const account = editor.getByLabel(/Assign this account to the Agent/);
+    assert.equal(await account.isChecked(), true);
+    await account.uncheck();
+    const saveAccess = editor.getByRole("button", { name: "Save repository access" });
+    const requests = apiRequests(editor, fixture.origin);
+    let replacementVersion: string | undefined;
+
+    // The preflight GET reaches OCC normally. Pause the first PATCH before sending it and
+    // replace the saved assignment through the real API with the same Client and account.
+    await editor.route(agentUrl, async (route) => {
+      if (route.request().method() === "PATCH" && replacementVersion === undefined) {
+        const body = route.request().postDataJSON();
+        assert.equal(body.expectedRepositoryAssignmentVersion, originalVersion);
+        assert.equal(body.repositoryAccess.githubInstallationId, undefined);
+        const clear = await fixture.request("PATCH", agentPath, { body });
+        assert.equal(clear.status, 200);
+        const replace = await fixture.request("PATCH", agentPath, {
+          body: {
+            configurationId: assigned.data.configurationId,
+            repositoryAccess: assigned.data.repositoryAccess,
+          },
+        });
+        assert.equal(replace.status, 200);
+        assert.deepEqual(replace.data.repositoryAccess, assigned.data.repositoryAccess);
+        replacementVersion = replace.data.repositoryAssignmentVersion;
+        assert.match(replace.data.repositoryAssignmentVersion, /^[a-f0-9]{32}$/);
+        assert.notEqual(replacementVersion, originalVersion);
+      }
+      await route.continue();
+    });
+    const refused = responseTo(editor, "PATCH", agentUrl);
+    await saveAccess.click();
+    const conflict = await refused;
+    assert.equal(conflict.status(), 409, await conflict.text());
+    assert.ok(replacementVersion);
+    await editor.unroute(agentUrl);
+    const after = await fixture.request("GET", agentPath);
+    assert.equal(after.status, 200);
+    assert.deepEqual(after.data.repositoryAccess, assigned.data.repositoryAccess);
+    assert.equal(after.data.repositoryAssignmentVersion, replacementVersion);
+
+    const reload = editor.getByRole("button", { name: "Reload draft", exact: true });
+    await reload.waitFor({ state: "visible", timeout: 5_000 });
+    await editor
+      .getByRole("alert")
+      .filter({ hasText: "The GitHub account assignment changed." })
+      .waitFor();
+    assert.equal(await saveAccess.isDisabled(), true);
+    assert.deepEqual((await conflict.json()).error.details, [
+      { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+    ]);
+    await reload.click();
+    await editor.getByRole("status").filter({ hasText: "Draft reloaded." }).waitFor();
+    assert.equal(await account.isChecked(), true);
+    assert.equal(pathRequests(requests, "PATCH", agentPath).length, 1);
+  });
+
+  // An ordinary editor can choose from the assignment without managing Clients.
+  const member = await fixture.createNamespaceMember(
+    "repository-editor",
+    namespaceId,
+    MEMBER_WRITE,
+  );
+  const { page: memberPage } = await newPage(t, fixture);
+  const draft = String(detailUrl(fixture, namespaceId, agent.id, "draft", "repositories"));
+  // Vary only the presentation label on OCC's actual option. The saved path
+  // and review must still pass the server's identity checks at save and deploy.
+  await memberPage.route(
+    (url) =>
+      url.pathname === agents + "/" + agent.id + "/repository-options" &&
+      url.searchParams.has("githubInstallationId"),
+    async (route) => {
+      const response = await route.fetch();
+      const catalog: RepositoryOptionListResponse = await response.json();
+      catalog.data[0]!.displayName = "Website";
+      await route.fulfill({ response, json: catalog });
+    },
+    { times: 1 },
+  );
+  await login(memberPage, fixture, draft, member.credentials);
+  await memberPage.getByRole("checkbox", { name: /Website.*acme\/site/ }).check();
+  assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").count(), 0);
+  assert.deepEqual(
+    await memberPage.getByLabel("GitHub access for acme/site").locator("option").allTextContents(),
+    ["Read-only Git"],
+  );
+  const saved = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
+  await memberPage.getByRole("button", { name: "Save repository access" }).click();
+  const assignment = await saved;
+  assert.equal(assignment.status(), 200, await assignment.text());
+  await memberPage.getByText("Repository access saved.").waitFor();
+  // Live selection already fixes the Git grant. A second network editor would
+  // offer conflicting permissions the deployment cannot accept.
+  assert.equal(await memberPage.getByRole("button", { name: "Manage permissions" }).count(), 0);
+  const selections = (await assignment.json()).data.repositoryAccess.repositories;
+  assert.equal(selections.length, 1);
+  const selected = selections[0];
+  assert.equal(selected.repositoryRef, "73");
+  assert.equal(selected.repository, "acme/site");
+  assert.equal(selected.access, "read");
+
+  // Reach real admission through Deploy. This fixture stops before Worker activation.
+  const beforeDeploy = github.issuesOfTokens.length;
+  await editor.reload();
+  const deployment = responseTo(
+    editor,
+    "POST",
+    fixture.origin + agents + "/" + agent.id + "/deploy",
+  );
+  await editor.getByLabel("Development mode").check();
+  await editor.getByRole("button", { name: "Deploy new version", exact: true }).click();
+  const admitted = await deployment;
+  assert.equal(admitted.status(), 202, await admitted.text());
+  const issued = github.issuesOfTokens
+    .slice(beforeDeploy)
+    .filter(({ permissions }) => permissions.contents);
+  assert.equal(issued.length, 1);
+  assert.deepEqual(issued[0]!.repositoryIds, [73]);
+  assert.deepEqual(issued[0]!.permissions, {
+    metadata: "read",
+    contents: "read",
+    issues: "read",
+    pull_requests: "read",
+  });
+  await editor.getByText("Read-only admitted snapshot.").waitFor();
+  await editor.getByText("acme/site · Read-only Git", { exact: true }).waitFor();
+
+  // Both repositories now permit pushes, but only payroll permits opening pull
+  // requests. One installation token cannot express those two Write grants.
+  const path = `/credential-clients/${clients[0].id}/github-app/installations/${fixtureInstallationId}/repositories`;
+  const policy = await fixture.request("GET", path + "?savedOnly=true");
+  const expanded = await fixture.request("PUT", path, {
+    body: {
+      version: policy.data.version,
+      changes: [
+        {
+          repositoryId: "73",
+          repository: "acme/site",
+          namespaces: [{ namespaceId, access: "write" }],
+        },
+        {
+          repositoryId: "74",
+          repository: "acme/payroll",
+          namespaces: [{ namespaceId, access: "write", apiLimits: { pull_requests: "write" } }],
+        },
+      ],
+    },
+  });
+  assert.equal(expanded.status, 200);
+  await memberPage.goto(draft);
+  // Reselect the site because the original review covered Read only.
+  await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+  await repositoryCheckbox(memberPage, "acme/site").check();
+  await repositoryCheckbox(memberPage, "acme/payroll").check();
+  const siteAccess = memberPage.getByLabel("GitHub access for acme/site");
+  const payrollAccess = memberPage.getByLabel("GitHub access for acme/payroll");
+  const save = memberPage.getByRole("button", { name: "Save repository access" });
+  await siteAccess.selectOption("write");
+  assert.equal(await save.isDisabled(), true);
+  await payrollAccess.selectOption("write");
+  await memberPage
+    .getByRole("alert")
+    .filter({ hasText: /opening pull requests/ })
+    .waitFor();
+  assert.equal(await save.isDisabled(), true);
+  await siteAccess.selectOption("read");
+  await payrollAccess.selectOption("read");
+  const both = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
+  await save.click();
+  const read = await both;
+  assert.equal(read.status(), 200, await read.text());
+  const reviewed: RepositoryAccess = (await read.json()).data.repositoryAccess;
+  const site = reviewed.repositories.find((item) => item.repository === "acme/site");
+  const payroll = reviewed.repositories.find((item) => item.repository === "acme/payroll");
+  assert.ok(site && payroll);
+  assert.equal(site.access, "read");
+  assert.equal(payroll.access, "read");
+
+  await t.test(
+    "a stale repository edit cannot overwrite another member's saved selection",
+    async (t) => {
+      const secondMember = await fixture.createNamespaceMember(
+        "repository-editor-two",
+        namespaceId,
+        MEMBER_WRITE,
+      );
+      const { page: secondPage } = await newPage(t, fixture);
+      await login(secondPage, fixture, draft, secondMember.credentials);
+      assert.notEqual(memberPage.context(), secondPage.context());
+      const agentPath = agents + "/" + agent.id;
+      const agentUrl = fixture.origin + agentPath;
+      const before = await fixture.request("GET", agentPath);
+      assert.equal(before.status, 200);
+      assert.match(before.data.repositoryAssignmentVersion, /^[a-f0-9]{32}$/);
+      assert.deepEqual(before.data.repositoryAccess, reviewed);
+
+      await memberPage.getByRole("button", { name: "Remove acme/payroll" }).click();
+      await secondPage.getByRole("button", { name: "Remove acme/site" }).click();
+      const held = await holdRequests(t, memberPage, agentUrl, {
+        method: "PATCH",
+        once: true,
+      });
+      const preflight = responseTo(memberPage, "GET", agentUrl);
+      const staleSave = responseTo(memberPage, "PATCH", agentUrl);
+      async function saveSecondMember() {
+        try {
+          await save.click();
+          await held.requested;
+          const fresh = await preflight;
+          assert.equal(fresh.status(), 200, await fresh.text());
+          assert.equal(
+            (await fresh.json()).data.repositoryAssignmentVersion,
+            before.data.repositoryAssignmentVersion,
+          );
+
+          const secondSave = responseTo(secondPage, "PATCH", agentUrl);
+          await secondPage.getByRole("button", { name: "Save repository access" }).click();
+          const response = await secondSave;
+          assert.equal(response.status(), 200, await response.text());
+          const winner = await fixture.request("GET", agentPath);
+          assert.equal(winner.status, 200);
+          assert.notEqual(
+            winner.data.repositoryAssignmentVersion,
+            before.data.repositoryAssignmentVersion,
+          );
+          assert.equal(winner.data.repositoryAccess.githubAppClientId, reviewed.githubAppClientId);
+          assert.equal(
+            winner.data.repositoryAccess.githubInstallationId,
+            reviewed.githubInstallationId,
+          );
+          assert.deepEqual(winner.data.repositoryAccess.repositories, [payroll]);
+          return winner.data;
+        } finally {
+          held.release();
+        }
+      }
+      const winner = await saveSecondMember();
+      const stale = await staleSave;
+      const actual = await fixture.request("GET", agentPath);
+      assert.equal(actual.status, 200);
+      const stored = actual.data.repositoryAccess.repositories.map(
+        (repository: { repository: string }) => repository.repository,
+      );
+      t.diagnostic(
+        `assigned-save HTTP=${stale.status()}; winner=acme/payroll; stored=${stored.join(",")}; sent-old-version=${stale.request().postDataJSON().expectedRepositoryAssignmentVersion === before.data.repositoryAssignmentVersion}`,
+      );
+      assert.equal(stale.status(), 409, await stale.text());
+      assert.equal(
+        stale.request().postDataJSON().expectedRepositoryAssignmentVersion,
+        before.data.repositoryAssignmentVersion,
+      );
+      const conflict = (await stale.json()).error;
+      assert.equal(conflict.code, "RESOURCE_CONFLICT");
+      assert.deepEqual(conflict.details, [
+        { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+      ]);
+      assert.equal(actual.data.repositoryAssignmentVersion, winner.repositoryAssignmentVersion);
+      assert.deepEqual(actual.data.repositoryAccess, winner.repositoryAccess);
+
+      const reload = memberPage.getByRole("button", {
+        name: "Reload draft",
+        exact: true,
+      });
+      await reload.waitFor({ state: "visible" });
+      assert.equal(await save.isDisabled(), true);
+      const reread = responseTo(memberPage, "GET", agentUrl);
+      await reload.click();
+      const refreshed = await reread;
+      assert.equal(refreshed.status(), 200, await refreshed.text());
+      assert.equal(
+        (await refreshed.json()).data.repositoryAssignmentVersion,
+        winner.repositoryAssignmentVersion,
+      );
+      assert.equal(
+        await memberPage.getByLabel("GitHub access for acme/payroll").inputValue(),
+        "read",
+      );
+      await repositoryCheckbox(memberPage, "acme/site").check();
+      const retry = responseTo(memberPage, "PATCH", agentUrl);
+      await save.click();
+      const retried = await retry;
+      assert.equal(retried.status(), 200, await retried.text());
+      assert.equal(
+        retried.request().postDataJSON().expectedRepositoryAssignmentVersion,
+        winner.repositoryAssignmentVersion,
+      );
+      const settled = await fixture.request("GET", agentPath);
+      assert.equal(settled.status, 200);
+      assert.deepEqual(
+        settled.data.repositoryAccess.repositories
+          .map((repository: { repository: string }) => repository.repository)
+          .sort(),
+        ["acme/payroll", "acme/site"],
+      );
+      t.diagnostic("assigned-save Reload draft HTTP=200; deliberate fresh retry HTTP=200");
+    },
+  );
+
+  // An API client can specify the inherited profile explicitly. After a rename,
+  // the editor can still remove payroll if the stale site entry stays identical.
+  const retained = { ...site, profile: "github-repository" };
+  const explicit = await fixture.request("PATCH", agents + "/" + agent.id, {
+    body: {
+      configurationId: agent.configurationId,
+      repositoryAccess: { ...reviewed, repositories: [retained, payroll] },
+    },
+  });
+  assert.equal(explicit.status, 200);
+  github.setRepositories([{ repositoryId: "73", repository: "acme/renamed" }]);
+  await memberPage.goto(draft);
+  await memberPage.getByRole("button", { name: "Remove acme/payroll" }).click();
+  const reduced = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
+  await save.click();
+  const partial = await reduced;
+  assert.equal(partial.status(), 200, await partial.text());
+  assert.deepEqual((await partial.json()).data.repositoryAccess.repositories, [retained]);
+  await t.test(
+    "overlapping removals offer Reload draft on the first refused Save",
+    async (child) => {
+      const agentPath = agents + "/" + agent.id;
+      const controller = checkedController(fixture.controller);
+      const prepare = controller.prepareUpdateAgent.bind(controller);
+      // Let a second editor commit the same removal between the real preparation and save.
+      const pause = child.mock.method(
+        controller,
+        "prepareUpdateAgent",
+        async (...args: Parameters<typeof prepare>) => {
+          const commit = await prepare(...args);
+          pause.mock.restore();
+          const winner = await fixture.request("PATCH", agentPath, {
+            body: {
+              configurationId: agent.configurationId,
+              repositoryAccess: agent.repositoryAccess,
+            },
+          });
+          assert.equal(winner.status, 200);
+          assert.deepEqual(winner.data.repositoryAccess, agent.repositoryAccess);
+          return commit;
+        },
+      );
+      await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+      const refused = responseTo(memberPage, "PATCH", fixture.origin + agentPath);
+      await save.click();
+      const conflict = await refused;
+      assert.equal(conflict.status(), 409, await conflict.text());
+      const { error } = await conflict.json();
+      assert.equal(error.code, "RESOURCE_CONFLICT");
+      assert.deepEqual(error.details, [
+        { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+      ]);
+      const reload = memberPage.getByRole("button", { name: "Reload draft", exact: true });
+      await reload.waitFor({ state: "visible", timeout: 5_000 });
+      assert.equal(await save.isDisabled(), true);
+      await reload.click();
+      await memberPage.getByText("Draft reloaded.", { exact: true }).waitFor();
+      const current = await fixture.request("GET", agentPath);
+      assert.deepEqual(current.data.repositoryAccess, agent.repositoryAccess);
+    },
+  );
+
+  // The old assignment was withdrawn. Explicitly approve the renamed path.
+  const manage = page.getByRole("button", { name: /Manage repositories for/ });
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/renamed/ }).click();
+  const level = access.getByLabel("Repository grants", { exact: true });
+  assert.equal(await level.inputValue(), "none");
+  await level.selectOption("write");
+  await access.getByRole("button", { name: "Save repository access" }).click();
+  await access.getByText("Saved access for acme/renamed.").waitFor();
+  await access.getByRole("button", { name: "Close" }).click();
+
+  await t.test(
+    "a changed GitHub approval offers current choices without resubmitting",
+    async () => {
+      const agentPath = agents + "/" + agent.id;
+      const agentUrl = fixture.origin + agentPath;
+      const before = await fixture.request("GET", agentPath);
+      assert.equal(before.status, 200);
+      const version = before.data.repositoryAssignmentVersion;
+      assert.match(version, /^[a-f0-9]{32}$/);
+      const requests = apiRequests(memberPage, fixture.origin);
+      const account = new URLSearchParams({
+        githubAppClientId: clients[0].id,
+        githubInstallationId: fixtureInstallationId,
+      });
+      async function nextReview() {
+        const response = await responseTo(
+          memberPage,
+          "GET",
+          agentUrl + "/repository-options?" + account,
+        );
+        assert.equal(response.status(), 200, await response.text());
+        const catalog: RepositoryOptionListResponse = await response.json();
+        const option = catalog.data.find((item) => item.repositoryRef === "73")?.githubSelection;
+        assert.ok(option);
+        assert.equal(option.repository, "acme/renamed");
+        assert.equal(option.access, "write");
+        assert.match(option.review, /^[a-f0-9]{64}$/);
+        return option.review;
+      }
+      const loaded = nextReview();
+      await memberPage.goto(draft);
+      const original = await loaded;
+      const choice = repositoryCheckbox(memberPage, "acme/renamed");
+      const git = memberPage.getByLabel("GitHub access for acme/renamed");
+      await choice.check();
+      await git.selectOption("write");
+
+      // The administrator refreshes the Client while the member is editing. Only Issues
+      // narrows. Git still permits writes, but the member's review no longer covers the grant.
+      const installation = github.installations[0]!;
+      assert.equal(installation.permissions.issues, "write");
+      installation.permissions = { ...installation.permissions, issues: "read" };
+      const approvals = await fixture.request(
+        "GET",
+        `/credential-clients/${clients[0].id}/github-app/installations`,
+      );
+      assert.equal(approvals.status, 200);
+      assert.deepEqual(approvals.data.approved[0].permissions, installation.permissions);
+      const refused = responseTo(memberPage, "PATCH", agentUrl);
+      await save.click();
+      const stale = await refused;
+      assert.equal(stale.status(), 409, await stale.text());
+      const conflict = (await stale.json()).error;
+      assert.equal(conflict.code, "RESOURCE_CONFLICT");
+      assert.equal(conflict.details, undefined);
+      const sent = stale.request().postDataJSON();
+      assert.equal(sent.expectedRepositoryAssignmentVersion, version);
+      assert.equal(sent.repositoryAccess.repositories[0].review, original);
+      const unchanged = await fixture.request("GET", agentPath);
+      assert.equal(unchanged.status, 200);
+      assert.equal(unchanged.data.repositoryAssignmentVersion, version);
+      assert.deepEqual(unchanged.data.repositoryAccess, before.data.repositoryAccess);
+
+      const editor = memberPage.locator(".agent-card:has(> .repository-selection)");
+      assert.equal(
+        await editor.getByRole("alert").innerText(),
+        "Repository access was not saved. Your edits are still here. Cancel discards them and reloads the GitHub account and repository choices.",
+      );
+      assert.equal(await choice.isChecked(), true);
+      assert.equal(await choice.isEnabled(), true);
+      assert.equal(await git.inputValue(), "write");
+      const options = nextReview();
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      const current = await options;
+      assert.notEqual(current, original);
+      await choice.and(memberPage.locator("input:enabled")).waitFor();
+      assert.equal(await choice.isChecked(), false);
+      await choice.check();
+      await git.selectOption("write");
+      await settlePageRequests(memberPage);
+      assert.equal(pathRequests(requests, "PATCH", agentPath).length, 1);
+      const retry = responseTo(memberPage, "PATCH", agentUrl);
+      await save.click();
+      const saved = await retry;
+      assert.equal(saved.status(), 200, await saved.text());
+      assert.equal(saved.request().postDataJSON().repositoryAccess.repositories[0].review, current);
+      await memberPage.getByText("Repository access saved.", { exact: true }).waitFor();
+      assert.equal(await git.inputValue(), "write");
+      assert.equal(pathRequests(requests, "PATCH", agentPath).length, 2);
+      const stored = await fixture.request("GET", agentPath);
+      assert.equal(stored.status, 200);
+      assert.deepEqual(stored.data.repositoryAccess.repositories, [
+        {
+          repositoryRef: "73",
+          repository: "acme/renamed",
+          access: "write",
+          review: current,
+        },
+      ]);
+    },
+  );
+
+  // Stop GitHub. Remove the Namespace grant and account approval independently.
+  githubServer.close();
+  githubServer.closeAllConnections();
+
+  // Even the only available account is optional. A failed live check blocks
+  // a Git assignment, but clearing it lets the administrator save a model-only draft.
+  const { page: draftPage, requests } = await openRepositoryCreate(t, setup);
+  const account = draftPage.getByLabel("GitHub account and Client");
+  const saveDraft = draftPage.getByRole("button", { name: "Create Agent", exact: true });
+  await account.waitFor();
+  await waitForEnabled(saveDraft);
+  assert.deepEqual(
+    requests
+      .filter(({ path }) => path.startsWith(agents + "/repository-options"))
+      .map(({ path }) => path),
+    [agents + "/repository-options"],
+  );
+  await account.selectOption("0");
+  await draftPage.getByText(/Repository choices could not be loaded/).waitFor();
+  assert.equal(await saveDraft.isDisabled(), true);
+  await account.selectOption({ label: "No GitHub account" });
+  await openCreateTab(draftPage, "basics");
+  await draftPage.getByLabel("Agent name", { exact: true }).fill("Model only");
+  const modelOnly = responseTo(draftPage, "POST", fixture.origin + agents);
+  await saveDraft.click();
+  const result = await modelOnly;
+  assert.equal(result.status(), 201, await result.text());
+  const modelAgent = (await result.json()).data;
+  assert.equal(modelAgent.harnessAuth.method, "credential_source");
+  assert.equal(modelAgent.repositoryAccess.githubAppClientId, undefined);
+  assert.equal(modelAgent.repositoryAccess.githubInstallationId, undefined);
+  assert.deepEqual(modelAgent.repositoryAccess.repositories, []);
+
+  await manage.click();
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByText(/GitHub was not checked/).waitFor();
+  await access.getByRole("button", { name: /acme\/renamed/ }).click();
+  await level.selectOption("none");
+  await access.getByRole("button", { name: "Save repository access" }).click();
+  await access.getByText("No Namespace access is saved for this account.").waitFor();
+  await access.getByRole("button", { name: "All installations" }).click();
+  await access.getByRole("button", { name: "Review installations" }).click();
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByLabel("acme installation " + fixtureInstallationId).uncheck();
+  await access.getByRole("button", { name: "Save installations" }).click();
+  await access.getByText("This Client has no approved GitHub installations.").waitFor();
+});
+
+test("Shared GitHub Client edits preserve other grants and respect a separate Installation limit", async (t) => {
+  const { fixture, namespaceId, github } = await discoveryConsole(t);
+  const operations = await fixture.createNamespace("Operations", { ready: true });
+  const key = {
+    appId: fixtureAppId,
+    privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+  const preview = await fixture.request("POST", "/credential-clients/github-app/preview", {
+    body: key,
+  });
+  assert.equal(preview.status, 200);
+  async function register(displayName: string, scope?: string) {
+    const result = await fixture.request("POST", "/credential-clients", {
+      body: {
+        kind: "github-app",
+        displayName,
+        namespaceId: scope,
+        ...key,
+        registrationId: crypto.randomUUID(),
+        installations: [preview.data.installations[0]],
+      },
+    });
+    assert.equal(result.status, 201);
+    return `/credential-clients/${result.data.id}/github-app/installations/${fixtureInstallationId}/repositories`;
+  }
+  const scoped = await register("Scoped", namespaceId);
+  const shared = await register("Shared");
+  const site = { repositoryId: "73", repository: "acme/site" };
+  const payroll = { repositoryId: "74", repository: "acme/payroll" };
+  // Open a searchable account so a save must preserve the administrator's filter.
+  github.setRepositories([
+    site,
+    payroll,
+    ...[75, 76, 77, 78].map((id) => ({
+      repositoryId: String(id),
+      repository: "acme/project-" + id,
+    })),
+  ]);
+  const read = async (path: string) =>
+    (await fixture.request("GET", path + "?savedOnly=true")).data;
+  // An existing Client grants Write on site. A separate administrator action
+  // limits payroll to Read. The shared Client must not change either decision.
+  const original = { ...site, namespaces: [{ namespaceId, access: "write" }] };
+  const grant = await fixture.request("PUT", scoped, {
+    body: { version: (await read(scoped)).version, changes: [original] },
+  });
+  assert.equal(grant.status, 200);
+  const cap = await fixture.request("PUT", scoped, {
+    body: { version: grant.data.version, installationLimits: [{ ...payroll, access: "read" }] },
+  });
+  assert.equal(cap.status, 200);
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  const requests = apiRequests(page, fixture.origin);
+  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const search = access.getByLabel("Find a repository");
+  const assign = access.getByLabel("Assign a Namespace");
+  const engineering = access.getByLabel("Repository grants", { exact: true });
+  const save = access.getByRole("button", { name: "Save repository access" });
+  await search.fill("site");
+  await access.getByRole("button", { name: /acme\/site.*No access/ }).click();
+  await assign.selectOption(namespaceId);
+  await engineering.selectOption("read");
+  await assign.selectOption(operations.id);
+  await access.getByLabel("Operations", { exact: true }).selectOption("write");
+  await access.getByLabel("Allow creating pull requests for Operations").check();
+  await save.click();
+  await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
+  await engineering.selectOption("none");
+  await save.click();
+  await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
+  assert.equal(await search.inputValue(), "site");
+  await search.clear();
+  await access.getByRole("button", { name: /acme\/payroll/ }).click();
+  await access.getByText(/Installation policy limits this repository to Read/).waitFor();
+  await assign.selectOption(namespaceId);
+  await engineering.selectOption("read");
+  await save.click();
+  await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No access", "Read"]);
+  await engineering.selectOption("none");
+  await save.click();
+  await access.getByRole("button", { name: /acme\/payroll.*No access/ }).waitFor();
+  // OCC checks GitHub on new grants. Returning to this list needs no second discovery.
+  assert.equal(pathRequests(requests, "GET", shared).length, 1);
+
+  // The saved view lists this Client's grants. A limit alone gives it no access.
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByRole("button", { name: /acme\/site.*Operations.*Saved only/ }).waitFor();
+  assert.equal(await access.getByRole("button", { name: /acme\/payroll/ }).count(), 0);
+  github.setRepositories([site, payroll, { repositoryId: "79", repository: "acme/docs" }]);
+  await access.getByRole("button", { name: "Check GitHub again" }).click();
+  await access.getByRole("button", { name: /acme\/docs.*No access/ }).waitFor();
+  const restricted = { ...payroll, installationLimit: "read", namespaces: [] };
+  assert.deepEqual((await read(scoped)).limits, [original, restricted]);
+  assert.deepEqual((await read(shared)).limits, [
+    {
+      ...site,
+      namespaces: [
+        { namespaceId: operations.id, access: "write", apiLimits: { pull_requests: "write" } },
+      ],
+    },
+    restricted,
+  ]);
+});
+
+test("Without guided deployment, Create Agent saves a Source-backed draft with no repositories selected", async (t) => {
+  const setup = await repositoryPolicyConsole(t, { agentProvisioning: false });
+  const { fixture, page, mode, agents, namespaceId, requests } = await openRepositoryCreate(
+    t,
+    setup,
+  );
   assert.equal(await mode.inputValue(), "scoped");
   const created = responseTo(page, "POST", `${fixture.origin}${agents}`);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
@@ -1562,12 +2317,9 @@ test("Create Agent saves a Source-backed draft when eligible GitHub repositories
 });
 
 test("a Namespace member enrolls a TokenService model credential before saving a deployable draft", async (t) => {
-  const { fixture, namespaceId } = await repositoryPolicyConsole(t);
+  const { fixture, namespaceId } = await repositoryPolicyConsole(t, { stateOwnedIAM: true });
   const member = await fixture.createNamespaceMember("source-member", namespaceId, [
     ...MEMBER_WRITE,
-    ["create", "credential_source"],
-    ["read", "credential_source"],
-    ["operate", "credential_source"],
     ["read", "sandbox_policy"],
   ]);
   const { page } = await newPage(t, fixture);
@@ -1595,7 +2347,7 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   const capabilities = record(data.capabilities);
   assert.equal(capabilities.agentProvisioning, undefined);
   assert.deepEqual(capabilities.modelCredentialSourcePresets, ["openai", "codex-pat"]);
-  // The same credential field offers enrollment even when Namespace Secrets are unavailable.
+  // The same credential field offers Source enrollment to the Namespace-scoped member.
   const credential = page.getByLabel("Model credential", { exact: true });
   assert.equal(await credential.isVisible(), true);
   await credential.selectOption("new");
@@ -1618,17 +2370,6 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   const agent = agentFields(record(await draft.json()).data);
   await page.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
 
-  // The fixture's IAM facade leaves the exact Agent grant to an administrator.
-  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
-  async function deployDraft() {
-    await waitForEnabled(deploy);
-    const response = responseTo(page, "POST", `${fixture.origin}${agents}/${agent.id}/deploy`);
-    await deploy.click();
-    return response;
-  }
-  const checkpoint = await deployDraft();
-  assert.equal(checkpoint.status(), 403, await checkpoint.text());
-
   assert.equal(enrollments.length, 1);
   const [enrolled] = enrollments;
   assert.ok(enrolled);
@@ -1639,14 +2380,6 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   assert.equal(source.type, "static");
   assert.equal(record(source.config).provider_preset, "openai");
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
-  assert.equal(
-    record(record(await checkpoint.json()).error).message,
-    agentPrincipalDenied(
-      `Agent ${agent.id}`,
-      `CredentialSource ${sourceId}`,
-      "CredentialSource operate",
-    ),
-  );
   const [validation] = pathRequests(requests, "POST", `${agents}/validate`);
   const [registration] = pathRequests(requests, "POST", sources);
   assert.ok(validation && registration);
@@ -1654,25 +2387,34 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   assert.ok(requests.indexOf(validation) < requests.indexOf(registration));
   assert.equal(pathRequests(requests, "POST", `${agents}/provision`).length, 0);
 
-  const role = await fixture.request("POST", `${namespace}/iam/roles`, {
-    body: {
-      name: "Test Agent model credential access",
-      permissions: [{ action: "operate", resourceKind: "credential_source" }],
-    },
-  });
-  assert.equal(role.status, 201, JSON.stringify(role.body));
-  const grant = await fixture.request("POST", `${namespace}/iam/access-bindings`, {
-    body: {
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: resource(role.data).id,
-      resourceKind: "credential_source",
-      resourceId: sourceId,
-    },
-  });
-  assert.equal(grant.status, 201, JSON.stringify(grant.body));
-  const admitted = await deployDraft();
-  assert.equal(admitted.status(), 202, await admitted.text());
+  const bindingsPath = `${namespace}/iam/access-bindings`;
+  const exactGrant = (binding: unknown) => {
+    const granted = record(binding);
+    return (
+      granted.subjectId === agent.servicePrincipalId &&
+      granted.resourceKind === "credential_source" &&
+      granted.resourceId === sourceId
+    );
+  };
+  const before = await fixture.request("GET", bindingsPath);
+  assert.equal(before.status, 200);
+  assert.ok(Array.isArray(before.data));
+  assert.equal(before.data.some(exactGrant), false);
+
+  // Deployment admission, rather than the Console or another browser IAM mutation,
+  // delegates the caller's exact Source authority to the Agent principal.
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  await waitForEnabled(deploy);
+  const admitted = responseTo(page, "POST", `${fixture.origin}${agents}/${agent.id}/deploy`);
+  await page.getByLabel("Development mode").check();
+  await deploy.click();
+  const result = await admitted;
+  assert.equal(result.status(), 202, await result.text());
+  const after = await fixture.request("GET", bindingsPath);
+  assert.equal(after.status, 200);
+  assert.ok(Array.isArray(after.data));
+  assert.equal(after.data.some(exactGrant), true);
+  assert.equal(pathRequests(requests, "POST", bindingsPath).length, 0);
 });
 
 test("Create Agent retains per-repository choices and requires a GitHub App Client before save", async (t) => {
@@ -1682,7 +2424,7 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   const originalMode = await mode.elementHandle();
   await page.getByRole("link", { name: "← Agents" }).click();
   await page.waitForURL(/\/console\/agents(\?|$)/);
-  await fixture.createSecret(namespaceId, "additional-model", "synthetic-additional-model");
+  await fixture.createStaticSource(namespaceId, "additional-model", "synthetic-additional-model");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await openCreateTab(page, "repositories");
   await mode.waitFor();
@@ -1706,9 +2448,7 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   const save = page.getByRole("button", { name: "Save Agent draft" });
   // The line that says why Save waits shows on Repositories too: it is outside the tab panels.
   await page
-    .getByText(
-      "Select a GitHub App Client and approved repository access before saving the Agent draft.",
-    )
+    .getByText("No GitHub App Client is available for this draft. See Repositories for setup.")
     .waitFor();
   assert.equal(await save.isDisabled(), true);
   assert.equal(await warning.count(), 0);
@@ -1717,7 +2457,8 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   const remove = page.getByRole("button", { name: `Remove ${tooling.repository}`, exact: true });
   await remove.press("Enter");
   await waitForEnabled(create);
-  assert.equal(await warning.count(), 0);
+  // Removing the last repository switches back to guided deployment without a repository policy.
+  await warning.waitFor();
   const undo = page.getByRole("button", { name: "Undo", exact: true });
   assert.equal(await undo.evaluate((button) => button === document.activeElement), true);
   await undo.press("Enter");
@@ -1743,208 +2484,6 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   assert.equal(pathRequests(requests, "POST", agents).length, 0);
   assert.equal(pathRequests(requests, "POST", `${agents}/provision`).length, 0);
   assert.deepEqual((await fixture.request("GET", agents)).data, []);
-});
-
-async function protectedPolicyWithdrawalFixture(t: TestContext) {
-  let state: PlatformStateStore | undefined;
-  const namespaceLifecycleBindings: NamespaceLifecycleBinding[] = [];
-  const { backend, sandboxDriver, driverConfigurations } = openShellSandbox(t);
-  const fixture = await createConsoleAppFixture(t, {
-    driverConfigurations,
-    sandboxNetworkPolicyCeiling: [delegatedPolicyGrant],
-    namespaceLifecycleBindings,
-    wrapState(current: PlatformStateStore) {
-      state = current;
-      return current;
-    },
-  });
-  await fixture.bootstrap();
-  const options = { middlewareName: "console-egress", authorityScope: "execution" } as const;
-  const proxy = new OpenShellLegacyEgressProxyDriver(options, {
-    id: sandboxDriver.id,
-    backend,
-    sandbox: sandboxDriver,
-  });
-  const controller = checkedController(fixture.controller);
-  const owner = new InstalledDriver(
-    { id: sandboxDriver.id, implementation: sandboxDriver.implementation, configuration: options },
-    { capabilities: { sandbox: sandboxDriver, credential_proxy: proxy } },
-  );
-  namespaceLifecycleBindings.push(
-    sandboxNamespaceLifecycleBinding(controller.selectedDriver("compute"), sandboxDriver, owner),
-  );
-  controller.installDriver(owner, ["sandbox", "credential_proxy"]);
-
-  const namespace = await fixture.createNamespace("Policy withdrawal", { ready: true });
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Policy withdrawal",
-    createHarnessConfiguration("codex", "gpt-5.1"),
-    { executionMode: "dedicated" },
-  );
-  const base = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  assert.equal(
-    (await fixture.request("PATCH", `${base}/editing`, { body: { enabled: true } })).status,
-    200,
-  );
-
-  // An earlier Installation configuration could save these grants. Use real State for that
-  // starting row and exercise all further reads, authorization and writes through HTTP.
-  const savedGrants = [{ repository: "example/application", access: "read" }] as const;
-  assert.ok(state);
-  assert.ok(
-    await state.transact(async (unit) => {
-      const policy = await unit.sandboxPolicies.find(namespace.id, agent.id);
-      assert.ok(policy);
-      return unit.sandboxPolicies.save(
-        {
-          ...policy,
-          version: 2,
-          additions: [delegatedPolicyGrant],
-          repositoryNetworkPolicy: savedGrants,
-        },
-        1,
-      );
-    }),
-  );
-
-  const initial = await fixture.request("GET", base);
-  assert.equal(initial.status, 200);
-  assert.equal(record(initial.data).protectedExecution, true);
-  assert.equal(record(initial.data).repositoryNetworkPolicySaveSupported, true);
-  assert.deepEqual(record(record(initial.data).policy).repositoryNetworkPolicy, savedGrants);
-  return { fixture, namespace, agent, base, savedGrants, sandboxDriver };
-}
-
-test("protected execution can withdraw saved repository grants using the current policy version", async (t) => {
-  const { fixture, namespace, agent, base, savedGrants, sandboxDriver } =
-    await protectedPolicyWithdrawalFixture(t);
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const manage = page.getByRole("button", { name: "Manage rules", exact: true });
-  const withdraw = page.getByRole("button", {
-    name: "Withdraw saved repository grants",
-    exact: true,
-  });
-  const confirm = page.getByRole("button", { name: "Save deny-all policy", exact: true });
-  const refresh = page.getByRole("button", { name: "Refresh policy", exact: true });
-  const put = () =>
-    page.waitForResponse(
-      (response) => response.request().method() === "PUT" && response.url().endsWith(base),
-    );
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "policy"));
-  await manage.click();
-  await page.getByText("example/application", { exact: true }).waitFor();
-  await page.getByText(/^Remove and save the ordinary network rules/).waitFor();
-  assert.equal(await withdraw.count(), 0);
-  await page.getByRole("button", { name: "Remove saved network rules", exact: true }).click();
-  await page.getByRole("heading", { name: "Rules to remove · 1", exact: true }).waitFor();
-  assert.equal(await confirm.count(), 0);
-  const ordinarySave = put();
-  await page.getByRole("button", { name: "Save for later", exact: true }).click();
-  const ordinaryResponse = await ordinarySave;
-  assert.equal(ordinaryResponse.status(), 200, await ordinaryResponse.text());
-  assert.equal(
-    Object.hasOwn(record(record(await ordinaryResponse.json()).data), "repositoryNetworkPolicy"),
-    false,
-  );
-
-  await manage.click();
-  await page.getByText("example/application", { exact: true }).waitFor();
-  await withdraw.click();
-  await page
-    .getByRole("heading", { name: "Withdraw saved repository grants?", exact: true })
-    .waitFor();
-  assert.match(
-    await page.getByRole("dialog").innerText(),
-    /This saves a deny-all repository policy/,
-  );
-  const cancelled = await confirm.elementHandle();
-  await page.getByRole("button", { name: "Back to editing", exact: true }).click();
-  // A confirm from the detached review cannot save after returning to the editor.
-  await cancelled.evaluate((button) => button.dispatchEvent(new MouseEvent("click")));
-  await nextFrames(page);
-  assert.equal(pathRequests(requests, "PUT", base).length, 1, "review and cancel do not save");
-
-  // Revoking read after review must neither clear the grants nor leave a second confirm action.
-  await withdraw.click();
-  const denied = restrict(fixture.policy, "read", "sandbox_policy", { namespaceId: namespace.id });
-  const deniedPut = put();
-  await confirm.click();
-  assert.equal((await deniedPut).status(), 403);
-  await page.getByText(/saving this Agent’s deny-all repository policy/).waitFor();
-  assert.equal(await withdraw.count(), 0);
-  liftRestriction(fixture.policy, denied);
-  await refresh.click();
-  await withdraw.click();
-
-  // A competing additions-only save advances the version and preserves the repository list.
-  const competingSave = await fixture.request("PUT", base, {
-    body: { expectedVersion: 3, additions: [] },
-  });
-  assert.equal(competingSave.status, 200, JSON.stringify(competingSave.body));
-  const stalePut = put();
-  await confirm.click();
-  assert.equal((await stalePut).status(), 409);
-  await page.getByText(/Reload before editing/).waitFor();
-  const stillSaved = await fixture.request("GET", base);
-  assert.deepEqual(record(record(stillSaved.data).policy).repositoryNetworkPolicy, savedGrants);
-  // The replacement capability has no networking editor or live operations.
-  Object.defineProperties(sandboxDriver, {
-    networkPolicy: { value: undefined },
-    admitNetworkPolicy: { value: undefined },
-    observeNetworkPolicy: { value: undefined },
-    applyNetworkPolicy: { value: undefined },
-  });
-  const afterDriverLoss = await fixture.request("GET", base);
-  assert.equal(afterDriverLoss.status, 200, JSON.stringify(afterDriverLoss.body));
-  assert.equal(record(afterDriverLoss.data).configuration, undefined);
-  assert.equal(record(afterDriverLoss.data).capability, null);
-  await refresh.click();
-  await withdraw.click();
-
-  // Capture a real successful save, then omit its empty list at the browser boundary.
-  // The ordinary-save fallback must never turn an incomplete withdrawal response into success.
-  await page.route(fixture.origin + base, async (route) => {
-    if (route.request().method() !== "PUT") {
-      await route.fallback();
-      return;
-    }
-    const result = await route.fetch();
-    assert.equal(result.status(), 200);
-    const body = record(await result.json());
-    const policy = record(body.data);
-    assert.deepEqual(policy.repositoryNetworkPolicy, []);
-    delete policy.repositoryNetworkPolicy;
-    await route.fulfill({ response: result, json: body });
-  });
-  const withdrawal = put();
-  await confirm.click();
-  assert.equal((await withdrawal).status(), 200);
-  await page.getByText(/could not confirm the deny-all repository policy/).waitFor();
-  assert.equal(await withdraw.count(), 0);
-  await refresh.click();
-  await page
-    .getByRole("region", { name: "Repository network policy" })
-    .getByText("Saved repository policy: Deny all repositories", { exact: true })
-    .waitFor();
-  assert.equal(await withdraw.count(), 0);
-  assert.deepEqual(
-    pathRequests(requests, "PUT", base).map(({ body }) => body),
-    [
-      { expectedVersion: 2, additions: [] },
-      { expectedVersion: 3, additions: [], repositoryNetworkPolicy: [] },
-      { expectedVersion: 3, additions: [], repositoryNetworkPolicy: [] },
-      { expectedVersion: 4, additions: [], repositoryNetworkPolicy: [] },
-    ],
-  );
-  const readback = await fixture.request("GET", base);
-  assert.equal(readback.status, 200);
-  const policy = record(record(readback.data).policy);
-  assert.equal(policy.version, 5);
-  assert.deepEqual(policy.repositoryNetworkPolicy, []);
-  assert.equal(policy.application, undefined);
-  assert.equal(pathRequests(requests, "POST", `${base}/apply`).length, 0);
 });
 
 test("Agent policy combined save preserves the original policy when the revision stops after review", async (t) => {
@@ -2503,6 +3042,7 @@ test("Deploy new version keeps keyboard focus and shows one delayed status", asy
   const admitted = await holdRequests(t, page, `${fixture.origin}${path}/deploy`, {
     method: "POST",
   });
+  await page.getByLabel("Development mode").check();
   await pressDeploy();
   await admitted.requested;
   assert.equal(await focusedRole(), "status");
@@ -2563,6 +3103,7 @@ for (const [scenario, heldRead, heldMs, reader] of [
     const admitted = await holdRequests(t, page, `${fixture.origin}${path}/deploy`, {
       method: "POST",
     });
+    await page.getByLabel("Development mode").check();
     await page.getByRole("button", { name: "Deploy new version" }).focus();
     await page.keyboard.press("Enter");
     await admitted.requested;
@@ -2648,7 +3189,7 @@ for (const [field, change] of [
 ] satisfies [string, object][]) {
   test(`Agent deployment requires a reload after ${field} changes`, async (t) => {
     // SSH Compute runs only embedded Agents, and Agent save refuses a change to dedicated, so
-    // the execution mode case runs on Kubernetes Compute with a Secret-backed key.
+    // the execution mode case runs on Kubernetes Compute with a Source-backed key.
     const kubernetes = field === "execution mode";
     const { fixture, namespace: rawNamespace }: NamespaceFixture = kubernetes
       ? await (async () => {
@@ -2720,11 +3261,11 @@ async function deployableRepositoryAgent(t: TestContext, name: string) {
   const {
     fixture,
     namespace: rawNamespace,
-    modelSecret: rawModelSecret,
+    modelSource: rawModelSource,
     grantModelAccess,
   }: RepositoryConsoleFixture = await createConsoleRepositoryLaunchFixture(t);
   const namespace = resource(rawNamespace);
-  const modelSecret = secretFields(rawModelSecret);
+  const modelSource = sourceFields(rawModelSource);
   const configuration = configurationFields(
     await fixture.createConfiguration(namespace.id, createHarnessConfiguration("codex", "gpt-5.1")),
   );
@@ -2733,7 +3274,8 @@ async function deployableRepositoryAgent(t: TestContext, name: string) {
       name,
       configurationId: configuration.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
     },
   });
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -2825,6 +3367,7 @@ for (const tab of ["configuration", "repositories"]) {
         response.url() === `${fixture.origin}${path}/deploy` &&
         response.request().method() === "POST",
     );
+    await page.getByLabel("Development mode").check();
     await deploy.click();
     await preflight.requested;
     // Edits made during an admitted deployment would otherwise block its revision navigation.
@@ -2841,181 +3384,90 @@ for (const tab of ["configuration", "repositories"]) {
   });
 }
 
-// Deploying authorizes Secret operate on every Secret the draft binds. An operator who may deploy
-// the Agent but not operate its model Secret (the iam.md operator without Secret operate) is told
-// so beside a disabled Deploy, naming the Secret and who grants it, instead of clicking into a
-// refusal. When the answer is unknown, Deploy stays enabled and the API's plain 403 is explained
-// with the same named sentence. With the grant, the same operator deploys (finding 2546).
-test("Deploy names the bound Secrets an operator may not operate", async (t) => {
+// A caller may read a model Source but not operate it. Admission checks the exact bound Source
+// even though the Agent permission summary cannot name an individual denied Harness Source.
+test("Deploy refuses a readable model Source without exact operate and retries after the grant", async (t) => {
   const { fixture, namespace, agent, path } = await deployableRepositoryAgent(
     t,
-    "Operator Secret Agent",
+    "Operator Source Agent",
   );
-  const modelSecret = resource(record(agent.harnessAuth).source);
-  const operator = await fixture.createNamespaceMember("operator", namespace.id, [
+  const sourceId = text(record(agent.harnessAuth).sourceId);
+  const operator = await fixture.createNamespaceMember("source-operator", namespace.id, [
     ...AGENT_READ,
-    ["read_logs", "agent"],
     ["deploy", "agent"],
     ["operate", "agent"],
-    ["read", "secret"],
+    ["read", "credential_source"],
   ]);
-  const reason =
-    "Deploying needs Secret operate on Demo model credential, which your access does not include. Ask an Installation administrator to grant it.";
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+    operator.credentials,
+  );
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  await waitForEnabled(deploy);
+  const refused = responseTo(page, "POST", `${fixture.origin}${path}/deploy`);
+  await page.getByLabel("Development mode").check();
+  await deploy.click();
+  const denial = await refused;
+  assert.equal(denial.status(), 403);
+  const message = callerDenied("CredentialSource operate", `CredentialSource ${sourceId}`);
+  assert.equal(record(record(await denial.json()).error).message, message);
+  await page.getByText(message, { exact: true }).waitFor();
+  assert.equal(items((await fixture.request("GET", `${path}/revisions`)).data).length, 0);
 
-  // Known answer: Deploy is disabled up front and nothing is sent.
-  {
-    const { page } = await newPage(t, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Operator Secret Agent" }).waitFor();
-    await page.getByText(reason, { exact: true }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    assert.equal(await deploy.isDisabled(), true);
-    assert.deepEqual(pathRequests(requests, "POST", `${path}/deploy`), []);
-  }
-
-  // An unavailable permission summary leaves the decision to actual deployment admission.
-  // Its 403 refreshes the summary and names the missing grant without creating a revision.
-  {
-    const { page } = await newPage(t, fixture);
-    let failed = false;
-    await page.route(`${fixture.origin}${path}/permissions/secrets`, async (route) => {
-      if (failed) {
-        await route.continue();
-        return;
-      }
-      failed = true;
-      await route.abort();
-    });
-    const requests = apiRequests(page, fixture.origin);
-    const refused = page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.origin}${path}/deploy` &&
-        response.request().method() === "POST",
-    );
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Operator Secret Agent" }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    await waitForEnabled(deploy);
-    await deploy.click();
-    const response = await refused;
-    assert.equal(response.status(), 403);
-    assert.equal(pathRequests(requests, "POST", `${path}/deploy`).length, 1);
-    assert.equal(
-      record(record(await response.json()).error).message,
-      callerDenied("Secret operate", `Secret ${modelSecret.id}`),
-    );
-    const alert = page.getByRole("alert").filter({ hasText: reason });
-    await alert.waitFor();
-    assert.equal(await alert.textContent(), reason);
-    assert.equal(await page.getByText(reason).count(), 1);
-
-    // Keyboard users can return to Deploy and get the same refusal as its description.
-    assert.equal(await deploy.isDisabled(), true);
-    const alertId = await alert.getAttribute("id");
-    assert.ok(alertId);
-    assert.equal(await deploy.getAttribute("aria-describedby"), alertId);
-    assert.equal(await deploy.evaluate((button) => button.tabIndex), 0);
-    await deploy.focus();
-    assert.equal(await hasFocus(deploy), true);
-    assert.equal(await focusedDescription(page), reason);
-
-    // A grant takes effect when the same open draft rechecks its permissions on refocus.
-    await settlePageRequests(page);
-    grantSecretOperate(fixture, namespace.id, operator.principal, [modelSecret.id]);
-    const rechecked = responseTo(page, "GET", `${fixture.origin}${path}/permissions/secrets`);
-    await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-    const summary = await rechecked;
-    assert.equal(summary.status(), 200, "Secret permissions GET status");
-    assert.deepEqual(record(await summary.json()).data, {
-      operateDenied: [],
-      unreadableOperateDenied: 0,
-    });
-    await expectNoText(page, reason, async () => {
-      await waitForEnabled(deploy);
-      await settlePageRequests(page);
-    });
-    assert.equal(pathRequests(requests, "POST", `${path}/deploy`).length, 1);
-  }
-
-  // With Secret operate on the model Secret, the gate never holds less than the API allows: the
-  // same operator deploys.
-  {
-    const { page } = await newPage(t, fixture);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Operator Secret Agent" }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    await expectNoText(page, reason, () => waitForEnabled(deploy));
-    const admitted = page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.origin}${path}/deploy` &&
-        response.request().method() === "POST",
-    );
-    await deploy.click();
-    assert.equal((await admitted).status(), 202);
-    await page.waitForURL(/revision=rev_/);
-  }
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: sourceId },
+  });
+  await waitForEnabled(deploy);
+  const admitted = responseTo(page, "POST", `${fixture.origin}${path}/deploy`);
+  await page.getByLabel("Development mode").check();
+  await deploy.click();
+  assert.equal((await admitted).status(), 202);
 });
 
-// Finding D756. A bound Secret the operator may not read is not in the Secret operate answer's
-// list, which names only Secrets she may read. Deploying still needs Secret operate on it, so the
-// answer counts the bound Secrets she may neither read nor operate, and Deploy is disabled beside
-// a reason that names no Secret, instead of "Ready to deploy." and a 403 on click. Operate alone
-// is enough to deploy: with it and still no read, the same operator deploys. An Installation
-// administrator may operate every Secret, so the gate never holds for one.
-test("Deploy says a bound Secret the operator may neither read nor operate needs a grant", async (t) => {
+// Discovery read is separate from using a known saved Source. Exact operate alone is enough to
+// redeploy the existing binding; denying read must not create a new use requirement.
+test("Deploy uses a known model Source with operate and no discovery read", async (t) => {
   const { fixture, namespace, agent, path } = await deployableRepositoryAgent(
     t,
-    "Unlisted Secret Agent",
+    "Unlisted Source Agent",
   );
-  const operator = await fixture.createNamespaceMember("unlisted-operator", namespace.id, [
+  const sourceId = text(record(agent.harnessAuth).sourceId);
+  const operator = await fixture.createNamespaceMember("unlisted-source-operator", namespace.id, [
     ...AGENT_READ,
     ["deploy", "agent"],
     ["operate", "agent"],
   ]);
-  const reason = deployUnreadableSecrets(1);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
-  const deployed = async (page: Page) => {
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    await expectNoText(page, reason, () => waitForEnabled(deploy));
-    const admitted = page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.origin}${path}/deploy` &&
-        response.request().method() === "POST",
-    );
-    await deploy.click();
-    assert.equal((await admitted).status(), 202);
-    await page.waitForURL(/revision=rev_/);
-  };
-
-  {
-    const { page } = await newPage(t, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Unlisted Secret Agent" }).waitFor();
-    await page.getByText(reason, { exact: true }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    assert.equal(await deploy.isDisabled(), true);
-    assert.equal(await page.getByText("Ready to deploy.").count(), 0);
-    assert.equal(await page.getByText("Demo model credential").count(), 0);
-    assert.deepEqual(pathRequests(requests, "POST", `${path}/deploy`), []);
-  }
-
-  {
-    const { page } = await newPage(t, fixture);
-    await login(page, fixture, url);
-    await page.getByRole("heading", { name: "Unlisted Secret Agent" }).waitFor();
-    await deployed(page);
-  }
-
-  grantMember(fixture, "unlisted-operator", [["operate", "secret"]]);
-  {
-    const { page } = await newPage(t, fixture);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Unlisted Secret Agent" }).waitFor();
-    await deployed(page);
-  }
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: sourceId },
+  });
+  const session = await fixture.signIn(operator.credentials);
+  const inventory = await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`, {
+    session,
+  });
+  assert.equal(inventory.status, 200);
+  assert.deepEqual(inventory.data, []);
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+    operator.credentials,
+  );
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  await waitForEnabled(deploy);
+  const admitted = responseTo(page, "POST", `${fixture.origin}${path}/deploy`);
+  await page.getByLabel("Development mode").check();
+  await deploy.click();
+  assert.equal((await admitted).status(), 202);
 });
 
 test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) => {
@@ -3023,11 +3475,11 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
   const {
     fixture,
     namespace: rawNamespace,
-    modelSecret: rawModelSecret,
+    modelSource: rawModelSource,
     grantModelAccess,
   }: RepositoryConsoleFixture = await createConsoleRepositoryLaunchFixture(t);
   const namespace = resource(rawNamespace);
-  const modelSecret = secretFields(rawModelSecret);
+  const modelSource = sourceFields(rawModelSource);
   // A loopback listener cannot serve the Gateway Service's Pod-IP traffic, so deployment
   // refuses it. The Configuration itself saves, as it does for an operator.
   const values = createHarnessConfiguration("codex", "gpt-5.1");
@@ -3040,7 +3492,8 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
       name: "Typed deploy refusals",
       configurationId: configuration.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
     },
   });
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -3063,17 +3516,24 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
     );
   async function refusal(status: number) {
     const response = deployResponse();
+    await page.getByLabel("Development mode").check();
     await deploy.click();
     const body = record(await (await response).json());
     assert.equal((await response).status(), status, JSON.stringify(body));
     return text(record(body.error).message);
   }
 
-  // The caller may operate the model Secret, but the Agent's own service principal may not.
-  // The API names the grant the Agent lacks and who gives it, never the principal; the console
-  // shows the same sentence (finding 2592).
+  // This fixture IAM exposes committed policy rather than admission-managed delegation. The first
+  // deployment names the exact Source use missing from the Agent principal.
   const denied = await refusal(403);
-  assert.equal(denied, agentPrincipalDenied(`Agent ${agent.id}`, `Secret ${modelSecret.id}`));
+  assert.equal(
+    denied,
+    agentPrincipalDenied(
+      `Agent ${agent.id}`,
+      `CredentialSource ${modelSource.id}`,
+      "CredentialSource operate",
+    ),
+  );
   await page.getByText(denied, { exact: true }).waitFor();
   await waitForEnabled(deploy);
 
@@ -3087,13 +3547,6 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
   assert.equal(revisions.status, 200);
   assert.equal(items(revisions.data).length, 0, "a refused deployment creates no version");
 
-  // The caller's own denial names the grant deploy checked on the Agent the request named, and
-  // who grants it (finding 2534); a Restriction reads as a missing grant. The console shows it.
-  restrict(fixture.policy, "deploy", "agent", { namespaceId: namespace.id, resourceId: agent.id });
-  const ownDenial = await refusal(403);
-  assert.equal(ownDenial, callerDenied("Agent deploy", `Agent ${agent.id}`));
-  await page.getByText(ownDenial, { exact: true }).waitFor();
-  await waitForEnabled(deploy);
   // An older API's generic denial names nothing, so the console keeps its guidance about the
   // grants deploy needs. Granting them writes IAM policy, which only an Installation
   // administrator can do (finding 2260).
@@ -3103,13 +3556,12 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
   await deploy.click();
   await page
     .getByText(
-      "Deployment denied. Check Agent deploy permission and access to selected Secrets. First deployment also needs Agent read and operate permissions to create connection credentials. Ask an Installation administrator to check these grants.",
+      "Deployment denied. Check Agent deploy permission and access to selected Credential Sources. First deployment also needs Agent read and operate permissions to create connection credentials. Ask an Installation administrator to check these grants.",
       { exact: true },
     )
     .waitFor();
   await page.unroute(`${fixture.origin}${path}/deploy`);
   await waitForEnabled(deploy);
-  fixture.policy.restrictions.pop();
 
   // Deploys against a routed 409 with `body` and waits for `text`, with Deploy enabled again.
   async function routedConflict(body: string, text: string, exact: boolean) {
@@ -3144,17 +3596,25 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
     NAMESPACE_NOT_READY_MESSAGE,
     true,
   );
+
+  // The caller's own denial names the grant deploy checked on the Agent the request named, and
+  // who grants it (finding 2534); a Restriction reads as a missing grant. The console shows it.
+  restrict(fixture.policy, "deploy", "agent", { namespaceId: namespace.id, resourceId: agent.id });
+  const ownDenial = await refusal(403);
+  assert.equal(ownDenial, callerDenied("Agent deploy", `Agent ${agent.id}`));
+  await page.getByText(ownDenial, { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Deploy new version", disabled: true }).waitFor();
 });
 
 test("Agent deployment waits for authentication writes and their recovery", async (t) => {
   const {
     fixture,
     namespace: rawNamespace,
-    modelSecret: rawModelSecret,
+    modelSource: rawModelSource,
     grantModelAccess,
   }: RepositoryConsoleFixture = await createConsoleRepositoryLaunchFixture(t);
   const namespace = resource(rawNamespace);
-  const modelSecret = secretFields(rawModelSecret);
+  const modelSource = sourceFields(rawModelSource);
   const configuration = configurationFields(
     await fixture.createConfiguration(namespace.id, createHarnessConfiguration("codex", "gpt-5.1")),
   );
@@ -3163,7 +3623,8 @@ test("Agent deployment waits for authentication writes and their recovery", asyn
       name: "Credential race authentication",
       configurationId: configuration.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
     },
   });
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -3178,7 +3639,7 @@ test("Agent deployment waits for authentication writes and their recovery", asyn
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
   const denied = restrict(fixture.policy, "update", "agent", {
@@ -3218,7 +3679,7 @@ test("Agent deployment waits for authentication writes and their recovery", asyn
   await page
     .getByText("Outcome unknown. Reload authentication source before saving again.")
     .waitFor({ state: "hidden" });
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   await waitForEnabled(deploy);
   assert.equal(pathRequests(requests, "POST", `${path}/deploy`).length, 0);
 });
@@ -3538,6 +3999,11 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
     t,
     "Rejected credential",
   );
+  const replacement = await fixture.createStaticSource(
+    namespace.id,
+    "Replacement model key",
+    "synthetic-replacement",
+  );
   const { revision: rawRevision }: { revision: unknown } = await fixture.seedActiveAgentRevision(
     namespace.id,
     agent.id,
@@ -3580,7 +4046,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
     ),
     new RegExp(`revision=${revision.id}&tab=logs`),
   );
-  // The draft still uses the same source, but the Secret value can change in place.
+  // The draft still uses the rejected Source; replacement remains a separate operator action.
   // Keep the credentials step open without blocking deployment (UX spec 3.7).
   await page
     .getByText(
@@ -3591,7 +4057,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
   const nextStep = page.locator(".agent-draft-actions");
-  assert.equal(await nextStep.getByText("Ready to deploy.").count(), 0);
+  assert.equal(await nextStep.getByText("Credentials ready.").count(), 0);
   const credentialStep = nextStep.getByRole("listitem").filter({
     hasText: "Check authentication and credentials",
   });
@@ -3601,18 +4067,8 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
     "Model authentication failed during a previous deployment",
   );
 
-  // Creating a Secret from the picker stages it without reopening the listbox over Save.
-  const apiKeySecret = page.getByLabel("API key Secret", { exact: true });
-  await apiKeySecret.fill("no matching create target");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create harness authentication Secret" });
-  await dialog.getByLabel("Name", { exact: true }).fill("Replacement model key");
-  await dialog.getByLabel("Value", { exact: true }).fill("replacement-model-key");
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.waitFor({ state: "detached" });
-  await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-  assert.equal(await page.locator("#harness-auth-secret-listbox").isHidden(), true);
-  assert.equal(await apiKeySecret.getAttribute("aria-expanded"), "false");
+  // Choosing a different saved Source stages the new binding and blocks deployment until saved.
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
   await page
     .getByText("Save or reload the authentication source in Credentials before deploying.", {
       exact: true,
@@ -3626,7 +4082,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
   await page.getByRole("button", { name: "Save authentication source" }).click();
   assert.equal((await saved).status(), 200);
   // The saved binding differs from the rejected version's, so the warning clears.
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   await waitForEnabled(deploy);
   assert.equal(await credentialStep.getAttribute("data-state"), "done");
 });
@@ -3664,24 +4120,37 @@ test("a reload asks first while an Agent editor holds unsaved work", async (t) =
   assert.deepEqual(dialogs, ["beforeunload"]);
 });
 
-// A refocus recheck reads the caller's permission answer again, so the controls that follow it
-// pick up a Secret operate grant: Disable Slack on the Channels tab did. The Deploy note above
-// kept naming the Secret until header Refresh, so the page gave two answers about the same
-// Secrets (finding 2977). The permission reread now refreshes the Secret operate answer too.
-test("a refocus after a Secret operate grant updates the Deploy note", async (t) => {
-  const { fixture, namespace, agent, path } = await deployableRepositoryAgent(
+// Configuration permissions identify denied binding names, so a focus recheck can update the
+// exact Source advice without inventing a Harness-specific permission endpoint.
+test("a refocus after an exact Configuration Source operate grant updates the Deploy note", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
-    "Regranted Secret Agent",
+    "Regranted Source",
   );
-  const operator = await fixture.createNamespaceMember("regranted-operator", namespace.id, [
+  const bound = (await enroll("Configuration token")).source;
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Regranted Source Agent",
+    nativeValues("source"),
+    {
+      secretBindings: { EXTERNAL_API_TOKEN: { source: bound.ref, delivery: { type: "env" } } },
+    },
+  );
+  const auth = record(agent.harnessAuth);
+  assert.equal(auth.method, "credential_source");
+  const operator = await fixture.createNamespaceMember("regranted-source-operator", namespace.id, [
     ...AGENT_READ,
-    ["read_logs", "agent"],
     ["deploy", "agent"],
     ["operate", "agent"],
-    ["read", "secret"],
   ]);
-  const reason =
-    "Deploying needs Secret operate on Demo model credential, which your access does not include. Ask an Installation administrator to grant it.";
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `model-source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: text(auth.sourceId) },
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const reason = `Deploying needs Credential Source operate on ${bound.id}, which your access does not include. Ask an Installation administrator to grant it.`;
   const { page } = await newPage(t, fixture);
   await login(
     page,
@@ -3689,24 +4158,18 @@ test("a refocus after a Secret operate grant updates the Deploy note", async (t)
     detailUrl(fixture, namespace.id, agent.id, "draft", "channels"),
     operator.credentials,
   );
-  await page.getByRole("heading", { name: "Regranted Secret Agent" }).waitFor();
   const note = page.getByText(reason, { exact: true });
   await note.waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   assert.equal(await deploy.isDisabled(), true);
   await settlePageRequests(page);
   const refocus = async () => {
-    const answered = responseTo(page, "GET", `${fixture.origin}${path}/permissions/secrets`);
+    const answered = responseTo(page, "GET", `${fixture.origin}${path}/permissions`);
     await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-    assert.equal((await answered).status(), 200, "Secret permissions GET status");
+    assert.equal((await answered).status(), 200);
     await settlePageRequests(page);
   };
-
-  // Without a grant, the recheck keeps the note and Deploy stays refused, also while it reads the
-  // Secret operate answer again: the last answer stands until the fresh one lands. The recheck
-  // cleared it first, so each refocus enabled Deploy and said "Ready to deploy." until the
-  // answer came back (finding 2987).
-  const recheck = await holdRequests(t, page, `${fixture.origin}${path}/permissions/secrets`, {
+  const recheck = await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
     once: true,
     method: "GET",
   });
@@ -3716,14 +4179,13 @@ test("a refocus after a Secret operate grant updates the Deploy note", async (t)
   assert.equal(await deploy.isDisabled(), true);
   recheck.release();
   await rechecked;
-  await note.waitFor();
-  assert.equal(await deploy.isDisabled(), true);
-
-  grantSecretOperate(fixture, namespace.id, operator.principal, [
-    text(record(record(agent.harnessAuth).source).id),
-  ]);
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `configuration-source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: bound.id },
+  });
   await refocus();
-  // Without Refresh, the note drops the Secret the operator may now operate, and Deploy follows.
   await note.waitFor({ state: "detached" });
   await waitForEnabled(deploy);
 });

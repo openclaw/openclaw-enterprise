@@ -4,6 +4,7 @@ import {
   validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
+  type GitHubAppInstallation,
   type OAuthClient,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -17,6 +18,8 @@ import {
   clientRegistration,
   oauthClientInstance,
 } from "./credential-client-instance.ts";
+import { createGitHubAdministration } from "./github-administration.ts";
+import { reviewedInstallations, suppliedApp } from "./github-discovery.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   ClientRegistrationRefusedError,
@@ -24,6 +27,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type { StoredCredentialClient } from "./ports/credential-clients.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
@@ -40,6 +44,8 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
         readonly kind: "github-app";
         readonly appId: string;
         readonly expectedTokenUrl?: string;
+        readonly installations?: readonly GitHubAppInstallation[];
+        readonly registrationId?: string;
         readonly privateKey: string;
       }
   );
@@ -47,10 +53,28 @@ export type RotateCredentialClientInput =
   | { readonly kind: "oauth2"; readonly clientSecret: string }
   | { readonly kind: "github-app"; readonly privateKey: string };
 
+type ScopedClient =
+  | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
+  | { readonly kind: "github-app"; readonly namespaceId?: string | undefined };
+
+function clientScope(namespaceId?: string) {
+  return namespaceId === undefined ? "installation" : "namespace";
+}
+
+export function supportsClientRegistration(driver: TokenServiceDriver, client: ScopedClient) {
+  const purpose =
+    client.kind === "oauth2" && client.tokenEndpointAuthMethod === "none"
+      ? "oauth2-public"
+      : client.kind;
+  return driver.clientScopes[purpose]?.includes(clientScope(client.namespaceId)) === true;
+}
+
 export function clientMetadata(client: StoredCredentialClient & OAuthClient): OAuthClient;
 export function clientMetadata(client: StoredCredentialClient): CredentialClient;
 export function clientMetadata({
   tokenServiceInstanceId: _owner,
+  githubOrigin: _origin,
+  fixedTokenUrls: _fixedTokenUrls,
   registrationRef: _registrationRef,
   backendRef: _backendRef,
   ...metadata
@@ -64,7 +88,9 @@ interface CredentialClientAdministrationDependencies {
     ControllerTransactions,
     "read" | "transact" | "requireIndependentMutation"
   >;
-  readonly authority: Pick<ControllerAuthority, "authorize">;
+  readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
+  readonly liveGitHub: () => boolean;
+  readonly githubApp: (instanceId?: string) => GitHubAppIntegration;
   readonly tokenServiceDriver: (expectedInstanceId?: string) => TokenServiceDriver;
   readonly tokenServiceInstanceId: () => string;
   readonly tokenServiceTimeoutMs: number;
@@ -74,8 +100,10 @@ interface CredentialClientAdministrationDependencies {
 
 export function createCredentialClientAdministration({
   installationId,
+  liveGitHub,
   transactions,
   authority,
+  githubApp,
   tokenServiceDriver,
   tokenServiceInstanceId,
   tokenServiceTimeoutMs,
@@ -97,12 +125,12 @@ export function createCredentialClientAdministration({
     return Object.freeze(clients.map(clientMetadata));
   }
 
-  function selectedClientOwner(kind: CredentialClient["kind"], namespaceId?: string) {
+  function selectedClientOwner(client: ScopedClient) {
     const driver = tokenServiceDriver();
-    const scope = namespaceId === undefined ? "installation" : "namespace";
-    if (!driver.clientScopes[kind]?.includes(scope)) {
+    if (!supportsClientRegistration(driver, client)) {
+      const scope = clientScope(client.namespaceId);
       throw new DependencyUnavailableError(
-        `The selected TokenService does not support ${kind} clients at ${scope} scope.`,
+        `The selected TokenService does not support this ${client.kind} registration at ${scope} scope.`,
       );
     }
     return driver;
@@ -110,6 +138,54 @@ export function createCredentialClientAdministration({
 
   function signal() {
     return AbortSignal.timeout(tokenServiceTimeoutMs);
+  }
+
+  async function authorizeDiscovery(
+    actor: string,
+    state?: PlatformUnitOfWork,
+    hold?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    await authorizeAdministration(actor);
+    if (!liveGitHub()) {
+      throw new ResourceStateConflictError(
+        "This Installation does not use live GitHub repository policy.",
+      );
+    }
+    if (state) {
+      await hold?.(state);
+    }
+  }
+  const github = createGitHubAdministration(
+    transactions,
+    authorizeDiscovery,
+    authority.holdAuthority,
+    githubApp,
+    signal,
+  );
+
+  async function previewGitHubApp(
+    actor: string,
+    input: { appId: string; privateKey: string; namespaceId?: string },
+    hold?: (unit: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    await authorizeDiscovery(actor);
+    selectedClientOwner({ kind: "github-app", namespaceId: input.namespaceId });
+    const check = () =>
+      transact(async (state) => {
+        await authorizeDiscovery(actor, state, hold);
+        if (
+          input.namespaceId &&
+          (await lockNamespace(state, input.namespaceId)).status !== "ready"
+        ) {
+          throw new ResourceStateConflictError("Choose a ready Namespace.");
+        }
+      });
+    await check();
+    const app = githubApp();
+    app.validateKeyForStorage(input.privateKey);
+    const discovery = await suppliedApp(app, input, signal());
+    await check();
+    return discovery;
   }
 
   async function createCredentialClient(
@@ -134,8 +210,9 @@ export function createCredentialClientAdministration({
       createdAt: timestamp(),
       ...(input.namespaceId !== undefined && { namespaceId: input.namespaceId }),
     };
-    const selected = selectedClientOwner(input.kind, input.namespaceId);
+    const selected = selectedClientOwner(input);
     let client: CredentialClient;
+    let githubSettings: Pick<StoredCredentialClient, "githubOrigin" | "fixedTokenUrls"> | undefined;
     let material: string | undefined;
     if (input.kind === "github-app") {
       if (!/^[1-9][0-9]{0,15}$/.test(input.appId) || !Number.isSafeInteger(Number(input.appId))) {
@@ -144,26 +221,76 @@ export function createCredentialClientAdministration({
       if (!isNonEmptyString(input.privateKey)) {
         throw new ConnectionTemplateValidationError("privateKey", "Provide the App private key.");
       }
-      const registration = selected.githubAppRegistration;
-      if (!registration) {
-        throw new ResourceStateConflictError(
-          "Configure the GitHub repository registry before registering an App.",
+      const app = githubApp();
+      app.validateKeyForStorage(input.privateKey);
+      if (liveGitHub()) {
+        const limit = app.limits.fixedTokenUrlLimit;
+        const { installations, registrationId } = input;
+        if (
+          !installations?.length ||
+          !registrationId ||
+          input.expectedTokenUrl !== undefined ||
+          (limit !== undefined && installations.length > limit)
+        ) {
+          throw new ResourceStateConflictError(
+            limit
+              ? `Review and select up to ${limit} GitHub installations before saving.`
+              : "Review and select the GitHub installations before saving.",
+          );
+        }
+        await transact(async (state) => {
+          await authorizeDiscovery(principalId, state, holdSession);
+          if (
+            input.namespaceId &&
+            (await lockNamespace(state, input.namespaceId)).status !== "ready"
+          ) {
+            throw new ResourceStateConflictError("Choose a ready Namespace.");
+          }
+        });
+        const current = await suppliedApp(
+          app,
+          input,
+          signal(),
+          installations.map((i) => i.installationId),
         );
+        const approved = reviewedInstallations(installations, current.installations);
+        githubSettings = {
+          githubOrigin: new URL(approved[0]!.tokenUrl).origin,
+          ...(limit !== undefined && { fixedTokenUrls: true as const }),
+        };
+        client = {
+          ...common,
+          kind: "github-app",
+          appId: current.appId,
+          registrationId,
+          installations: approved,
+          allowedTokenUrls: approved.map((i) => i.tokenUrl),
+        };
+      } else {
+        if (input.installations || input.registrationId) {
+          throw new ResourceStateConflictError("This Installation uses configured GitHub access.");
+        }
+        const registration = app.configured?.registration;
+        if (!registration) {
+          throw new ResourceStateConflictError(
+            "Configure the GitHub repository registry before registering an App.",
+          );
+        }
+        if (
+          input.appId !== registration.appId ||
+          (input.expectedTokenUrl !== undefined && input.expectedTokenUrl !== registration.tokenUrl)
+        ) {
+          throw new ResourceStateConflictError(
+            "The GitHub App or installation does not match the repository registry. Reload the Client list and review the configuration.",
+          );
+        }
+        client = {
+          ...common,
+          kind: "github-app",
+          appId: registration.appId,
+          allowedTokenUrls: [registration.tokenUrl],
+        };
       }
-      if (
-        input.appId !== registration.appId ||
-        (input.expectedTokenUrl !== undefined && input.expectedTokenUrl !== registration.tokenUrl)
-      ) {
-        throw new ResourceStateConflictError(
-          "The GitHub App or installation does not match the repository registry. Reload the Client list and review the configuration.",
-        );
-      }
-      client = {
-        ...common,
-        kind: "github-app",
-        appId: registration.appId,
-        allowedTokenUrls: [registration.tokenUrl],
-      };
       material = input.privateKey;
     } else {
       const oauth = input;
@@ -216,7 +343,11 @@ export function createCredentialClientAdministration({
     const registration: StoredCredentialClient =
       secret === undefined
         ? client
-        : { ...client, tokenServiceInstanceId: tokenServiceInstanceId() };
+        : {
+            ...client,
+            tokenServiceInstanceId: tokenServiceInstanceId(),
+            ...githubSettings,
+          };
     let outcome: "no_write" | "unknown" | undefined;
     const reserve = async (state: PlatformUnitOfWork) => {
       await authorizeAdministration(principalId);
@@ -234,6 +365,10 @@ export function createCredentialClientAdministration({
           await state.audit.append(audit(id));
         }
         return;
+      }
+      if (client.kind === "github-app" && !client.installations) {
+        // Console registration already verified the supplied key when it checked the accounts.
+        await githubApp().verifySigningKey({ appId: client.appId }, secret, signal());
       }
       const prepare = selected.prepareClientSecret?.bind(selected);
       const registrationRef = prepare
@@ -280,6 +415,17 @@ export function createCredentialClientAdministration({
             }
             throw error;
           });
+          if (reserved.kind === "github-app" && reserved.installations) {
+            await authority.holdAuthority(state);
+            await authorizeAdministration(principalId);
+            await holdSession?.(state);
+            if (
+              reserved.namespaceId &&
+              (await lockNamespace(state, reserved.namespaceId)).status !== "ready"
+            ) {
+              throw new ResourceStateConflictError("The Namespace is no longer ready.");
+            }
+          }
           await state.credentialClients.publish(id, receipt ?? undefined);
           if (audit) {
             await state.audit.append(audit(id));
@@ -342,6 +488,21 @@ export function createCredentialClientAdministration({
       const instance = clientInstance(client);
       const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
       const material = input.kind === "github-app" ? input.privateKey : input.clientSecret;
+      if (client.kind === "github-app") {
+        // A configured Client pins its origin through its sole installation URL.
+        const endpoint = client.githubOrigin ?? client.allowedTokenUrls[0];
+        if (!endpoint) {
+          throw new ResourceStateConflictError(
+            "This Client has no approved token URL. Register a new GitHub App Client.",
+          );
+        }
+        const origin = new URL(endpoint).origin;
+        const app = githubApp(instance.tokenServiceInstanceId);
+        app.validateKeyForStorage(material);
+        await app.verifySigningKey({ appId: client.appId, origin }, material, signal());
+        await authorizeAdministration(principalId);
+        await holdSession?.(state);
+      }
       await driverOperation(
         () => owner.updateClientSecret(instance, material, signal()),
         "TokenService",
@@ -409,6 +570,15 @@ export function createCredentialClientAdministration({
 
   return {
     listCredentialClients,
+    previewGitHubApp,
+    listGitHubAppInstallations: github.listGitHubAppInstallations,
+    listGitHubAppRepositories: github.listGitHubAppRepositories,
+    updateGitHubAppRepositories: github.updateGitHubAppRepositories,
+    async updateGitHubAppInstallations(
+      ...args: Parameters<typeof github.updateGitHubAppInstallations>
+    ) {
+      return clientMetadata(await github.updateGitHubAppInstallations(...args));
+    },
     createCredentialClient,
     rotateCredentialClient,
     deleteCredentialClient,

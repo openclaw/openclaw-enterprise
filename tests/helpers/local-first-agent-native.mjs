@@ -473,7 +473,14 @@ async function nativeWorkerProof({
     const startup = loadYaml(await readFile(process.env.OCC_CONFIG_PATH, "utf8"));
     assert.equal(startup.runtime?.nativeWorkerSupport, undefined);
     assert.equal(startup.occ?.runtime?.nativeWorkerSupport, undefined);
-    const routing = startup.drivers.compute.configuration.gatewayRouting;
+    const { effectiveComputeSelection } = await import(
+      pathToFileURL(require.resolve("./src/composition/gateway-routing.ts"))
+    );
+    const { gatewayRouting: routing } = effectiveComputeSelection(
+      startup.drivers.compute,
+      true,
+      process.env.OCC_CHART_GATEWAY_ROUTING,
+    ).configuration;
     assert.ok(routing.hostname, "The selected OpenShell route must advertise its hostname");
     assert.ok(!routing.hostname.includes("*"), "Local Setup must provide one literal Gateway host");
     const authority =
@@ -565,13 +572,21 @@ async function nativeWorkerProof({
       assert.ok(typeof sessionId === "string" && sessionId.trim().length > 0);
       session = { key, sessionId };
       stage = "required-placement";
+      let consecutiveFailures = 0;
       while (!signal.aborted) {
         let described;
         try {
           described = await call("sessions.describe", { key, agentId: "main" });
         } catch (error) {
           stage = "required-placement-describe-rejected";
-          if (!nativePlacementReadRetryable(error, isGatewayProtocolResponseError(error))) {
+          consecutiveFailures++;
+          if (
+            !nativePlacementReadRetryable(error, isGatewayProtocolResponseError(error), {
+              placementState: lastPlacement?.state,
+              consecutiveFailures,
+              proofError: nativeWorkerTurnObservation({ error }).proofError,
+            })
+          ) {
             throw error;
           }
           placementReadRetries++;
@@ -580,6 +595,7 @@ async function nativeWorkerProof({
         }
         stage = "session-identity";
         lastPlacement = nativeWorkerSessionPlacement(described, session.sessionId);
+        consecutiveFailures = 0;
         stage = "required-placement";
         const state = lastPlacement?.state;
         if (state === "active") {

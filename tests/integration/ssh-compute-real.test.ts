@@ -83,7 +83,6 @@ type InspectionRequest =
 
 const runtimeContext = {
   harnessAuth: { method: "runtime" },
-  secretEnvironment: [],
 } satisfies ComputeRevisionContext;
 
 const INSPECT = String.raw`
@@ -322,6 +321,7 @@ test(
       id: `revision-${randomUUID()}`,
       namespaceId: namespace.id,
       agentId: agent.id,
+      development: true,
       revision: 1,
       backendId: null,
       harnessAuth: { method: "runtime" },
@@ -479,6 +479,7 @@ test(
       id: `revision-${randomUUID()}`,
       namespaceId: namespace.id,
       agentId,
+      development: true,
       revision: 1,
       backendId: null,
       harnessAuth: { method: "runtime" },

@@ -59,7 +59,6 @@ async function start() {
       config,
       tls: { key, cert },
       factory,
-      authority: "github-token-development",
       trustedUpstreamOrigins: new Set(),
       close() {},
     },

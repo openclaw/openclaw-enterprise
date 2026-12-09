@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: freeqaz
 ---
 
@@ -8,16 +8,18 @@ author: freeqaz
 
 - **ID:** RFC-20261201-sandbox-agnostic-repository-network-policy
 - **Created:** 2026-12-01
-- **Last updated:** 2026-12-04
+- **Last updated:** 2026-12-08
 - **RFC PR:** [#7745](https://github.com/openclaw/openclaw-enterprise/pull/7745)
 
 <a id="problem-and-decision"></a>
 
 ## Summary
 
-Give an Agent a private issue. It reads the discussion, pushes a fix, opens and checks a draft PR, then posts the link on the issue. Reuse its repository grant for triage, review, merge and CI.
+Select a repository once. An Agent can read a private issue, push a fix, open a pull request (PR) and post the link on the issue when its grant permits each step.
 
-Keep Git in OpenClaw Control Plane (OCC). Put GitHub operations in the [Connection Template](https://github.com/openclaw/openclaw-enterprise/pull/7482). Most REST operations need one entry with a method, path and required permissions.
+## Motivation
+
+[Managed Git and GitHub access](../../docs/reference/repository-credentials/access-levels.md) already cover Git, eligible issue and PR creation, private issue and PR reads, and selected Actions downloads. Today an administrator still assigns an account to each Agent. The complete workflow needs delegation and additional REST operations, including posting comments.
 
 <a id="scope"></a>
 
@@ -31,7 +33,7 @@ Keep Git in OpenClaw Control Plane (OCC). Put GitHub operations in the [Connecti
 
 ## Proposal
 
-[Console discovery](20261203-github-app-discovery.md) already supports assigning an account to each Agent. Add Namespace delegation. Keep **Read-only** and **Contributor**, defaulting to Contributor where allowed.
+[Console discovery](20261203-github-app-discovery.md) already supports assigning an account to each Agent. New Console-managed selections start with Read-only Git. For delegated access, offer **Read-only** and **Contributor**. Default new selections to Contributor where allowed. Preserve saved choices.
 
 ```mermaid
 ---
@@ -47,9 +49,22 @@ flowchart TB
 
 The dashed step is proposed. OCC checks access at deployment. The proxy enforces it locally. Existing binary-scoped grants keep their limits.
 
+### Ownership
+
+| Owner                                                                                              | Responsibility                                                                                 |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| OCC                                                                                                | Authorize repository selection and Git transport. Clone, fetch and push work without a Plugin. |
+| [GitHub Connection Template](https://github.com/openclaw/openclaw-enterprise/pull/7482) (proposed) | Define each REST operation, request pattern and required GitHub permissions once.              |
+| GitHub Plugin (proposed)                                                                           | Map tools to those operations. Start with the existing `gh api` skill.                         |
+| Sandbox and Credential Proxy                                                                       | Enforce the saved rules and deliver credentials on approved routes.                            |
+
+For example, an admin enables **Read issues** and **Open PRs** once in the GitHub Plugin. An editor selects `acme/site`. OCC checks the requested operations against the repository grant, Namespace limits, GitHub App permissions and runtime support. Reuse the Repository Credential Source when its scope matches. Neither tool authorizes merge.
+
+Keep existing PR creation available during the transition. A tool describes how to use a grant. Any eligible client in the revision can use an admitted route. [Public dependency reads](20261206-public-git-reads.md) are a separate network default and supply no managed credential.
+
 ### GitHub operations
 
-Public metadata, Git and eligible PR creation work today. Below is the target. REST paths follow the verified repository prefix.
+The table describes the target. REST paths follow the verified repository prefix.
 
 **Grant reads by repository.** With PR read access to B, an Agent can read any PR in B, including one opened after deployment. With Checks read, it can follow a new commit after each push. The PR number, SHA and job ID select what to fetch. None requires a new grant. Repository A and ungranted API families stay outside the grant.
 
@@ -72,7 +87,7 @@ Bind the installation, owner and repository ID. Use `/repositories/{id}` where s
 
 ### APIs
 
-Add optional `apiLimits` per selected repository on Agent create/edit. Show effective access. Group advanced permissions by task. Require explicit grants for triage, review and merge.
+Keep tool selection in the Plugin. The existing [`apiLimits`](../../packages/contracts/src/repository-network-policy.ts) cap Issues and PR access. The [Console-managed grant](../../docs/reference/repository-credentials/access-levels.md#pull-request-creation) currently exposes only PR creation in this field. A limit can narrow access but cannot grant it. Check Actions, Checks and commit status permissions separately. Require explicit grants for triage, review and merge. Show effective access on create and edit, with advanced limits collapsed.
 
 ### IAM
 
@@ -90,7 +105,7 @@ No changes to the public Repository Driver. Review any new Sandbox or Credential
 
 Define each REST operation once. For example, `GET /pulls/{number}/reviews` reuses the path matcher and read check for `GET /pulls/{number}`. Intersect the selection, Namespace limits, App permissions and sandbox support. Use the result for the Console, token scope, network and credential injection. Recheck on activation, renewal and withdrawal.
 
-Keep independent database enforcement. The draft job-log migration repeats 516 of 609 lines from the PR-read migration. Share one operation matcher and one check against the locked Source and its repository grants. Combine unpublished SQL edits and preserve shipped migrations. Run the same allow and deny cases through SQL, OCC and the runtime.
+Keep independent database enforcement. Reuse the operation matcher across new checks and compare each request with the locked Source and repository grants. Preserve released migrations. Run the same cases through SQL, OCC and each runtime.
 
 ### Reviews with one number in the path
 
@@ -135,6 +150,6 @@ GitHub interprets both bodies. The proxy authorizes the full method and path. Th
 
 ## Delivery and verification
 
-Test the installed workflow before changing defaults. New access takes effect on deployment. For each gap, name the runtime, the requests it cannot distinguish and the smallest fix. The complete workflow remains unverified.
+Preserve the current [OpenShell PR creation rule](../../docs/reference/repository-credentials/access-levels.md#pull-request-creation) until [Agent-wide publication](https://github.com/openclaw/openclaw-enterprise/pull/8229) qualifies. Test the installed workflow before changing defaults. New access takes effect on deployment. For each gap, name the runtime, the requests it cannot distinguish and the smallest fix. The complete workflow remains unverified.
 
 Test HTTPS on both hops. Stock OpenShell 0.1.11 also accepts plaintext inside port-443 CONNECT. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) tracks mandatory TLS separately.

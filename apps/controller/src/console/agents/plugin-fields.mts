@@ -20,6 +20,7 @@ import {
   mayReturnFocus,
   patchChildren,
   revealStatus,
+  setDescription,
   setHidden,
   setText,
   setUnavailable,
@@ -172,19 +173,25 @@ export function isPluginSelections(value: unknown): value is Selections {
   return isObject(value) && Object.values(value).every(isEditableSelection);
 }
 
-function importedServer(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
-  const servers = selection.driverPolicy?.servers;
-  const server =
-    isObject(servers) && Object.hasOwn(servers, slot.id) ? servers[slot.id] : undefined;
+type AccountSlot = Pick<AgentPluginCredentialSlot, "pluginId" | "id">;
+
+function accountEntries(selection: EditableSelection, pluginId: string) {
+  const entries = pluginId.startsWith("occ-import:")
+    ? selection.driverPolicy?.servers
+    : selection.driverPolicy?.credentials;
+  return isObject(entries) ? entries : undefined;
+}
+
+function importedServer(selection: EditableSelection, slot: AccountSlot) {
+  const servers = accountEntries(selection, slot.pluginId);
+  const server = servers && Object.hasOwn(servers, slot.id) ? servers[slot.id] : undefined;
   return isObject(server) ? server : undefined;
 }
 
-function boundAccount(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
-  if (slot.pluginId.startsWith("occ-import:")) {
-    return importedServer(selection, slot)?.sourceId;
-  }
-  const credentials = selection.driverPolicy?.credentials;
-  return isObject(credentials) ? credentials[slot.id] : undefined;
+function boundAccount(selection: EditableSelection, slot: AccountSlot) {
+  return slot.pluginId.startsWith("occ-import:")
+    ? importedServer(selection, slot)?.sourceId
+    : accountEntries(selection, slot.pluginId)?.[slot.id];
 }
 
 function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
@@ -1044,12 +1051,12 @@ export function createPluginFields({
       });
       const badge = pluginBadge(entry, values);
       if (badge) {
+        badge.id = `${input.id}-plugin-badge-${index}`;
         item.append(badge);
+        setDescription(item, badge.id, true);
       }
       const reasonId = `${input.id}-plugin-unavailable-${index}`;
-      if (entry.available === false) {
-        item.setAttribute("aria-describedby", reasonId);
-      }
+      setDescription(item, reasonId, entry.available === false);
       return element(
         "div",
         { className: "plugin-list-row", "data-plugin-id": entry.id },
@@ -2277,6 +2284,17 @@ export function createPluginFields({
   return {
     section,
     refresh: () => render(),
+    hasBoundAccounts() {
+      return Object.entries(selections() ?? {}).some(([pluginId, selection]) => {
+        if (!selection.enabled) {
+          return false;
+        }
+        return Object.keys(accountEntries(selection, pluginId) ?? {}).some((id) => {
+          const sourceId = boundAccount(selection, { pluginId, id });
+          return typeof sourceId === "string" && sourceId.length > 0;
+        });
+      });
+    },
     setDisabled(value: boolean) {
       disabled = value;
       if (value) {
@@ -2333,7 +2351,27 @@ export function createPluginFields({
         }
         loadOrWaitForCatalog();
       } else {
+        // The first catalog page can insert setup guidance above the focused draft control.
+        // Keep its place only if the keyboard reader still had it in view when the reply arrived.
+        const focused =
+          savedAgent && !dialog.open && setupReminder.hidden && value.setup
+            ? section.parentElement?.querySelector(":focus-visible")
+            : null;
+        const before = focused?.getBoundingClientRect();
         render(transition === "refusal", previousCatalog);
+        if (
+          focused &&
+          before &&
+          before.top >= 0 &&
+          before.bottom <= window.innerHeight &&
+          !setupReminder.hidden &&
+          focused === document.activeElement
+        ) {
+          const moved = focused.getBoundingClientRect().top - before.top;
+          if (moved) {
+            window.scrollBy({ top: moved, behavior: "instant" });
+          }
+        }
       }
     },
   };

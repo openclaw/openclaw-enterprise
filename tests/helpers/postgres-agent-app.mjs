@@ -9,7 +9,7 @@ import { createPostgresControllerAuth } from "./password-hasher.ts";
 import { postgresAgentAuditState } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
-import { AgentResponse, SecretResponse } from "../../packages/contracts/src/index.ts";
+import { AgentResponse } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, cookieHeaderFromSetCookie } from "./auth-session.ts";
@@ -20,7 +20,6 @@ import {
 import { createFixtureResponse } from "./console-fixture-response.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import { databaseUrl } from "./postgres-database.mjs";
 import { createRuntimeLogComputeDriver } from "./runtime-logs.ts";
 import { createTestSecretDriver } from "./secret-driver.ts";
@@ -30,14 +29,17 @@ const adminPassword = "postgres-development-password";
 const origin = "https://console.oce.localhost";
 
 // Bootstraps the shared development Installation once per database; later suites reuse it.
-export async function ensurePostgresAgentBootstrap(t, { label, authSecret }) {
-  const observer = new pg.Pool({ connectionString: databaseUrl, max: 2 });
+export async function ensurePostgresAgentBootstrap(
+  t,
+  { label, authSecret, databaseUrl: selectedDatabaseUrl = databaseUrl },
+) {
+  const observer = new pg.Pool({ connectionString: selectedDatabaseUrl, max: 2 });
   t.after(() => observer.end());
   if ((await new PostgresPlatformState(observer).loadInstallation()) !== undefined) {
     return;
   }
   await ensureDevelopmentBootstrap(t, {
-    databaseUrl,
+    databaseUrl: selectedDatabaseUrl,
     directory: await privateBootstrapDirectory(t, `openclaw-${label}-pg-`),
     email: adminEmail,
     password: adminPassword,
@@ -58,13 +60,16 @@ export async function ensurePostgresAgentBootstrap(t, { label, authSecret }) {
  * @param options.label names the Drivers (`<label>-pg-iam`, …) and, when this run bootstraps
  *   the database, its Installation.
  * @param options.authSecret the session signing secret (at least 32 characters).
+ * @param [options.bootstrapDatabaseUrl] an owned case database, also used by the default transport.
  * @param [options.createAuditSink] receives the PostgreSQL audit sink and returns the sink the
  *   app writes to (default: that sink).
  * @param [options.requestAudit] enables PostgreSQL audit for HTTP requests and the private Gateway listener.
+ * @param {boolean} [options.requireDisclosureReceipt] require a committed Agent audit access record.
  * @param [options.openShellAuditHeaders] enables the OpenShell audit receiver with these exporter headers.
  * @param [options.appOptions] extra Fastify app options, such as `agentRuntimeLogs`. They are
  *   spread last, so they may also replace a default above.
  * @param [options.controllerOptions]
+ * @param [options.repositoryAdmission] Bind a configured Installation repository policy.
  * @param [options.stateOptions]
  * @param [options.sandboxDriver]
  * @param [options.secretDriver]
@@ -72,9 +77,9 @@ export async function ensurePostgresAgentBootstrap(t, { label, authSecret }) {
  * @param [options.poolOptions]
  * @returns `{ pool, state, controller, computeDriver, app, principal, inject, deployAgent }`.
  *   `inject(method, url, body)` sends an administrator request. `deployAgent(name)` creates a
- *   ready Namespace, an Agent Configuration and API-key Secret, and an Agent whose
- *   ServicePrincipal may operate that Secret, deploys it, and returns
- *   `{ namespace, secretRef, agent, revision, createRequestId }`.
+ *   ready Namespace, an Agent Configuration and an Agent using the fixture Compute
+ *   Driver’s runtime authentication. It deploys the Agent and returns
+ *   `{ namespace, agent, revision, createRequestId }`.
  */
 export async function createPostgresAgentApp(
   t,
@@ -83,17 +88,24 @@ export async function createPostgresAgentApp(
     authSecret,
     createAuditSink = (persisted) => persisted,
     requestAudit = false,
+    requireDisclosureReceipt,
     appOptions,
     openShellAuditHeaders,
     controllerOptions,
+    repositoryAdmission,
     stateOptions,
     sandboxDriver,
-    transportDatabaseUrl = databaseUrl,
+    bootstrapDatabaseUrl = databaseUrl,
+    transportDatabaseUrl = bootstrapDatabaseUrl,
     secretDriver = createTestSecretDriver({ id: `${label}-pg-secret` }),
     poolOptions = {},
   },
 ) {
-  await ensurePostgresAgentBootstrap(t, { label, authSecret });
+  await ensurePostgresAgentBootstrap(t, {
+    label,
+    authSecret,
+    databaseUrl: bootstrapDatabaseUrl,
+  });
   const pool = new pg.Pool({ connectionString: transportDatabaseUrl, max: 6, ...poolOptions });
   t.after(() => pool.end());
   const state = new PostgresPlatformState(pool, stateOptions);
@@ -113,19 +125,22 @@ export async function createPostgresAgentApp(
     ...(sandboxDriver === undefined ? {} : { sandboxNamespaceName: kubernetesNamespaceName }),
   });
   const configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` });
-  const controller = new OpenClawController(installation, {
+  const options = {
     oauthIssuer: oauthIssuerOperations,
     state,
     ...(appOptions?.agentAuditCursorSecret === undefined
       ? {}
-      : { agentAuditState: postgresAgentAuditState(state) }),
+      : { agentAuditState: postgresAgentAuditState(state, requireDisclosureReceipt) }),
     recordOperations: false,
     namespaceLifecycleBindings:
       sandboxDriver?.ensureNamespace === undefined
         ? []
         : [sandboxNamespaceLifecycleBinding(computeDriver, sandboxDriver)],
     ...controllerOptions,
-  });
+  };
+  const controller = repositoryAdmission
+    ? OpenClawController.forInstallation(installation, options, repositoryAdmission)
+    : new OpenClawController(installation, options);
   for (const driver of [iamDriver, computeDriver, configurationDriver, secretDriver]) {
     controller.registerDriver(driver);
     controller.selectDriver(driver.capability, driver.id);
@@ -193,7 +208,7 @@ export async function createPostgresAgentApp(
   );
   assert.ok(principal);
 
-  async function deployAgent(name) {
+  async function deployAgent(name, { development = !sandboxDriver?.provisionHarness } = {}) {
     const created = await inject("POST", "/namespaces", { name: `${name} ${randomUUID()}` });
     assert.equal(created.statusCode, 201, created.body);
     const namespace = created.json().data;
@@ -206,23 +221,11 @@ export async function createPostgresAgentApp(
       ),
     });
     assert.equal(configuration.statusCode, 201, configuration.body);
-    const secret = await inject("POST", `/namespaces/${namespace.id}/secrets`, {
-      name: `${name} key ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
-    });
-    const {
-      data: { ref: secretRef },
-    } = fixtureResponse(
-      { status: secret.statusCode, body: /** @type {unknown} */ (secret.json()) },
-      201,
-      SecretResponse,
-      "create harness Secret",
-    );
     const createdAgent = await inject("POST", `/namespaces/${namespace.id}/agents`, {
       name: `${name} ${randomUUID()}`,
       ...(sandboxDriver === undefined ? {} : { executionMode: "dedicated" }),
       configurationId: configuration.json().data.id,
-      harnessAuth: { method: "api_key", source: secretRef },
+      harnessAuth: { method: "runtime" },
     });
     const {
       data: agent,
@@ -233,13 +236,12 @@ export async function createPostgresAgentApp(
       AgentResponse,
       "create Agent",
     );
-    await grantAgentSecretOperate(pool, agent, secretRef.id);
     const revision = await controller.deployAgent(
       principal.id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { namespaceId: namespace.id, agentId: agent.id, development },
       resolveApprovedHarness,
     );
-    return { namespace, secretRef, agent, revision, createRequestId };
+    return { namespace, agent, revision, createRequestId };
   }
 
   return {

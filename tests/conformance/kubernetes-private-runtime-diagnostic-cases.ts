@@ -1314,7 +1314,7 @@ function replaceSecretWrite(
 }
 
 function prepareWorkspace({ driver, revision, context }: WorkspaceFixture) {
-  const input: ComputeRevisionContext = { ...context, secretEnvironment: [] };
+  const input: ComputeRevisionContext = context;
   return driver.prepareRevision(revision, input);
 }
 
@@ -1323,9 +1323,11 @@ export async function checkPrivateSecretWriteApiAnswers(embedded: boolean) {
   const targets = [
     {
       name: /^(harness|gateway)-secrets-/u,
-      message: "Runtime credential delivery is unavailable.",
-      stage: "harness_auth",
-      writes: ["create", "replace"] as const,
+      message: embedded
+        ? "Gateway credential delivery is unavailable."
+        : "Runtime credential delivery is unavailable.",
+      stage: embedded ? "gateway_secret_environment" : "harness_auth",
+      writes: ["create"] as const,
       run: prepareWorkspace,
     },
     {
@@ -1334,23 +1336,6 @@ export async function checkPrivateSecretWriteApiAnswers(embedded: boolean) {
       stage: "workspace_setup",
       writes: ["create", "replace"] as const,
       run: prepareWorkspace,
-    },
-    {
-      // Only a protected execution's preparation reads its release key, outside any named
-      // stage (tests/conformance/kubernetes-provider-harness.test.mjs walks that path), so
-      // this case writes it directly where the Driver does: the control namespace.
-      name: /^compute-release-/u,
-      message: "Compute execution release key is unavailable.",
-      stage: "prepare_revision",
-      writes: ["create"] as const,
-      run: async ({ driver, revision }: WorkspaceFixture) => {
-        const compute: unknown = driver;
-        assert.ok(compute instanceof KubernetesComputeDriver);
-        return compute["executionReleaseKey"](
-          revision,
-          await compute["controlNamespace"](revision.namespaceId),
-        );
-      },
     },
   ];
   const apiAnswers = [
@@ -1461,7 +1446,10 @@ export async function checkPrivateSecretWriteTransportFailures(
   embedded: boolean,
 ) {
   const targets = [
-    { name: /^(harness|gateway)-secrets-/u, stage: "harness_auth" },
+    {
+      name: /^(harness|gateway)-secrets-/u,
+      stage: embedded ? "gateway_secret_environment" : "harness_auth",
+    },
     { name: /^workspace-setup-/u, stage: "workspace_setup" },
   ];
   for (const target of targets) {

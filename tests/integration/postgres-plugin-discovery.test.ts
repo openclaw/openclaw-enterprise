@@ -31,6 +31,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { deferred } from "../helpers/deferred.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
@@ -42,7 +43,7 @@ test(
   "saved Agent catalog discovery releases the database connection while reading Configuration",
   requiresPostgres,
   async (t) => {
-    const { controller, inject, pool, principal } = await createPostgresAgentApp(t, {
+    const { controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
       label: "plugin-discovery",
       authSecret: "plugin-discovery-postgres-auth-secret-minimum-32",
       poolOptions: { max: 1 },
@@ -65,6 +66,8 @@ test(
     });
     assert.equal(agent.statusCode, 201, agent.body);
 
+    // Isolate the connection check from asynchronous fixture creation records.
+    await waitUntil("setup audit delivery", () => state.auditDelivery.health().queuedEvents === 0);
     // A slow Configuration Driver must leave the only PostgreSQL connection available to other requests.
     const configuration = controller.selectedDriver("configuration");
     const read = configuration.read.bind(configuration);
@@ -250,22 +253,17 @@ test(
       installationId: controller.installation.id,
     });
     const { core, driver } = useInstallationSecretDriver(controller);
-    assert.ok(driver.privateSecrets);
     const ownerId = "occ";
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
     const owner = new OCCTokenServiceDriver(
       ownerId,
       controller.installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
-        state,
-        driver.privateSecrets,
-        controller.resolveConnectionClient.bind(controller),
-      ),
+      new OAuthAccountTokens(state, driver, controller.resolveConnectionClient.bind(controller)),
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", ownerId);
@@ -316,11 +314,11 @@ test(
           namespaceId,
           name,
           connectionTemplateId,
+          credentialClientId: slackClientId,
           consent: {
             kind: "connection_template",
             ownerPrincipalId: principal.id,
             version: pinned.version,
-            oauthClientId: slackClientId,
           },
           grant: {
             accessToken: randomUUID(),
@@ -405,11 +403,11 @@ test(
         namespaceId,
         name: "Google Workspace account",
         connectionTemplateId: starter.id,
+        credentialClientId: googleClientId,
         consent: {
           kind: "connection_template",
           ownerPrincipalId: principal.id,
           version: gmailConsent.version,
-          oauthClientId: googleClientId,
         },
         grant: {
           accessToken: randomUUID(),
@@ -461,7 +459,10 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Object.assign(installation.drivers, { token_service: { id: owner.id, configuration: {} } });
+    Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: owner.id, configuration: {} },
+    });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, {
@@ -515,7 +516,7 @@ test(
     assert.ok(delivery);
     const native = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(runtime.installation),
+      ...installationControllerOptions(runtime),
       credentialSourceDelivery: delivery,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       backends: runtime.installation.backend,
@@ -576,7 +577,7 @@ test(
     const unavailableOwner = new OCCTokenServiceDriver(
       "unavailable-owner",
       native.installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
     );
@@ -781,13 +782,16 @@ test(
       });
     const denied = await memberPatch(body);
     assert.equal(denied.statusCode, 403, denied.body);
-    const deniedAudit = await pool.query(
-      `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+    const deniedAudit = await waitFor("denied plugin update audit", async () => {
+      const observed = await pool.query(
+        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
        AND action='openclaw.agents.update' AND kind='authorization_denial'
        AND details->'__occAuditMetadata'->>'requestId'=$4`,
-      [namespaceId, agentId, subjectId, denied.json().meta.requestId],
-    );
+        [namespaceId, agentId, subjectId, denied.json().meta.requestId],
+      );
+      return observed.rows.length >= 1 ? observed : undefined;
+    });
     assert.deepEqual(deniedAudit.rows, [
       {
         authorization: {
@@ -1157,27 +1161,23 @@ test(
       undefined,
     );
 
-    // The same approved Gmail GET cannot be admitted when the Template excludes HEAD:
-    // OpenShell would send the Plugin credential for both methods. An explicit HEAD grant
-    // makes this same saved Agent deployable again without changing its original consent.
+    // The earlier exact Template admitted only list. A GET subtree also admits
+    // message and attachment reads, without adding HEAD or the separate send POST.
     const getOnly = await inject("PATCH", starterPath, {
       ...googleSettings,
-      destinations: [{ ...gmail, methods: ["GET"] }],
+      destinations: [{ ...gmail, path: gmail.path + "/**", methods: ["GET"] }],
     });
     assert.equal(getOnly.statusCode, 200, getOnly.body);
-    const refused = await inject("POST", `${url}/deploy`, {}, app);
-    assert.equal(refused.statusCode, 409, refused.body);
-    assert.match(
-      refused.json().error.message,
-      /cannot enforce the Plugin credential policy\. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path\./,
-    );
-    const withHead = await inject("PATCH", starterPath, {
-      ...googleSettings,
-      destinations: [{ ...gmail, methods: ["GET", "HEAD"] }],
-    });
-    assert.equal(withHead.statusCode, 200, withHead.body);
     const allowed = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(allowed.statusCode, 202, allowed.body);
+    const readOnly = await readRevision(allowed.json().data.id);
+    const gmailRequests = readOnly?.credentialDeployment?.injectionPolicies
+      .flatMap(({ allowedRequests }) => allowedRequests)
+      .filter(({ host }) => host === gmail.host);
+    assert.deepEqual(
+      gmailRequests?.map(({ requestPolicy }) => requestPolicy),
+      [{ type: "http", method: "GET", path: gmail.path + "/**" }],
+    );
 
     // Restore the starter destinations and also approve Google's public discovery endpoint.
     // The admin changes only destinations. The existing account keeps its original grant.
@@ -1188,7 +1188,7 @@ test(
     });
     assert.equal(broadened.statusCode, 200, broadened.body);
     const nextVersion = broadened.json().data.current.version;
-    assert.equal(nextVersion, withHead.json().data.current.version + 1);
+    assert.equal(nextVersion, getOnly.json().data.current.version + 1);
     const redeployed = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(redeployed.statusCode, 202, redeployed.body);
     const next = await readRevision(redeployed.json().data.id);
@@ -1236,7 +1236,7 @@ test(
       googleInjection.allowedRequests.every(
         ({ host, requestPolicy }) =>
           requestPolicy?.type === "http" &&
-          !requestPolicy.path.includes("*") &&
+          (requestPolicy.path === gmail.path + "/**" || !requestPolicy.path.includes("*")) &&
           !(host === discovery.host && requestPolicy.path === discovery.path),
       ),
     );

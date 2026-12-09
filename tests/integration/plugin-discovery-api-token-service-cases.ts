@@ -154,10 +154,10 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
       namespaceId: fixture.namespace.id,
       name: "External OAuth account",
       connectionTemplateId: approved.id,
+      credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         version: approved.current.version,
-        oauthClientId: client.id,
         ownerPrincipalId: actor.principal.id,
       },
       grant: {

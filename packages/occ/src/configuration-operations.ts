@@ -1,15 +1,11 @@
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
-  isSecretHarnessAuth,
   normalizeSecretBindings,
   type Configuration,
   type ConfigurationDriver,
   type ConfigurationValidationOptions,
-  type HarnessExecutionMode,
-  type HarnessAuthBinding,
   type OpenClawConfigurationDocument,
   type ResourceRef,
-  type Secret,
   type SecretBindings,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -26,7 +22,6 @@ import {
   NamespaceNotReadyError,
   ResourceStateConflictError,
   ScopeViolationError,
-  SecretBindingDriverError,
   SecretBindingValidationError,
 } from "./errors.ts";
 import { accessBindingsTargeting, type RemovedAccessBinding } from "./iam-policy-cleanup.ts";
@@ -36,7 +31,6 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import type { SecretOperations } from "./secret-operations.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 export interface CreateConfigurationInput {
@@ -63,22 +57,15 @@ export interface UpdateConfigurationInput {
  */
 const MAX_CONFIGURATION_LEFTOVER_LEAD = 100;
 
-/**
- * Rejects requested Secret references (bindings and Harness authentication) that name
- * another Namespace. It compares only the request against its route Namespace, so it
- * reveals nothing about other Namespaces and can run before any Secret lookup.
- */
+// Compare only the supplied Namespace IDs so a refusal reveals nothing about other Namespaces.
 export function rejectCrossNamespaceSecretSources(
   namespaceId: string,
   secretBindings: SecretBindings | undefined,
-  harnessAuth: HarnessAuthBinding | null | undefined,
 ): void {
-  const sources = Object.values(secretBindings ?? {}).map(({ source }) => source);
-  if (isSecretHarnessAuth(harnessAuth)) {
-    sources.push(harnessAuth.source);
-  }
-  if (sources.some((source) => source.namespaceId !== namespaceId)) {
-    throw new SecretBindingValidationError("Secret references cannot cross Namespaces.");
+  if (
+    Object.values(secretBindings ?? {}).some(({ source }) => source.namespaceId !== namespaceId)
+  ) {
+    throw new SecretBindingValidationError("Credential Source references cannot cross Namespaces.");
   }
 }
 
@@ -99,9 +86,8 @@ interface ConfigurationOperationsDependencies {
   ) => void;
   readonly requireBundledChannelBindings: (
     values: Readonly<OpenClawConfigurationDocument>,
-    secretBindings: SecretBindings,
+    secretBindings?: SecretBindings,
   ) => void;
-  readonly ownedSecretDriver: SecretOperations["ownedSecretDriver"];
   readonly ownedTokenServiceDriver: (instanceId: string) => unknown;
   readonly iamPolicy: Pick<IAMPolicyOperations, "bindCreator" | "lockNamespaceForPolicyDelete">;
   readonly nextIdentifier: (kind: "configuration") => string;
@@ -150,21 +136,6 @@ export function storedSecretBindings(input: unknown): SecretBindings {
   }
 }
 
-/** TokenService export is supported only by a separate Gateway workload. */
-export function requireDedicatedGatewaySources(
-  bindings: SecretBindings | undefined,
-  executionMode: HarnessExecutionMode,
-): void {
-  if (
-    executionMode !== "dedicated" &&
-    Object.values(bindings ?? {}).some(({ source }) => source.kind === "credential_source")
-  ) {
-    throw new ResourceStateConflictError(
-      "Gateway Credential Source bindings require dedicated execution.",
-    );
-  }
-}
-
 type ConfigurationRecord = NonNullable<
   Awaited<ReturnType<PlatformReadView["configurations"]["findConfiguration"]>>
 >;
@@ -184,7 +155,7 @@ function requestSecretBindings(
   input: SecretBindings | undefined,
 ): SecretBindings {
   const bindings = normalizeRequestSecretBindings(input);
-  rejectCrossNamespaceSecretSources(namespaceId, bindings, undefined);
+  rejectCrossNamespaceSecretSources(namespaceId, bindings);
   return bindings;
 }
 
@@ -655,9 +626,7 @@ export function createConfigurationOperations(deps: ConfigurationOperationsDepen
     validateConfigurationSettings(values, options);
     requireDeployableRoster(values, options, agent);
     deps.validateComputeConfiguration(values, options);
-    if (secretBindings !== undefined) {
-      deps.requireBundledChannelBindings(values, secretBindings);
-    }
+    deps.requireBundledChannelBindings(values, secretBindings);
   }
 
   async function validateConfigurationWrite(
@@ -677,48 +646,32 @@ export function createConfigurationOperations(deps: ConfigurationOperationsDepen
     principalId: string,
     namespaceId: string,
     bindings: SecretBindings,
-  ): Promise<{
-    readonly secrets: readonly Secret[];
-    readonly gatewayTokenServiceInstanceId?: string;
-  }> {
-    const secrets = new Map<string, Secret>();
+  ): Promise<string | undefined> {
     let gatewayTokenServiceInstanceId: string | undefined;
     for (const { source } of Object.values(bindings)) {
       if (source.namespaceId !== namespaceId) {
-        throw new ScopeViolationError("Secret references cannot cross Namespaces.");
+        throw new ScopeViolationError("Credential Source references cannot cross Namespaces.");
       }
       await authorize(principalId, "operate", source);
-      if (source.kind === "credential_source") {
-        const selected = await state.credentialSources.lockCredentialSource(namespaceId, source.id);
-        if (!selected) {
-          throw new ScopeViolationError(
-            "The Credential Source does not belong to the exact Namespace.",
-          );
-        }
-        if (
-          selected.ownerCapability !== "token_service" ||
-          selected.type !== "static" ||
-          selected.state !== "ready"
-        ) {
-          throw new ResourceStateConflictError(
-            "Gateway bindings require a ready static TokenService Credential Source.",
-          );
-        }
-        deps.ownedTokenServiceDriver(selected.tokenServiceInstanceId);
-        gatewayTokenServiceInstanceId = selected.tokenServiceInstanceId;
-        continue;
+      const selected = await state.credentialSources.lockCredentialSource(namespaceId, source.id);
+      if (!selected) {
+        throw new ScopeViolationError(
+          "The Credential Source does not belong to the exact Namespace.",
+        );
       }
-      const secret = await state.secrets.lockSecret(namespaceId, source.id);
-      if (!secret) {
-        throw new ScopeViolationError("The Secret does not belong to the exact Namespace.");
+      if (
+        selected.ownerCapability !== "token_service" ||
+        selected.type !== "static" ||
+        selected.state !== "ready"
+      ) {
+        throw new ResourceStateConflictError(
+          "Gateway bindings require a ready static TokenService Credential Source.",
+        );
       }
-      deps.ownedSecretDriver(secret.driverId, () => new SecretBindingDriverError());
-      secrets.set(secret.id, secret);
+      deps.ownedTokenServiceDriver(selected.tokenServiceInstanceId);
+      gatewayTokenServiceInstanceId = selected.tokenServiceInstanceId;
     }
-    return Object.freeze({
-      secrets: Object.freeze([...secrets.values()]),
-      ...(gatewayTokenServiceInstanceId === undefined ? {} : { gatewayTokenServiceInstanceId }),
-    });
+    return gatewayTokenServiceInstanceId;
   }
 
   return {

@@ -16,8 +16,9 @@ trusted startup YAML, not in Agent Configurations.
 
 Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 `values` holds the native OpenClaw document, including `env`, `file`, and `exec`
-SecretRefs. The optional `secretBindings` field binds exact Namespace-owned
-Secrets or supported static CredentialSources to selected Gateway environment variables; the selected owner stores values separately. A reviewed Configuration Driver, bundled or installed, stores
+SecretRefs. The optional `secretBindings` field maps Gateway environment variables to
+ready static Credential Sources in the same Namespace. The selected TokenService
+stores the values separately. A reviewed Configuration Driver, bundled or installed, stores
 the native document in development and production. The bundled Kubernetes Driver stores
 `values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
 UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
@@ -33,9 +34,8 @@ or Agent configuration.
 
 ## Installation startup configuration
 
-Set `OCC_CONFIG_PATH` to the absolute path of a trusted YAML file. Production
-requires this setting; development can omit it to retain its existing local
-defaults. When provided, both API and worker processes must read the same file.
+Set `OCC_CONFIG_PATH` to the absolute path of trusted YAML.
+Production requires it. Both processes must read the same file.
 The [production Kubernetes deployment guide](../guides/deploy/production-installation.md#configure-the-installation)
 owns the complete bundled-Driver Installation example, including immutable
 images, workload isolation, and projected ServiceAccount credentials. The
@@ -213,7 +213,7 @@ permission for the exact Configuration. Unauthenticated requests return `401`.
 
 ## Credentials and channels
 
-Never put plaintext credentials in Configuration values. Use unresolved native SecretRefs and authorized same-Namespace Secret bindings for gateway credentials; select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
+Never put plaintext credentials in Configuration values. Bind Gateway environment variables to ready static Credential Sources in the same Namespace. Reference those variables with native SecretRefs. Select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
 
 <a id="agent-references-and-immutable-revisions" class="anchor-alias"></a>
 
@@ -300,13 +300,10 @@ The Kubernetes Configuration Driver stores live native documents in tenant Confi
 
 ## Gateway tool policy
 
-Dedicated OpenClaw on Kubernetes and Codex on Kubernetes or Docker apply the
-Gateway policy after plugin grants; embedded OpenClaw applies a policy only when the
-Configuration sets one. Model access requires concrete names in
-`tools.gatewayPolicy.allow`. Plugin approval and `tools.alsoAllow` alone grant
-no model tools.
-
-Select reviewed task tools:
+Dedicated OpenClaw (Kubernetes) and Codex (Kubernetes or Docker) apply your policy
+or the [baseline](../../apps/controller/src/drivers/compute/gateway-tool-policy.ts)
+after plugin grants. Embedded OpenClaw applies only explicit policies.
+Name tools in `tools.gatewayPolicy.allow`. Plugin grants and `tools.alsoAllow` cannot extend it.
 
 ```json
 {
@@ -319,22 +316,25 @@ Select reviewed task tools:
 }
 ```
 
-Enable Diffs as a plugin. Omitting the policy uses the
-[baseline](../../apps/controller/src/drivers/compute/gateway-tool-policy.ts);
-empty `allow` withholds Gateway tools. Action-bearing tools, such as `dashboard`,
-require explicit allowed actions. Save and deployment reject administrative tools and actions outside the baseline.
-Profiles, denies and Codex dynamic-tool exclusions still apply.
+Enable the Diffs plugin. List actions for tools like `dashboard`.
+Save and deployment reject administrative tools and enforce baseline action limits.
+Profiles, denies and Codex dynamic-tool exclusions apply.
 
-The baseline allows `automations.plan` to reserve job names before `automations.add` in the same turn. Planning creates no scheduled jobs.
+The baseline lets `automations.plan` reserve names before `automations.add` in one turn.
+Planning schedules nothing.
+Dedicated Gateways set `tools.gatewayPolicy.automations.scope: "caller"`,
+`tools.gatewayPolicy.automations.allowCommandJobs: false`, `agents.defaults.modelSelectionScope: "session"`
+and `cron.triggers.enabled: false`.
 
-Dedicated composition also sets `automations.scope: "caller"` and
-`allowCommandJobs: false` under `tools.gatewayPolicy`, plus `agents.defaults.modelSelectionScope: "session"` and
-`cron.triggers.enabled: false`.
+`allow: []` denies Gateway task tools. Native Codex subagents may run.
+On supported Harnesses, goals you start in the OpenClaw Control UI can trigger
+follow-up turns. Send `/goal pause` or `/goal complete` in that session.
 
-Deploy a revision to change the saved policy after old work ends.
-[Gateway managed mode](agents/gateway-managed-mode.md) governs local allowlist
-changes. The [deployment flow](../flows/agent-plugins.md#4-prepare-native-runtime-state-and-hand-off-readiness)
-details compatibility checks.
+The baseline permits `get_goal` (read) and `update_goal` (complete or block).
+For model access, append missing names to an explicit `allow` list.
+For `[]`, use `["get_goal", "update_goal"]`. Preserve other settings.
+[Deploy a new revision](../flows/agent-plugins.md#4-prepare-native-runtime-state-and-hand-off-readiness)
+after work ends. [Managed mode](agents/gateway-managed-mode.md) governs local edits.
 
 ## Related
 

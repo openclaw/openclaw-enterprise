@@ -8,6 +8,7 @@ import {
   readManifest,
   receiptsMatchEntries,
   refuse,
+  requireMigrationReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
 
@@ -215,6 +216,69 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 112 && completedCount > 112) {
     return "preGitHubSourceLifecycle";
+  }
+  if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
+    return "preLegacyProxySourceRetirement";
+  }
+  if (count === 115 && completedCount > 115) {
+    return "preGitHubIssueCreation";
+  }
+  if (count === 116 && completedCount > 116) {
+    return "preGitHubRepositoryReads";
+  }
+  if (count === 117 && completedCount > 117) {
+    return "preUpstreamProxyCredentialSources";
+  }
+  if (count === 118 && completedCount > 118) {
+    return "preServiceAccountSource";
+  }
+  if (count === 119 && completedCount > 119) {
+    return "preEmbeddedModelCredentialSources";
+  }
+  if (count === 120 && completedCount > 120) {
+    return "preConfigurationCredentialSources";
+  }
+  if (count === 121 && completedCount > 121) {
+    return "preGitHubAssignmentVersion";
+  }
+  if (count === 122 && completedCount > 122) {
+    return "preStrandsBoxGitHubRepositoryReads";
+  }
+  if (count === 123 && completedCount > 123) {
+    return "preSandboxPolicyCapacity";
+  }
+  if (count === 124 && completedCount > 124) {
+    return "preSandboxDeploymentNetworkGrants";
+  }
+  if (count === 125 && completedCount > 125) {
+    return "preNamespaceCleanupOwner";
+  }
+  if (count === 126 && completedCount > 126) {
+    return "preAgentRevisionDevelopment";
+  }
+  if (count === 127 && completedCount > 127) {
+    return "preHarnessCredentialSources";
+  }
+  if (count === 128 && completedCount > 128) {
+    return "preNamespaceSecretRetirement";
+  }
+  if (count === 129 && completedCount > 129) {
+    return "preAuditMilestone4";
+  }
+  if (count === 130 && completedCount > 130) {
+    return "preSandboxWildcardGrants";
+  }
+  if (count === 131 && completedCount > 131) {
+    return "preGitHubActionsRepositoryReads";
+  }
+  if (count === 132 && completedCount > 132) {
+    return "preScimDirectory";
+  }
+  if (count === 133 && completedCount > 133) {
+    return "preScimGroupOwnership";
   }
   if (count === completedCount) {
     return "completed";
@@ -590,6 +654,37 @@ async function checkMigration0097(client, installedCount, targetCount) {
 }
 
 /**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0120(client, installedCount, targetCount) {
+  // These counts cover the schemas that store upstream proxy Namespace Secret selections.
+  if (installedCount < 91 || installedCount >= 118 || targetCount < 118) {
+    return;
+  }
+  const { rows } = await client.query(
+    `SELECT EXISTS (SELECT 1 FROM occ.agents WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM occ.agent_revisions WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (
+         SELECT 1 FROM occ.agent_provisioning_work
+         WHERE status IN ('queued', 'running') AND (plan->'networkProxy') ? 'credentialSecretId'
+       ) AS legacy_proxy_references`,
+  );
+  if (rows[0]?.legacy_proxy_references === true) {
+    throw Object.assign(
+      new Error(
+        "Migration 0120 is blocked by legacy authenticated Network proxy selections. " +
+          "Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. " +
+          "Back up any data you need. Deletion permanently removes the workspace and version history. " +
+          "Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade.",
+      ),
+      { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
+    );
+  }
+}
+
+/**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
  */
@@ -660,12 +755,78 @@ export async function migrateWithHistory(
         );
       }
     }
-    // Check 0095 credential cutover and 0097 OAuth endpoint authority preconditions before
-    // stopping writers, while the old controller can still settle or revoke affected records.
-    // The 0095 and 0097 SQL transactions recheck atomically on apply.
+    // Check before stopping writers, while the old controller can still retire affected
+    // records. The SQL migrations repeat these checks atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
+      const retirement = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_legacy_proxy_sources"),
+      );
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      if (installedCount >= 62 && installedCount <= retirement) {
+        const guard = migrations[retirement]?.sql[0];
+        if (!guard) {
+          refuse("the pending legacy Proxy retirement has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
+          message:
+            "Legacy Proxy retirement requires settlement. " +
+            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
+        });
+      }
+      await checkMigration0120(client, installedCount, migrations.length);
+      const bindings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_configuration_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= bindings) {
+        // Skip the migration's exclusive lock. Writers stay live during preflight.
+        const guard = migrations[bindings]?.sql[1];
+        if (!guard) {
+          refuse("the pending Configuration binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
+          message:
+            "Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. " +
+            "Back up any data you need. Delete an Agent only if a retained revision contains an old binding. " +
+            "Deletion permanently removes its workspace and version history.",
+        });
+      }
+      const models = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_harness_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= models) {
+        const guard = migrations[models]?.sql[1];
+        if (!guard) {
+          refuse("the pending Harness binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_HARNESS_BINDINGS",
+          message:
+            "On the installed release, remove Namespace Secret references from Agent drafts and Presets. " +
+            "Retry failed provisioning and let pending work finish. " +
+            "If you abandon a failed request, delete its model Secret only after retiring its other uses. " +
+            "Back up affected workspaces before deleting Agents with old revisions. " +
+            "Deleting an Agent permanently removes its workspace and version history.",
+        });
+      }
+      const secrets = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_namespace_secrets"),
+      );
+      if (installedCount > 0 && installedCount <= secrets) {
+        const guard = migrations[secrets]?.sql[1];
+        if (!guard) {
+          refuse("the pending Namespace Secret retirement has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
+          message:
+            "Remove Namespace Secret references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion.",
+        });
+      }
     }
     if (!checkOnly) {
       if (history === "completed") {

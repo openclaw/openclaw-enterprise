@@ -22,15 +22,10 @@ Before selecting a model credential, confirm that its account policy allows the 
 
 The Kubernetes network helper defaults to `oce-system`. If you use an existing Gateway in another namespace, complete these steps before you start in the Console or call the API.
 
-1. Confirm that the Installation references that Gateway. The command prints the Gateway endpoint, the Harness peer namespace and Service ClusterIP, and the namespaces in the workspace policies and RoleBinding. All must match that Gateway. OCE creates Agent and workspace NetworkPolicies from these fields.
-
-   ```bash
-   jq -r '(.backend[] | select(.type == "openshell") | .configuration.endpoint),
-     (.drivers.compute.configuration.network.providerHarness | "\(.namespace) \(.address)"),
-     (.drivers.sandbox.configuration.gateway | (.operatorWorkspaceResources + .networkPolicyResources)[]
-       | .. | objects | .["kubernetes.io/metadata.name"] // (select(.kind == "ServiceAccount") | .namespace) // empty)' \
-     "$INSTALLATION_FILE"
-   ```
+1. Confirm that the Installation's OpenShell Backend points to that Gateway and
+   that the Gateway runs with managed Workspace storage. The Gateway owner must
+   allow the [managed supervisor routes](../../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority)
+   to the OpenShell Gateway and Envoy.
 
    Set `OPENSHELL_NAMESPACE` in the operator shell to the Gateway's namespace, if the installation did not already save it. The helper uses it for OpenShell Service discovery and policy placement. OCE stays in `oce-system`, and `save_session` retains the setting.
 
@@ -143,7 +138,7 @@ For a Codex PAT, register the token through the same Source request with `config
 
 ## 2. Create the Configuration and Agent
 
-Use the Agent API to create a draft with the managed Source. Guided Create Agent with a managed Source returns `409`. Choose a [Codex model ID available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex), without the `codex/` prefix.
+Use the Agent API to create a draft with the managed Source. Choose a [Codex model ID available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex), without the `codex/` prefix.
 
 ```bash
 read -r -p "Codex model ID: " MODEL
@@ -212,9 +207,9 @@ jq -n --arg p "$principal" --arg r "$role" --arg s "$modelSource" \
 request POST "$base/agents/$agent/runtime-credentials" --data '{}' > "$RUN_DIR/transport"
 ```
 
-OCC derives the first-deployment network grants for Codex OAuth, Codex PAT,
-and OpenAI API keys when the Installation ceiling permits the preset requests
-for one stock Codex executable. See the exact requests for
+OCC derives the network requests for Codex OAuth, Codex PAT, and OpenAI API
+keys on every deployment, without an Installation ceiling entry. Every process in
+the Sandbox can use them, and a saved exact rule on one of their hosts and ports loses that port. See the exact requests for
 [Codex OAuth](../../reference/credential-sources.md#codex-account-model-requests),
 [Codex PAT](../../reference/credential-sources/managed-static.md#codex-pat),
 and [OpenAI API keys](../../reference/credential-sources/managed-static.md#openai-api-key).

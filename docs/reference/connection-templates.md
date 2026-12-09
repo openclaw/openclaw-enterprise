@@ -4,18 +4,24 @@ Installation administrators can create a Connection Template for the Installatio
 
 For OAuth, [save the Template](#create-a-template) to get the [callback URL](#register-the-callback).
 Register it with the provider, then register a compatible Client in OCC. The
-account owner selects both at consent. With OCC TokenService, a Namespace can
-use an Installation Client or one registered for that Namespace.
-If you selected the [OpenShell custody preview](credential-sources/openshell.md#oauth-accounts),
-check its Namespace registration and consent limits first.
+account owner selects both at consent. A Namespace can use an Installation
+Client or one registered for that Namespace.
 
 ## Register a client
 
-In **Credentials → Credential clients → Register client**, select **OAuth 2.0**.
+Choose **Register client** in an OAuth template’s **Actions** column to use
+its saved issuer and token URL. This works even when the template shows
+**Setup required**. Before anyone signs in, finish the template setup and
+[register the callback URL](#register-the-callback) with the provider.
+Registration leaves the template unchanged. Other compatible templates can
+use the same client.
+
+To enter the settings yourself, open **Credentials → Credential clients →
+Register client** and select **OAuth 2.0**.
 Enter the availability, issuer, provider-issued client ID, authentication method
 and at least one allowed HTTPS token URL (`allowedTokenUrls` in the API). Check
-these URLs against the provider's instructions. OCC sends codes and refresh
-tokens only to an exact entry, including the path and query. Use the URL as the
+these URLs against the provider's instructions. OCC requires an exact match
+for exchange and renewal setup, including the path and query. Use the URL as the
 HTTP client sends it, with a lowercase host, no default port and no dot segments.
 Each entry permits one URL. To change the list, retire dependent grants, remove
 the Client and register it again. Secret rotation keeps the list.
@@ -23,10 +29,13 @@ the Client and register it again. Secret rotation keeps the list.
 For an MCP Template, use a method the issuer advertises. If metadata omits
 that list, use `client_secret_basic`.
 
-A public client uses `none`. For `client_secret_basic` or `client_secret_post`,
-enter the write-only secret. The selected TokenService keeps the private value.
-With OCC TokenService, an Installation administrator can register either Client kind for the Installation
-or one Namespace. In the Console, choose **Availability**. With
+A public Client uses `none`. Both TokenService Drivers allow it at Installation
+or Namespace scope. For `client_secret_basic` or `client_secret_post`, enter the
+write-only secret. OCC TokenService supports both scopes for confidential Clients.
+[OpenShell custody](credential-sources/openshell.md#oauth-clients) requires a
+Namespace and operator access for confidential Clients.
+
+In the Console, choose **Availability**. With
 `POST /credential-clients`, supply `kind: "oauth2"` or `kind: "github-app"` and the
 fields for that kind. Include `allowedTokenUrls` for OAuth. Include `namespaceId` for a Namespace Client. Omit it for
 Installation-wide use. The registration keeps that scope through rotation.
@@ -119,7 +128,10 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   issuer's endpoints and records the issuer, resource and exact server URL.
   Register the Client separately even if discovery reports a registration endpoint.
 
-OpenShell treats GET as also allowing HEAD. On OpenShell, a Static Template or a manual OAuth Template with `methods` that permits GET for a Plugin must also permit HEAD for the same host, port and path, or deployment is refused.
+OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
+route, OCC adds an explicit HEAD denial and checks the effective policy. You can
+limit the Template to GET. A Template cannot add a method to the Plugin's
+reviewed requests.
 
 Use `GET /connection-templates` to list Templates and
 `GET /connection-templates/{connectionTemplateId}` to read one. Use
@@ -185,9 +197,11 @@ URLs, authentication method and issuer reporting against fresh metadata.
 Renewal uses the original allowed token URL even if metadata becomes unavailable
 or the provider stops advertising it. Retire affected grants promptly if you stop trusting that URL.
 Reconnect accounts to use a new URL. For requests it sends, OCC verifies
-HTTPS, pins resolved addresses and rejects redirects. MCP requires every
-address to be public. In the [OpenShell preview](credential-sources/openshell.md#oauth-accounts),
-the Gateway sends renewal requests directly.
+HTTPS, pins resolved addresses and rejects redirects. For MCP, OCC requires public
+addresses for discovery, code exchange, its own renewals and authenticated tool listing.
+With [OpenShell custody](credential-sources/openshell.md#oauth-accounts), the Gateway
+sends renewals independently. Use trusted, direct endpoints that never redirect.
+Select OCC custody if each renewal must enforce these transport checks.
 
 ## Connect an account
 

@@ -12,11 +12,11 @@ selects OCC TokenService and native Credential Proxy delivery for dedicated Code
 ## Before you start
 
 - [Prepare your Linux host](local-kubernetes-tools.md). Check that your operator account can use Docker, pnpm and the Kubernetes tools.
-- Use an operator account with permission to create CredentialSources, Configurations, Agents, roles and bindings, and to update and operate the Agent. Channel setup separately requires Namespace Secret permissions.
+- Use an operator account with permission to create Credential Sources, Configurations, Agents, roles and bindings, and to update and operate the Agent. For a Channel, also request `operate` on each bound Credential Source.
 
-The local launcher prepares [managed channel egress](channel-egress.md), including
-the Envoy dependencies and matching network exclusions. After deploying a
-dedicated Codex Agent, you can [connect it to Slack](../integrations/channels.md).
+Local Kubernetes startup leaves [managed channel egress](channel-egress.md) off by
+default; set `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` to prepare matching network exclusions
+before you [connect a dedicated Codex Agent to Slack](../integrations/channels.md).
 
 ## 1. Prepare the quickstart files and select a matching release
 
@@ -70,7 +70,7 @@ Choose unused local ports for the OCE API, HTTPS Console and Kubernetes API. The
 
 If you build from source and your network inspects HTTPS, [configure the proxy CA for source builds](../operate/troubleshooting.md#source-build-fails-tls-certificate-verification) before running `occ dev up`.
 
-The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, lists the package hosts and pinned Codex binaries. When the Agent enables a hosted plugin, its selected binary can download packages from those hosts without sending the PAT.
+The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, lists the package hosts and pinned Codex binaries. When the Agent enables a hosted plugin, both listed Codex binaries can download packages from those hosts without sending the model credential.
 
 ```bash
 # Select an isolated state directory and the Kubernetes-only OpenShell profile.
@@ -94,14 +94,19 @@ The launcher enables TLS, mutual TLS and authentication for the OpenShell Gatewa
 
 ## 3. Prepare model credential delivery
 
-The launcher selects OCC TokenService and the OpenShell Sandbox that supplies
-native Credential Proxy delivery. See [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
-before changing the generated configuration.
+The launcher selects OCC TokenService and the OpenShell Sandbox's paired
+Credential Proxy. Run the [configuration script](../../snippets/openshell-quickstart/configure-installation.mts)
+from the matching checkout. It configures the Console-managed GitHub Backend
+and Repo Driver, selects the curated Codex plugin catalog, and removes
+the generated rule that lets Git reach `github.com:443` without inspection.
+As before, Git needs an allowed route even to clone a public repository.
+The script stops before writing if it finds existing repository settings.
 
-Run the [configuration script](../../snippets/openshell-quickstart/configure-installation.mts) from the matching checkout. It removes the
-generated rule that lets Git reach `github.com:443` without inspection and
-selects the curated Codex plugin catalog. Git access requires an explicit
-[repository grant](../repository-credentials.md#set-github-app-access-for-an-openshell-agent).
+The configuration contains no GitHub App key or repository grants. To give an
+Agent access, [register the App and assign repositories](../repository-credentials.md#register-the-app),
+then save and deploy the Agent's repository selections. See
+[Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
+before changing the generated configuration.
 
 ```bash
 node "$RUN_DIR/configure-installation.mts"

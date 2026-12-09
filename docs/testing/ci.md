@@ -63,6 +63,11 @@ If CI cannot verify a narrower selection, it runs all ordinary lanes.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
 
+The manually prepared `sandbox-github-actions` QA scenario runs real OpenShell
+and Strands Box Agents against an authorized GitHub Actions job and artifact.
+It compares downloaded bytes with independent references and is not selected by
+ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-actions.md).
+
 ### When do separate integration workflows run?
 
 Ordinary CI in `full` mode does not start Full Integration. These separate
@@ -78,6 +83,7 @@ workflows have their own triggers.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
+  Coverage includes native rootful Podman.
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
@@ -116,6 +122,9 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)
+  only on a disposable Installation. This QA scenario verifies User and Group
+  provisioning and checks that deleting a User clears membership.
 
 <a id="guides"></a>
 <a id="run-a-protected-integration-lane"></a>
@@ -125,3 +134,17 @@ It does not establish CI test coverage or staging installation readiness.
   or run the local installation rehearsal.
 - [Document a CI check](../contributing/ci-check-template.md): use the shared
   template when changing coverage documentation.
+
+### Native Podman advisory
+
+The `dev-up-podman` lane uses native rootful Podman and the pinned
+`podman-compose` version. It checks rollback after failed and blocked
+initialization and an interrupted build. It also checks private Envoy routing
+from the fixture's pinned Compose addresses. The accompanying QA matrix job
+runs OpenClaw `model-ui` on Compose with OpenShell. It checks a real model turn,
+Console sign-in and the native Agent UI over trusted TLS.
+
+Both jobs follow the trusted full-advisory selection on main and on eligible
+same-repository PRs with `full-qa`. The required checks omit this lane, and a fork
+PR cannot select it. For local prerequisites, see the [rootful Podman setup](../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile)
+and the [lane manifest](../../scripts/ci/test-suites/dev-up-podman.json).

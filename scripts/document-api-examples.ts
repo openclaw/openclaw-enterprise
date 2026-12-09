@@ -1,6 +1,7 @@
 import { STATUS_CODES } from "node:http";
 import {
   parameterExamples,
+  repositoryOptionsExamples,
   requestExamples,
   responseExamples,
   errorExamples,
@@ -12,6 +13,7 @@ const example = (value: unknown, summary: string) => ({ example: { summary, valu
 const cursorExamples: Record<string, string | undefined> = {
   listAgentRevisions: "v1.1",
   listAgentAuditEvents: "YXVkaXQtbmV4dC1wYWdl",
+  listDeletedAgents: "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U",
   getAgentDeploymentRuntimeLogs: "v1.ZXhhbXBsZQ." + "x".repeat(43),
 };
 const rateLimitCodes: Record<string, string | undefined> = {
@@ -85,12 +87,12 @@ export function documentApiExamples<T>(document: T): T {
         if (typeof parameterName !== "string") {
           throw new Error(`Missing parameter name: ${name}`);
         }
-        const value =
-          parameterName === "cursor"
-            ? Object.hasOwn(cursorExamples, name)
-              ? cursorExamples[name]
-              : undefined
-            : lookup(parameterExamples, parameterName);
+        let value = lookup(parameterExamples, parameterName);
+        if (parameterName === "cursor") {
+          value = lookup(cursorExamples, name);
+        } else if (parameterName === "credentialClientId" && path.includes("/github-app/")) {
+          value = parameterExamples.githubAppClientId;
+        }
         if (value === undefined) {
           throw new Error(`Missing parameter example: ${name}.${parameterName}`);
         }
@@ -152,6 +154,8 @@ export function documentApiExamples<T>(document: T): T {
               value: { error: { code: failure[0], message: failure[1] }, meta },
             };
             content.examples = { example: { $ref: `#/components/examples/${key}` } };
+          } else if (name === "listRepositoryOptions" || name === "listAgentRepositoryOptions") {
+            content.examples = repositoryOptionsExamples;
           } else if (mediaType === "text/event-stream") {
             content.examples = example(
               'data: {"object":"chat.completion.chunk","choices":[{"delta":{"content":"Hello."},"index":0}]}\n\ndata: [DONE]\n\n',

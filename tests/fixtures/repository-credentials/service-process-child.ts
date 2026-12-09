@@ -71,7 +71,6 @@ process.on("message", async ({ id, command, input }: ServiceProcessRequest) => {
         {
           config,
           factory,
-          authority: "github-prepared-git-registry",
           tls,
           trustedUpstreamOrigins: new Set([origin]),
           upstreamCa: tls.ca,

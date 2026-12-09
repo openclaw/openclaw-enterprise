@@ -71,9 +71,26 @@ existing OCE sessions survive rotation.
   the `step` and `cause` in the
   [`authentication.provider-unavailable-warning` log](../../reference/authentication/external-sign-in.md#external-sign-in-profile).
 
-For `timeout` or `connect_refused`, check API egress, DNS, TLS and IdP health.
-With valid settings, restored connectivity needs no API restart. For
-`client_rejected`, check the client ID, secret, authentication method and
+For `timeout` or `connect_refused`, check IdP health. From the API Pod's network,
+resolve the token and JWKS hostnames. Compare each address with the egress rules
+that apply to the Pod. If a load balancer changed addresses, a fixed allowlist
+may still permit only the old ones. Verify the new destinations before updating
+the allowlist in your deployment configuration. Check TLS to each address with
+the configured hostname and the API's trusted CAs. With valid settings, restored
+connectivity needs no API restart.
+
+If the IdP offers stable private HTTPS endpoints, you can set
+[`auth.oidc.tokenUrl` and `auth.oidc.jwksUrl`](../../reference/settings/oidc.md)
+to those URLs. Verify both endpoints before switching. The API sends the client
+secret to the token URL. Keep the browser's authorization URL, issuer and client
+ID unchanged. The signed `iss` must match the issuer exactly. During maintenance,
+apply the [chart values](oidc-sign-in.md#configure-the-chart) with `helm upgrade`
+and wait for the API rollout. Replacing the API Pod briefly interrupts service.
+
+After either repair, verify a fresh browser sign-in to the expected account and
+check the recovery administrator's password sign-in.
+
+For `client_rejected`, check the client ID, secret, authentication method and
 authorization-code grant. If only the secret changed,
 [update the Secret and restart the API](#rotate-the-client-secret).
 
@@ -108,7 +125,10 @@ delete an account.
 
 ## Offboard a person
 
-OCE does not learn when the IdP disables someone. Disabling the user in the IdP stops
+For a [SCIM account](scim-users.md#user-provisioning-and-sign-in), deactivate the
+user in the directory and confirm the change reached OCE. Revoke service keys separately.
+
+For a locally managed account, disabling the user in the IdP stops
 new sign-ins at the IdP, before OCE sees them, so OCE writes no audit row. The person's
 OCE sessions continue until they expire (at most 8 hours, and a person may hold
 several), and their service keys work until revoked.

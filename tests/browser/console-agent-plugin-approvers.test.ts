@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Response, Route } from "playwright";
+import type { Locator, Page, Request, Response, Route } from "playwright";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   settledFetches,
@@ -150,7 +150,16 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     assert.equal(await dialog.locator("details.plugin-tool-row").count(), 0);
   }
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  assert.equal(
+    await dialog
+      .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+      .count(),
+    1,
+  );
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Google Workspace", description: "Enabled", exact: true })
+    .waitFor();
   assert.equal(await dialog.getByLabel("Google account", { exact: true }).inputValue(), "");
   await dialog
     .getByRole("option", { name: "Install without an account" })
@@ -183,6 +192,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   assert.equal(await dialog.getByLabel(/plugin approvers mode/).count(), 0);
   assert.equal(await dialog.getByLabel("Filter tools").count(), 0);
   await enabled.uncheck();
+  await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
   catalog.release();
 });
@@ -831,7 +841,7 @@ async function savedCodexPluginFixture(
   const native = controller(fixture);
   const { core, driver: secrets } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(secrets.privateSecrets && state);
+  assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-pat-tokens",
     crypto.randomUUID(),
@@ -839,7 +849,7 @@ async function savedCodexPluginFixture(
   const tokens = new OCCTokenServiceDriver(
     "console-pat-tokens",
     native.installation.id,
-    secrets.privateSecrets,
+    secrets,
     instance,
     state,
   );
@@ -2117,7 +2127,6 @@ async function managedSlackPluginFixture(
   const native = controller(fixture);
   const { core, driver } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(driver.privateSecrets);
   assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-mcp-tokens",
@@ -2126,7 +2135,7 @@ async function managedSlackPluginFixture(
   const tokens = new OCCTokenServiceDriver(
     "console-mcp-tokens",
     native.installation.id,
-    driver.privateSecrets,
+    driver,
     instance,
     state,
   );
@@ -3615,9 +3624,13 @@ test("Attaching the first saved Plugin account keeps a sibling edit on a phone",
 test("Undoing the sibling edit after first attachment returns to a clean editor", async (t) => {
   const { ui, page, save, discard } = await attachFirstSavedAccount(t, 1440, true);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace", "Done"]) {
+  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace"]) {
     await ui.dialog.getByRole("button", { name, exact: true }).click();
   }
+  await ui.dialog
+    .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+    .waitFor();
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.equal(await save.isDisabled(), true);
   assert.equal(await discard.isDisabled(), true);
   await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
@@ -4023,6 +4036,7 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   await alphaHeading.waitFor();
   await alphaRow.waitFor();
   assert.equal(await alphaRow.locator(".badge").count(), 0);
+  await dialog.getByRole("button", { name: "Alpha", description: "", exact: true }).waitFor();
   assert.equal(await card.locator(".plugin-detail-header .badge").count(), 0);
   assert.equal(await add.count(), 0);
 
@@ -4082,6 +4096,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "Approver search",
     {
       defaultPresets: [preset],
+      dedicatedModelDelivery: () => "direct",
     },
   );
   const driver = new CodexPluginDriver();
@@ -4671,9 +4686,13 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   };
   let directoryAvailable = true;
   let directoryDenied = false;
+  let nameDelivery: Promise<void> | undefined;
   // The browser test owns Console selection and saved API state; only provider directory data is simulated.
   await page.route(directoryUrl, async (route) => {
     const body = lookupBody(route.request().postDataJSON());
+    if (body.kind === "users" && body.ids?.includes("UTEST123")) {
+      await nameDelivery;
+    }
     if (directoryDenied) {
       await route.fulfill(
         apiErrorResponse(
@@ -4764,7 +4783,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.equal(await peopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(await resultNode.evaluate((node) => node.isConnected), true);
   assert.equal(await people.inputValue(), "Alex");
-  async function expectAlexLookup() {
+  async function alexLookup() {
     const request = await page.waitForRequest(
       (request) =>
         request.url() === directoryUrl &&
@@ -4772,6 +4791,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
         lookupBody(request.postDataJSON()).ids?.includes("UTEST123") === true,
     );
     assert.deepEqual(lookupBody(request.postDataJSON()), { ...userLookup, ids: ["UTEST123"] });
+    return request;
+  }
+  async function expectAlexResponse(request: Request) {
     const response = await within(
       request.response(),
       "the selected Slack user's directory response",
@@ -4780,7 +4802,8 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   }
   await people.focus();
   await result.waitFor();
-  await Promise.all([expectAlexLookup(), result.click()]);
+  const [selected] = await Promise.all([alexLookup(), result.click()]);
+  await expectAlexResponse(selected);
   await picker
     .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
@@ -4885,16 +4908,53 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   ]);
   directoryAvailable = true;
 
-  // Saving can refresh names in the old document. Observe only requests started after navigation.
-  const navigated = page.waitForEvent(
-    "framenavigated",
-    (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
-  );
-  await Promise.all([navigated.then(expectAlexLookup), page.goto(pluginsUrl.href)]);
-  await page
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
-    .getByText("Alex (@alex)", { exact: true })
-    .waitFor();
+  const removeAlex = picker.getByRole("button", { name: "Remove Alex (@alex)", exact: true });
+  async function reopenWithPendingName(target: "search" | "remove") {
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    // Saving can refresh names in the old document. Hold only lookups started after navigation.
+    const navigated = page.waitForEvent(
+      "framenavigated",
+      (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
+    );
+    const lookup = navigated.then(() => {
+      nameDelivery = release.promise;
+      return alexLookup();
+    });
+    const [request] = await Promise.all([lookup, page.goto(pluginsUrl.href)]);
+    const loading = picker.getByRole("button", {
+      name: "Remove selected person 1 (loading name…)",
+      exact: true,
+    });
+    await loading.waitFor();
+    await defaultMode.press("Tab");
+    assert.ok(
+      await loading.evaluate(hasVisibleFocus),
+      "Tab reaches Remove before the name arrives",
+    );
+    if (target === "search") {
+      await page.keyboard.press("Tab");
+      assert.ok(await people.evaluate(hasVisibleFocus));
+    } else {
+      await page.keyboard.down("Space");
+    }
+    release.resolve();
+    await expectAlexResponse(request);
+    await picker
+      .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .getByText("Alex (@alex)", { exact: true })
+      .waitFor();
+    assert.ok(
+      await (target === "search" ? people : removeAlex).evaluate(hasVisibleFocus),
+      "Resolving the saved name keeps visible focus where the user left it",
+    );
+    assert.equal(
+      await page.getByRole("button", { name: "Save plugin selections" }).isDisabled(),
+      true,
+    );
+  }
+
+  await reopenWithPendingName("search");
 
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const reopenedPlugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
@@ -4909,7 +4969,15 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.deepEqual(inheritedPlugin.approvers, []);
   assert.deepEqual(record(inheritedPlugin.tools)[toolId], { enabled: true });
 
-  await page.goto(pluginsUrl.href);
+  // Releasing Space after the label changes still removes the selected person from the draft.
+  await reopenWithPendingName("remove");
+  await page.keyboard.up("Space");
+  assert.equal(await removeAlex.count(), 0);
+  assert.equal(
+    await accessibleDescription(defaultMode),
+    "No Slack user can approve until people are selected.",
+  );
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
   await defaultMode.selectOption("inherit");
   await page.getByRole("tab", { name: "Channels", exact: true }).click();
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
@@ -5015,28 +5083,36 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
 // update and is skipped for this reader, so they show as text, as a version's snapshot does
 // (finding 2447).
 test("A reader sees the version draft's default plugin approvers and can read long plugin JSON", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers", {
+    dedicatedModelDelivery: () => "direct",
+  });
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
+  const token = await fixture.createStaticSource(
+    namespace.id,
+    "Reader plugin fixture token",
+    "at-controlled-console-token",
+    "codex-pat",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Reader Approver Agent",
     nativeValues("reader-approvers", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: null },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: token.id },
+      credentialSources: [{ sourceId: token.id }],
+    },
   );
-  const token = await fixture.createSecret(
-    namespace.id,
-    "Reader plugin fixture token",
-    "fixture-value",
-  );
-  await fixture.grantAgentSecretOperate(agent, token.ref);
+  await fixture.grantAgentSourceOperate(agent, token.id);
   const pluginId = `codex-plugin:${"workspace".repeat(6)}@openai-curated-remote`;
   const plugins = { [pluginId]: { enabled: true } };
   const approver = "team:TTEST123:user:UREADER1";
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    harnessAuth: { method: "codex_pat", source: token.ref },
+    harnessAuth: { method: "credential_source", sourceId: token.id },
+    credentialSources: [{ sourceId: token.id }],
     plugins,
     pluginApprovers: [{ channel: "slack", id: approver }],
   });

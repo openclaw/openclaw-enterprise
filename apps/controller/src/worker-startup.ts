@@ -1,10 +1,8 @@
 import { unlink, writeFile } from "node:fs/promises";
 import {
-  appendReceiptAuthorization,
   createPostgresPool,
   PostgresMetricsSnapshot,
   PostgresPlatformState,
-  type InstalledDriver,
 } from "@openclaw-enterprise/occ";
 import type { ComputeDriver } from "@openclaw-enterprise/contracts";
 import { startRepositoryReceiptServer } from "./backends/repository-credentials/receipt-server.ts";
@@ -12,14 +10,14 @@ import {
   PreparedGitHubAppKeyError,
   startPreparedGitHubGitOwner,
 } from "./backends/repository-credentials/prepared-git-owner.ts";
-import { bindRepositoryGitTransport } from "./composition/repository-credentials/transport.ts";
 import { repositoryGitAuthority } from "./composition/repository-credentials/custody-selection.ts";
-import { closeResources } from "./composition/close-resources.ts";
+import { closeDriverResources, closeResources } from "./composition/close-resources.ts";
 import {
   loadInstallationConfiguration,
   loadOperationalLoggingConfiguration,
   loadStartupConfigurationSnapshot,
   readPublicCaBundle,
+  type InstallationRuntimeDrivers,
   type StartupConfigurationSnapshot,
 } from "./composition/installation-config.ts";
 import { PresetFileError } from "./composition/installation-presets.ts";
@@ -121,15 +119,15 @@ function workerStartupFailureCode(error: unknown): string {
 export async function startWorker(environment: WorkerEnvironment): Promise<void> {
   let worker: ReturnType<typeof createControllerWorker> | undefined;
   let pool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
+  let auditPool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
   let cleanupReadinessPath: string | undefined;
   let startupConfiguration: StartupConfigurationSnapshot | undefined;
   let metricsPool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
   let metricsListener: Awaited<ReturnType<typeof startMetricsListener>> | undefined;
   let metricsClosing: Promise<void> | undefined;
   let receiptServer: Awaited<ReturnType<typeof startRepositoryReceiptServer>> | undefined;
-  let repositoryGitTransport: Awaited<ReturnType<typeof bindRepositoryGitTransport>>;
   let preparedRepositoryGit: Awaited<ReturnType<typeof startPreparedGitHubGitOwner>> | undefined;
-  let sandboxOwner: InstalledDriver | undefined;
+  let drivers: InstallationRuntimeDrivers | undefined;
   async function closeMetrics() {
     metricsClosing ??= (async () => {
       try {
@@ -196,53 +194,33 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       }
     }
     const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
-    pool = await createPostgresPool(databaseUrl, {
-      ...databasePoolOptions,
-      ...(options.controlPlaneAuditEnabled
+    pool = await createPostgresPool(databaseUrl, databasePoolOptions);
+    // Work completion observations can be active even when optional recording is off.
+    auditPool = await createPostgresPool(databaseUrl, {
+      ...controlPlaneAuditDatabaseOptions,
+      max: 1,
+    });
+    const workerState = new PostgresPlatformState(pool, {
+      ...(auditPool
         ? {
-            connectionTimeoutMillis: Math.min(
-              databasePoolOptions.connectionTimeoutMillis,
-              controlPlaneAuditDatabaseOptions.connectionTimeoutMillis,
-            ),
-            query_timeout: Math.min(
-              databasePoolOptions.query_timeout,
-              controlPlaneAuditDatabaseOptions.query_timeout,
-            ),
+            auditPool,
+            auditDelivery: {
+              report: (health) =>
+                emitOccLogEvent(logger, { event: "audit.delivery_health", ...health }),
+            },
           }
         : {}),
     });
-    const workerState = new PostgresPlatformState(pool);
-    const drivers = await loadInstallationConfiguration({
+    drivers = await loadInstallationConfiguration({
       mode,
       environment,
       startupConfiguration,
-      ...(options.controlPlaneAuditEnabled &&
-        environment.OCC_CHART_OPENSHELL_AUDIT === "true" && {
-          sandboxRuntimeAudit: {
-            bind: async (revision, id) => {
-              if (!(await workerState.bindSandboxRuntimeAudit(revision, id))) {
-                // OCC accepts and drops this Sandbox's network decisions: no Gateway grant
-                // (for example an execution-cluster revision).
-                emitOccLogEvent(logger, {
-                  event: "worker.openshell-audit-unbound-warning",
-                  namespaceId: revision.namespaceId,
-                  agentId: revision.agentId,
-                  revisionId: revision.id,
-                  sandboxId: id,
-                  reason: "no_gateway_grant",
-                });
-              }
-            },
-            unbind: (revision) => workerState.unbindSandboxRuntimeAudit(revision),
-          },
-        }),
       gatewayRuntimeAudit: {
         register: (grant, replay) => workerState.registerGatewayRuntimeGrant(grant, replay),
         remove: (grant) => workerState.removeGatewayRuntimeGrant(grant),
         exists: (grant) => workerState.hasGatewayRuntimeGrant(grant),
       },
     });
-    sandboxOwner = drivers?.protectedDriver ?? drivers?.credentialDeliveryRegistration;
     let computeDriver: ComputeDriver | undefined;
     if (drivers === undefined && mode === "development") {
       const { createDevelopmentDockerComputeDriver } =
@@ -271,22 +249,16 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       preparedRepositoryGit = await startPreparedGitHubGitOwner({
         ...repositoryOwner,
         ...owner,
-        ...(options.controlPlaneAuditEnabled && { auditAuthorization: appendReceiptAuthorization }),
+        ...(options.controlPlaneAuditEnabled && {
+          auditAuthorization: workerState.observeReceiptAuthorization,
+        }),
         ...(issuerCaPath ? { ca: Buffer.from(await readPublicCaBundle(issuerCaPath)) } : {}),
         pool,
         registry: repositoryRegistry,
-        ...repositoryGitAuthority(drivers),
+        repositoryGitCustody: repositoryGitAuthority(drivers),
         report: (code, context, severity = "error") =>
           emitOccLogEvent(logger, { event: `worker.${severity}`, code, ...context }),
       });
-      repositoryGitTransport = await bindRepositoryGitTransport(
-        drivers,
-        preparedRepositoryGit.protectedGit,
-        pool,
-        (event) => emitOccLogEvent(logger, event),
-      );
-    } else if (drivers?.repositoryGitDriver || drivers?.repositoryTransport) {
-      throw new Error("The repository Git transport requires its selected prepared owner.");
     }
     let metrics: ReturnType<typeof createOccMetrics> | undefined;
     if (metricsSettings !== undefined) {
@@ -307,6 +279,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     const runningWorker = createControllerWorker({
       ...(metrics === undefined ? {} : { metrics }),
       pool,
+      ...(auditPool ? { auditPool } : {}),
       mode,
       ...options,
       emit: createWorkerLogEmitter(logger),
@@ -344,10 +317,12 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       try {
         await closeWorkerComposition({
           ...(readinessPath === undefined ? {} : { readinessPath }),
-          ...(repositoryGitTransport === undefined ? {} : { repositoryGitTransport }),
           ...(preparedRepositoryGit === undefined ? {} : { preparedRepositoryGit }),
           ...(receiptServer === undefined ? {} : { receiptServer }),
-          closeMetrics,
+          closeMetrics: async () => {
+            await workerState.auditDelivery.close();
+            await closeMetrics();
+          },
           worker: runningWorker,
         });
         process.exitCode = 0;
@@ -359,17 +334,21 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     process.once("SIGTERM", shutdown);
     process.once("SIGINT", shutdown);
   } catch (error) {
-    await closeResources(repositoryGitTransport, preparedRepositoryGit, receiptServer, {
+    await closeResources(preparedRepositoryGit, receiptServer, {
       close: closeMetrics,
     }).catch(() => {});
     if (cleanupReadinessPath !== undefined) {
       await unlink(cleanupReadinessPath).catch(() => {});
     }
     if (worker !== undefined) {
-      // The worker closes its Sandbox registration; before it exists, close it here.
+      // The Worker owns Driver cleanup after construction.
       await worker.stop().catch(() => {});
     } else {
-      await closeResources(sandboxOwner, { close: () => pool?.end() }).catch(() => {});
+      await closeDriverResources(
+        drivers,
+        { close: () => auditPool?.end() ?? Promise.resolve() },
+        { close: () => pool?.end() ?? Promise.resolve() },
+      ).catch(() => {});
     }
     let logger: OccLogger;
     try {

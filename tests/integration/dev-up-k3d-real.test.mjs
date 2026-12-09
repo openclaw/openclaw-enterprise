@@ -212,16 +212,22 @@ test(
           "Standard OpenClaw",
           "default-codex",
         ]);
-        const catalog = await request(`/namespaces/${namespace.id}/agents/plugins`, {
-          method: "POST",
-          body: JSON.stringify({ harnessId: "codex" }),
-        });
-        assert.ok(
-          catalog.data.plugins.some(({ id }) => id === "codex-plugin:linear@openai-curated-remote"),
-        );
+        for (const [harnessId, pluginId] of [
+          ["codex", "codex-plugin:linear@openai-curated-remote"],
+          ["openclaw", "occ-plugin:slack@1.0.0"],
+        ]) {
+          const catalog = await request(`/namespaces/${namespace.id}/agents/plugins`, {
+            method: "POST",
+            body: JSON.stringify({ harnessId }),
+          });
+          assert.ok(
+            catalog.data.plugins.some(({ id }) => id === pluginId),
+            `Expected ${pluginId} in the ${harnessId} catalog`,
+          );
+        }
         // Provision the shipped dedicated Codex Preset through the same API used by
         // the console. Its native startup turn must complete against the deterministic
-        // Responses fixture using a synthetic Secret; this is not live model inference.
+        // Responses fixture using a synthetic Source; this is not live model inference.
         const { renderPresetTemplate } = await import("../../packages/contracts/src/index.ts");
         // The Preset list returns summaries; the exact Preset carries the template.
         const preset = (
@@ -232,7 +238,6 @@ test(
         const rendered = renderPresetTemplate(preset.template, {
           name: "Local sandbox proof",
           model: "gpt-6-astra",
-          modelSecret: "synthetic-local-sandbox-key",
         });
         rendered.configuration.values.gateway.controlUi.enabled = false;
         const post = async (path, body, expected) => {
@@ -245,20 +250,22 @@ test(
           assert.equal(response.statusCode, expected, `Unexpected status for ${path}`);
           return JSON.parse(response.body);
         };
-        const secret = await post(
-          `/namespaces/${namespace.id}/secrets`,
+        const source = await post(
+          `/namespaces/${namespace.id}/credential-sources`,
           {
             name: "Local sandbox proof",
-            value: "synthetic-local-sandbox-key",
+            type: "static",
+            secret: "synthetic-local-sandbox-key",
           },
           201,
         );
         const admitted = await post(
           `/namespaces/${namespace.id}/agents/provision`,
           {
+            development: true,
             requestId: `req_${randomUUID()}`,
             ...rendered.agent,
-            harnessAuth: { method: "api_key", source: secret.data.ref },
+            harnessAuth: { method: "credential_source", sourceId: source.data.id },
             configuration: { kind: "agent", ...rendered.configuration },
           },
           202,

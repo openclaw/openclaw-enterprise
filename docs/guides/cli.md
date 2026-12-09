@@ -9,6 +9,52 @@ see [Resume an installation in progress](deploy/production-handoff.md#resume-an-
 For all commands and flags, see the [CLI command reference](../reference/cli.md).
 To deploy through the browser, see [Create and deploy Agents in the console](../reference/console/create-and-deploy.md).
 
+## Install the CLI and start a local stack
+
+Use a trusted OCE checkout at the release tag you want. Check its
+[local requirements](quickstart.md#requirements) and
+[Kubernetes tools and engine setup](deploy/local-kubernetes-development.md#start-the-profile).
+For native Linux Podman, follow that guide's rootful startup and cleanup
+commands. Keep the system `PATH` in its `sudo env` command.
+
+For Docker or a rootful Podman machine, start the engine as usual. If both are
+installed and you want Podman, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
+Replace `vX.Y.Z` with your tag. Run the installer from the checkout root.
+
+```bash
+bash ./install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
+```
+
+This installer verifies all downloads before it replaces any binaries. It
+prepares `kubectl`, `k3d` and `helm`, replaces `occ` last, then runs
+`occ dev up`. Use `--no-open` to skip opening a browser on versions that
+support it.
+
+The installer replaces one file at a time. An interruption can leave a mix of
+versions. Older installers can also replace files before a download fails.
+In either case, check the installed versions, fix the error and rerun the same
+script with the same version, directory and tool options.
+
+For normal shutdown or recovery, run the printed cleanup command from the same
+checkout and account. Keep its state directory and environment settings. If it
+names `<checkout>/bin/occ`, substitute the installed CLI. In the example above,
+use `"$HOME/.local/bin/occ"` with `$HOME/.local/bin` on your `PATH`.
+
+If startup fails, the binaries stay installed. Complete any requested cleanup,
+fix the reported problem and retry with `PATH="$HOME/.local/bin:$PATH" occ dev up`.
+
+To install only the CLI from any directory, use
+`bash /path/to/install.sh --version vX.Y.Z --no-start --skip-tools`.
+Without `--bin-dir`, the script uses `OCC_INSTALL_DIR`, then `XDG_BIN_HOME`, then
+`$HOME/.local/bin`. Without `--version`, it uses `OCC_VERSION` or the latest release.
+
+The release must include the Linux or macOS binary for your CPU (amd64 or arm64)
+and `SHA256SUMS`. Otherwise, build from source as described below. The script
+checks the binary against that release's checksum. Trust the download source,
+including any [mirror you configure](../reference/cheatsheets/environment-variables.md#cli).
+The script reuses matching local tool versions. Use `--force-tools` to download
+the tools again and check them against the hashes in the script.
+
 ## Connect to your Installation
 
 Choose the release tag `v<version>` that matches your controller, then download
@@ -136,17 +182,16 @@ whom a key was issued for, so start each key's `--name` with the person's name, 
 <a id="manage-namespace-iam"></a>
 <a id="manage-local-development"></a>
 
-| Task                                    | Guide                                                                                                                                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Create and deploy an Agent              | [Production Agent deployment](deploy/production-agents.md), including Configuration, model credentials, and verification                                           |
-| Update a Configuration and deploy again | [Agent revisions](topics/agent-revisions.md); its CLI examples also require `jq`                                                                                   |
-| Stop or delete an Agent                 | [Agent lifecycle](topics/agent.md#how-an-agent-runs) and [deletion and cleanup](../reference/agents.md#deletion)                                                   |
-| Create or replace integration Secrets   | [Namespace Secrets](../reference/drivers/kubernetes-secret.md#create-a-namespace-owned-secret) and [Configuration bindings](../reference/configuration/secrets.md) |
-| Enroll a managed credential             | [Credential Sources](../reference/credential-sources.md), including TokenService, Credential Proxy and cutover status                                              |
-| Grant access to a Namespace resource    | [Namespace IAM](../reference/authorization.md#manage-namespace-policy)                                                                                             |
-| Let an Agent use a Secret               | [Grant the Agent's own identity Secret `operate`](topics/iam.md#let-an-agent-use-a-secret)                                                                         |
-| Inspect or upgrade the running fleet    | [Production image upgrades](deploy/production-upgrade.md) and the [CLI reference](../reference/cli.md)                                                             |
-| Run a local development installation    | [Local Setup](quickstart.md)                                                                                                                                       |
+| Task                                    | Guide                                                                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Create and deploy an Agent              | [Production Agent deployment](deploy/production-agents.md), including Configuration, model credentials, and verification |
+| Update a Configuration and deploy again | [Agent revisions](topics/agent-revisions.md); its CLI examples also require `jq`                                         |
+| Stop or delete an Agent                 | [Agent lifecycle](topics/agent.md#how-an-agent-runs) and [deletion and cleanup](../reference/agents.md#deletion)         |
+| Create or replace a Credential Source   | [Credential Sources](../reference/credential-sources.md), including TokenService, Credential Proxy and cutover status    |
+| Grant access to a Namespace resource    | [Namespace IAM](../reference/authorization.md#manage-namespace-policy)                                                   |
+| Let an Agent use a Source               | [Grant the Agent's own identity Source `operate`](topics/iam.md#let-an-agent-use-a-source)                               |
+| Inspect or upgrade the running fleet    | [Production image upgrades](deploy/production-upgrade.md) and the [CLI reference](../reference/cli.md)                   |
+| Run a local development installation    | [Local Setup](quickstart.md)                                                                                             |
 
 ## Connection and credential boundaries
 
