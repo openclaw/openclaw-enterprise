@@ -32,6 +32,14 @@ async function waitFor(check) {
   }
   throw new Error("Archive process did not reach its expected state.");
 }
+// A message can arrive in more than one chunk: flock writes its name first.
+async function stderrMatching(child, pattern) {
+  let text = "";
+  child.stderr.on("data", (chunk) => {
+    text += chunk;
+  });
+  await waitFor(() => pattern.test(text));
+}
 async function status(port) {
   try {
     const response = await fetch("http://127.0.0.1:" + port + "/internal/audit-archive/status", {
@@ -67,7 +75,7 @@ try {
   await chmod(directory, 0o500);
   const reader = launch("node", ["apps/controller/src/archive-storage.mjs", "reader"]);
   const first = launch("/bin/sh", [launcher]);
-  assert.match(String((await once(first.stderr, "data"))[0]), /Permission denied/iu);
+  await stderrMatching(first, /Permission denied/iu);
   await waitFor(async () => (await status(8080)) === "unavailable");
   await chmod(directory, 0o700);
   await waitFor(async () => (await status(8080)) === "available");
@@ -90,7 +98,7 @@ try {
     ...env,
     OCC_AUDIT_ARCHIVE_OWNER: "system/other/volume",
   });
-  assert.match(String((await once(wrongOwner.stderr, "data"))[0]), /different owner/);
+  await stderrMatching(wrongOwner, /different owner/u);
   await stop(wrongOwner);
   await writeFile(directory + "/.oce-archive-probe-12345678-1234-1234-1234-123456789abc", "stale");
   const restored = launch("/bin/sh", [launcher]);
