@@ -404,6 +404,7 @@ import {
 import {
   githubPullRequestCreationRequest,
   isGitHubIssueCreationRequest,
+  isGitHubActionsReadRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
@@ -4821,18 +4822,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
           this.sandboxNamespaceForRevision(revision, namespace),
           namespace,
         ),
-      // A stop renders no Harness requirements; the status read needs only the Harness port.
-      harnessStatusContext: async ({ revision, namespace }) => ({
-        ...(await this.sandboxNamespaceContext(
-          this.sandboxNamespaceForRevision(revision, namespace),
-          namespace,
-        )),
-        revision,
-        requirements: {
-          environment: [{ name: "APP_SERVER_PORT", value: String(AGENT_TRANSPORT_PORT) }],
-        },
-        transportToken: await this.sandboxTransportTokenText(revision),
-      }),
     };
     this.nativeHarness = new KubernetesHarnessRuntime(harnessResources);
     this.selectedHarness = createHarnessRuntime(harnessResources, this.sandboxDriver);
@@ -10270,6 +10259,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await this.deleteStagedSecret(revision, gatewayNamespace, "Gateway");
   }
 
+  /** Stop removes each revision Secret only after its Harness Pods have terminated. */
+  async hasStagedHarnessSecret(
+    namespaceId: string,
+    targets: readonly { readonly agentId: string; readonly revisionId: string }[],
+  ) {
+    const { name } = await this.resolveNamespace(namespaceId);
+    for (const { agentId, revisionId } of targets) {
+      if (await this.get("Secret", this.harnessSecretsName(agentId, revisionId), name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async deleteStagedSecret(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
@@ -15285,6 +15288,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           injection?.allowedRequests.some(
             (rule) =>
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
+              isGitHubActionsReadRequest(injectionRequestMatch(rule)) ||
               isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
           ) === true,
         skillsDirectory,
@@ -17108,12 +17112,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       );
     }
     const url = this.getGatewayEndpoint(revision) + "/node";
-    const mode =
-      this.selectedHarness instanceof ManagedOpenShellHarnessRuntime ? "service" : "legacy";
     const strandsBoxStaged = this.sandboxDriver?.implementation === "strands-box";
     const inspectedWorkspace =
-      !strandsBoxStaged &&
-      (revision.harness.id !== "openclaw" || mode === "service") &&
+      this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
       admitsRepositoryWorkspace(revision, url);
     if (!strandsBoxStaged && !inspectedWorkspace) {
       throw new ConfigurationFailure(
@@ -17125,7 +17126,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       agent,
       compatibility: this.runtimeCompatibility(revision, revision.compute.admission),
       scope: "repository-policy",
-      ...(inspectedWorkspace && { workspace: { url, mode } }),
+      ...(inspectedWorkspace && {
+        workspace: { url, mode: "service" },
+      }),
     };
   }
 

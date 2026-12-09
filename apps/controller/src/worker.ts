@@ -1,3 +1,4 @@
+import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
@@ -6547,6 +6548,7 @@ export class ControllerWorker {
     }
     const status = await this.withClaimHeartbeat(claim, async (claimSignal) => {
       const timeout = new AbortController();
+      const deadline = performance.now() + OBSERVE_CREDENTIAL_DEPLOYMENT_TIMEOUT_MS;
       const timer = setTimeout(() => {
         timeout.abort(
           new DOMException("The credential deployment observation timed out.", "TimeoutError"),
@@ -6554,9 +6556,11 @@ export class ControllerWorker {
       }, OBSERVE_CREDENTIAL_DEPLOYMENT_TIMEOUT_MS);
       const observationSignal = AbortSignal.any([claimSignal, timeout.signal]);
       try {
-        return await raceWithAbortSignal(observationSignal, () =>
+        const result = await raceWithAbortSignal(observationSignal, () =>
           this.compute.observeCredentialDeployment!(revision, observationSignal),
         );
+        // A read can settle after the deadline but before the timer callback runs.
+        return performance.now() < deadline ? result : undefined;
       } finally {
         clearTimeout(timer);
       }
@@ -7483,9 +7487,7 @@ export class ControllerWorker {
 
       if (
         !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !savedActionsDownloads.every((saved) =>
-          approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
-        )
+        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

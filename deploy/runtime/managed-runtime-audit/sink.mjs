@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
-import { Agent, request } from "node:https";
+import { Agent } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import { createRuntimeAuditReplaySigner, runtimeAuditReplayVerifier } from "./runtime-replay.ts";
 import { createRuntimeCaptureDelivery } from "./capture-delivery.ts";
+import { postJson, within } from "./transport.ts";
 
 const auditPath = "/internal/runtime-audit";
 const defaultPaths = {
@@ -80,21 +81,6 @@ function encode(event) {
       : {}),
     eventId: event.eventId ?? randomUUID(),
     occurredAt: event.occurredAt ?? new Date().toISOString(),
-  });
-}
-
-function post(url, headers, agent, body, signal) {
-  return new Promise((resolve, reject) => {
-    const req = request(url, { method: "POST", agent, headers, signal }, (res) => {
-      res.on("error", () => {});
-      res.resume();
-      resolve({
-        status: res.statusCode,
-        retryAfter: res.headers["retry-after"],
-      });
-    });
-    req.on("error", reject);
-    req.end(body);
   });
 }
 
@@ -413,13 +399,13 @@ export function createAuditDelivery(destination, ca, token, directory) {
         const delivery = prepareDelivery(row);
         const { status, retryAfter } = delivery.invalid
           ? { status: 400, retryAfter: undefined }
-          : await post(
-              delivery.url,
+          : await postJson({
+              url: delivery.url,
               headers,
               agent,
-              delivery.body,
-              AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]),
-            );
+              body: delivery.body,
+              signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]),
+            });
         if (closed) {
           return;
         }
@@ -591,15 +577,15 @@ export function createAuditDelivery(destination, ca, token, directory) {
       retryTimer = undefined;
       const pending = activeDrain;
       closePromise = (async () => {
-        const timeout = setTimeout(() => {
-          closed = true;
-          shutdown.abort();
-        }, closeFlushMs);
-        timeout.unref();
         try {
-          await Promise.allSettled([pending ?? Promise.resolve(), capture.close(closeFlushMs)]);
+          await Promise.allSettled([
+            within(pending, closeFlushMs, () => {
+              closed = true;
+              shutdown.abort();
+            }),
+            capture.close(closeFlushMs),
+          ]);
         } finally {
-          clearTimeout(timeout);
           finishClose();
         }
       })();

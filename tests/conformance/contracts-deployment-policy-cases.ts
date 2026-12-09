@@ -1,3 +1,7 @@
+import {
+  sandboxNetworkGrantsWithinCeiling,
+  deploymentNetworkDisjointFromCredentials,
+} from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -1350,3 +1354,68 @@ export function registerDeploymentPolicyCases(): void {
     );
   });
 }
+
+test("hostname wildcard ceilings preserve label boundaries, subjects and port coverage", () => {
+  const grant = (
+    host: string,
+    from = 443,
+    to = from,
+  ): Extract<DeploymentRequestMatch, { binary: string }> => ({
+    binary: "/usr/bin/curl",
+    host,
+    ports: [{ from, to }],
+  });
+  const ceiling = [grant("build-*.example.test", 443), grant("build-*.example.test", 444)];
+  for (const host of ["build-a.example.test", "build-prod*.example.test"]) {
+    assert.equal(sandboxNetworkGrantsWithinCeiling([grant(host, 443, 444)], ceiling), true);
+  }
+  for (const host of [
+    "build-a.extra.example.test",
+    "build-a.example.test.evil",
+    "*.example.test",
+    "build-**.example.test",
+  ]) {
+    assert.equal(sandboxNetworkGrantsWithinCeiling([grant(host)], ceiling), false, host);
+  }
+  assert.equal(
+    sandboxNetworkGrantsWithinCeiling(
+      [{ ...grant("build-a.example.test"), binary: "/usr/bin/git" }],
+      ceiling,
+    ),
+    false,
+  );
+  assert.equal(
+    sandboxNetworkGrantsWithinCeiling([grant("build-a.example.test", 445)], ceiling),
+    false,
+  );
+  assert.equal(
+    sandboxNetworkGrantsWithinCeiling([grant("build-a*.example.test")], [grant("*.example.test")]),
+    true,
+  );
+  assert.equal(
+    sandboxNetworkGrantsWithinCeiling(
+      [grant("build.example.test")],
+      [grant("build*.example.test")],
+    ),
+    true,
+  );
+  // Overlapping prefix and suffix patterns need not contain one another.
+  const publicRequest = {
+    ...grant("build-*.example.test"),
+    requestPolicy: { type: "http", method: "GET", path: "/**" },
+  } as const;
+  const injection = {
+    bindingRef: "secret",
+    allowedRequests: [
+      { ...grant("*-prod.example.test"), presentation: { header: "authorization" } },
+    ],
+  } as const;
+  assert.equal(deploymentNetworkDisjointFromCredentials([publicRequest], [injection]), false);
+  assert.equal(
+    deploymentNetworkDisjointFromCredentials(
+      [{ ...publicRequest, host: "other.example.test" }],
+      [injection],
+    ),
+    true,
+  );
+});

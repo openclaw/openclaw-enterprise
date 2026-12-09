@@ -21,6 +21,7 @@ import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composit
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -148,6 +149,7 @@ async function controlledRetirementTransport(
               "openclaw.dev/namespace-id": namespaceId,
             },
           },
+          status: { phase: "WORKSPACE_PHASE_ACTIVE" },
         },
       };
     },
@@ -155,14 +157,19 @@ async function controlledRetirementTransport(
       const entry = sandboxes.get(String(request.name));
       return entry && { sandbox: entry.sandbox };
     },
-    DeleteSandbox: (request) => {
+    StopSandbox: (request) => {
+      assert.equal((request.workspace_scope as Wire).workspace, workspace);
+      const entry = sandboxes.get(String(request.name));
+      if (!entry) {
+        return undefined;
+      }
       if (sandboxCleanupRefused) {
-        throw Object.assign(new Error("Controlled Sandbox cleanup refusal"), {
+        throw Object.assign(new Error("Controlled Sandbox stop refusal"), {
           code: grpc.status.FAILED_PRECONDITION,
         });
       }
-      sandboxes.delete(String(request.name));
-      return { outcome: "DELETION_OUTCOME_COMPLETED" };
+      entry.sandbox.status = { phase: "SANDBOX_PHASE_STOPPED" };
+      return { sandbox: entry.sandbox };
     },
     GetSandboxPolicyStatus: (request) => {
       const entry = sandboxes.get(String(request.sandbox));
@@ -451,7 +458,9 @@ async function controlledRetirementTransport(
       assert.ok(revision.credentialDeployment && revision.sandboxPolicy);
       const { bindings, injectionPolicies } = revision.credentialDeployment;
       const request = injectionPolicies[0]!.allowedRequests[0]!;
-      const { admitted } = stagedCredentialPolicies(
+      // The fixture starts after activation. Keep the create-time idle baseline so the
+      // real Driver can verify the policy before it removes an attached Provider route.
+      const { idle, admitted } = stagedCredentialPolicies(
         { version: 1, network_policies: revision.sandboxPolicy.defaults },
         revision,
         revision.sandboxPolicy,
@@ -473,6 +482,7 @@ async function controlledRetirementTransport(
             "openclaw.dev/agent-id": revision.agentId,
             "openclaw.dev/revision-id": revision.id,
             "openclaw.dev/configuration-id": revision.configurationId,
+            "openclaw.dev/managed-policy-baseline-v1": openShellPolicyBaselineDigest(idle),
           },
         },
         spec: {
@@ -2808,6 +2818,10 @@ test(
       await request("POST", `${base}/agents/${dedicatedId}/stop`, undefined, 202);
       const result = await waitForStopWork(dedicatedId);
       assert.equal(result.state, "succeeded", result.reason_code ?? "");
+      // Stop preserves the same managed Sandbox for replacement, not final deletion.
+      const stopped = nativeTransport.sandbox(sandboxName)!;
+      assert.equal((stopped.metadata as Wire).id, sandboxId);
+      assert.equal((stopped.status as Wire).phase, "SANDBOX_PHASE_STOPPED");
     });
     const nativeProvider = openShellProviderName(nativeSource.id);
     assert.equal(
@@ -3668,9 +3682,9 @@ test(
             );
             assert.equal(audit[0].count, 0);
 
-            // On replay, confirmed removal of the exact Sandbox revokes this Agent's access even
-            // when the target ConfigMap vanished with the Namespace. The Source owner retires any
-            // remaining workspace Provider copy separately when the Source itself is retired.
+            // On replay, the Worker can confirm that the exact Sandbox has stopped even when
+            // the target ConfigMap vanished with the Namespace. Per-Agent revocation does not
+            // imply that the Source-owned Provider was retired.
             nativeTransport.sandboxCleanupRefused = false;
             await request("POST", `${mixedAgentPath}/stop`, undefined, 202);
             const retried = await waitForStopWork(
@@ -3678,7 +3692,9 @@ test(
               "the mixed Agent Stop work to settle",
             );
             assert.equal(retried.state, "succeeded", retried.reason_code ?? "");
-            assert.equal(nativeTransport.sandbox(mixedSandboxName), undefined);
+            const stoppedSandbox = nativeTransport.sandbox(mixedSandboxName)!;
+            assert.equal((stoppedSandbox.metadata as Wire).id, mixedSandboxId);
+            assert.equal((stoppedSandbox.status as Wire).phase, "SANDBOX_PHASE_STOPPED");
             const revoked = await state.read((view) =>
               view.credentialSources.findCredentialWithdrawal(
                 namespaceId,

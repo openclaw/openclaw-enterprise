@@ -38,15 +38,15 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     tests/integration/openshell-token-service-git-agent-real.test.ts
   ```
 
-- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable service-mode Installation. Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
+- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable [managed OpenShell Installation](../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution). Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
 
 - Run [`openshell-token-service-git-renewal-agent`](../../scripts/ci/test-suites/openshell-token-service-git-renewal-agent.json)
   to check automatic renewal in a running Dedicated OpenClaw Sandbox. Allow
   about two hours. The test makes model calls and reads Git repositories.
   It never pushes or opens a pull request.
 
-  1. Configure [OpenShell custody](../reference/credential-sources/openshell.md#github-app-custody)
-     on a disposable Installation with `integrationMode: service`. Check
+  1. Set up a disposable [managed OpenShell Installation](../reference/drivers/kubernetes-openshell-compute.md#configure-managed-execution).
+     Configure [GitHub App custody](../reference/credential-sources/openshell.md#github-app-custody). Check
      [Sandbox storage permissions](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
      and remove any default network rule that overlaps the managed GitHub
      routes. If a private CA signs the [Envoy certificate](../reference/gateway-routing.md#native-node-endpoint),
@@ -108,7 +108,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   - The full suite also tests Source management and interrupted registration. Enable reveal on the disposable Gateway to verify Client Secrets.
 - Run [`openshell-token-service-renewable`](../../scripts/ci/test-suites/openshell-token-service-renewable.json) with the same disposable Gateway and PostgreSQL. Enable Workspace Secrets, operator authentication and Secret reveal. Supply a test issuer certificate valid for `127.0.0.1` and its key. Both the Gateway and Node must trust its CA. The Gateway must reach the test process directly over loopback. The suite exercises OAuth consent, shared Client rotation and automatic renewal with controlled issuers. Device authorization uses a synthetic issuer. The GitHub App case checks installation URL restrictions, signing key rotation, Gateway renewal, interrupted registration and automatic retirement.
   To verify [configured Git](../reference/credential-sources/openshell.md#github-app-custody) independently, leave Secret reveal disabled on the disposable Gateway, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED=1` and run only `tests/integration/postgres-openshell-github-app.test.ts` with the same test settings.
-- Run [`openshell-token-service-agent`](../../scripts/ci/test-suites/openshell-token-service-agent.json) to check live model access, rotation and withdrawal on a Dedicated Agent. Prepare an isolated development Installation with a controller, worker, PostgreSQL, Kubernetes Compute on a disposable k3d cluster, private Agent routing and [OpenShell custody](../reference/credential-sources/openshell.md). Use stock OpenShell 0.1.11 and a pinned [runtime image](openshell.md#test-setup-and-cleanup). Set `drivers.sandbox.configuration.sandboxNamePrefix` to `os`. Supply the loopback OCC URL and Gateway management certificates. The service key must be able to list Agents, manage the Configuration and Source, deploy the Agent, send chat requests and delete the test resources.
+- Run [`openshell-token-service-agent`](../../scripts/ci/test-suites/openshell-token-service-agent.json) to check live model access, rotation and withdrawal on a Dedicated Agent. Prepare an isolated development Installation with a controller, worker, PostgreSQL, Kubernetes Compute on a disposable k3d cluster, private Agent routing and [OpenShell custody](../reference/credential-sources/openshell.md). Use stock OpenShell 0.1.11 and a pinned [runtime image](openshell.md#test-setup-and-cleanup). Supply the loopback OCC URL and Gateway management certificates. The service key must be able to list Agents, manage the Configuration and Source, deploy the Agent, send chat requests and delete the test resources.
 
   Use a Namespace with no Agents. Supply its ID, a disposable Source ID and an authorized model in the manifest variables. **Both cases delete the Source during cleanup, even if deployment fails.**
 
@@ -183,6 +183,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
+- [`sandbox-github-actions`](sandbox-github-actions.md): real OpenShell and Strands Box Agents download logs and artifacts with managed credentials. The runner compares bytes with independent references.
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)
   with HTTP chat. Supply the loopback OCC URL (`127.0.0.1` or `[::1]`),
@@ -193,8 +194,10 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   can apply. To verify substitution, match the reported SHA-256 challenge
   to an authenticated Responses request at a controlled TLS origin with
   a synthetic key.
+
   - To test GitHub reads, use a dedicated, idle test Agent with a staged Source. Select **Read** on one private test repository. Leave a second test repository in the same App installation outside the selection. Verify both issues exist. Use real GitHub or a controlled HTTPS origin that requires the expected credential.
   - After deployment, give the selected issue a fresh title of `BOX_READ_` followed by 32 random lowercase hexadecimal digits. Keep it out of prompts, the workspace and prior conversations. Set `OCC_TEST_STRANDS_STOCK_WITNESS_SHA256` to the SHA-256 of those title bytes without a newline. Set `OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE` and `OCC_TEST_STRANDS_STOCK_DENIED_ISSUE` to the respective lowercase `https://github.com/owner/repo/issues/number` URLs.
   - Use an operator already authorized to read the Harness Pod and run `kubectl exec` in its trusted launcher on this disposable installation. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_PROVIDER_TENANT` (Kubernetes namespace) and `OCC_TEST_STRANDS_STOCK_POD`. Keep this access outside the Agent.
   - The test checks the installed skill against this checkout and asks the Agent to use it in two more chats. It checks the private title and fresh Box decisions for both GET requests in the same run. The journal stays in the Pod. Inspect the tool trace separately to verify which skill and client the Agent used. On a controlled origin, also verify authenticated arrival for the first issue and no request for the second.
+
 - [`provider-cutover`](../../scripts/ci/test-suites/provider-cutover.json) requires a disposable, active dedicated Agent with namespace-local Harness routing, its tenant on local k3d, and an authenticated loopback OCC CLI. The [test](../../tests/integration/provider-cutover-real.test.ts) deploys a new revision, temporarily denies its Harness Deployment, verifies that the Gateway has no candidate route, then releases the hold and checks the activated route.

@@ -1,8 +1,9 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import type { OutgoingHttpHeaders } from "node:http";
-import { request, type Agent } from "node:https";
+import type { Agent } from "node:https";
 
 import { prepareRuntimeAuditContent } from "./protected-content.ts";
+import { postJson, within } from "./transport.ts";
 
 export type RuntimeCaptureContentKind = Parameters<typeof prepareRuntimeAuditContent>[0];
 
@@ -73,47 +74,7 @@ const MAX_QUEUE_ITEMS = 64;
 const MAX_ENVELOPE_BYTES = 8 * 1024 * 1024;
 const POLICY_REFRESH_MS = 5000;
 const POLICY_MAX_AGE_MS = 15000;
-
-async function within(promise: Promise<void> | undefined, ms: number): Promise<void> {
-  if (!promise || ms <= 0) {
-    return;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      promise,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function send(
-  url: URL,
-  headers: OutgoingHttpHeaders,
-  agent: Agent,
-  body: string,
-  signal: AbortSignal,
-): Promise<{ status: number | undefined; data: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request(url, { method: "POST", headers, agent, signal }, (res) => {
-      let data = "";
-      res.on("data", (chunk: Buffer | string) => {
-        if (data.length < 2048) {
-          const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-          data += text.slice(0, 2048 - data.length);
-        }
-      });
-      res.on("end", () => resolve({ status: res.statusCode, data }));
-      res.on("error", reject);
-    });
-    req.on("error", reject);
-    req.end(body);
-  });
-}
+const MAX_POLICY_RESPONSE_BYTES = 2048;
 
 function parsePolicySnapshot(raw: string): RuntimeCapturePolicySnapshot {
   const value: unknown = JSON.parse(raw);
@@ -235,7 +196,14 @@ export function createRuntimeCaptureDelivery(
     const batch = gapBatch;
     reporting = (async () => {
       try {
-        const response = await send(gapUrl, headers, agent, JSON.stringify(batch), signal);
+        const response = await postJson({
+          url: gapUrl,
+          headers,
+          agent,
+          body: JSON.stringify(batch),
+          signal,
+          maxBodyBytes: 0,
+        });
         if (response.status === 204 && gapBatch === batch) {
           gapBatch = undefined;
         }
@@ -261,13 +229,14 @@ export function createRuntimeCaptureDelivery(
           gap(true, item.count, item.eventId);
         }
       }
-      const response = await send(
-        policyUrl,
+      const response = await postJson({
+        url: policyUrl,
         headers,
         agent,
-        "{}",
-        AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]),
-      );
+        body: "{}",
+        signal: AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]),
+        maxBodyBytes: MAX_POLICY_RESPONSE_BYTES,
+      });
       if (response.status !== 200) {
         throw new Error("policy unavailable");
       }
@@ -338,13 +307,18 @@ export function createRuntimeCaptureDelivery(
           item.inFlight = true;
           status =
             (
-              await send(
-                contentUrl,
+              await postJson({
+                url: contentUrl,
                 headers,
                 agent,
-                open(item.sealed),
-                AbortSignal.any([stop.signal, deliveryStop.signal, AbortSignal.timeout(2000)]),
-              )
+                body: open(item.sealed),
+                signal: AbortSignal.any([
+                  stop.signal,
+                  deliveryStop.signal,
+                  AbortSignal.timeout(2000),
+                ]),
+                maxBodyBytes: 0,
+              })
             ).status ?? 0;
           if (status >= 500 || status === 408) {
             item.uncertain = true;

@@ -476,7 +476,13 @@ function errorSchema(document: unknown, operationList: Entry[]) {
       "details",
     ),
   );
-  return detailed.find((schema) => field(schema, "$ref")) ?? detailed[0] ?? schemas[0];
+  return (
+    detailed.find(
+      (schema) => optionalField(resolveSchema(schema, document), "title") === "ErrorResponse",
+    ) ??
+    detailed[0] ??
+    schemas[0]
+  );
 }
 
 function generatedComment() {

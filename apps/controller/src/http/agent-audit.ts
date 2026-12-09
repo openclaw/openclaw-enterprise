@@ -1,4 +1,3 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import {
   auditContentCipher,
   type AuditContentSecret,
@@ -22,12 +21,11 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AuthenticatedSession, ControllerAuth } from "../auth/index.ts";
 import { readAgentAuditMessage } from "../gateway/audit-message-client.ts";
 import { failure } from "./errors.ts";
+import { createSealedCursorCodec, sealedCursorScope } from "./sealed-cursor.ts";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const CURSOR_LIFETIME_MS = 15 * 60 * 1000;
 const DEFAULT_PAGE_LIMIT = 50;
-const NONCE_LENGTH = 12;
-const TAG_LENGTH = 16;
 
 interface AgentAuditRead {
   readonly controller: OpenClawController;
@@ -182,58 +180,24 @@ interface AuditCursor {
 }
 
 export function createAgentAuditReader(secret: string) {
-  const key = createHmac("sha256", secret).update("occ-agent-audit-cursor-v1").digest();
-
-  function readCursor(token: string, scope: Buffer, limit?: number): AuditCursor {
-    try {
-      const bytes = Buffer.from(token, "base64url");
-      if (bytes.toString("base64url") !== token || bytes.length <= NONCE_LENGTH + TAG_LENGTH) {
-        throw new Error();
-      }
-      const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, NONCE_LENGTH));
-      decipher.setAAD(scope);
-      decipher.setAuthTag(bytes.subarray(NONCE_LENGTH, NONCE_LENGTH + TAG_LENGTH));
-      const value = JSON.parse(
-        Buffer.concat([
-          decipher.update(bytes.subarray(NONCE_LENGTH + TAG_LENGTH)),
-          decipher.final(),
-        ]).toString("utf8"),
-      ) as AuditCursor;
-      if (
-        !Number.isSafeInteger(value.expiresAt) ||
-        Date.now() >= value.expiresAt ||
-        (limit !== undefined && limit !== value.limit)
-      ) {
-        throw new Error();
-      }
-      return value;
-    } catch {
-      throw failure(400, "INVALID_REQUEST", "The Agent audit cursor is invalid or expired.");
-    }
-  }
-
-  function writeCursor(value: AuditCursor, scope: Buffer): string {
-    const nonce = randomBytes(NONCE_LENGTH);
-    const cipher = createCipheriv("aes-256-gcm", key, nonce);
-    cipher.setAAD(scope);
-    const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
-    return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString("base64url");
-  }
+  const cursorCodec = createSealedCursorCodec<AuditCursor>({
+    secret,
+    purpose: "occ-agent-audit-cursor-v1",
+    invalidMessage: "The Agent audit cursor is invalid or expired.",
+  });
 
   return async (input: AgentAuditRead): Promise<void> => {
     const { controller, auth, session, actorId, namespaceId, agentId, request, reply } = input;
     const query = request.query as AgentAuditQuery;
     const projectionVersion: 5 | 6 =
       query.projectionVersion === "6" ? 6 : AGENT_AUDIT_PROJECTION_VERSION;
-    const scope = Buffer.from(
-      JSON.stringify([
-        projectionVersion,
-        controller.installation.id,
-        namespaceId,
-        agentId,
-        actorId,
-        session.id,
-      ]),
+    const scope = sealedCursorScope(
+      projectionVersion,
+      controller.installation.id,
+      namespaceId,
+      agentId,
+      actorId,
+      session.id,
     );
     const pageLimit = query.limit === undefined ? undefined : Number(query.limit);
     const selectWindow = () => {
@@ -241,7 +205,11 @@ export function createAgentAuditReader(secret: string) {
         if (query.end !== undefined) {
           throw failure(400, "INVALID_REQUEST", "Do not use end with an Agent audit cursor.");
         }
-        return readCursor(query.cursor, scope, pageLimit);
+        return cursorCodec.open(
+          query.cursor,
+          scope,
+          (value) => pageLimit === undefined || pageLimit === value.limit,
+        );
       }
       const now = Date.now();
       const selectedEnd = query.end === undefined ? now : Date.parse(query.end);
@@ -300,7 +268,7 @@ export function createAgentAuditReader(secret: string) {
       events: page.events,
       nextCursor:
         page.hasNextPage && last !== undefined
-          ? writeCursor(
+          ? cursorCodec.seal(
               {
                 start,
                 end,
