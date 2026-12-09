@@ -8301,6 +8301,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [133, "GRANT"],
                 [132, "CREATE FUNCTION"],
                 [131, "CREATE FUNCTION"],
                 [130, "CREATE FUNCTION"],
@@ -8377,6 +8378,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preAuditReviewWithholding") {
+          // Fail the final grant after backfill and both read views, then retry from 0135.
+          failAt = "IF to_regclass('occ.audit_archive_read_members') IS NULL THEN RETURN; END IF;";
         } else if (history === "preAuditArchive") {
           // Abort the purge replacement after the archive tables, trigger and functions exist.
           failAt =

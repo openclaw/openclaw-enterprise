@@ -841,10 +841,7 @@ test("production Helm values example renders the backendless default chart", too
       ({ name, secret }) => name === "database-ca" && secret?.secretName === "occ-rds-ca",
     ),
   );
-  assert.deepEqual(
-    objects.filter(({ kind }) => kind === "Secret"),
-    [],
-  );
+  assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
   assert.ok(!objects.some(({ metadata }) => metadata.name.endsWith("-api-chatgpt-egress")));
 });
 
@@ -2276,10 +2273,7 @@ test(
     assert.ok(!stdout.includes("OCC_INTERNAL_API_"));
     assert.ok(!stdout.includes("internal-admission"));
     assert.ok(!stdout.includes("bearer-token"));
-    assert.deepEqual(
-      objects.filter(({ kind }) => kind === "Secret"),
-      [],
-    );
+    assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
     assert.ok(
       objects.some(
         ({ kind, metadata }) => kind === "NetworkPolicy" && metadata.name.endsWith("default-deny"),
@@ -2503,10 +2497,7 @@ test(
     const workerPod = findResourceByComponent(objects, "Deployment", "worker").spec.template.spec;
     assert.ok(!workerPod.volumes.some(({ name }) => name === "chatgpt-admin"));
     assert.ok(!workerPod.containers[0].volumeMounts.some(({ name }) => name === "chatgpt-admin"));
-    assert.deepEqual(
-      objects.filter(({ kind }) => kind === "Secret"),
-      [],
-    );
+    assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
 
     // Operators bind the limited API role inside individual tenants; no cluster-wide binding is emitted.
     const roles = objects.filter(({ kind }) => kind === "ClusterRole");
@@ -2577,10 +2568,7 @@ test(
         assert.ok(!(container.env ?? []).some(({ name }) => signInEnv.test(name)));
       }
     }
-    assert.deepEqual(
-      objects.filter(({ kind }) => kind === "Secret"),
-      [],
-    );
+    assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
   },
 );
 
@@ -3531,9 +3519,9 @@ test(
       configured.some(({ kind }) => kind === "ConfigMap"),
       false,
     );
-    assert.deepEqual(
-      configured.filter(({ kind }) => kind === "Secret"),
-      [],
+    assert.equal(
+      configured.some(({ kind }) => kind === "Secret"),
+      false,
     );
   },
 );

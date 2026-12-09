@@ -1631,8 +1631,8 @@ test(
               ],
             );
           const archived = (await seed(1105, 0)).rows;
-          // Put a full batch of tied v6-only events between the linked turn and
-          // the next v5 row. A full v5 page still needs to scan for its lookahead.
+          // A v5 lookahead must also get past a dense, already published v6
+          // prefix with no SQL bodies visible to the application role.
           const authorization = before6.find(
             (event) =>
               event.event === "runtime_activity" &&
@@ -1644,7 +1644,7 @@ test(
             `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
              SELECT 'aud_'||gen_random_uuid(),$1,'runtime_activity',$2,$3,$4,'agent',$5,'success',
                $6::jsonb || jsonb_build_object('attemptId',gen_random_uuid()::text)
-             FROM generate_series(1,129) RETURNING id`,
+             FROM generate_series(1,16384) RETURNING id`,
             [
               end,
               template.actorId,
@@ -1654,25 +1654,25 @@ test(
               authorizationRecord.details,
             ],
           );
-          const prefixIds = prefix.rows.map((row) => row.id).sort();
-          const lastId = prefixIds.at(-1)!;
-          await worker.runOnce();
-          assert.equal(worker.progress().reasonCode, null);
-          await member(lastId);
-          assert.equal(
-            (
-              await pool.query(
-                "SELECT count(*)::int n FROM occ.audit_archive_read_members WHERE event_id=ANY($1::text[])",
-                [archived.map((row) => row.id)],
-              )
-            ).rows[0].n,
-            1105,
-          );
+          const publishedIds = [...archived, ...prefix.rows].map((row) => row.id);
+          assert.equal(publishedIds.length, 1105 + 16384);
+          // A slow host can need more than one bounded writer pass.
+          let indexedCount = 0;
+          for (let pass = 0; pass < 4 && indexedCount < publishedIds.length; pass++) {
+            await worker.runOnce();
+            assert.equal(worker.progress().reasonCode, null);
+            const indexed = await pool.query(
+              "SELECT count(*)::int n FROM occ.audit_archive_read_members WHERE event_id=ANY($1::text[])",
+              [publishedIds],
+            );
+            indexedCount = indexed.rows[0].n;
+          }
+          assert.equal(indexedCount, publishedIds.length);
           assert.equal(
             (
               await pool.query(
                 "SELECT count(*)::int n FROM occ.audit_events WHERE id=ANY($1::text[])",
-                [archived.map((row) => row.id)],
+                [publishedIds],
               )
             ).rows[0].n,
             0,

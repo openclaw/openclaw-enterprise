@@ -773,6 +773,11 @@ test(
             OCC_AUTH_SECRET: authSecret,
             OCC_AUTH_BASE_URL: authBaseURL,
             OCC_AGENT_NATIVE_ADMIN_DOMAIN: nativeAdmin.domain,
+            OCC_CHART_AUDIT_ARCHIVE: JSON.stringify({
+              namespace: "fixture",
+              locationId: "primary",
+            }),
+            OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE: join(passwordDirectory, "absent-archive-key"),
           }),
           (error) => error !== cleanupError && record(error).code === "EADDRINUSE",
         );
@@ -1440,6 +1445,13 @@ test(
                       OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT: "true",
                     },
               ),
+              // The projected credential can arrive after startup. An unarchived
+              // page and ordinary Agent work must still succeed without the file.
+              auditArchive: {
+                locationId: "primary",
+                url: new URL("/internal/audit-archive/status", endpoint).href,
+              },
+              auditArchiveReadCredentialFile: join(passwordDirectory, "absent-archive-key"),
               poolMax: 1,
             };
             const isolated =
