@@ -18,6 +18,7 @@ import {
 } from "../ports/credential-sources.ts";
 import type { NamespaceRepository } from "../ports/namespaces.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
+import { retiringSuccessors } from "./postgres-revisions.ts";
 import type { PostgresClient } from "./postgres-audit-client.ts";
 import {
   databaseError,
@@ -642,15 +643,7 @@ export function postgresCredentialSources(
                        AND binding.value #>> '{source,id}' = $2
                    ))
                  AND NOT EXISTS (
-                   SELECT 1 FROM occ.agent_revisions AS retired_by
-                   JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
-                     AND completed.agent_id = retired_by.agent_id AND completed.revision_id = retired_by.id
-                     AND completed.idempotency_key = 'agent_revision:' || retired_by.id || ':reconcile'
-                     AND completed.state = 'succeeded'
-                     AND completed.reason_code IN ('REVISION_ACTIVATED', 'REVISION_ALREADY_ACTIVE')
-                   WHERE retired_by.namespace_id = predecessor.namespace_id
-                     AND retired_by.agent_id = predecessor.agent_id
-                     AND retired_by.revision_number > predecessor.revision_number
+                   ${retiringSuccessors}
                      AND retired_by.revision_number <= active.revision_number
                  )
              ) OR EXISTS (

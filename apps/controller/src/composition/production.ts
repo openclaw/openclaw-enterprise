@@ -69,6 +69,8 @@ export interface ProductionConfig {
   readonly authBaseURL: string;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
+  readonly scimSource?: string;
+  readonly scimBaseURL?: string;
   /** OCC_AUTH_PASSWORD_SIGN_IN=recovery-only; requires GitHub, Google or OIDC sign-in. */
   readonly passwordSignIn?: "recovery-only";
   readonly clientAddress?: ClientAddressConfiguration;
@@ -296,6 +298,8 @@ export async function composeProduction(
       defaultUserGroupIds: controller.defaultUserGroupIds,
       ...(config.google === undefined ? {} : { google: config.google }),
       ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
+      ...(config.scimSource === undefined ? {} : { scimSource: config.scimSource }),
+      ...(config.scimBaseURL === undefined ? {} : { scimBaseURL: config.scimBaseURL }),
       ...(config.passwordSignIn === undefined ? {} : { passwordSignIn: config.passwordSignIn }),
       ...(config.logger === undefined
         ? {}

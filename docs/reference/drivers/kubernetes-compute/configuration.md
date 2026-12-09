@@ -197,8 +197,8 @@ UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
 Installation-private Secrets in a separate Namespace. Use a dedicated API key
-and omit `kubernetes.stockLauncher.agentGrants`. Startup rejects managed Source
-grants with this binding.
+and omit the Strands Box Credential Proxy. Startup rejects managed delivery
+with this guarded tenant binding.
 
 ```yaml
 stockTenantAdmission:

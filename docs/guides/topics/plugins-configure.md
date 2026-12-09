@@ -71,10 +71,13 @@ Gateway can select a same-name workspace skill over the imported skill.
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
-   Agent's **Plugins** tab. In **Configure plugins**, select the release.
-   On Codex, choose a release with text skills and leave server bindings off.
-   An API key works for imported skills. Clear any native Codex selections first. On OpenClaw, for each server you enable,
-   select an approved Source, then [load and select tools](#configure-a-hosted-mcp-plugin).
+   Agent's **Plugins** tab. On OpenClaw, select the release in **Configure plugins**;
+   for each server you enable, select an approved Source, then
+   [load and select tools](#configure-a-hosted-mcp-plugin). On Codex, list
+   eligible text-skill releases with `catalog: "namespace"`, leave server
+   bindings off, and enter `occ-import:<digest>` with `{"enabled": true}` in
+   **Plugin selections JSON** or via the API. An API key works for imported
+   skills. Clear any native Codex selections first.
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release on OpenClaw, check both. If a skill gives an unexpected result, check

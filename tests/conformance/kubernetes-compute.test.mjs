@@ -29,6 +29,7 @@ import {
   kubernetesGatewayNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
 import {
   NETWORK_PROFILE_LABEL,
   ORDINARY_NETWORK_PROFILE,
@@ -1177,9 +1178,10 @@ for (const { name, ...auth } of [
 }
 
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
-  for (const [harnessId, publicationAllowed, direct = false] of [
+  // A revision deployed before pull request creation moved to every process keeps gh.
+  for (const [harnessId, publicationAllowed, direct = false, retainedGh = false] of [
     ["codex", false],
-    ["codex", true],
+    ["codex", true, false, true],
     ["openclaw", true],
     ["openclaw", true, true],
   ]) {
@@ -1272,7 +1274,13 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         ];
         const repositoryRequests = [
           ...openShellRepositoryCredentialRequests(grants),
-          ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
+          ...(publicationAllowed
+            ? [
+                githubPullRequestCreationRequest("octo/project", {
+                  binary: retainedGh ? "/usr/local/bin/gh" : "/**",
+                }),
+              ]
+            : []),
         ];
         const configuration = createHarnessConfiguration(harnessId, "gpt-5");
         // A caller can also list a home directory. OpenShell must leave its contents alone.
@@ -9439,7 +9447,7 @@ test("channel callbacks use only the active revision and withdraw when the domai
   assert.ok(get("HTTPRoute"));
 });
 
-test("managed Strands Box accepts pre-default immutable Gateway ConfigMaps across upgrade while rejecting tampering", async () => {
+test("managed Strands Box requires canonical skills.allowBundled in immutable Gateway ConfigMaps", async () => {
   const cases = [
     { name: "model-only", repository: false, publicationAllowed: false },
     {
@@ -9457,6 +9465,9 @@ test("managed Strands Box accepts pre-default immutable Gateway ConfigMaps acros
       explicitAllowBundled: ["weather"],
     },
   ];
+  const isInvalidGatewayConfigMap = (error) =>
+    error instanceof OwnershipFailure &&
+    /Refusing invalid immutable Kubernetes ConfigMap gateway-/.test(error.message);
   for (const scenario of cases) {
     const { staged, deployment, sourceId, proxy, sandbox, fixture, prepare } =
       await stagedStockFixture();
@@ -9612,60 +9623,49 @@ test("managed Strands Box accepts pre-default immutable Gateway ConfigMaps acros
       }
     }
 
-    // Construct the pre-default immutable document rendered before allowBundled: [] was injected.
-    const earlier = structuredClone(rendered);
-    if (scenario.repository || scenario.userSkills !== undefined) {
-      delete earlier.skills.allowBundled;
-    } else {
-      delete earlier.skills;
-    }
-    const kept = {
-      ...structuredClone(current),
-      data: { ...current.data, "openclaw.json": JSON.stringify(earlier) },
-    };
-    fixture.objects.set(documentKey, structuredClone(kept));
-    const writesBefore = fixture.writes.length;
-    if (scenario.explicitAllowBundled !== undefined) {
-      // Explicit allowBundled selections always rendered as submitted and must not be dropped.
-      await assert.rejects(
-        fixture.prepare(revision, prepare),
-        /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
-      );
-    } else {
-      await runPrepare();
-      assert.deepEqual(
-        fixture.objects.get(documentKey).data,
-        kept.data,
-        `${scenario.name}: pre-default immutable document stays untouched`,
-      );
-    }
+    // Re-preparing with the canonical immutable Gateway ConfigMap succeeds without rewriting it.
+    const writesBeforeCanonical = fixture.writes.length;
+    await runPrepare();
     assert.equal(
-      fixture.writes.slice(writesBefore).some(({ kind }) => kind === "ConfigMap"),
+      fixture.writes.slice(writesBeforeCanonical).some(({ kind }) => kind === "ConfigMap"),
       false,
-      `${scenario.name}: an immutable gateway document is never rewritten`,
+      `${scenario.name}: canonical immutable gateway document is never rewritten`,
     );
 
-    // Tampering with allowBundled or another field is always rejected.
-    const tamperedBundled = structuredClone(rendered);
-    tamperedBundled.skills = { ...tamperedBundled.skills, allowBundled: ["github"] };
+    // Missing allowBundled (including pre-default documents) fails explicitly with OwnershipFailure.
+    const missingAllowBundled = structuredClone(rendered);
+    if (scenario.repository || scenario.userSkills !== undefined) {
+      delete missingAllowBundled.skills.allowBundled;
+    } else {
+      delete missingAllowBundled.skills;
+    }
     fixture.objects.set(documentKey, {
       ...structuredClone(current),
-      data: { ...current.data, "openclaw.json": JSON.stringify(tamperedBundled) },
+      data: { ...current.data, "openclaw.json": JSON.stringify(missingAllowBundled) },
     });
-    await assert.rejects(
-      fixture.prepare(revision, prepare),
-      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    const writesBeforeMissing = fixture.writes.length;
+    await assert.rejects(fixture.prepare(revision, prepare), isInvalidGatewayConfigMap);
+    assert.equal(
+      fixture.writes.slice(writesBeforeMissing).some(({ kind }) => kind === "ConfigMap"),
+      false,
+      `${scenario.name}: an invalid immutable gateway document is never rewritten`,
     );
 
-    const tamperedBind = structuredClone(earlier);
-    tamperedBind.gateway = { ...tamperedBind.gateway, bind: "loopback" };
+    // Altered allowBundled or another field fails explicitly with OwnershipFailure.
+    const alteredBundled = structuredClone(rendered);
+    alteredBundled.skills = { ...alteredBundled.skills, allowBundled: ["github"] };
     fixture.objects.set(documentKey, {
       ...structuredClone(current),
-      data: { ...current.data, "openclaw.json": JSON.stringify(tamperedBind) },
+      data: { ...current.data, "openclaw.json": JSON.stringify(alteredBundled) },
     });
-    await assert.rejects(
-      fixture.prepare(revision, prepare),
-      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
-    );
+    await assert.rejects(fixture.prepare(revision, prepare), isInvalidGatewayConfigMap);
+
+    const alteredBind = structuredClone(rendered);
+    alteredBind.gateway = { ...alteredBind.gateway, bind: "loopback" };
+    fixture.objects.set(documentKey, {
+      ...structuredClone(current),
+      data: { ...current.data, "openclaw.json": JSON.stringify(alteredBind) },
+    });
+    await assert.rejects(fixture.prepare(revision, prepare), isInvalidGatewayConfigMap);
   }
 });
