@@ -16,12 +16,17 @@ If OCC runs outside Helm, follow [external routing](#outside-helm).
 1. Follow the [upgrade checklist](upgrade-checklist.md). Save the installed
    chart, images, values, Installation YAML and recovery evidence privately.
    Record the serving Agent revisions, exact routes, ports and policy owners.
-2. Block affected public traffic at every ingress. Close the entire public
+2. Before you withdraw a private route or stop its Agent, disable automatic
+   reconnection on an authorized test client. While the Agent revision still
+   serves traffic, open a WebSocket through the trusted private route.
+   Confirm that the serving revision answers a read request. Keep this
+   WebSocket open through the change. Keep the service key in its protected store.
+3. Block affected public traffic at every ingress. Close the entire public
    port if necessary. Keep it closed on failure. Before withdrawing a callback,
    disable dependent transports or stop their Agents. Before disabling routing
    entirely, stop routed Agents and verify cleanup while Compute still has
    access to the old Gateway.
-3. **Before preflight**, inspect saved Configuration drafts, including shared
+4. **Before preflight**, inspect saved Configuration drafts, including shared
    drafts and those of stopped Agents. In the Console
    [Configuration tab](../console/configuration-plugins-and-files.md#configuration-tab),
    select **Edit Configuration**. Under `mcp.apps`, delete explicit copies of
@@ -29,7 +34,7 @@ If OCC runs outside Helm, follow [external routing](#outside-helm).
    them. Keep independent settings and select **Save Configuration**. Leave
    immutable revisions intact. A stale value can block a rename or direct browsers to
    an old origin after removal. Review other pending draft changes before deployment.
-4. Check [domain, certificate and peer requirements](../../reference/gateway-routing.md#public-domains).
+5. Check [domain, certificate and peer requirements](../../reference/gateway-routing.md#public-domains).
    Stage DNS and trust without admitting public traffic. Keep private access
    available for verification.
 
@@ -185,10 +190,14 @@ with matching settings. Direct access omits the entire routing block.
    forwards new connections to the retired Agent revision. Test only if the
    destination is still trusted. Use an authorized test client with valid
    credentials to repeat a previously successful read over a new connection.
-   Keep the service key in its protected store. If a replacement uses the
-   same URL, confirm that the expected Agent revision answered.
-   Separately check whether existing WebSocket connections still reach the
-   retired revision. Record skipped or inconclusive checks as unverified.
+   If a replacement uses the same URL, confirm that the expected Agent
+   revision answered.
+
+   Separately, record whether the WebSocket you opened during preparation
+   closed. If it remains open and the destination is still trusted, repeat
+   the read on that same connection. Record whether the retired revision
+   still answers. Mark skipped or inconclusive checks as unverified,
+   including when you could not establish the original WebSocket.
 
 4. Reopen only verified destinations. On failure keep ingress closed and use
    [upgrade recovery](production-upgrade-recovery.md) to check the installed
