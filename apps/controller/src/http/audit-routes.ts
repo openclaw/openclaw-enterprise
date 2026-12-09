@@ -14,6 +14,7 @@ import type {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
+import { archiveStatus } from "../audit-archive/status.ts";
 import type { ControllerAuth } from "../auth/index.ts";
 import {
   createAgentAuditReader,
@@ -219,15 +220,7 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
         if (operation.operationId === "getInstallationAuditStorageStatus") {
           const initial = await controller.installationAuditStorageStatus(context.actorId, fence);
           if (options.auditArchiveStatus === undefined) {
-            return {
-              ...initial,
-              archive: {
-                state: "disabled",
-                locationId: null,
-                availableBytes: null,
-                totalBytes: null,
-              },
-            };
+            return { ...initial, archive: await archiveStatus(undefined) };
           }
           const archive = await options.auditArchiveStatus();
           // Status I/O crosses the service boundary; check the session and exact grant again.
