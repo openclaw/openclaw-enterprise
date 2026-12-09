@@ -21,7 +21,7 @@ function checkedQueueEvent(event: WorkerEvent): QueueEvent {
   return event;
 }
 
-async function seedActiveAndFailedNativeExposureRevisions(fixture: RevisionFixture) {
+export async function seedActiveAndFailedNativeExposureRevisions(fixture: RevisionFixture) {
   const sandboxDriverId = "native-sandbox";
   const nativeHarness = {
     ...fixture.productionHarness,

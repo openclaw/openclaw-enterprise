@@ -16,6 +16,20 @@ import {
 } from "./postgres-worker-revision-fixture-exit-cases.ts";
 import { yieldSerialWorkToOtherAgent } from "./postgres-worker-revision-serial-work-case.ts";
 import {
+  overlapPassesAcrossAgents,
+  fenceNamespaceAndAgentPassesInSameNamespace,
+  keepSettlingPassExclusiveAfterLeaseExpiry,
+  keepCancelledProvisioningSettlingBeforeAgentDeletion,
+  keepOverlappingPassEvidenceApart,
+  requireActiveWorkPassStore,
+  endOptionalWaitsOnlyWhenEverySlotIsBusy,
+  runSweepsBetweenPasses,
+  capHeartbeatLivenessDuringSweepHold,
+  releaseSweepHoldAfterTimeoutWithoutLivenessProbe,
+  paceClaimsAfterFailedPassResolvesFalse,
+  interruptEverySlotOnShutdown,
+} from "./postgres-worker-revision-claim-slots-cases.ts";
+import {
   reportReadinessWithoutRepositoryCredentials,
   resumeWorkAfterSilentConnection,
   reportProgressThroughOutage,
@@ -86,6 +100,78 @@ test(
   "a revision pass learns when another Agent's Work is waiting for the serial worker",
   { ...requiresPostgres, timeout: 30_000 },
   (context) => yieldSerialWorkToOtherAgent(context, setup),
+);
+
+test(
+  "worker claim slots run passes for different Agents at the same time",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => overlapPassesAcrossAgents(context, setup),
+);
+
+test(
+  "worker claim slots serialize Namespace work against Agent work in the same Namespace",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => fenceNamespaceAndAgentPassesInSameNamespace(context, setup),
+);
+
+test(
+  "worker claim slots keep an expired pass exclusive until its Driver call settles",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => keepSettlingPassExclusiveAfterLeaseExpiry(context, setup),
+);
+
+test(
+  "worker claim slots keep cancelled provisioning exclusive before Agent deletion settles",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => keepCancelledProvisioningSettlingBeforeAgentDeletion(context, setup),
+);
+
+test(
+  "worker claim slots keep each overlapping pass's evidence apart",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => keepOverlappingPassEvidenceApart(context, setup),
+);
+
+test(
+  "worker pass state throws unconditionally outside an active WorkPass store",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => requireActiveWorkPassStore(context, setup),
+);
+
+test(
+  "worker claim slots end an optional Compute wait only when every slot is busy",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => endOptionalWaitsOnlyWhenEverySlotIsBusy(context, setup),
+);
+
+test(
+  "worker claim slots run the sweeps between passes, also on a saturated queue",
+  { ...requiresPostgres, timeout: 60_000 },
+  (context) => runSweepsBetweenPasses(context, setup),
+);
+
+test(
+  "worker sweep hold bounds draining heartbeat liveness refreshes",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => capHeartbeatLivenessDuringSweepHold(context, setup),
+);
+
+test(
+  "unsupervised worker releases sweep hold after timeout so healthy slots keep dispatching",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => releaseSweepHoldAfterTimeoutWithoutLivenessProbe(context, setup),
+);
+
+test(
+  "worker claim slots apply pollIntervalMs failure pacing when a claimed pass resolves false",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => paceClaimsAfterFailedPassResolvesFalse(context, setup),
+);
+
+test(
+  "a graceful shutdown interrupts the pass of every worker claim slot",
+  { ...requiresPostgres, timeout: 30_000 },
+  (context) => interruptEverySlotOnShutdown(context, setup),
 );
 
 test(

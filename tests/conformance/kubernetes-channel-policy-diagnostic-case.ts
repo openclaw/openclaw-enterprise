@@ -237,11 +237,24 @@ export async function checkChannelPolicyDiagnostic() {
     worker["workOrigins"].set(claim, performance.now());
     const prepare = async (pass: number, message: string) => {
       worker["deployTimings"].beginPass(claim.idempotencyKey);
-      await assert.rejects(worker["prepareRevision"](claim, revision, prepareContext), { message });
-      worker["emitRevisionCompletion"](
-        claim,
-        { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" },
-        undefined,
+      await worker["passes"].run(
+        {
+          outcome: "retry",
+          prepared: undefined,
+          untouchedCandidate: undefined,
+          refusalWait: undefined,
+          stopYielded: false,
+        },
+        async () => {
+          await assert.rejects(worker["prepareRevision"](claim, revision, prepareContext), {
+            message,
+          });
+          worker["emitRevisionCompletion"](
+            claim,
+            { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" },
+            undefined,
+          );
+        },
       );
       const completed = JSON.parse(output.at(-1)!);
       assert.equal(completed.event, "worker.completed");

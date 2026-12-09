@@ -1145,6 +1145,10 @@
                     "label": "Reconciliation"
                   },
                   {
+                    "page": "reference/controller/concurrency",
+                    "label": "Worker Concurrency"
+                  },
+                  {
                     "page": "reference/platform-repositories",
                     "label": "Data and Storage"
                   },

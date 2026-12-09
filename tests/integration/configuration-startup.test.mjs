@@ -624,13 +624,21 @@ test("production embedded replacements preserve their active Service across fail
       },
     });
 
+  const inPass = (work) =>
+    worker.passes.run(
+      {
+        outcome: "success",
+        prepared: undefined,
+        untouchedCandidate: undefined,
+        refusalWait: undefined,
+        stopYielded: false,
+      },
+      work,
+    );
+
   // Preparation must leave the currently serving selector untouched before CAS.
-  const observation = await worker.observeRevision(
-    claim,
-    candidate,
-    predecessor,
-    predecessor.id,
-    authContext,
+  const observation = await inPass(() =>
+    worker.observeRevision(claim, candidate, predecessor, predecessor.id, authContext),
   );
   assert.deepEqual(service.spec.selector, activeSelector);
   assert.deepEqual(serviceWrites, []);
@@ -672,7 +680,7 @@ test("production embedded replacements preserve their active Service across fail
         retry: async (_claim, reason) => retries.push(reason),
       },
     );
-  await worker.finalizeRevision(claim, observation);
+  await inPass(() => worker.finalizeRevision(claim, observation));
   // Admission order: the Namespace before the Agent.
   assert.deepEqual(locks, [
     ["namespace", namespaceId, { includeDeleted: true }],
@@ -694,13 +702,15 @@ test("production embedded replacements preserve their active Service across fail
 
   // The pointer moved before the compare-and-set: the same retry, and the same log.
   activeAgent.activeRevisionId = `rev_production-${harness.mode}-newer`;
-  await worker.finalizeRevision(claim, observation);
+  await inPass(() => worker.finalizeRevision(claim, observation));
   assert.equal(compareAndSetAttempts, 1);
   assert.deepEqual(retries, Array(2).fill({ code: "ACTIVE_REVISION_CHANGED" }));
   assert.deepEqual(completed(), [lostRace, lostRace]);
 
   // The pointer moved after activation committed it: completion retries and logs that retry too.
-  await worker.completeActivatedRevision(claim, { ...observation, revision: candidate });
+  await inPass(() =>
+    worker.completeActivatedRevision(claim, { ...observation, revision: candidate }),
+  );
   assert.deepEqual(retries, Array(3).fill({ code: "ACTIVE_REVISION_CHANGED" }));
   assert.deepEqual(completed(), [lostRace, lostRace, lostRace]);
   activeAgent.activeRevisionId = predecessor.id;
@@ -747,7 +757,9 @@ test("production embedded replacements preserve their active Service across fail
     { name: kubernetesNamespaceName(namespaceId), plane: "execution" },
     inactiveSelector,
   ).spec.selector;
-  const initial = await worker.observeRevision(claim, candidate, undefined, undefined, authContext);
+  const initial = await inPass(() =>
+    worker.observeRevision(claim, candidate, undefined, undefined, authContext),
+  );
   assert.equal(initial.outcome, "success");
   assert.equal(initial.code, "REVISION_ACTIVATED");
   assert.equal(Object.hasOwn(initial, "expectedActiveRevisionId"), false);
