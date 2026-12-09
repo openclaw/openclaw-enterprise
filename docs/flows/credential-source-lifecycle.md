@@ -182,15 +182,15 @@ OCC checks exact Source permission and dispatches static replacement to TokenSer
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
-Before each push, TokenService authorizes recipient Agent `operate`. Static and OAuth pushes check only the pushed Source (a lost grant elsewhere is that Source's withdrawal); GitHub App pushes check every active binding. Denials refuse delivery (`iam_authorization_denied`).
+Source-wide updates (static replacement, OAuth maintenance, GitHub renewal) omit `recipient` so Proxy updates every serving copy. Before each push, TokenService authorizes recipient Agent `operate`: static and OAuth pushes check only the pushed Source (a lost grant elsewhere is that Source's withdrawal), while GitHub App pushes check every active binding (`iam_authorization_denied` on denial).
 
-With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each Provider’s recipients and resource version before resolving the Source, and rechecks recipients before writing against that version (withdrawal can still race with the write). For matching Source versions, Proxy re-lists recipients after resolution and checks authorization and serving receipts without rewriting; versionless repairs rewrite copies until the version changes. Earlier writes stand.
+With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each Provider’s recipients and resource version before resolving, and rechecks before writing (withdrawal can still race). For matching versions, Proxy re-lists recipients after resolution and checks authorization and serving receipts without rewriting; versionless repairs rewrite until the version changes. Earlier writes stand.
 
-For rotating OAuth and GitHub tokens, [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts) reads the refresh Secret before resolving the token, rechecking authority and re-reading both on conflict.
+For rotating OAuth and GitHub tokens, [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts) reads the refresh Secret before resolving, rechecking authority and re-reading on conflict.
 
-With OpenShell custody, TokenService updates the authoritative Workspace Provider, Proxy checks its new resource version, and OpenShell updates attached Sandboxes.
+With OpenShell custody, TokenService updates the Workspace Provider, Proxy checks its resource version, and OpenShell updates attached Sandboxes.
 
-Delivery failure leaves committed material in custody: PATCH audits update and failure separately and returns `503 DEPENDENCY_UNAVAILABLE`; OAuth keeps the old schedule due and retries the committed version without re-exchanging the grant.
+Delivery failure leaves committed material in custody: PATCH audits update and failure separately (`503 DEPENDENCY_UNAVAILABLE`); OAuth keeps the schedule due and retries without re-exchanging.
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
@@ -217,9 +217,9 @@ OCC retries retirement after deployment-created Git Sources lose their last bloc
 
 `apps/controller/src/http/credential-sources.ts:pushAgentCredentials`, `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
-OCC selects unwithdrawn bindings from the active revision and checks caller `agent:operate`, exact `credential_source:update`, and Agent `credential_source:operate` for the whole request before notifying Proxy. Principal denials request restored access and name only selected or readable Sources.
+`POST .../credentials/push` selects unwithdrawn active-revision bindings and checks caller `agent:operate`, `credential_source:update`, and Agent `credential_source:operate` upfront. Principal denials request restored access and name only selected or readable Sources.
 
-OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update (which can affect other Agents sharing that Provider) and verifies serving receipts, including stale targets at the same version. With OpenShell custody, Proxy checks Provider and renewal status; verify delivery in the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source (see [verification scope](../reference/credential-sources.md#implementation-status)).
+OCC sends Proxy each authorized Source with `recipient: { agentId, revisionId }` (no `version`) and a TokenService-bound resolver. Per-recipient Proxies can scope retries to that revision (Stock Strands Box filtering remains a deferred follow-up; see [notification scope](../reference/drivers/credential-proxy.md#update-notification-scope)). Shared-provider Proxies such as OpenShell still check every attached Sandbox on the shared Provider, retry the conditional update, and verify serving receipts (including stale same-version targets); with OpenShell custody, Proxy checks Provider and renewal status. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source (see [verification scope](../reference/credential-sources.md#implementation-status)).
 
 #### Retire the Source
 

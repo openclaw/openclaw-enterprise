@@ -33,7 +33,8 @@ to trace a change from admission to enforcement.
 ## Interface
 
 The public [contracts entry point](../../../packages/contracts/src/index.ts)
-exports `CredentialProxyDriver`. The [Driver source](../../../packages/contracts/src/drivers/credential-proxy/index.ts)
+exports `CredentialProxyDriver`, `CredentialUpdateNotification`, and
+`CredentialUpdateRecipient`. The [Driver source](../../../packages/contracts/src/drivers/credential-proxy/index.ts)
 defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 ### Properties
@@ -74,16 +75,39 @@ an exact scheme or username.
 
 ### Methods
 
-| Method                                                               | Requirement | Caller and behavior                                                                                                                                                                                    |
-| -------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| <a id="method-deployproxy"></a>`deployProxy`                         | Required    | Compute prepares Proxy resources for the Namespace, revision, network policy, and injection policies; returns any required routing configuration.                                                      |
-| <a id="method-configuredeployment"></a>`configureDeployment`         | Required    | The Worker supplies the target reported by Compute, admitted bindings, exact Source resolvers, and injection policies. The Proxy rejects a mismatched target before resolving and returns projections. |
-| <a id="method-getdeploymentstatus"></a>`getDeploymentStatus`         | Required    | Compute checks the target's expected configuration, policy, serving copies, and versions without reloading or repairing them.                                                                          |
-| <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
-| <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
+| Method                                                               | Requirement | Caller and behavior                                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="method-deployproxy"></a>`deployProxy`                         | Required    | Compute prepares Proxy resources for the Namespace, revision, network policy, and injection policies; returns any required routing configuration.                                                                                                              |
+| <a id="method-configuredeployment"></a>`configureDeployment`         | Required    | The Worker supplies the target reported by Compute, admitted bindings, exact Source resolvers, and injection policies. The Proxy rejects a mismatched target before resolving and returns projections.                                                         |
+| <a id="method-getdeploymentstatus"></a>`getDeploymentStatus`         | Required    | Compute checks the target's expected configuration, policy, serving copies, and versions without reloading or repairing them.                                                                                                                                  |
+| <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                                                                                  |
+| <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService or OCC notifies the Proxy of an update for one Source, optionally scoped to one `recipient`. With no matching delivery resource, the Proxy does nothing; otherwise it resolves only when transfer is needed and confirms affected serving copies. |
 
 OpenShell prepares admitted HTTP and managed MCP projections with one Provider
 per projection. See [current support and limits](../credential-sources.md#implementation-status).
+
+### Update notification scope
+
+`CredentialUpdateNotification` carries `sourceRef`, optional `version`, and
+optional `recipient` (`CredentialUpdateRecipient`: `{ agentId, revisionId }`):
+
+- **Omitted `recipient` (Source-wide):** TokenService omits `recipient` for
+  Source-wide updates such as static replacement, OAuth maintenance, and GitHub
+  token renewal. The Proxy updates every serving copy for the Source.
+- **Exact Agent revision (`recipient` present):** Agent-scoped delivery retries
+  (`POST .../credentials/push`) pass the locked active Agent revision as
+  `recipient` without `version`. Per-recipient Proxies can scope delivery and
+  authorization checks to that exact revision instead of fanning out to sibling
+  Agents sharing the Source.
+- **Shared-provider Proxies:** Shared-provider Proxies such as OpenShell mutate
+  one shared Provider object and must still enforce recipient authorization and
+  readiness checks across every Sandbox attached to that Provider even when
+  `recipient` is present.
+
+The contract exposes `recipient` context now, while per-recipient filtering in
+Stock Strands Box remains a deferred follow-up (currently
+`StrandsBoxCredentialProxyDriver` still scans and checks every staged rotating
+copy for the Source).
 
 ### Startup write dispatch
 
@@ -196,8 +220,10 @@ prove that a running Harness consumed the credential.
 | Deployment stays unready                  | Compare the target, policy, bindings and credential versions with the expected values. | Correct the mismatch. Confirm readiness with `getDeploymentStatus`.                                                                      |
 | Delivery failed after OCC saved an update | Check each Source result and the Agent’s access.                                       | Fix the cause and [retry delivery to the Agent](../credential-sources.md#retry-credential-delivery). Expect `succeeded` for each Source. |
 
-A delivery retry uses the current stored credential and can affect other
-Agents bound to the Source. Check each result even when the API returns HTTP 200.
+A delivery retry uses the current stored credential and still affects other
+Agents bound to the Source on shared-provider Proxies (and current Stock Strands
+Box until per-recipient filtering lands). Check each result even when the API
+returns HTTP 200.
 
 ## Implementations
 

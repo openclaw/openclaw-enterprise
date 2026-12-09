@@ -21,7 +21,12 @@ import { createAgentCredentialRetry } from "../../packages/occ/src/agent-credent
 import type { AuthorizationSnapshot } from "../../packages/occ/src/controller-authority.ts";
 import type { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
 import type { PlatformUnitOfWork } from "../../packages/occ/src/ports/platform-unit-of-work.ts";
-import { type UpdateAgentInput, type CreateAgentInput } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  ResourceStateConflictError,
+  type UpdateAgentInput,
+  type CreateAgentInput,
+} from "../../packages/occ/src/index.ts";
 import { registerAndSelectDrivers } from "../helpers/development.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
@@ -355,6 +360,9 @@ export function registerAgentAdmissionCases(): void {
     const notifications: CredentialUpdateNotification[] = [];
     const audited: AuditEvent[] = [];
     const failure: { sourceId: string | undefined } = { sourceId: undefined };
+    let mutateDeliveredNotification = false;
+    let currentAgent = agent;
+    let currentRevision = revision;
 
     // Simulate a per-recipient proxy that serves both the target Agent and a stopping sibling
     // sharing the same Source. Without recipient scoping, fan-out would fail on the sibling.
@@ -371,7 +379,10 @@ export function registerAgentAdmissionCases(): void {
         signal: AbortSignal,
       ) {
         signal.throwIfAborted();
-        notifications.push(notification);
+        notifications.push({
+          sourceRef: { ...notification.sourceRef },
+          ...(notification.recipient ? { recipient: { ...notification.recipient } } : {}),
+        });
         const matchingTargets = notification.recipient
           ? stagedTargets.filter(
               (target) =>
@@ -381,6 +392,15 @@ export function registerAgentAdmissionCases(): void {
           : stagedTargets;
         if (matchingTargets.some((target) => !target.healthy)) {
           throw new Error("Sibling target is stopping or withdrawn.");
+        }
+        if (mutateDeliveredNotification) {
+          (notification.sourceRef as { id: string }).id = "cs_mutated";
+          if (notification.recipient) {
+            (notification.recipient as { agentId: string; revisionId: string }).agentId =
+              siblingAgentId;
+            (notification.recipient as { agentId: string; revisionId: string }).revisionId =
+              siblingRevisionId;
+          }
         }
         await resolveCredential();
       },
@@ -398,6 +418,7 @@ export function registerAgentAdmissionCases(): void {
         signal: AbortSignal,
       ) {
         signal.throwIfAborted();
+        assert.notEqual(instance.sourceRef.id, "cs_mutated");
         if (instance.sourceRef.id === failure.sourceId) {
           throw new Error("expired token");
         }
@@ -406,8 +427,8 @@ export function registerAgentAdmissionCases(): void {
     } as unknown as TokenServiceDriver;
     const unitOfWork = {
       namespaces: { lockNamespace: async () => namespace },
-      agents: { lockAgent: async () => agent },
-      revisions: { findRevision: async () => revision },
+      agents: { lockAgent: async () => currentAgent },
+      revisions: { findRevision: async () => currentRevision },
       credentialSources: {
         listCredentialWithdrawals: async () => [],
         lockCredentialSource: async (_ns: string, id: string) => sourcesById.get(id),
@@ -457,12 +478,14 @@ export function registerAgentAdmissionCases(): void {
     ]);
 
     notifications.length = 0;
+    mutateDeliveredNotification = true;
     failure.sourceId = sourceBId;
     const all = await retry.pushAgentCredentials(
       administrator,
       { namespaceId, agentId, sources: "all" },
       audit,
     );
+    mutateDeliveredNotification = false;
     assert.deepEqual(all, [
       { sourceId: sourceAId, outcome: "succeeded" },
       { sourceId: sourceBId, outcome: "resolution_failed" },
@@ -478,5 +501,23 @@ export function registerAgentAdmissionCases(): void {
       },
     ]);
     assert.equal(audited.length, 5);
+
+    notifications.length = 0;
+    currentAgent = { ...agent, desiredRuntimeState: "stopped" } as unknown as Agent;
+    await assert.rejects(
+      () =>
+        retry.pushAgentCredentials(administrator, { namespaceId, agentId, sources: "all" }, audit),
+      ResourceStateConflictError,
+    );
+    assert.equal(notifications.length, 0);
+
+    currentAgent = agent;
+    currentRevision = { ...revision, id: siblingRevisionId } as unknown as AgentRevision;
+    await assert.rejects(
+      () =>
+        retry.pushAgentCredentials(administrator, { namespaceId, agentId, sources: "all" }, audit),
+      DependencyUnavailableError,
+    );
+    assert.equal(notifications.length, 0);
   });
 }

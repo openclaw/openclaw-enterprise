@@ -94,7 +94,12 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
         agent.id,
         agent.activeRevisionId,
       );
-      if (revision === undefined) {
+      if (
+        revision === undefined ||
+        revision.namespaceId !== namespace.id ||
+        revision.agentId !== agent.id ||
+        revision.id !== agent.activeRevisionId
+      ) {
         throw new DependencyUnavailableError("The active Agent revision is unavailable.");
       }
       const deployment = revision.credentialDeployment;
@@ -166,14 +171,17 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
         }
         const signal = AbortSignal.timeout(dependencies.timeoutMs);
         await proxy.notifyCredentialUpdated(
-          { sourceRef: source.sourceRef, recipient },
+          {
+            sourceRef: { ...source.sourceRef },
+            recipient: { agentId: recipient.agentId, revisionId: recipient.revisionId },
+          },
           async () => {
             try {
               return await dependencies
                 .tokenService(source.tokenServiceInstanceId)
                 .resolveCredential(
                   {
-                    sourceRef: source.sourceRef,
+                    sourceRef: { ...source.sourceRef },
                     tokenServiceInstanceId: source.tokenServiceInstanceId,
                   },
                   signal,
