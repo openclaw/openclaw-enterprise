@@ -20,7 +20,6 @@ spec:
       app.kubernetes.io/name: openclaw-enterprise
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
       app.kubernetes.io/component: audit-archive
-  {{- if not $archive.existingClaim }}
   persistentVolumeClaimRetentionPolicy:
     whenDeleted: Retain
     whenScaled: Retain
@@ -41,7 +40,6 @@ spec:
         resources:
           requests:
             storage: {{ $archive.size | quote }}
-  {{- end }}
   template:
     metadata:
       labels:
@@ -92,12 +90,6 @@ spec:
             periodSeconds: 2
           {{- end }}
         {{- end }}
-      {{- if $archive.existingClaim }}
-      volumes:
-        - name: archive
-          persistentVolumeClaim:
-            claimName: {{ $archive.existingClaim | quote }}
-      {{- end }}
 {{- range $headless := list false true }}
 ---
 apiVersion: v1

@@ -145,7 +145,7 @@ def validate_archive_transition(baseline, candidate):
             "installed archive settings are invalid")
     require(isinstance(after, dict) and type(after.get("enabled")) is bool,
             "archive transitions require an explicit boolean enabled setting")
-    allowed = {"enabled", "locationId", "size", "storageClass", "existingClaim"}
+    allowed = {"enabled", "locationId", "size", "storageClass"}
     require(not (set(after) - allowed), "archive transition contains unknown settings")
     if not after["enabled"]:
         require({key: value for key, value in after.items() if key != "enabled"} ==
@@ -153,10 +153,6 @@ def validate_archive_transition(baseline, candidate):
                 "disabling archive storage may change only enabled")
     else:
         require(not before.get("enabled"), "archive settings on an enabled installation are protected")
-        if before.get("existingClaim"):
-            require(after.get("existingClaim") == before["existingClaim"]
-                    and after.get("locationId", "primary") == before.get("locationId", "primary"),
-                    "preserve the configured archive claim and location on re-enablement")
 
 
 ARCHIVE_NAME = "openclaw-enterprise-audit-archive"
@@ -185,11 +181,10 @@ def verify_archive_identity(directory, candidate, release, namespace, kubeconfig
             "select auditArchive.enabled explicitly as true or false")
     if not archive.get("enabled"):
         return None
-    name = archive.get("existingClaim") or ARCHIVE_CLAIM
+    name = ARCHIVE_CLAIM
     location = archive.get("locationId", "primary")
-    require(isinstance(name, str) and re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", name)
-            and isinstance(location, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", location)
-            and archive.get("existingClaim") != ARCHIVE_CLAIM, "archive selection is invalid")
+    require(isinstance(location, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", location),
+            "archive selection is invalid")
     before = load(directory / "before-helm-status.json")
     manifest = before.get("manifest", "")
     records = [doc for doc in (documents(manifest.encode()) if manifest.strip() else [])
@@ -207,17 +202,12 @@ def verify_archive_identity(directory, candidate, release, namespace, kubeconfig
             require(live and archive_owned(live, release)
                     and contains(live["metadata"].get("annotations", {}), identity),
                     "live archive identity differs from the deployed predecessor")
-    # The StatefulSet's retained PVC is absent from Helm's manifest. An operator
-    # claim must not silently replace it when re-enabling storage.
-    if name != ARCHIVE_CLAIM:
-        require(not archive_get("persistentvolumeclaim", ARCHIVE_CLAIM, kubeconfig, context, namespace),
-                "retained archive claim conflicts with the selected volume")
     selected = archive_get("persistentvolumeclaim", name, kubeconfig, context, namespace)
     # Bind the first observation before another render can fail. Every retry,
     # rollback and resume shares this immutable receipt, even across attempts.
     receipt = directory / "archive-claim.json"
     if selected is None:
-        require(not (required or records or archive.get("existingClaim") or receipt.exists() or receipt.is_symlink()),
+        require(not (required or records or receipt.exists() or receipt.is_symlink()),
                 "previously selected archive claim is absent")
         return None
     metadata = selected["metadata"]
@@ -225,17 +215,16 @@ def verify_archive_identity(directory, candidate, release, namespace, kubeconfig
     require(metadata.get("name") == name and metadata.get("uid")
             and not metadata.get("deletionTimestamp") and spec.get("volumeMode", "Filesystem") == "Filesystem",
             "archive claim conflicts with the selected volume or is being deleted")
-    if name == ARCHIVE_CLAIM:
-        require(archive_owned(selected, release) and spec.get("accessModes") == ["ReadWriteOnce"]
-                and metadata.get("annotations", {}).get("openclaw.dev/archive-location-id") == location,
-                "retained archive claim owner or location differs")
-        # A PVC may have grown since the immutable claim template was created.
-        size = spec.get("resources", {}).get("requests", {}).get("storage")
-        require(resource_quantities_match([[size, str(archive.get("size", "10Gi"))]], allow_expansion=True),
-                "archive claim storage must be at least the initial request")
-        storage_class = archive.get("storageClass")
-        require(not storage_class or ("" if storage_class == "-" else storage_class) == (spec.get("storageClassName") or ""),
-                "retained archive claim StorageClass differs")
+    require(archive_owned(selected, release) and spec.get("accessModes") == ["ReadWriteOnce"]
+            and metadata.get("annotations", {}).get("openclaw.dev/archive-location-id") == location,
+            "retained archive claim owner or location differs")
+    # A PVC may have grown since the immutable claim template was created.
+    size = spec.get("resources", {}).get("requests", {}).get("storage")
+    require(resource_quantities_match([[size, str(archive.get("size", "10Gi"))]], allow_expansion=True),
+            "archive claim storage must be at least the initial request")
+    storage_class = archive.get("storageClass")
+    require(not storage_class or ("" if storage_class == "-" else storage_class) == (spec.get("storageClassName") or ""),
+            "retained archive claim StorageClass differs")
     stage_json(receipt, {"name": name, "uid": metadata["uid"], "release": release,
                          "namespace": namespace, "locationId": location}, "archive claim identity changed")
     volume = spec.get("volumeName")

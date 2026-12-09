@@ -304,7 +304,6 @@ export function registerInstallationRecoveryCases({
     locationId: "custom-archive",
     size: "24Gi",
     storageClass: "private",
-    existingClaim: "",
   };
 
   async function archiveSet(settings = archiveSettings) {

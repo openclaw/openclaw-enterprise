@@ -10,7 +10,6 @@ collection unchanged. OCE does not move or remove PostgreSQL events in this rele
 | `auditArchive.enabled`       | `false`   | Start the archive service and report its availability to administrators.                       |
 | `auditArchive.size`          | `10Gi`    | Initial storage request. Choose a size before provisioning. The chart cannot resize the claim. |
 | `auditArchive.storageClass`  | empty     | Use the cluster default, a named class, or `-` for no class.                                   |
-| `auditArchive.existingClaim` | empty     | Mount an existing private claim without creating one.                                          |
 | `auditArchive.locationId`    | `primary` | Stable internal directory identifier. Keep it with the disk.                                   |
 
 ## Choose and keep a disk
@@ -20,8 +19,7 @@ the StatefulSet's `ReadWriteOnce` claim template. Disabling storage, uninstallin
 or rolling back to a revision without the StatefulSet retires the writer and
 retains this claim. Re-enable with the same release, namespace, location ID,
 size and class. Keep a defaulted class omitted, even if the claim now lists a
-named class. For an operator-owned claim, supply the same `existingClaim`
-every time. Use a dedicated filesystem that supports file locks, hard links,
+named class. Use a dedicated filesystem that supports file locks, hard links,
 directory sync and writes by UID and GID 1000.
 
 Helm checks live ownership and refuses conflicting selections when it can query
@@ -60,8 +58,8 @@ retrying with unchanged values.
 For an [interrupted installation](../../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
 or [coordinated upgrade](../../guides/deploy/production-upgrade-recovery.md),
 reconcile the original attempt first. [Same-candidate rollback](../../guides/deploy/production-helm-recovery.md)
-requires the original bound claim. Never replace a claim recorded by recovery,
-an operator-owned claim, or a previously bound disk. If its history is uncertain,
+requires the original bound claim. Never replace a claim recorded by recovery
+or a previously bound disk. If its history is uncertain,
 stop and verify it with the storage administrator.
 
 For a direct Helm rollout with a wrong initial size or class, use these steps

@@ -308,12 +308,10 @@ test("enabled upgrades, re-enablement and reinstall keep the same disk and rejec
       { "auditArchive.size": "2Gi" },
       { "auditArchive.locationId": "primary" },
       { "auditArchive.storageClass": "different" },
-      { "auditArchive.existingClaim": "other" },
-      { "auditArchive.existingClaim": claimName },
     ]) {
       await assert.rejects(
         upgradeWithLookup(records, { ...settings, ...change }, upgrade),
-        /archive claim|archive.locationId|existingClaim|archive.storageClass/i,
+        /archive claim|archive.locationId|archive.storageClass/i,
       );
     }
   }
@@ -420,29 +418,6 @@ test("active claim templates distinguish default, classless and explicit Storage
   }
 });
 
-test("an operator claim stays mounted across upgrades and cannot be swapped", async () => {
-  const selected = {
-    ...enabled,
-    "auditArchive.existingClaim": "operator-archive",
-    "auditArchive.locationId": "west",
-  };
-  const set = named(await chart(selected), "StatefulSet", archiveName)!;
-  assert.equal(set.spec.volumeClaimTemplates, undefined);
-  assert.equal(
-    set.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName,
-    "operator-archive",
-  );
-  assert.deepEqual(
-    named(await upgradeWithLookup([set], selected), "StatefulSet", archiveName),
-    set,
-  );
-  await assert.rejects(upgradeWithLookup([set], enabled), /preserve the active archive claim/);
-  await assert.rejects(
-    upgradeWithLookup([set], { ...selected, "auditArchive.existingClaim": "other" }),
-    /preserve the active archive claim/,
-  );
-});
-
 test("archive configuration rejects ambiguous enablement and malformed storage inputs", async () => {
   await assert.rejects(
     renderProductionChart({ "auditArchive.enabled": "auto" }),
@@ -458,10 +433,6 @@ test("archive configuration rejects ambiguous enablement and malformed storage i
       /positive/,
     );
   }
-  await assert.rejects(
-    renderProductionChart({ ...enabled, "auditArchive.existingClaim": "bad/name" }),
-    /existingClaim/,
-  );
 });
 
 test("Argo bootstrap and verify opt-in renders stay within the supplied AppProject", async () => {
