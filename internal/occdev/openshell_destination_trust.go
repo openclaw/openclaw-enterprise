@@ -59,3 +59,12 @@ func (r *runner) configureOpenShellDestinationTrust(ctx context.Context, state *
 		"--kube-context", "k3d-"+state.Cluster, "--reuse-values", "--wait", "--timeout", timeout.String(),
 		"--set-string=supervisor.network.additionalCaConfigMapName="+name)
 }
+
+// openShellDestinationTrustRequired reports whether this start must stage the
+// private Gateway CA for inspected workspace-node connections into the bundled
+// OpenShell release. An external gateway runs no bundled release in this
+// cluster — the Helm upgrade this step performs targets the profile's own — so
+// its operator configures the equivalent supervisor trust on their gateway.
+func openShellDestinationTrustRequired(state *developmentState, assets *openShellDevelopmentAssets, routingPodCIDR string) bool {
+	return routingPodCIDR != "" && assets != nil && state.openShellExternal == nil
+}

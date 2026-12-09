@@ -34,12 +34,12 @@ const manifests = [
   { format: "claude", path: ".claude-plugin/plugin.json" },
   { format: "codex", path: ".codex-plugin/plugin.json" },
 ] as const;
-const codexMarketplace = ".agents/plugins/marketplace.json";
-export const MARKETPLACE_INDEX_PATHS: readonly string[] = [
-  codexMarketplace,
-  ".claude-plugin/marketplace.json",
-  "marketplace.json",
-];
+const marketplaces = [
+  { format: "codex", path: ".agents/plugins/marketplace.json" },
+  { format: "claude", path: ".claude-plugin/marketplace.json" },
+  { format: "agent-plugins", path: "marketplace.json" },
+] as const;
+export const MARKETPLACE_INDEX_PATHS: readonly string[] = marketplaces.map(({ path }) => path);
 export const PLUGIN_MANIFEST_PATHS: readonly string[] = manifests.map(({ path }) => path);
 type Fields = Record<string, unknown>;
 type PackageFile = { bytes: Buffer; executable: boolean };
@@ -233,26 +233,13 @@ function schemaRoot(files: Files): string {
 }
 
 function marketplaceIndexes(files: Files, root: string) {
-  return MARKETPLACE_INDEX_PATHS.filter((path) => files.has(root + path));
-}
-
-function applicableMarketplaceIndexes(files: Files, root: string) {
-  const applicable: string[] = [];
-  if (files.has(root + codexMarketplace)) {
-    applicable.push(codexMarketplace);
-  }
-  if (files.has(root + ".claude-plugin/marketplace.json")) {
-    applicable.push(".claude-plugin/marketplace.json");
-  } else if (files.has(root + "marketplace.json")) {
-    applicable.push("marketplace.json");
-  }
-  return applicable;
+  return marketplaces.filter(({ path }) => files.has(root + path));
 }
 
 function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
-  if (!MARKETPLACE_INDEX_PATHS.includes(indexPath)) {
+  const format =
+    marketplaces.find(({ path }) => path === indexPath)?.format ??
     invalid("Unsupported marketplace index path.");
-  }
   const index = decodeJson(indexBytes) ?? invalid("A marketplace index must be a JSON object.");
   if (!Array.isArray(index.plugins) || index.plugins.length > maxEntries) {
     invalid("A marketplace must contain a list of at most 4096 plugins.");
@@ -272,9 +259,9 @@ function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
     if (!entry) {
       invalid("The selected marketplace entry is missing or ambiguous.");
     }
-    const codex = indexPath === codexMarketplace;
     const descriptor = asRecord(entry.source);
-    const source = codex && descriptor?.source === "local" ? descriptor.path : entry.source;
+    const source =
+      format === "codex" && descriptor?.source === "local" ? descriptor.path : entry.source;
     if (typeof source !== "string" || (source !== "." && !source.startsWith("./"))) {
       invalid(
         "This marketplace entry requires a separate package. Upload the resolved package to inspect it.",
@@ -283,7 +270,7 @@ function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
     const dir = source === "./" || source === "." ? "" : safePath(source) + "/";
     return { dir, entry };
   }
-  return { entries, byName, select };
+  return { format, entries, byName, select };
 }
 
 /** Resolve a pinned repository's local source before retaining any package files. */
@@ -323,7 +310,7 @@ function readMarketplace({ files, directories }: Archive, root: string, path: st
     const selected = index.select(name);
     const dir = root + selected.dir;
     if (
-      path === codexMarketplace &&
+      index.format === "codex" &&
       !files.has(dir + ".codex-plugin/plugin.json") &&
       !files.has(dir + "plugin.json")
     ) {
@@ -339,7 +326,11 @@ function readMarketplace({ files, directories }: Archive, root: string, path: st
 
 function selectedEntry(archive: Archive, root: string, selected?: string) {
   const { files } = archive;
-  const applicable = applicableMarketplaceIndexes(files, root);
+  const present = marketplaceIndexes(files, root);
+  // The root index is a fallback for Claude. Codex can coexist with either index.
+  const applicable = present.some(({ format }) => format === "claude")
+    ? present.filter(({ format }) => format !== "agent-plugins")
+    : present;
   if (!selected) {
     if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
@@ -353,10 +344,10 @@ function selectedEntry(archive: Archive, root: string, selected?: string) {
     invalid("Supply a marketplace index for the selected entry.");
   }
   if (applicable.length === 1) {
-    return readMarketplace(archive, root, applicable[0]!).select(selected);
+    return readMarketplace(archive, root, applicable[0]!.path).select(selected);
   }
   const matches = applicable
-    .map((path) => readMarketplace(archive, root, path))
+    .map(({ path }) => readMarketplace(archive, root, path))
     .filter((index) => index.byName.has(selected));
   if (matches.length !== 1) {
     invalid("The selected marketplace entry is missing or ambiguous.");
@@ -867,7 +858,7 @@ export async function listPluginMarketplaceEntries(
     if (indexes.length !== 1) {
       invalid("Supply one marketplace index for the selected entry.");
     }
-    const { entries, select } = readMarketplace(contents, base, indexes[0]!);
+    const { entries, select } = readMarketplace(contents, base, indexes[0]!.path);
     return entries.map((entry, index) => {
       const name =
         typeof entry?.name === "string" && packageName.test(entry.name)
