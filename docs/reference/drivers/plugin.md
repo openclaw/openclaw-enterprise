@@ -29,7 +29,7 @@ kind: reference/driver
 
 ## Overview
 
-OpenClaw Control Plane (OCC) selects a Plugin Driver by Harness. The Driver
+OpenClaw Control Plane (OCC) selects one Plugin Driver for the Agent’s selections. The Driver
 offers a catalog and checks requested policies. OCC authorizes and saves
 [Agent selections](../agent-plugins.md). Compute prepares the plugins and
 checks readiness when you deploy the Agent.
@@ -76,12 +76,16 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 
 ### Package import
 
-Both bundled Drivers can inspect packages without running their code.
+The OCC Plugin Driver inspects packages without running their code.
 Preview and publication require `publish_plugins` on the Namespace. Selecting a
 [published release](../namespace-plugin-releases.md) requires `read` there.
-Drivers with `importedSkillsOnly` expose imported skills as `enablement_only`.
-The Codex Driver checks the selected release’s text files. The OpenClaw Driver
-also accepts `driverPolicy` for reviewed server bindings and tool overrides.
+On dedicated Codex, `occ-plugin` supplies text skills with `enablement_only`.
+For a new Agent, send `{"harnessId":"codex","catalog":"namespace"}` to the plugin list endpoint.
+For a saved Agent, send `{"catalog":"namespace"}`. Both requests accept an optional
+`q`. Omit credentials and cursors. Use the returned `occ-import:<digest>` as
+`pluginId` for details. Only OpenClaw accepts imported server bindings.
+Native discovery continues to use `codex-plugin` when the request omits `catalog`.
+Clear existing selections before switching Drivers.
 
 ### Selection and catalogs
 
@@ -92,7 +96,7 @@ work independently of `listCatalog`. OCC leaves selections unchanged, returns
 - Before creating an Agent, send `harnessId` to
   `POST /namespaces/:namespaceId/agents/plugins`. Keep the query `q` (up to 1,024
   characters) unchanged when passing `nextCursor` as `cursor`.
-- For details, append `/details` and send both `harnessId` and `pluginId`. For Codex, use `remoteId`
+- For details, append `/details` and send both `harnessId` and `pluginId`. For native Codex plugins, use `remoteId`
   here. Save selections by `id` and keep tool IDs unchanged.
 - For a saved dedicated Agent, use `/agents/:agentId/plugins` under the same
   Namespace. OCC resolves its Harness.

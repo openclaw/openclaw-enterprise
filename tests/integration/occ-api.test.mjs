@@ -891,8 +891,8 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   await fixture.platformState.transact((state) =>
     state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
-  const codex = new CodexPluginDriver();
-  fixture.controller.installPluginDrivers([new OCCPluginDriver(), codex]);
+  // The Namespace release belongs to OCC even when the consuming Harness is Codex.
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
   model.install(fixture.controller);
   const path = `/namespaces/${namespace.id}/plugin-releases`;
   const source = { source: "local", path: "./plugins/notes" };
@@ -994,7 +994,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   assert.equal(reference.executable, false);
 
   await t.test(
-    "a dedicated Codex Agent admits just the imported skills with an API key",
+    "a dedicated Codex Agent admits imported skills with an API key and only the OCC Plugin Driver",
     async () => {
       // These releases are usable on OpenClaw. One has no skill and the other includes
       // a binary companion without an executable bit. Neither can run on Codex.
@@ -1017,7 +1017,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       const plugins = { [pluginId]: { enabled: true } };
       // A Namespace reader can discover the mixed release's skills without a hosted account.
       const local = await controller.request("POST", agents + "/plugins", {
-        body: { harnessId: "codex" },
+        body: { harnessId: "codex", catalog: "namespace" },
       });
       assert.equal(local.status, 200, JSON.stringify(local.body));
       assert.deepEqual(
@@ -1032,7 +1032,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       const native = await controller.request("POST", agents + "/plugins/details", {
         body: { harnessId: "codex", pluginId: linearPluginId },
       });
-      assertApiError(native, 400, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
+      assertApiError(native, 501, "NOT_IMPLEMENTED");
       const values = createHarnessConfiguration("codex", "gpt-5.1");
       const preflight = (namespaceId) =>
         controller.request("POST", `/namespaces/${namespaceId}/agents/validate`, {
@@ -1055,7 +1055,16 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       assert.equal(created.status, 201, JSON.stringify(created.body));
       const agent = `${agents}/${created.data.id}`;
       await bindHarnessKey(fixture, namespace.id, created.data);
-      const saved = await controller.request("POST", agent + "/plugins", { body: {} });
+      const owner = { id: "occ-plugin", implementation: "occ/openclaw-plugin" };
+      const capabilities = await controller.request("GET", agent + "/plugins/capabilities");
+      assert.equal(capabilities.status, 200, JSON.stringify(capabilities.body));
+      assert.deepEqual(capabilities.data.driver, owner);
+      assert.equal(capabilities.data.hostedCredential, "api_key");
+      assert.equal(capabilities.data.tools.enabled, false);
+      assert.equal(capabilities.data.credentialSlots, undefined);
+      const saved = await controller.request("POST", agent + "/plugins", {
+        body: { catalog: "namespace" },
+      });
       assert.equal(saved.status, 200, JSON.stringify(saved.body));
       assert.deepEqual(saved.data.plugins, local.data.plugins);
       const details = await controller.request("POST", agent + "/plugins/details", {
@@ -1091,7 +1100,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         );
       };
       const revision = await deploy();
-      assert.equal(revision.plugins.driver.id, codex.id);
+      assert.deepEqual(revision.plugins.driver, owner);
       assert.deepEqual(revision.plugins.plugins, plugins);
       assert.equal(revision.plugins.importedReleases[pluginId].digest, digest);
       assert.ok(revision.sandboxPolicy.defaults["model-egress"]);
@@ -1118,7 +1127,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
 
 test("Codex upload honors declared paths and refuses unsafe or unreadable skill files", async () => {
   const { controller, fixture, namespace } = await readyNamespaceFixture("plugin-codex-paths");
-  fixture.controller.installPluginDrivers([new CodexPluginDriver()]);
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
   const preview = async (overrides, ...extra) => {
     const archiveBase64 = await pluginArchive([
       [
@@ -1237,7 +1246,8 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     );
   }
   const driver = new OCCPluginDriver();
-  controller.fixture.controller.installPluginDrivers([new CodexPluginDriver(), driver]);
+  const hosted = new CodexPluginDriver();
+  controller.fixture.controller.installPluginDrivers([hosted, driver]);
   model.install(controller.fixture.controller);
   const nsPath = `/namespaces/${ns.id}`;
   const otherPath = `/namespaces/${other.id}`;
@@ -1248,7 +1258,10 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       body: { archiveBase64, digest: review.digest, archiveSha256: review.archiveSha256 },
     });
   const v1 = await importedPluginPackage(t, "marker-before-upgrade", { skillName: "oce-google" });
-  const v2 = await importedPluginPackage(t, "marker-after-upgrade", { skillName: "oce-google" });
+  const v2 = await importedPluginPackage(t, "marker-after-upgrade", {
+    skillName: "oce-google",
+    executable: false,
+  });
   assert.equal((await preview(otherPath, v1)).status, 200);
   // A publisher reaches JSON parsing. A reader must be refused before the API reads the upload.
   const invalidUpload = { rawBody: "{", headers: { "content-type": "application/json" } };
@@ -1366,19 +1379,24 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       assert.equal(details.status, 400, JSON.stringify(details.body));
     }
   }
-  const create = async (namespaceId, harness = "openclaw") => {
+  const create = async (namespaceId, harness = "openclaw", selections = plugins) => {
     const config = await createConfiguration(
       controller,
       namespaceId,
       createHarnessConfiguration(harness, "gpt-5.1"),
     );
     return controller.request("POST", `/namespaces/${namespaceId}/agents`, {
-      body: { name: "Skill user", executionMode: "dedicated", configurationId: config.id, plugins },
+      body: {
+        name: `Skill user ${config.id}`,
+        executionMode: "dedicated",
+        configurationId: config.id,
+        plugins: selections,
+      },
     });
   };
   assert.equal((await create(other.id)).status, 400);
   // This package includes an executable helper. Only the OpenClaw Agent can use it.
-  const wrongHarness = await create(ns.id, "codex");
+  const wrongHarness = await create(ns.id, "codex", { [pluginId]: { enabled: true } });
   assert.equal(wrongHarness.status, 400, JSON.stringify(wrongHarness.body));
   assert.match(wrongHarness.body.error.message, /text-only skills/);
   const agent = await create(ns.id);
@@ -1441,6 +1459,52 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     ).toString(),
     "marker-before-upgrade",
   );
+
+  await t.test("a Codex Agent cannot combine Namespace imports and hosted plugins", async () => {
+    const id = `occ-import:${next.data.digest}`;
+    const imported = { [id]: { enabled: true } };
+    const list = (body) =>
+      controller.request("POST", `${nsPath}/agents/plugins`, {
+        body: { harnessId: "codex", ...body },
+      });
+    // Both Drivers are installed. The hosted catalog still requires its own login,
+    // while the Namespace catalog exposes the text release using OCC.
+    assertApiError(await list({}), 400, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
+    const local = await list({ catalog: "namespace" });
+    assert.equal(local.status, 200, JSON.stringify(local.body));
+    assert.deepEqual(
+      local.data.plugins.map((plugin) => plugin.id),
+      [id],
+    );
+    const mixed = await create(ns.id, "codex", {
+      ...imported,
+      [linearPluginId]: { enabled: true },
+    });
+    assertApiError(mixed, 400, "INVALID_REQUEST");
+    assert.match(mixed.body.error.message, /skill enablement only/);
+    // A new API-key Agent with no prior selections should be offered the same
+    // Namespace catalog. An installed hosted Driver does not own this selection.
+    const blank = await create(ns.id, "codex", {});
+    assert.equal(blank.status, 201, JSON.stringify(blank.body));
+    await bindHarnessKey(controller.fixture, ns.id, blank.data);
+    const capabilities = await controller.request(
+      "GET",
+      `${nsPath}/agents/${blank.data.id}/plugins/capabilities`,
+    );
+    assert.equal(capabilities.status, 200, JSON.stringify(capabilities.body));
+    assert.equal(capabilities.data.driver.id, driver.id);
+    assert.equal(capabilities.data.hostedCredential, "api_key");
+
+    // Removing OCC must also remove access to an otherwise valid, published selection.
+    controller.fixture.controller.selectDriver("plugin", hosted.id);
+    assertApiError(await list({ catalog: "namespace" }), 501, "NOT_IMPLEMENTED");
+    const detail = await controller.request("POST", `${nsPath}/agents/plugins/details`, {
+      body: { harnessId: "codex", pluginId: id },
+    });
+    assertApiError(detail, 501, "NOT_IMPLEMENTED");
+    assertApiError(await create(ns.id, "codex", imported), 400, "INVALID_REQUEST");
+    assertApiError(await preview(nsPath, v2), 501, "NOT_IMPLEMENTED");
+  });
 });
 
 test("Namespace deletion removes only its plugin releases after Compute teardown", async (t) => {

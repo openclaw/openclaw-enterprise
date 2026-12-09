@@ -3,6 +3,10 @@ import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
   importedPluginDigest,
+  isImportedSkillSelectionSet,
+  isCodexGatewaySkillSelection,
+  hasTextOnlyPluginSkills,
+  OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
@@ -65,6 +69,26 @@ export function pluginOwner(
   return identity;
 }
 
+/** Namespace skills use the OCC catalog independently of the native Codex catalog. */
+export function pluginCatalogHarnessId(
+  harnessId: string,
+  plugins: PluginDesiredState | undefined,
+): string {
+  if (
+    harnessId !== "codex" ||
+    !plugins ||
+    !Object.keys(plugins).some((id) => importedPluginDigest(id))
+  ) {
+    return harnessId;
+  }
+  if (!isImportedSkillSelectionSet(plugins)) {
+    throw new ConfigurationHarnessError(
+      "Imported Codex selections support skill enablement only. Remove native plugins, MCP bindings and tool policies.",
+    );
+  }
+  return "openclaw";
+}
+
 export function validatePluginSettings(
   driver: PluginDriver,
   plugins: PluginDesiredState | undefined,
@@ -73,6 +97,25 @@ export function validatePluginSettings(
   source: "request" | "stored",
   releases?: Readonly<Record<string, InspectedPluginPackage>>,
 ): void {
+  if (
+    plugins &&
+    driver.harnessId === "openclaw" &&
+    resolveConfiguredHarnessId(values) === "codex"
+  ) {
+    if (
+      driver.id !== "occ-plugin" ||
+      driver.implementation !== OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION ||
+      !isImportedSkillSelectionSet(plugins) ||
+      !Object.keys(plugins).every((id) => {
+        const release = releases?.[id];
+        return release && hasTextOnlyPluginSkills(release);
+      })
+    ) {
+      throw new ConfigurationHarnessError(
+        "Codex requires a published release with text-only skills and supporting files of at most 256 KiB each.",
+      );
+    }
+  }
   try {
     driver.validatePolicies(plugins ?? {}, approvers, releases);
   } catch (error) {
@@ -170,7 +213,10 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
       return { driver: undefined, releases: undefined };
     }
     const values = await readValues();
-    const driver = dependencies.pluginDriver(resolveConfiguredHarnessId(values), true);
+    const driver = dependencies.pluginDriver(
+      pluginCatalogHarnessId(resolveConfiguredHarnessId(values), plugins),
+      true,
+    );
     if (hasSelections) {
       pluginOwner(driver, previous);
     }
@@ -199,6 +245,9 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
       gateway: undefined,
       ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
+    if (isCodexGatewaySkillSelection(driver, harness, plugins)) {
+      return;
+    }
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);
     if (required !== undefined) {
       throw new ConfigurationHarnessError(

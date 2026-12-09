@@ -158,6 +158,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
               namespaceId,
               {
                 ...input,
+                ...(body?.catalog === "namespace" && { catalog: "namespace" as const }),
                 ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
                 ...(body?.q === undefined ? {} : { q: body.q as string }),
               },
@@ -203,6 +204,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         namespaceId,
         params.agentId as string,
         {
+          ...(body?.catalog === "namespace" && { catalog: "namespace" as const }),
           ...(body?.credentialSource === undefined
             ? {}
             : { credentialSource: body.credentialSource as CredentialSourceReference }),

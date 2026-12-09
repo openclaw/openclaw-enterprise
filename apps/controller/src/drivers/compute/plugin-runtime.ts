@@ -1,8 +1,8 @@
 import {
   type AgentRevision,
   assertExecutionAdmission,
-  codexHostedSelections,
   CODEX_PLUGIN_DRIVER_IMPLEMENTATION,
+  isCodexGatewaySkillSelection,
   OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   type PluginDesiredState,
   pluginRuntimeHarnessRequirement,
@@ -100,7 +100,7 @@ function validateDriverMatchesRuntime(
   }
 }
 
-function pluginFreeRuntimeForRevision(
+function runtimeWithoutNativePlugins(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
   openaiBaseUrl?: string,
@@ -113,6 +113,9 @@ function pluginFreeRuntimeForRevision(
     return {
       kind: "codex",
       selections: {},
+      ...(revision.plugins?.importedReleases && {
+        importedReleases: revision.plugins.importedReleases,
+      }),
       approvalPolicy: codexSessionApprovalPolicy(revision),
       ...(revision.egressPlan === undefined
         ? {}
@@ -154,15 +157,28 @@ export function pluginRuntimeSpecForRevision(
     throw new Error("The public GitHub reader cannot be selected for protected execution.");
   }
   const state = revision.plugins;
-  if (state === undefined) {
-    return pluginFreeRuntimeForRevision(
+  if (!validPluginRevisionState(state)) {
+    throw new Error("AgentRevision plugin selections are invalid.");
+  }
+  if (
+    state === undefined ||
+    isCodexGatewaySkillSelection(state.driver, revision.harness, state.plugins)
+  ) {
+    // Only Kubernetes can project the pinned release material into the Gateway.
+    if (
+      state &&
+      !["occ/kubernetes", "kubernetes-local"].includes(revision.compute.implementation)
+    ) {
+      throw new Error("Imported skills on Codex require Kubernetes Compute.");
+    }
+    return runtimeWithoutNativePlugins(
       revision,
       repositoryBrokerNetworkPolicy,
       openaiBaseUrl,
       publicGithubRead,
     );
   }
-  if (!validPluginRevisionState(state) || !validPluginApprovers(revision.pluginApprovers)) {
+  if (!validPluginApprovers(revision.pluginApprovers)) {
     throw new Error("AgentRevision plugin selections are invalid.");
   }
   if (
@@ -175,8 +191,7 @@ export function pluginRuntimeSpecForRevision(
     state.driver.implementation === "occ/codex-plugin"
       ? {
           kind: "codex",
-          selections: codexHostedSelections(state.plugins),
-          ...(state.importedReleases && { importedReleases: state.importedReleases }),
+          selections: state.plugins,
           approvalPolicy: codexSessionApprovalPolicy(revision),
           ...(revision.egressPlan === undefined
             ? {}

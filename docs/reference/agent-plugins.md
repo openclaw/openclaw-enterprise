@@ -16,7 +16,7 @@ Gateway approval names the selected MCP server and tool, without arguments. Dire
 [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
-Dedicated OpenClaw and Codex can load [imported skills](namespace-plugin-releases.md) on Kubernetes. Codex accepts text skills only. OpenClaw also supports imported remote MCP servers. Workspace skills can take precedence.
+On Kubernetes, `occ-plugin` delivers [imported text skills](namespace-plugin-releases.md) to dedicated OpenClaw and Codex Agents, including API-key Codex without `codex-plugin`. Only OpenClaw supports imported MCP servers. Workspace skills can take precedence.
 
 Embedded OpenClaw supports the bundled Diffs plugin and its `diffs` tool, with
 plugin/tool enablement and `provider_default` or `none` approval. Both use the
@@ -45,11 +45,9 @@ Closing the session preserves Plugin-editing access.
 
 ## Lifecycle
 
-Adding a plugin requests installation on the next deployment; it does not
-install a package in the controller or running Agent. Setting `enabled: false`
-keeps the selection but blocks it where the runtime supports that policy.
-Removing the entry clears the selection. Neither operation immediately revokes
-an active tool or interrupts a turn.
+Plugins install on the next deployment. Setting `enabled: false` keeps the
+selection but blocks it where supported. Clear all selections before switching
+catalogs. These changes leave active tools and turns uninterrupted.
 
 Deployment freezes requested selections and owning Driver identity in the
 AgentRevision, not the resolved Codex release, app mapping, or rendered native
