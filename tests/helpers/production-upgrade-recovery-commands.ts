@@ -95,10 +95,10 @@ type ServingPodSpec = {
   containers: ServingContainer[];
   initContainers?: (ServingContainer & { restartPolicy?: "Always" })[];
   nodeName?: string;
-  volumes?: {
-    name: string;
-    secret: { secretName: unknown; items: { key: unknown; path: string }[] };
-  }[];
+  volumes?: (
+    | { name: string; secret: { secretName: unknown; items: { key: unknown; path: string }[] } }
+    | { name: string; configMap: { name: unknown; items: { key: unknown; path: string }[] } }
+  )[];
 };
 
 function optionalResourceField(resource: unknown, key: string): unknown {
@@ -149,6 +149,32 @@ async function servingDeployment(root: string, state: RecoveryState, component: 
         readOnly: true,
       },
     ];
+  }
+  if (state.writerDatabaseCa) {
+    (podSpec.volumes ??= []).push({
+      name: "database-ca",
+      secret: { secretName: "database-ca", items: [{ key: "ca.crt", path: "ca.crt" }] },
+    });
+    (container.volumeMounts ??= []).push({
+      name: "database-ca",
+      mountPath: "/etc/openclaw/repository-registry",
+      readOnly: true,
+    });
+  }
+  const registry = optionalField(state.writerRegistry, component);
+  if (registry) {
+    (podSpec.volumes ??= []).push({
+      name: "repository-registry",
+      configMap: {
+        name: field(registry, "name"),
+        items: [{ key: field(registry, "key"), path: "registry.json" }],
+      },
+    });
+    (container.volumeMounts ??= []).push({
+      name: "repository-registry",
+      mountPath: "/etc/openclaw/repository-registry",
+      readOnly: true,
+    });
   }
   if (component === "worker" && state.workerPlacement !== "container") {
     podSpec.containers =
@@ -287,7 +313,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
                 name: state.release,
                 namespace: "system",
                 config: await yamlFile(join(root, "live-values")),
-                ...(state.recoveryHooks && !state.recoveryRelease
+                ...(!state.recoveryRelease && !optionalField(state.installationRelease, "manifest")
                   ? {
                       manifest:
                         renderedDocuments(

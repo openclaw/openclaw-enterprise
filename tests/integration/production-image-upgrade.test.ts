@@ -773,7 +773,7 @@ show_writer() {
         uid: ("fixture-" + $component), generation: $generation, resourceVersion: ($generation | tostring),
         labels: {"app.kubernetes.io/instance": "oce", "app.kubernetes.io/component": $component}
       },
-      spec: {replicas: $replicas},
+      spec: {replicas: $replicas, template: {spec: {containers: [{name: $component}]}}},
       status: {observedGeneration: $generation, replicas: $replicas, updatedReplicas: $replicas, availableReplicas: $replicas}
     }'
 }
@@ -789,6 +789,9 @@ write_writer() {
     bin,
     "helm",
     `${writerState}printf 'helm %s\\n' "$*" >>"$COMMAND_LOG"
+writer_templates() {
+  printf -- '---\\n%s\\n' '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"openclaw-enterprise-api"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"api","args":["apps/controller/src/server.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}' '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"openclaw-enterprise-worker"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"worker","args":["apps/controller/src/worker.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}'
+}
 revision_file="$LIVE_VALUES_FILE.revision"
 revision=1
 [[ ! -f "$revision_file" ]] || revision=$(cat "$revision_file")
@@ -819,7 +822,8 @@ if [[ "$1" == status ]]; then
     printf '%s\\n' "$drift" >"$drift_file"
     ((drift < 3)) || version=$((revision + 1))
   fi
-  printf '{"name":"oce","namespace":"openclaw-system","info":{"status":"%s"%s},"version":%s}\\n' "$state" "$resources" "$version"
+  manifest=$(writer_templates | PATH="$ORIGINAL_TOOL_PATH" jq -Rs .)
+  printf '{"name":"oce","namespace":"openclaw-system","info":{"status":"%s"%s},"version":%s,"manifest":%s}\\n' "$state" "$resources" "$version" "$manifest"
 elif [[ "$*" == *'get values'* ]]; then
   cat "$LIVE_VALUES_FILE"
 elif [[ "$1" == upgrade && "$*" != *--dry-run=* ]]; then
@@ -838,7 +842,7 @@ elif [[ "$1" == upgrade && "$*" != *--dry-run=* ]]; then
   printf '%s\\n' "$((revision + 1))" >"$revision_file"
   printf 'native Helm output\\n'
 elif [[ "$1" == template ]]; then
-  printf -- '---\\n%s\\n' '{"kind":"Deployment","metadata":{"name":"openclaw-enterprise-api"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"api","args":["apps/controller/src/server.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}' '{"kind":"Deployment","metadata":{"name":"openclaw-enterprise-worker"},"spec":{"template":{"spec":{"volumes":[{"name":"installation-startup","secret":{"secretName":"occ-installation-startup","items":[{"key":"installation.yaml","path":"installation.yaml"}]}}],"containers":[{"name":"worker","args":["apps/controller/src/worker.mjs"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'","volumeMounts":[{"name":"installation-startup","mountPath":"/etc/openclaw/installation"}]}]}}}}'
+  writer_templates
   printf -- '---\\n%s\\n' '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"oce-initialization","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"initialization"}},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"initialization"}},"spec":{"serviceAccountName":"openclaw-enterprise-initialization","initContainers":[{"name":"migration","args":["scripts/migrate-production.ts"],"image":"'"$OBSERVED_CONTROLLER_IMAGE"'"}]}}}}'
 fi
 `,

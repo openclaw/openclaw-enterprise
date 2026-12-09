@@ -153,8 +153,10 @@ Installation checksum in candidate files.
 
 Keep the referenced repository registry ConfigMap, broker trust Secrets and
 other external credential-service configuration unchanged through release
-and recovery. The helper compares references, not contents; review them first
-with the [repository installation guide](../repository-credentials/installation.md).
+and recovery. Before Stop, the helper checks installed, live and candidate registry
+mounts, ConfigMap names and keys. Resolve drift or newly active mounts separately.
+Review contents with the
+[repository installation guide](../repository-credentials/installation.md).
 
 Add either or both flags:
 

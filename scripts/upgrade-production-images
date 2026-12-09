@@ -3378,6 +3378,8 @@ if ((helm_complete == 0)); then
         require_migration_handoff_writer "$component" "$evidence_dir/observed-$component-deployment.json"
       fi
     done
+    python3 scripts/upgrade-helm-state.py verify-writer-registry "$evidence_dir" "$rendered" "$namespace" "$repository_enabled" ||
+      die "Cannot confirm the repository registry on both writers. Reconcile the installed and candidate mounts before resuming. No additional OCC writer was stopped.${stop_recovery_note:+ $stop_recovery_note}"
   }
   observe_stopped_writer() {
     local component=$1 deployment="openclaw-enterprise-$1"

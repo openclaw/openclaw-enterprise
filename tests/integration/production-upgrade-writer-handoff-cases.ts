@@ -875,6 +875,170 @@ exec "$real_python" "$@"
     assert.equal((await f.state()).worker, 1);
   });
 
+  const reviewed = { name: "repository-policy-v2", key: "reviewed.json" };
+  const previous = { name: "repository-policy-v1", key: "previous.json" };
+  for (const [scenario, worker, refuse] of [
+    ["no registry", undefined, false],
+    ["database CA in unused directory", undefined, false],
+    ["matching custom key", reviewed, false],
+    ["dormant name on an older release", undefined, true],
+    ["divergent Worker name", { ...reviewed, name: previous.name }, true],
+    ["divergent Worker key", { ...reviewed, key: previous.key }, true],
+  ] as const) {
+    test(`writer registry projection before Stop - ${scenario}`, async (t) => {
+      if (skipWithoutHelm(t, realHelm)) {
+        return;
+      }
+      const ca = scenario === "database CA in unused directory";
+      const selected = !ca && scenario !== "no registry";
+      // Both alternatives exist. A failed mount must not stand in for detecting drift.
+      const policy = {
+        version: 1,
+        backendId: "github-primary",
+        providerInstanceId: "github-test",
+        appId: "123",
+        githubInstallationId: "456",
+        repositories: [],
+      };
+      const current = JSON.stringify({ ...policy, maximumDurationSeconds: 600 });
+      const prior = JSON.stringify({ ...policy, maximumDurationSeconds: 300 });
+      const f = await fixture(t, {
+        controllerOnly: true,
+        chart: {
+          installation: (installation) => installation,
+          values: (values) =>
+            selected
+              ? {
+                  ...values,
+                  repositoryCredentials: {
+                    enabled: false,
+                    registryConfigMapName: reviewed.name,
+                    registryKey: reviewed.key,
+                  },
+                }
+              : ca
+                ? {
+                    ...values,
+                    database: {
+                      ...values.database,
+                      caSecretName: "database-ca",
+                      caKey: "ca.crt",
+                      caMountPath: "/etc/openclaw/repository-registry",
+                    },
+                  }
+                : values,
+          configMaps: selected
+            ? {
+                [reviewed.name]: { data: { [reviewed.key]: current, [previous.key]: prior } },
+                [previous.name]: { data: { [reviewed.key]: prior } },
+              }
+            : {},
+        },
+      });
+      // Helm records the installed templates independently of live Deployment edits.
+      const { stdout: manifest } = await execute(realHelm, [
+        "template",
+        "oce",
+        join(repository, "deploy/helm/openclaw-enterprise"),
+        "--namespace",
+        "system",
+        "--is-upgrade",
+        "--values",
+        join(f.directory, "live-values"),
+        "--show-only",
+        "templates/deployments.yaml",
+        // Earlier charts left a disabled broker's configured name unmounted.
+        ...(selected && !worker
+          ? ["--set-string", "repositoryCredentials.registryConfigMapName="]
+          : []),
+      ]);
+      const statePath = join(f.directory, "state.json");
+      const state = await f.state();
+      state.installationRelease = { manifest };
+      state.writerDatabaseCa = ca;
+      if (worker) {
+        state.writerRegistry = { api: reviewed, worker };
+      }
+      await writeFile(statePath, JSON.stringify(state));
+
+      const failure = await f.run().then(() => undefined, readUpgradeFailure);
+      assert.ok(
+        existsSync(join(f.evidence, "startup-preflight-passed")),
+        failure?.stderr ?? "startup preflight did not pass",
+      );
+      for (const component of ["api", "worker"]) {
+        for (const [file, expected] of [
+          [`preflight-${component}-job.json`, selected ? reviewed : undefined],
+          [
+            `observed-${component}-deployment.json`,
+            component === "api" && worker ? reviewed : worker,
+          ],
+        ] as const) {
+          const resource: unknown = JSON.parse(await f.readEvidence(file));
+          const pod = field(field(field(resource, "spec"), "template"), "spec");
+          const application = list(field(pod, "containers"), file).find(
+            (item) => field(item, "name") === component,
+          );
+          assert.ok(application, file);
+          const volume = list(field(pod, "volumes") ?? [], file).find(
+            (item) => field(item, "name") === "repository-registry",
+          );
+          const mount = list(field(application, "volumeMounts") ?? [], file).find(
+            (item) => field(item, "name") === "repository-registry",
+          );
+          if (!expected) {
+            assert.equal(volume, undefined, file);
+            assert.equal(mount, undefined, file);
+            continue;
+          }
+          assert.deepEqual(
+            field(volume, "configMap"),
+            { name: expected.name, items: [{ key: expected.key, path: "registry.json" }] },
+            file,
+          );
+          assert.equal(field(mount, "mountPath"), "/etc/openclaw/repository-registry", file);
+          assert.equal(field(mount, "readOnly"), true, file);
+        }
+      }
+      if (refuse) {
+        const refused = await assertStoppedBeforeWriters(f);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.equal(refused.helmSubmissions, undefined);
+        assert.ok(failure);
+        if (!worker) {
+          assert.match(failure.stderr, /activate a previously unmounted api registry/i);
+          return;
+        }
+        assert.match(failure.stderr, /live worker registry differs/i);
+        if (worker.key !== reviewed.key) {
+          // Resume must also reject a newly divergent API after the Worker is repaired.
+          refused.writerRegistry = { api: worker, worker: reviewed };
+          await writeFile(statePath, JSON.stringify(refused));
+          const retry = await expectUpgradeFailure(
+            f.run("--resume"),
+            "API drift must block resume",
+          );
+          assert.match(retry.stderr, /live api registry differs/i);
+          await assertStoppedBeforeWriters(f);
+          assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        }
+        // Repair only the incumbent projection and reuse the original upgrade evidence.
+        const repaired = await f.state();
+        repaired.writerRegistry = { api: reviewed, worker: reviewed };
+        await writeFile(statePath, JSON.stringify(repaired));
+        await f.run("--resume");
+      } else {
+        assert.equal(failure, undefined);
+      }
+      assert.deepEqual(await f.events(), ["scale-api", "scale-worker", "migration"]);
+      const completed = await f.state();
+      assert.deepEqual(
+        [completed.api, completed.worker, completed.version, completed.helmSubmissions],
+        [1, 1, 2, 1],
+      );
+    });
+  }
+
   test("a named worker patch denial keeps the incumbent API serving", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;

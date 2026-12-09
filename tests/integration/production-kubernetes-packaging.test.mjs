@@ -750,7 +750,10 @@ test(
   },
 );
 
-test("production settings coexist in fresh and upgrade chart renders", tooling, async () => {
+test("production settings coexist in fresh and upgrade chart renders", tooling, async (t) => {
+  const directory = await temporaryDirectory(t, "broker-registry-");
+  const rendered = join(directory, "rendered.yaml");
+  const observedWorker = join(directory, "observed-worker-deployment.json");
   const settings = {
     ...agentNativeAdminValues,
     "installation.attemptId": "eac2f079-cff2-4488-8e2e-3322df9b0bd6",
@@ -765,7 +768,7 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
     const controllerImage = isUpgrade
       ? `registry.example.invalid/controller@sha256:${"c".repeat(64)}`
       : values["images.controller"];
-    const objects = await renderObjects(
+    const { stdout: manifest } = await render(
       {
         ...settings,
         "images.controller": controllerImage,
@@ -774,6 +777,20 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       },
       { isUpgrade },
     );
+    const objects = await resources(manifest);
+    if (isUpgrade) {
+      await writeFile(rendered, manifest, { mode: 0o600 });
+    } else {
+      // Freeze Helm's install independently of the two observed Deployment templates.
+      await writeFile(join(directory, "before-helm-status.json"), JSON.stringify({ manifest }), {
+        mode: 0o600,
+      });
+      for (const component of ["api", "worker"]) {
+        const deployment = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
+        const path = join(directory, `observed-${component}-deployment.json`);
+        await writeFile(path, JSON.stringify(deployment), { mode: 0o600 });
+      }
+    }
     // Recovery joins the submitted attempt to all live hooks and its owned Pod;
     // install-only attribution remains separate when both values are retained.
     for (const hook of objects.filter((object) => object.metadata.annotations?.["helm.sh/hook"])) {
@@ -827,6 +844,41 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
     assert.ok(objects.some(({ kind }) => kind === "EnvoyProxy"));
     assert.ok(objects.some(({ kind, metadata }) => kind === "Service" && metadata.name === "git"));
   }
+
+  // The Worker and its broker must both see the reviewed registry before Stop.
+  const worker = JSON.parse(await readFile(observedWorker, "utf8"));
+  const pod = worker.spec.template.spec;
+  assert.equal(pod.initContainers.find(({ name }) => name === "worker").restartPolicy, "Always");
+  const verify = () =>
+    execute(
+      "python3",
+      [
+        "scripts/upgrade-helm-state.py",
+        "verify-writer-registry",
+        directory,
+        rendered,
+        "openclaw-system",
+        "true",
+      ],
+      { cwd: repository },
+    );
+  await verify();
+
+  // Keep the original directory mount. Only the broker shadows the file with
+  // an existing projected input. The image links /var/run to /run, so the
+  // following .. reaches root. The Worker's own mount stays unchanged.
+  const broker = pod.containers.find(({ name }) => name === "repository-credentials");
+  broker.volumeMounts.push({
+    name: "repository-inputs",
+    subPath: "config.json",
+    mountPath: "/var/run/../etc/openclaw/repository-registry/registry.json",
+    readOnly: true,
+  });
+  await writeFile(observedWorker, JSON.stringify(worker));
+  await assert.rejects(verify(), {
+    code: 1,
+    stderr: /worker repository registry projection is missing or ambiguous/,
+  });
 });
 
 test("upgrades ignore the bootstrap output settings earlier charts required", tooling, async () => {
