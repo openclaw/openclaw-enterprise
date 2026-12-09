@@ -25,7 +25,7 @@ const review = (token) =>
     );
     if (
       !Array.isArray(claims.aud) ||
-      !claims.aud.includes("https://kubernetes.default.svc.cluster.local") ||
+      !claims.aud.some((audience) => audience === "https://kubernetes.default.svc.cluster.local") ||
       !(claims.exp > Date.now() / 1000)
     ) {
       reject(new Error("Invalid Kubernetes API audience or expiry."));

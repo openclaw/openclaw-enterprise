@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Partially implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -463,7 +463,7 @@ After RFC submission, deliver the production Driver and its Kubernetes
 integration scenario together in one PR. Extend the existing Agent workflow
 and register it in the [QA matrix](../../docs/testing/ci.md#qa-matrix).
 Require AC-1 through AC-7 without a KDC or directory credentials. Record
-the tested revision and CI evidence. Runtime verification is pending.
+the tested revision and CI evidence. See [implementation evidence](https://github.com/openclaw/openclaw-enterprise/pull/8536).
 Stop affected Agents to halt rollout. Retain registrations for cleanup.
 
 ## Separate Kerberos qualification

@@ -205,6 +205,7 @@ export async function browseUnreadableState(context: TestContext): Promise<void>
     backendId: item.backendId,
     configurationId: item.configurationId,
     configurationGeneration: item.configurationGeneration,
+    platformDrivers: item.platformDrivers ?? [],
     harness: item.harness,
     createdAt: item.createdAt,
     deploymentStatus,

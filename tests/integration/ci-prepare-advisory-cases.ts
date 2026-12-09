@@ -103,6 +103,7 @@ async function createPrMerge(repo: string, root: string) {
     openshell: openshellFiles.map(({ path }) => path),
   };
   await copyManifest("gateway-routing");
+  await copyManifest("k3d-model");
   await copyManifest("qa-matrix");
   git(source, "add", ".");
   git(source, "commit", "-m", "base");
@@ -393,6 +394,7 @@ export function registerAdvisoryCases(repo: string) {
       [[], { openshell }, "workflow_dispatch", openshellFile],
       [[], keycloakOnly, "workflow_dispatch", keycloakFile],
       [[], { qa: fullQa }, "workflow_dispatch", qaFile],
+      [[], {}, "workflow_dispatch", "tests/integration/platform-driver-real.test.ts"],
       [[], scheduled, "schedule", routingFile],
       [[keycloak], keycloakOnly, "pull_request", routingFile],
       [[], { ...full, "local-installation": [] }, "push"],
@@ -419,6 +421,10 @@ export function registerAdvisoryCases(repo: string) {
       const selectedManual = name === "workflow_dispatch" && testFile && testFile !== "all";
       const gatewayEnabled = selectedManual ? gatewaySelection !== undefined : isFull;
       assert.equal(evaluate(gateway.if, jobContext), gatewayEnabled);
+      assert.equal(
+        evaluate(getJob(workflow, "platform-driver").if, jobContext),
+        selectedManual ? testFile === "tests/integration/platform-driver-real.test.ts" : isFull,
+      );
       assert.equal(
         evaluate(podman.if, jobContext),
         isFull && !selectedManual,

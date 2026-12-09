@@ -5,7 +5,7 @@ rfc: ../rfcs/20261202-platform-driver.md
 # Deploy Platform Drivers on Kubernetes
 
 - **ID** RFC-20261202-platform-driver
-- **Delivery status** In progress
+- **Delivery status** Implemented
 - **Owner** kevinlin-openai
 - **Authority** [Submitted RFC](https://github.com/openclaw/openclaw-enterprise/pull/8521)
 - **Source baseline** `01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2`
@@ -28,7 +28,11 @@ owns the supported inputs, security boundaries and execution limits.
 
 ## Verification
 
-The implementation PR records commit-specific evidence for AC-1 through AC-7.
+[Implementation PR #8536](https://github.com/openclaw/openclaw-enterprise/pull/8536)
+records the final checks. The exclusive QA scenario passed AC-1 through AC-7 at
+`1155915a1d53d8974357c9f6aeb9745676d5359b` on Kubernetes 1.35.9 with
+PostgreSQL 18.6 and Codex 0.164.0. The run had no skips. Plain Kubernetes
+Codex still requires development mode for its readable model credential.
 Kerberos and customer brokers require separate qualification. Native Kubernetes
 cannot enforce the example DNS destinations.
 
