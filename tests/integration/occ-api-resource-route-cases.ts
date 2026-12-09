@@ -147,12 +147,14 @@ export async function runResourceRoutes({
   const deployment = await controller.request(
     "POST",
     `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+    { body: { development: true } },
   );
   assertApiError(deployment, 409, "NAMESPACE_NOT_READY");
 
   const secondDeployment = await controller.request(
     "POST",
     `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+    { body: { development: true } },
   );
   assertApiError(secondDeployment, 409, "NAMESPACE_NOT_READY");
 
@@ -751,7 +753,10 @@ export async function runAgentDeletionMutationBoundary({
   await occ.handleNamespaceLifecycle(principalId, namespace.id, "ready");
   await bindHarnessKey(fixture, namespace.id, agent);
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  assert.equal((await request("POST", `${agentPath}/deploy`)).status, 202);
+  assert.equal(
+    (await request("POST", `${agentPath}/deploy`, { body: { development: true } })).status,
+    202,
+  );
   const deletion = await request("DELETE", agentPath);
   const { data: deletedAgent } = checkedInjectedBody(deletion, 202, AgentReadResponse);
   assert.equal(deletedAgent.status, "deleting");
@@ -785,7 +790,7 @@ export async function runAgentDeletionMutationBoundary({
   });
   for (const mutation of [
     () => request("PATCH", agentPath, { body: { configurationId: agent.configurationId } }),
-    () => request("POST", `${agentPath}/deploy`),
+    () => request("POST", `${agentPath}/deploy`, { body: { development: true } }),
   ]) {
     const rejected = await mutation();
     assertApiError(rejected, 409, "AGENT_DELETING");
@@ -834,7 +839,11 @@ export async function prepareNamespaceLifecycle(
   const replacedAgent = checkedInjectedBody(replacedReference, 200, AgentResponse).data;
   assert.equal(replacedAgent.configurationId, firstConfiguration.id);
   assert.deepEqual(fixture.computeCalls.ensureNamespace, []);
-  assertApiError(await request("POST", `${agentPath}/deploy`), 409, "NAMESPACE_NOT_READY");
+  assertApiError(
+    await request("POST", `${agentPath}/deploy`, { body: { development: true } }),
+    409,
+    "NAMESPACE_NOT_READY",
+  );
   const occ = fixture.controller;
   assert(occ, "bootstrap must create the controller");
   await occ.handleNamespaceLifecycle(fixture.principal.id, namespaceA.id, "ready");
@@ -848,7 +857,9 @@ export async function prepareNamespaceLifecycle(
     status: response.status,
     ...checkedInjectedBody(response, 202, AgentRevisionResponse),
   });
-  const readyDeployment = revisionResponse(await request("POST", `${agentPath}/deploy`));
+  const readyDeployment = revisionResponse(
+    await request("POST", `${agentPath}/deploy`, { body: { development: true } }),
+  );
 
   async function admitSecondRevision() {
     assert.deepEqual(readyDeployment.data.harness, {
@@ -875,7 +886,9 @@ export async function prepareNamespaceLifecycle(
     const historical = await request("GET", `${agentPath}/revisions/${readyDeployment.data.id}`);
     const historicalRevision = checkedInjectedBody(historical, 200, AgentRevisionResponse).data;
     assert.deepEqual(historicalRevision, readyDeployment.data);
-    const nextDeployment = revisionResponse(await request("POST", `${agentPath}/deploy`));
+    const nextDeployment = revisionResponse(
+      await request("POST", `${agentPath}/deploy`, { body: { development: true } }),
+    );
     assert.equal(nextDeployment.data.revision, 2);
     return nextDeployment;
   }
@@ -888,6 +901,7 @@ export async function prepareNamespaceLifecycle(
       id: revision.id,
       namespaceId: revision.namespaceId,
       agentId: revision.agentId,
+      development: revision.development,
       revision: revision.revision,
       backendId: revision.backendId,
       configurationId: revision.configurationId,

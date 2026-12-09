@@ -22,7 +22,7 @@ import {
   type OAuthTokenCustody,
 } from "@openclaw-enterprise/occ";
 import { setTimeout as delay } from "node:timers/promises";
-import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString, raceAbortSignal } from "@openclaw-enterprise/utils";
 import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret">;
@@ -78,6 +78,9 @@ interface FailedRefresh {
 // Includes both Secret Driver CAS operations and the issuer exchange. A provider HTTP deadline
 // alone cannot distinguish an abandoned owner from a healthy one still committing a rotated grant.
 const RENEWAL_BUDGET_MS = 5 * 60_000;
+// Bound downstream delivery fan-out independently of the issuer renewal budget so a stalled
+// recipient cannot pin the per-Source renewal slot for five minutes.
+const DELIVERY_NOTIFICATION_TIMEOUT_MS = 30_000;
 
 type StoredConnection = OAuthMaterial | FailedRefresh;
 
@@ -322,6 +325,7 @@ export class OAuthGrantStore {
     signal: AbortSignal,
     resolveClient: () => Promise<OAuthIssuerClient>,
     scheduledVersion?: string,
+    scheduleIndependentDelivery?: () => Promise<void>,
   ): Promise<OAuthConnectionStatus & { readonly credentialUpdated?: true }> {
     signal.throwIfAborted();
     const previous = await this.secrets.withValue(custody.secret, async (value) => value);
@@ -344,9 +348,10 @@ export class OAuthGrantStore {
       );
       return fenced ? status(unknown) : (await this.observe(custody, signal)).status;
     }
-    // Recover an already renewed grant before consuming its refresh token again.
+    // Reuse the committed token on retry. With separate copies, a missed delivery
+    // to one recipient must not delay the next renewal for the others until expiry.
     const renewAfter =
-      scheduledVersion === undefined || current.phase !== "ready"
+      scheduleIndependentDelivery || scheduledVersion === undefined || current.phase !== "ready"
         ? current.renewAt
         : current.expiresAt;
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
@@ -363,7 +368,15 @@ export class OAuthGrantStore {
     const tokenSignal = AbortSignal.any([signal, AbortSignal.timeout(RENEWAL_BUDGET_MS)]);
     const swap = async (expected: string, replacement: string) =>
       this.secrets.compareAndSwap(custody.secret, expected, replacement);
-    const attempt = createRefreshAttempt(tokenSignal, deadline, () => swap(previous, intent));
+    const attempt = createRefreshAttempt(tokenSignal, deadline, async () => {
+      if (!(await swap(previous, intent))) {
+        return false;
+      }
+      // Only the claim owner can exchange the grant. Make recovery durable
+      // before the issuer can rotate it, including an early manual renewal.
+      await scheduleIndependentDelivery?.();
+      return true;
+    });
     let result: ExchangeResult;
     try {
       const issued = await exchangeGrant(current, await resolveClient(), tokenSignal, attempt);
@@ -472,6 +485,8 @@ export class OAuthAccountTokens {
     ((ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>) | undefined;
   private readonly renewing = new Map<string, Promise<OAuthConnectionStatus>>();
   private readonly role: "api" | "worker";
+  private readonly independentRecipients: boolean;
+  private readonly deliveryTimeoutMs: number;
 
   constructor(
     state: PlatformStateStore,
@@ -483,9 +498,13 @@ export class OAuthAccountTokens {
     codexRefresh?: CodexGrantRefresh,
     notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
     role: "api" | "worker" = "api",
+    independentRecipients = false,
+    deliveryTimeoutMs = DELIVERY_NOTIFICATION_TIMEOUT_MS,
   ) {
     this.state = state;
     this.grants = new OAuthGrantStore(secrets);
+    this.independentRecipients = independentRecipients;
+    this.deliveryTimeoutMs = deliveryTimeoutMs;
     this.client = resolveClient;
     this.codexRefresh = codexRefresh;
     this.notifyRenewed = notifyRenewed;
@@ -701,6 +720,21 @@ export class OAuthAccountTokens {
     });
   }
 
+  private async scheduleIndependentDelivery(ref: OAuthAccountRef) {
+    await this.state.transact(async ({ credentialSources, oauthCredentials }) => {
+      // Serialize with acknowledgement of the previous version. Keep that
+      // version scheduled until every recipient has acknowledged delivery.
+      const source = await credentialSources.lockCredentialSource(ref.namespaceId, ref.sourceId);
+      const schedule = await oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId);
+      if (source?.state !== "ready" || !schedule?.nextRefreshAt) {
+        throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+      }
+      if (!schedule.due) {
+        await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
+      }
+    });
+  }
+
   private renew(ref: OAuthAccountRef, custody: OAuthConnectionCustody, expectedVersion?: string) {
     const key = `${ref.namespaceId}/${ref.sourceId}`;
     const current = this.renewing.get(key);
@@ -714,7 +748,13 @@ export class OAuthAccountTokens {
     // After sending a rotating grant, this owner must finish publishing even if one waiter leaves.
     const signal = AbortSignal.timeout(RENEWAL_BUDGET_MS);
     const attempt = this.grants
-      .renew(custody, signal, () => this.resolveClient(ref), expectedVersion)
+      .renew(
+        custody,
+        signal,
+        () => this.resolveClient(ref),
+        expectedVersion,
+        this.independentRecipients ? () => this.scheduleIndependentDelivery(ref) : undefined,
+      )
       .then(async ({ credentialUpdated, ...outcome }) => {
         if (outcome.state === "pending" && !outcome.schedule) {
           return outcome;
@@ -726,11 +766,18 @@ export class OAuthAccountTokens {
           this.notifyRenewed !== undefined
         ) {
           const notifiedVersion = outcome.schedule.version;
+          const notifyRenewed = this.notifyRenewed;
+          const deliverySignal = AbortSignal.any([
+            signal,
+            AbortSignal.timeout(this.deliveryTimeoutMs),
+          ]);
           try {
-            await this.notifyRenewed(ref, notifiedVersion, signal);
+            await raceAbortSignal(deliverySignal, () =>
+              notifyRenewed(ref, notifiedVersion, deliverySignal),
+            );
           } catch (error) {
             // Keep the old scheduled version due for redelivery of the committed grant.
-            // Mark it only after a failed push, so a manual refresh does not wake a second sender.
+            // Shared writes wait for failure before waking a second sender.
             await this.state
               .transact(async ({ credentialSources, oauthCredentials }) => {
                 const source = await credentialSources.lockCredentialSource(
@@ -760,7 +807,7 @@ export class OAuthAccountTokens {
                 await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
               })
               .catch(() => undefined);
-            throw error instanceof CredentialDeliveryFailedError
+            throw error instanceof CredentialDeliveryFailedError || deliverySignal.aborted
               ? new CredentialDeliveryFailedError(credentialUpdated === true)
               : error;
           }
@@ -841,8 +888,15 @@ export class OAuthAccountTokens {
     return this.renew(ref, custody, custody.scheduledVersion);
   }
 
-  async resolve(ref: OAuthCustodyRef, options: TokenResolveOptions) {
+  async resolve(
+    ref: OAuthCustodyRef,
+    options: TokenResolveOptions,
+    purpose: "use" | "delivery" = "use",
+  ) {
     const { signal } = options;
+    // Delivery runs inside renewal. An expired token must fail the copy
+    // instead of waiting for the renewal that is waiting for this delivery.
+    const canRenew = this.role === "api" && purpose === "use";
     let firstVersion: string | undefined;
     while (!signal.aborted && Date.now() < Date.parse(options.deadlineAt)) {
       const custody = await this.activeCustody(ref);
@@ -867,14 +921,14 @@ export class OAuthAccountTokens {
         if (Date.parse(current.token.expiresAt) <= Date.now() + options.minimumValidityMs) {
           continue;
         }
-        if (this.role === "api" && current.phase === "ready" && current.renewAt! <= Date.now()) {
+        if (canRenew && current.phase === "ready" && current.renewAt! <= Date.now()) {
           // A failed wake leaves the durable schedule available to API maintenance.
           void this.renew(ref, custody, current.version).catch(() => undefined);
         }
         return current.token;
       }
       if (
-        this.role === "worker" ||
+        !canRenew ||
         (firstVersion !== undefined && current.version !== firstVersion) ||
         (current.phase !== "ready" && current.phase !== "renewing" && current.renewAt! > Date.now())
       ) {

@@ -114,14 +114,11 @@ and no deployment in progress, it also checks Agent `deploy` and revision read
 access. An authorization or connection failure does not mean the endpoint is
 unavailable on that release.
 
-If the controller predates this endpoint, obtain the expected Namespace and Agent
-IDs, desired states and selected revisions from an independent inventory held by
-the resource or database owner. Include stopped Agents. Compare those records
-with the lists below before changing production. If an ID or state is missing
-or the expected inventory is unknown, stop. This fallback does not replace the
-deployment inventory required by the image helper for every upgrade.
+For older controllers, ask the resource or database owner for Namespace and
+Agent IDs, desired states and selected revisions. Include stopped Agents.
+The image helper still requires the deployment inventory endpoint.
 
-For either release, collect the remaining records in Bash:
+Collect the remaining records in Bash.
 
 ```bash
 (
@@ -131,17 +128,19 @@ For either release, collect the remaining records in Bash:
   jq -r '.[].id' "$BASELINE/occ-namespaces.json" | while read -r ns; do
     "${occ_json[@]}" --namespace "$ns" agent list >"$BASELINE/occ-$ns-agents.json"
     jq -e 'all(.[]; .configurationReadError == null)' "$BASELINE/occ-$ns-agents.json" >/dev/null
-    "${occ_json[@]}" --namespace "$ns" secret list >"$BASELINE/occ-$ns-secrets.json"
+    "${occ_json[@]}" --namespace "$ns" credential-source list >"$BASELINE/occ-$ns-credential-sources.json"
     "${occ_json[@]}" --namespace "$ns" iam role list >"$BASELINE/occ-$ns-roles.json"
     "${occ_json[@]}" --namespace "$ns" iam access-binding list >"$BASELINE/occ-$ns-access-bindings.json"
   done
 )
 ```
 
-Treat a failed command or unreadable saved configuration as an incomplete
-baseline. Even on success, ordinary Namespace and Agent lists omit resources
-the caller cannot read. Reconcile IDs and states with the expected inventory;
-matching counts alone do not establish coverage. `secret list` returns metadata only.
+Lists omit resources you cannot read. Compare IDs and states with the owner's
+inventory before changing production. Stop on any missing record, unknown
+inventory, failed command or unreadable Configuration. Record Client IDs
+separately. Keep only credential metadata.
+
+For older Namespace Secrets, [complete cleanup on the installed release](one-off-upgrades.md#prepare-the-maintenance-window).
 
 ## Record the database
 
@@ -383,8 +382,12 @@ Keep writes paused. Compare sample SHA-256 when available, regular-file count
 and metadata (sorted paths, types, modes and raw targets without following
 links). Check ownership, ACLs and required contents separately.
 
-For direct checks, use authorized reads of both protected [workspaces](../../reference/drivers/kubernetes-compute/storage-and-credentials.md).
-Record expected absences. Stop on uncertainty or mismatch.
+For direct checks, use a read-only procedure approved by the storage owner.
+Verify each [workspace](../../reference/drivers/kubernetes-compute/storage-and-credentials.md)
+and volume against its inventory. Before upgrading, save the source measurements
+and expected absences privately outside the volume. Repeat the same checks on
+the restored or upgraded volume. Save those results separately and compare them
+with the source. Stop on a failed read, uncertainty or mismatch.
 
 For Pod checks, line three hashes metadata. Point `kube` at the isolated copy.
 Repeat with its namespace, Pod, PVC, the same file and fresh `BASELINE`.

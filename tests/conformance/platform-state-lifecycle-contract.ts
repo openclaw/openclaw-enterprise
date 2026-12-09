@@ -54,6 +54,29 @@ async function verifyNamespaceLifecycle(
 
   await store.transact((transaction) => transaction.namespaces.createNamespace(lifecycleNamespace));
 
+  // Namespace cleanup must keep its first owner across retries and restarts.
+  const cleanupOwner = "a".repeat(64);
+  const note = (owner?: string) =>
+    store.transact((transaction) =>
+      transaction.namespaces.noteParticipantsRan(lifecycleNamespace.id, owner),
+    );
+  await note(cleanupOwner);
+  await note(cleanupOwner);
+  for (const replacement of [undefined, "b".repeat(64)]) {
+    await assert.rejects(note(replacement), { name: "ResourceStateConflictError" });
+  }
+  await store.read(async ({ namespaces }) => {
+    assert.equal(
+      (await namespaces.findNamespaceRecord(lifecycleNamespace.id))?.cleanupOwner,
+      cleanupOwner,
+    );
+    assert.deepEqual(await namespaces.findNamespace(lifecycleNamespace.id), lifecycleNamespace);
+    assert.deepEqual(
+      (await namespaces.listNamespaces()).find(({ id }) => id === lifecycleNamespace.id),
+      lifecycleNamespace,
+    );
+  });
+
   // Two live platform tenants cannot concurrently claim the same existing Kubernetes namespace.
   await assert.rejects(
     store.transact((transaction) =>
@@ -109,17 +132,10 @@ async function verifyNamespaceLifecycle(
     );
     assert.ok(deletingNamespace);
     assert.equal(deletingNamespace.status, "deleting");
-    // The lifecycle entry point records that Compute completed its ensure, so participants may
-    // hold effects. The write is idempotent and visible through both internal lock reads.
-    await transaction.namespaces.noteParticipantsRan(lifecycleNamespace.id);
     const deletingRecord = await transaction.namespaces.lockNamespace(lifecycleNamespace.id);
     assert.ok(deletingRecord);
     assert.equal(deletingRecord.participantsRan, true);
-    await transaction.namespaces.noteParticipantsRan(lifecycleNamespace.id);
-    assert.equal(
-      (await transaction.namespaces.lockNamespace(lifecycleNamespace.id))?.participantsRan,
-      true,
-    );
+    assert.equal(deletingRecord.cleanupOwner, cleanupOwner);
     await transaction.operations.append({
       kind: "namespace",
       action: "reconcile",
@@ -154,6 +170,7 @@ async function verifyNamespaceLifecycle(
     });
     assert.ok(tombstoneRecord);
     assert.equal(tombstoneRecord.participantsRan, true);
+    assert.equal(tombstoneRecord.cleanupOwner, cleanupOwner);
     assert.deepEqual(
       await transaction.namespaces.markNamespaceDeleted(lifecycleNamespace.id, deletedAt),
       tombstone,

@@ -154,7 +154,7 @@ test(
         revision.sandboxDriverId,
         "strands-box-sandbox-stock-model-credential-preview-v1",
       );
-      assert.equal(revision.harnessAuth.method, "api_key");
+      assert.equal(revision.harnessAuth.method, "credential_source");
     } else {
       assert.equal(revision.sandboxDriverId, "strands-box-sandbox-stock-model-source-v1");
       assert.deepEqual(revision.harnessAuth, { method: "credential_source", sourceId });

@@ -1,3 +1,4 @@
+import { hostPatternsMayOverlap } from "./host-pattern.ts";
 import {
   requestCovered,
   requestPolicyCovered,
@@ -30,6 +31,7 @@ import type {
 import {
   type SandboxNetworkGrant,
   validDnsHost,
+  createSandboxNetworkGrantChecker,
   SandboxNetworkGrantSchema,
 } from "./sandbox-policy.ts";
 
@@ -56,7 +58,19 @@ export function sandboxNetworkGrantsWithinCeiling(
   grants: readonly DeploymentRequestMatch[],
   ceiling: readonly DeploymentRequestMatch[],
 ): boolean {
-  return grants.every((grant) => requestCovered(grant, ceiling));
+  return grants.every(networkGrantChecker(ceiling));
+}
+
+// Request-restricted or Agent-wide ceilings need the full subject-aware matcher.
+// Executable transport ceilings compile coverage once for all additions.
+function networkGrantChecker(ceiling: readonly DeploymentRequestMatch[]) {
+  if (ceiling.some((grant) => grant.requestPolicy !== undefined || grant.subject === "agent")) {
+    return (grant: DeploymentRequestMatch) => requestCovered(grant, ceiling);
+  }
+  const allowsGrant = createSandboxNetworkGrantChecker(
+    ceiling.filter((grant) => grant.subject !== "agent"),
+  );
+  return (grant: DeploymentRequestMatch) => grant.subject !== "agent" && allowsGrant(grant);
 }
 
 /** Existing Agent grants have already passed SandboxNetworkGrantSchema and the Sandbox transport contract.
@@ -69,6 +83,7 @@ export function networkGrantAdmissionDetails(
   pointer: string,
 ): ErrorDetail[] {
   const details: ErrorDetail[] = [];
+  const allowsGrant = networkGrantChecker(ceiling);
   grants.forEach((grant, index) => {
     const path = `${pointer}/${index}`;
     if (
@@ -77,7 +92,7 @@ export function networkGrantAdmissionDetails(
     ) {
       details.push(invalid(path, "The Sandbox cannot enforce an Agent-wide grant."));
     }
-    if (!requestCovered(grant, ceiling)) {
+    if (!allowsGrant(grant)) {
       details.push({
         path,
         code: "OUTSIDE_CEILING",
@@ -85,7 +100,7 @@ export function networkGrantAdmissionDetails(
       });
     }
     if (
-      (!capabilities.wildcards && grant.host.startsWith("*.")) ||
+      (!capabilities.wildcards && grant.host.includes("*")) ||
       (!capabilities.portRanges && grant.ports.some(({ from, to }) => from !== to))
     ) {
       details.push({
@@ -171,8 +186,11 @@ function safelyComposed(
       return true;
     }
     const ruleCoversReachableHost = hostCovered(reachable.host, rule.host);
-    if (!ruleCoversReachableHost && !hostCovered(rule.host, reachable.host)) {
+    if (!hostPatternsMayOverlap(rule.host, reachable.host)) {
       return true;
+    }
+    if (!ruleCoversReachableHost && !hostCovered(rule.host, reachable.host)) {
+      return false;
     }
     const ports =
       proxy.distinguishesPort === true

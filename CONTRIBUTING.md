@@ -12,8 +12,10 @@ This page owns the contribution and review policy.
 ## Before changing code
 
 Read [AGENTS.md](AGENTS.md) for repository boundaries and verification rules.
-The [platform design](docs/design.md) owns architecture; the
-[documentation map](docs/README.md) identifies current references and procedures.
+Use the [platform design](docs/design.md) to find the owner and the
+[documentation map](docs/README.md) for current references and procedures.
+The [design guidance](docs/contributing/design-philosophy.md) explains how to
+trace a fix through a caller, choose where to enforce a rule and review the result.
 Check open issues and pull requests before starting overlapping work. For an
 architectural change that the team needs to understand, open an
 [RFC](docs/contributing/rfcs.md) early and request human feedback. Implementation
@@ -108,6 +110,13 @@ defect, not merely restate mocks.
 Use the [developer skills](docs/testing/developer-skills.md) for test quality,
 proof selection, diff cleanup, and requested independent review.
 
+Write the title and opening problem statement for OpenClaw Enterprise operators.
+In 1–3 plain sentences, say who is affected, what happens, and why it matters;
+explain the problem independently of the proposed fix. For internal-only work,
+name the actual developer or operator workflow without inventing an end-user
+benefit. Describe the behavior change and scope. If the change adds a restriction,
+explain who enforces it, why it is needed, and when it applies.
+
 Maintainers retain their review, merge, and approved bypass permissions. When
 updating an assigned existing PR, keep its head repository and branch.
 
@@ -153,7 +162,7 @@ branch. An explicit `--head` keeps `gh pr create` from choosing where to push th
   required checks before merging.
 - Before merging Console UI changes, upload screenshots and a short video of
   the final UI as native GitHub attachments, not gists, and show them in the
-  PR's Verification section.
+  PR's Evidence section.
   Missing or stale media blocks merging even when CI passes. Follow the
   [Console evidence requirements](AGENTS.md#console-storybook) for capture,
   review, and reporting.

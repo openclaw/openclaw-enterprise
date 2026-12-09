@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { decideAdmission } from "../../scripts/ci/full-integration-admission.ts";
@@ -1403,57 +1403,75 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     }),
     /Scheduled integration reruns are refused/,
   );
+
+  // Reach each read through the scheduled CLI. Its public failure step must distinguish
+  // the final failed request without exposing a response or authorizing execution.
+  const page = { total_count: 1, artifacts: [originalMarker] };
+  const run = await markerHistory({
+    path: "/actions/runs/99/attempts/1",
+    repository: env.GITHUB_REPOSITORY,
+    token: env.GITHUB_TOKEN,
+  });
+  for (const [responses, failure] of [
+    [[main(), 404], "artifacts-http-404"],
+    [[main(), "broken-body"], "artifacts-body"],
+    [[main(), page, 503, "offline"], "attempt-retry-transport"],
+    [[main(), page, run, 503, 403], "jobs-retry-http-403"],
+  ] as const) {
+    await t.test(failure, (t) => {
+      checkFailedRead(t, responses, `admission-markers-request-failed-${failure}`);
+    });
+  }
 });
 
 test("failed scheduled preflight reports the final read outcome without authorizing execution", async (t) => {
+  for (const [responses, failure] of [
+    [["offline"], "request-failed-transport"],
+    [[503, "malformed"], "invalid-metadata"],
+    [[503, 504], "request-failed-retry-http-504"],
+  ] as const) {
+    await t.test(failure, (t) => checkFailedRead(t, responses, `main-ref-${failure}`));
+  }
+});
+
+function checkFailedRead(t: TestContext, responses: readonly unknown[], failure: string) {
   const dir = mkdtempSync(join(tmpdir(), "preflight-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cli = fileURLToPath(
     new URL("../../scripts/ci/full-integration-preflight.ts", import.meta.url),
   );
+  const output = join(dir, "output");
   const privateText = "synthetic-private-response";
-  for (const [name, retryOutcome, failure] of [
-    ["original transport failure", null, "request-failed"],
-    ["malformed retry JSON", "new Response(privateText)", "invalid-metadata"],
-    ["forbidden retry", `new Response(privateText, { status: 403 })`, "request-failed-http-403"],
-    ["failed retry transport", "transportFailure()", "request-failed"],
-    [
-      "persistent gateway failure",
-      `new Response(privateText, { status: 504 })`,
-      "request-failed-http-504",
-    ],
-  ] as const) {
-    await t.test(name, () => {
-      const output = join(dir, name);
-      const stub = `
-        const privateText = ${JSON.stringify(privateText)};
-        const transportFailure = () => { throw new Error(privateText); };
-        let calls = 0;
-        globalThis.fetch = async () => {
-          if (++calls === 1 && ${retryOutcome !== null}) {
-            return new Response(privateText, { status: 503 });
-          }
-          return ${retryOutcome ?? "transportFailure()"};
-        };
-      `;
-      const child = spawnSync(
-        process.execPath,
-        ["--import", "data:text/javascript," + encodeURIComponent(stub), cli],
-        {
-          env: {
-            ...mainRun,
-            GITHUB_EVENT_NAME: "schedule",
-            GITHUB_SHA: "a".repeat(40),
-            GITHUB_OUTPUT: output,
-          },
-          timeout: 10_000,
-          encoding: "utf8",
-        },
-      );
-      assert.equal(child.status, 1);
-      assert.doesNotMatch(child.stdout + child.stderr, new RegExp(privateText));
-      assert.match(child.stderr, /Full Integration schedule could not verify admission metadata/);
-      assert.equal(readFileSync(output, "utf8"), `failure_stage=history-main-ref-${failure}\n`);
-    });
-  }
-});
+  const stub = `
+    const privateText = ${JSON.stringify(privateText)};
+    const responses = ${JSON.stringify(responses)};
+    globalThis.fetch = async () => {
+      const next = responses.shift();
+      if (next === "offline") throw new Error(privateText);
+      if (next === "broken-body") {
+        return new Response(new ReadableStream({ start(c) { c.error(new Error(privateText)); } }));
+      }
+      if (next === "malformed") return new Response(privateText);
+      if (typeof next === "number") return new Response(privateText, { status: next });
+      return Response.json(next);
+    };
+  `;
+  const child = spawnSync(
+    process.execPath,
+    ["--import", "data:text/javascript," + encodeURIComponent(stub), cli],
+    {
+      env: {
+        ...mainRun,
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_SHA: "a".repeat(40),
+        GITHUB_OUTPUT: output,
+      },
+      timeout: 10_000,
+      encoding: "utf8",
+    },
+  );
+  assert.equal(child.status, 1);
+  assert.doesNotMatch(child.stdout + child.stderr, new RegExp(privateText));
+  assert.match(child.stderr, /Full Integration schedule could not verify admission metadata/);
+  assert.equal(readFileSync(output, "utf8"), `failure_stage=history-${failure}\n`);
+}
