@@ -29,7 +29,11 @@ const manifests = [
   { format: "claude", path: ".claude-plugin/plugin.json" },
   { format: "codex", path: ".codex-plugin/plugin.json" },
 ] as const;
-const codexMarketplace = ".agents/plugins/marketplace.json";
+const marketplaces = [
+  { format: "codex", path: ".agents/plugins/marketplace.json" },
+  { format: "claude", path: ".claude-plugin/marketplace.json" },
+  { format: "agent-plugins", path: "marketplace.json" },
+] as const;
 type Fields = Record<string, unknown>;
 type Files = Map<string, { bytes: Buffer; executable: boolean }>;
 type Omission = InspectedPluginPackage["unsupported"][number];
@@ -153,15 +157,11 @@ function schemaRoot(files: Files): string {
 }
 
 function selectedEntry(files: Files, root: string, selected?: string) {
-  const applicable: string[] = [];
-  if (files.has(root + codexMarketplace)) {
-    applicable.push(codexMarketplace);
-  }
-  if (files.has(root + ".claude-plugin/marketplace.json")) {
-    applicable.push(".claude-plugin/marketplace.json");
-  } else if (files.has(root + "marketplace.json")) {
-    applicable.push("marketplace.json");
-  }
+  const present = marketplaces.filter(({ path }) => files.has(root + path));
+  // The root index is a fallback for Claude. Codex can coexist with either index.
+  const applicable = present.some(({ format }) => format === "claude")
+    ? present.filter(({ format }) => format !== "agent-plugins")
+    : present;
   if (!selected) {
     if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
@@ -174,20 +174,20 @@ function selectedEntry(files: Files, root: string, selected?: string) {
   if (!applicable.length) {
     invalid("Supply a marketplace index for the selected entry.");
   }
-  const matches = applicable.flatMap((indexPath) => {
-    const index = json(files, root + indexPath);
-    const codex = indexPath === codexMarketplace;
+  const matches = applicable.flatMap(({ format, path }) => {
+    const index = json(files, root + path);
     return Array.isArray(index.plugins)
       ? index.plugins
           .map(asRecord)
           .filter((entry): entry is Fields => entry?.name === selected)
-          .map((entry) => ({ codex, entry }))
+          .map((entry) => ({ format, entry }))
       : [];
   });
   if (matches.length !== 1) {
     invalid("The selected marketplace entry is missing or ambiguous.");
   }
-  const { codex, entry } = matches[0]!;
+  const { format, entry } = matches[0]!;
+  const codex = format === "codex";
   const descriptor = asRecord(entry.source);
   const source = codex && descriptor?.source === "local" ? descriptor.path : entry.source;
   if (typeof source !== "string" || (source !== "." && !source.startsWith("./"))) {
