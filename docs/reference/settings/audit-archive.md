@@ -1,68 +1,64 @@
 # Audit archive storage
 
-On new Helm installations outside Argo CD, `auditArchive.enabled: auto` requests a private
-`ReadWriteOnce` claim and runs a separate archive Job. This prepares storage only:
-audit collection remains off by default, and no events are archived or removed.
+Archive storage is off by default on installs and upgrades. Set
+`auditArchive.enabled: true` to run one archive StatefulSet replica. The API and
+worker have no archive mount or startup probe. This setting leaves audit
+collection unchanged. OCE does not move or remove PostgreSQL events in this release.
 
-| Helm value                   | Default   | Behavior                                                                                                                                                                                                           |
-| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auditArchive.enabled`       | `auto`    | New installs enable storage. On upgrade, Helm preserves the archive identity ConfigMap found by live lookup; a legacy installation remains disabled until explicitly set to `true`. `false` disables the workload. |
-| `auditArchive.size`          | `10Gi`    | Positive claim request; this packaging default is not a measured retention budget.                                                                                                                                 |
-| `auditArchive.storageClass`  | empty     | Use the cluster default. Select a class by name, or use `-` for no class.                                                                                                                                          |
-| `auditArchive.existingClaim` | empty     | Use an operator-owned claim instead of creating one. Preserve its identity on upgrades.                                                                                                                            |
-| `auditArchive.locationId`    | `primary` | Stable internal ID for the private directory. Keep it unchanged while files refer to it.                                                                                                                           |
+| Helm value                   | Default   | Behavior                                                                                       |
+| ---------------------------- | --------- | ---------------------------------------------------------------------------------------------- |
+| `auditArchive.enabled`       | `false`   | Start the archive service and report its availability to administrators.                       |
+| `auditArchive.size`          | `10Gi`    | Initial storage request. Choose a size before provisioning. The chart cannot resize the claim. |
+| `auditArchive.storageClass`  | empty     | Use the cluster default, a named class, or `-` for no class.                                   |
+| `auditArchive.existingClaim` | empty     | Mount an existing private claim without creating one.                                          |
+| `auditArchive.locationId`    | `primary` | Stable internal directory identifier. Keep it with the disk.                                   |
 
-The claim is a retained provisioning hook: after mandatory install readiness, or
-ahead of an explicitly opted-in upgrade. Helm 3.19.2 does not wait for a PVC hook
-to bind. The archive Job is an ordinary release resource, so Helm's normal
-`--wait` continues to check mandatory services without waiting for archive readiness.
-Do not use `--wait-for-jobs`: the archive Job is intentionally long-running.
-The experimental Argo CD workflow leaves automatic archive storage disabled and
-does not support explicitly enabling it.
+## Choose and keep a disk
 
-Disabling or uninstalling the release removes the Job and its writer; the claim
-and data remain. A rollback selects the target revision's Job (or no Job) and keeps
-the claim. Kubernetes garbage collection can finish pod termination after Helm returns.
-The writer holds a filesystem lock, so replacement Jobs cannot write concurrently.
-It retries lock creation with capped backoff after temporary volume faults; status
-remains unavailable until the lock is held.
-A failed provisioning API request is still a Helm failure; reconcile its receipt
-rather than repeating an uncertain install. Pending, missing, full or read-only
-storage affects archive status only.
+By default Kubernetes creates `archive-openclaw-enterprise-audit-archive-0` from
+the StatefulSet's `ReadWriteOnce` claim template. Disabling storage, uninstalling,
+or rolling back to a revision without the StatefulSet retires the writer and
+retains this claim. Re-enable with the same release, namespace, location ID,
+size and class. For an operator-owned claim, supply the same `existingClaim`
+every time. Use a dedicated filesystem that supports file locks, hard links,
+directory sync and writes by UID and GID 1000.
 
-Helm needs read access to the archive identity ConfigMap on upgrades and the retained
-claim on reinstall or re-enablement. Managed claims record their location ID in
-`openclaw.dev/archive-location-id`; Helm verifies release ownership, restores that ID,
-size and class, and rejects conflicts. The no-class value `-` matches an empty Kubernetes
-StorageClass name. For an operator-owned claim, preserve its original location ID.
-Direct Helm re-enablement compares whole-byte sizes exactly (for example, `1024Mi`
-and `1Gi`). For an unsupported equivalent spelling, use the claim's canonical request.
-The managed claim name is reserved when no active identity exists; omit `existingClaim` to restore it.
-The coordinated upgrader freezes the
-resolved identity and provisioning choice in its candidate values before both renders.
-It refuses live identity drift before stopping writers. After an interrupted
-provisioning attempt, retries reuse a claim only when its original attempt, UID,
-ownership and specification can be confirmed; an uncertain outcome requires reconciliation.
-Until a retry first observes the claim UID, Helm's hook history cannot distinguish a
-replacement with identical attempt evidence. A retry keeps the frozen identity even when
-Kubernetes canonicalizes the size or assigns a default StorageClass.
-For a failed release, retry after checking migration history. A pending release with a missing
-Job cannot pass same-candidate rollback admission: preserve the evidence and reconcile the
-interrupted Helm client and release before retrying from a settled state.
-Direct upgrades must keep an operator-owned claim explicitly configured. Reusing saved
-coordinated provisioning values also requires the managed PVC to identify that original attempt.
-Legacy `--reuse-values` releases without an archive map remain disabled. The API
-and ordinary worker have no archive mount or startup check. Helm supplies
-`OCC_CHART_AUDIT_ARCHIVE` to the API for on-demand status; it is not an operator input.
+If an earlier installation has the managed claim `openclaw-enterprise-audit-archive`,
+set `existingClaim` to that exact name and preserve its location ID, size and class.
+Replace any previous `auto` value with a boolean. Helm checks live ownership and
+refuses conflicting selections. Offline templates and Argo CD cannot inspect
+cluster state. Verify retained claim names, UIDs and backing volumes before syncing,
+rolling back or reinstalling. Never delete a claim to clear a failed rollout.
+Kubernetes can provision a new, empty disk if a template claim is removed.
 
-Back up the claim separately from PostgreSQL; a volume alone is not a recovery plan.
+The writer takes an exclusive filesystem lock and records the release, namespace,
+claim and location in `archive-identity.json` on first use. A different identity
+or an unrecognized nonempty disk leaves the writer unavailable. Preserve the
+disk and reconcile its provenance before retrying. The reader mounts it read-only.
+The coordinated upgrader records the first observed claim UID and volume binding
+and checks them across retries and rollback. It cannot detect a replacement that
+predates the first observation. Back up the claim separately from PostgreSQL.
+
+## Installation and recovery
+
+With storage enabled, Helm `--wait` waits for the archive Pod. A missing claim
+or pending volume can therefore time out installation or upgrade even when the
+API and worker are healthy. Check the release and installation receipt before
+retrying. Restore the original binding and follow the normal upgrade recovery
+procedure. Do not repeat an uncertain installation.
+
+Kubernetes replaces deleted Pods and restarts exited containers. The writer
+retries lock failures with capped backoff. A running Pod can still report
+unavailable storage. Helm supplies `OCC_CHART_AUDIT_ARCHIVE` to the API for
+on-demand checks.
 
 ## Check availability
 
 When Control Plane audit is enabled, an authorized administrator can call
 `GET /installation/audit-storage-status`. Its `archive` field reports
 `available`, `missing`, `read_only`, `full`, `unavailable`, or `disabled`,
-plus the location ID and observed filesystem capacity. A pending claim or
+plus the location ID and observed filesystem capacity. A host-path provisioner
+may expose the whole node filesystem instead of the claim quota. A pending claim or
 unreachable service reports `unavailable`. These are point-in-time observations,
 not a promise that the next write will succeed. With audit off, inspect the claim
 and archive Pod directly; the private service exposes a status-only endpoint at
@@ -70,4 +66,4 @@ and archive Pod directly; the private service exposes a status-only endpoint at
 
 If storage is unavailable, inspect the claim binding, StorageClass, Pod events,
 filesystem permissions, and free space. The API and worker still start without
-the claim. OCE does not move or remove PostgreSQL events in this release.
+the claim.

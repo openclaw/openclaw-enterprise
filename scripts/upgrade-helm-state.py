@@ -116,11 +116,8 @@ def attempt(directory, nonce=None):
     require(valid_nonce, "Helm submission intent has no valid upgrade-attempt binding")
     root = directory / "helm-attempts" / nonce
     record = load(root / "attempt.json")
-    expected_record = {"nonce": nonce, "valuesSha256": sha(read(root / "values.yaml")),
-                       "renderedSha256": sha(read(root / "rendered.yaml"))}
-    if (root / "archive-claim.json").exists():
-        expected_record["archiveClaimSha256"] = sha(read(root / "archive-claim.json"))
-    require(record == expected_record,
+    require(record == {"nonce": nonce, "valuesSha256": sha(read(root / "values.yaml")),
+                       "renderedSha256": sha(read(root / "rendered.yaml"))},
             "Helm attempt evidence changed")
     if (directory / "helm-started").exists():
         submission = load(directory / "helm-started")
@@ -136,15 +133,7 @@ def attempt(directory, nonce=None):
     values = documents(read(root / "values.yaml"))[0]
     require(values.get("installation", {}).get("upgradeAttemptId") == nonce,
             "Helm values do not identify this attempt")
-    selected = without_attempt(values)
-    candidate = without_attempt(documents(read(directory / "candidate-values.yaml"))[0])
-    if "archiveClaimSha256" in record:
-        validate_archive_receipt(directory, load(root / "archive-claim.json"))
-        require(candidate.get("auditArchive", {}).get("_provisionClaim") is True
-                and selected.get("auditArchive", {}).get("_provisionClaim") is False,
-                "archive retry provisioning transition is invalid")
-        selected["auditArchive"]["_provisionClaim"] = True
-    require(selected == candidate,
+    require(without_attempt(values) == without_attempt(documents(read(directory / "candidate-values.yaml"))[0]),
             "Helm attempt changes the prepared candidate")
     return root, record
 
@@ -164,173 +153,116 @@ def validate_archive_transition(baseline, candidate):
                 {key: value for key, value in (before or {}).items() if key != "enabled"},
                 "disabling archive storage may change only enabled")
     else:
-        require((before or {}).get("enabled", "auto") in (False, "auto"),
+        # An earlier enabled chart used a retained hook claim. Moving to the
+        # StatefulSet may only make that exact existing disk explicit.
+        legacy = (before or {}).get("enabled") is True and not before.get("existingClaim") and (
+            after == {**before, "existingClaim": ARCHIVE_NAME})
+        require((before or {}).get("enabled", False) in (False, "auto") or legacy,
                 "archive settings on an enabled installation are protected")
+        if (before or {}).get("existingClaim"):
+            require(after.get("existingClaim") == before["existingClaim"]
+                    and after.get("locationId", "primary") == before.get("locationId", "primary"),
+                    "preserve the configured archive claim and location on re-enablement")
+
 
 ARCHIVE_NAME = "openclaw-enterprise-audit-archive"
+ARCHIVE_CLAIM = f"archive-{ARCHIVE_NAME}-0"
 
 
-def archive_resources(objects, kind):
-    return [item for item in objects if item.get("kind") == kind
-            and item.get("metadata", {}).get("name") == ARCHIVE_NAME]
-
-
-def archive_labels_match(labels, release):
-    return (labels.get("app.kubernetes.io/instance") == release
-            and labels.get("app.kubernetes.io/component") == "audit-archive"
-            and labels.get("app.kubernetes.io/managed-by") == "Helm")
-
-
-def archive_get(kind, kubeconfig, context, namespace):
+def archive_get(kind, name, kubeconfig, context, namespace):
     raw = command(["kubectl", "--kubeconfig", kubeconfig, "--context", context,
-                   "--namespace", namespace, "get", f"{kind}/{ARCHIVE_NAME}",
+                   "--namespace", namespace, "get", f"{kind}/{name}",
                    "--ignore-not-found", "--output=json"])
     return json.loads(raw) if raw.strip() else None
 
 
-def check_live_archive_record(record, release, kubeconfig, context, namespace):
-    live = archive_get("configmap", kubeconfig, context, namespace)
-    metadata = (live or {}).get("metadata", {})
+def archive_owned(resource, release):
+    metadata = resource.get("metadata", {})
     labels = metadata.get("labels", {})
-    require(live and not metadata.get("deletionTimestamp")
-            and archive_labels_match(labels, release)
-            and live.get("data") == record.get("data"),
-            "live archive identity differs from the deployed predecessor")
+    return (not metadata.get("deletionTimestamp")
+            and labels.get("app.kubernetes.io/instance") == release
+            and labels.get("app.kubernetes.io/component") == "audit-archive"
+            and labels.get("app.kubernetes.io/managed-by") == "Helm")
 
 
-def verify_archive_identity(directory, candidate, release, namespace, kubeconfig, context):
+def verify_archive_identity(directory, candidate, release, namespace, kubeconfig, context, *, required=False):
     archive = documents(read(candidate))[0].get("auditArchive", {})
-    if archive.get("enabled") is not True:
-        return
+    require(isinstance(archive, dict) and type(archive.get("enabled", False)) is bool,
+            "select auditArchive.enabled explicitly as true or false")
+    if not archive.get("enabled"):
+        return None
+    name = archive.get("existingClaim") or ARCHIVE_CLAIM
+    location = archive.get("locationId", "primary")
+    require(isinstance(name, str) and re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", name)
+            and isinstance(location, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", location)
+            and archive.get("existingClaim") != ARCHIVE_CLAIM, "archive selection is invalid")
+    # StatefulSet PVCs are not in Helm's manifest. Check both reserved names:
+    # the earlier chart's retained hook must never be shadowed by a new disk.
     before = load(directory / "before-helm-status.json")
     manifest = before.get("manifest", "")
-    records = archive_resources(documents(manifest.encode()), "ConfigMap") if manifest.strip() else []
-    require(len(records) <= 1, "archive predecessor contains duplicate identities")
-    receipt_path = candidate.parent / "archive-claim.json"
-    receipt = load(receipt_path) if receipt_path.exists() else None
-    if receipt:
-        verify_live_claim_from_receipt(directory, receipt, release, kubeconfig, context, namespace)
+    records = [doc for doc in (documents(manifest.encode()) if manifest.strip() else [])
+               if doc.get("kind") in ("ConfigMap", "StatefulSet")
+               and doc.get("metadata", {}).get("name") == ARCHIVE_NAME]
+    require(len(records) <= 1, "archive predecessor contains conflicting identities")
     if records:
-        check_live_archive_record(records[0], release, kubeconfig, context, namespace)
-    else:
-        live = archive_get("configmap", kubeconfig, context, namespace)
-        if live:
-            require(receipt is not None, "an unexpected live archive identity appeared")
-            verify_partial_archive_identity(directory, receipt, live, release, namespace)
-
-
-def verify_partial_archive_identity(directory, receipt, live, release, namespace):
-    source = directory / "helm-attempts" / receipt["sourceNonce"]
-    original = archive_resources(documents(read(source / "rendered.yaml")), "ConfigMap")
-    require(len(original) == 1, "original archive candidate identity is unconfirmed")
-    current = load(directory / "current-helm-status.json")
-    nonce = current.get("config", {}).get("installation", {}).get("upgradeAttemptId")
-    require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f-]{36}", nonce),
-            "partial archive identity has no submitted Helm attempt")
-    root = directory / "helm-attempts" / nonce
-    record, intent = load(root / "attempt.json"), load(root / "intent.json")
-    require(record.get("nonce") == nonce and intent.get("attempt") == record
-            and record.get("valuesSha256") == sha(read(root / "values.yaml"))
-            and record.get("renderedSha256") == sha(read(root / "rendered.yaml"))
-            and current.get("version") == intent.get("expectedRevision")
-            and current.get("info", {}).get("status") in ("failed", "pending-upgrade"),
-            "partial archive identity is not bound to an interrupted submitted candidate")
-    ordinary, _ = candidate_release_matches(current, root / "rendered.yaml", root / "values.yaml", release, namespace)
-    selected = archive_resources(ordinary, "ConfigMap")
-    metadata = live.get("metadata", {})
-    annotations = metadata.get("annotations", {})
-    require(selected == original and metadata.get("uid") and not metadata.get("deletionTimestamp")
-            and metadata.get("namespace") == namespace
-            and annotations.get("meta.helm.sh/release-name") == release
-            and annotations.get("meta.helm.sh/release-namespace") == namespace
-            and contains(metadata.get("labels", {}), original[0].get("metadata", {}).get("labels", {}))
-            and live.get("data") == original[0].get("data"),
-            "partial archive identity differs from the original release-owned candidate")
-
-
-def resolve_archive(directory, candidate, release, namespace, kubeconfig, context):
-    values = documents(read(candidate))[0]
-    configured = values.get("auditArchive")
-    if configured is not None:
-        require(isinstance(configured, dict), "archive candidate settings are not a map")
-    before = load(directory / "before-helm-status.json")
-    manifest = before.get("manifest", "")
-    require(isinstance(manifest, str), "archive predecessor has no release manifest")
-    objects = documents(manifest.encode()) if manifest.strip() else []
-    records = archive_resources(objects, "ConfigMap")
-    require(len(records) <= 1, "archive predecessor contains duplicate identities")
-    active = records[0] if records else None
-    if configured is None and active is None:
-        return  # An untouched legacy release stays disabled, including --reuse-values.
-    archive = dict(configured or {})
-    mode = archive.get("enabled", "auto")
-    require(mode in (True, False, "auto"), "archive candidate mode is invalid")
-    if mode is False:
-        return
-    require(before.get("name") == release and before.get("namespace") == namespace
-            and before.get("info", {}).get("status") == "deployed", "archive predecessor is not the selected deployed release")
-    if active:
-        labels = active["metadata"].get("labels", {})
-        require(archive_labels_match(labels, release),
-                "archive predecessor ownership is unconfirmed")
-        identity = active.get("data", {})
-        check_live_archive_record(active, release, kubeconfig, context, namespace)
-        claim, location = identity.get("claim"), identity.get("locationId")
-        managed, size, storage_class = identity.get("managed"), identity.get("size"), identity.get("storageClass")
-        require(isinstance(claim, str) and re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", claim)
-                and isinstance(location, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", location)
-                and managed in ("true", "false") and isinstance(size, str) and size
-                and isinstance(storage_class, str), "archive predecessor settings are unconfirmed")
-        require(managed != "true" or claim == ARCHIVE_NAME,
-                "archive predecessor managed claim identity is unsupported")
-        require(not archive.get("existingClaim") or archive["existingClaim"] == claim,
-                "archive candidate changes the active claim")
-        require(not archive.get("storageClass") or archive["storageClass"] == storage_class
-                or archive["storageClass"] == "-" and storage_class == "",
-                "archive candidate changes the active StorageClass")
-        require(archive.get("size", "10Gi") in ("10Gi", size), "archive candidate changes the active claim size")
-        require(archive.get("locationId", "primary") in ("primary", location),
-                "archive candidate changes the active location")
-        archive.update(enabled=True, existingClaim="" if managed == "true" else claim,
-                       size=size, storageClass=storage_class, locationId=location, _provisionClaim=False)
-    elif mode == "auto":
-        archive["enabled"] = False
-    elif archive.get("existingClaim") == ARCHIVE_NAME:
-        raise ValueError("the managed archive claim name is reserved; omit existingClaim to validate the retained claim")
-    elif not archive.get("existingClaim"):
-        claim = archive_get("persistentvolumeclaim", kubeconfig, context, namespace)
-        if claim:
-            labels = claim.get("metadata", {}).get("labels", {})
-            location = claim.get("metadata", {}).get("annotations", {}).get("openclaw.dev/archive-location-id")
-            spec = claim.get("spec", {})
+        record = records[0]
+        legacy = record["kind"] == "ConfigMap"
+        identity = record.get("data", {}) if legacy else record["metadata"].get("annotations", {})
+        require(archive_owned(record, release)
+                and identity.get("claim" if legacy else "openclaw.dev/archive-claim") == name
+                and identity.get("locationId" if legacy else "openclaw.dev/archive-location-id") == location,
+                "preserve the active archive claim and location ID")
+        if not (directory / "helm-started").exists():
+            live = archive_get(record["kind"].lower(), ARCHIVE_NAME, kubeconfig, context, namespace)
+            require(live and archive_owned(live, release)
+                    and (live.get("data") == identity if legacy
+                         else contains(live["metadata"].get("annotations", {}), identity)),
+                    "live archive identity differs from the deployed predecessor")
+    selected = None
+    for claim_name in dict.fromkeys((ARCHIVE_NAME, ARCHIVE_CLAIM, name)):
+        claim = archive_get("persistentvolumeclaim", claim_name, kubeconfig, context, namespace)
+        if not claim:
+            continue
+        metadata = claim["metadata"]
+        spec = claim["spec"]
+        require(claim_name == name and metadata.get("name") == name and metadata.get("uid")
+                and not metadata.get("deletionTimestamp") and spec.get("volumeMode", "Filesystem") == "Filesystem",
+                "archive claim conflicts with the selected volume or is being deleted")
+        if name in (ARCHIVE_NAME, ARCHIVE_CLAIM):
+            require(archive_owned(claim, release) and spec.get("accessModes") == ["ReadWriteOnce"]
+                    and metadata.get("annotations", {}).get("openclaw.dev/archive-location-id") == location,
+                    "retained archive claim owner or location differs")
             size = spec.get("resources", {}).get("requests", {}).get("storage")
-            storage_class = spec.get("storageClassName") or ""
-            require(archive_labels_match(labels, release)
-                    and not claim["metadata"].get("deletionTimestamp")
-                    and isinstance(location, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", location)
-                    and isinstance(size, str) and size and isinstance(storage_class, str),
-                    "retained archive claim release or location identity is unconfirmed")
-            require(archive.get("locationId", "primary") in ("primary", location), "archive candidate changes the retained location")
-            requested_size = archive.get("size", "10Gi")
-            require(requested_size == "10Gi" or resource_quantities_equal([[requested_size, size]]),
-                    "archive candidate changes the retained claim size")
-            require(not archive.get("storageClass") or archive["storageClass"] == storage_class
-                    or archive["storageClass"] == "-" and storage_class == "",
-                    "archive candidate changes the retained StorageClass")
-            archive.update(locationId=location, size=size, storageClass=storage_class, existingClaim="")
-        archive["_provisionClaim"] = not bool(claim)
-    output = command(["yq", '.auditArchive = env(OCE_RESOLVED_ARCHIVE)', str(candidate)],
-                     env={**os.environ, "OCE_RESOLVED_ARCHIVE": json.dumps(archive)})
-    staged = candidate.with_name(candidate.name + ".resolved")
-    write(staged, output)
-    os.replace(staged, candidate)
-    sync_directory(candidate.parent)
+            require(resource_quantities_equal([[size, str(archive.get("size", "10Gi"))]]),
+                    "archive claim storage quantity differs from its candidate")
+            storage_class = archive.get("storageClass")
+            require(not storage_class or ("" if storage_class == "-" else storage_class) == (spec.get("storageClassName") or ""),
+                    "retained archive claim StorageClass differs")
+        selected = claim
+    # Bind the first observation before another render can fail. Every retry,
+    # rollback and resume shares this immutable receipt, even across attempts.
+    receipt = directory / "archive-claim.json"
+    if not selected:
+        require(not (required or records or archive.get("existingClaim") or receipt.exists() or receipt.is_symlink()),
+                "previously selected archive claim is absent")
+        return None
+    stage_json(receipt, {"name": name, "uid": selected["metadata"]["uid"], "release": release,
+                         "namespace": namespace, "locationId": location}, "archive claim identity changed")
+    volume = selected["spec"].get("volumeName")
+    binding = directory / "archive-volume.json"
+    if volume:
+        stage_json(binding, {"volumeName": volume}, "archive volume binding changed")
+    else:
+        require(not binding.exists() and not binding.is_symlink(), "archive volume binding disappeared")
+    return {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": name}}, selected
 
 
 def new_attempt(directory, release, values_path, helm_args):
-    receipt = None
     if (directory / "helm-started").exists():
-        receipt = reconcile_archive_retry(directory, release, helm_args)
+        def flag(name):
+            return helm_args[helm_args.index(name) + 1]
+        verify_archive_identity(directory, directory / "candidate-values.yaml", release, flag("--namespace"),
+                                flag("--kubeconfig"), flag("--kube-context"))
     nonce = str(uuid.uuid4())
     root = directory / "helm-attempts" / nonce
     root.mkdir(parents=True, mode=0o700)
@@ -340,15 +272,10 @@ def new_attempt(directory, release, values_path, helm_args):
     sync_directory(directory)
     # These exact bytes are also written back to the operator's values file.
     output_format = ["-o=json"] if values_path.suffix.lower() == ".json" else []
-    expression = '.installation.upgradeAttemptId = strenv(OCE_UPGRADE_ATTEMPT)'
-    if receipt:
-        expression += ' | .auditArchive._provisionClaim = false'
-    values = command(["yq", *output_format, expression,
+    values = command(["yq", *output_format, '.installation.upgradeAttemptId = strenv(OCE_UPGRADE_ATTEMPT)',
                       str(directory / "candidate-values.yaml")],
                      env={**os.environ, "OCE_UPGRADE_ATTEMPT": nonce})
     write(root / "values.yaml", values)
-    if receipt:
-        write_json(root / "archive-claim.json", receipt)
     chart = "deploy/helm/openclaw-enterprise"
     write(root / "rendered.yaml", command(["helm", "template", release, chart, *helm_args,
                                            "--is-upgrade", "--values", str(root / "values.yaml")],
@@ -359,8 +286,6 @@ def new_attempt(directory, release, values_path, helm_args):
                                               failure_path=root / "server-dry-run-error.log"))
     record = {"nonce": nonce, "valuesSha256": sha(values),
               "renderedSha256": sha(read(root / "rendered.yaml"))}
-    if receipt:
-        record["archiveClaimSha256"] = sha(read(root / "archive-claim.json"))
     write_json(root / "attempt.json", record)
     if not (directory / "prepared-helm-attempt.json").exists():
         write_json(directory / "prepared-helm-attempt.json", record)
@@ -394,111 +319,6 @@ def predecessor_matches(directory):
 
 
 ATTEMPT_ANNOTATION = "openclaw.dev/upgrade-attempt"
-
-
-def provisioner(root, nonce, release):
-    hooks = [item for item in documents(read(root / "rendered.yaml"))
-             if item.get("kind") == "PersistentVolumeClaim"]
-    require(len(hooks) == 1, "original archive provisioning hook is unconfirmed")
-    desired = hooks[0]
-    metadata = desired.get("metadata", {})
-    annotations = metadata.get("annotations", {})
-    labels = metadata.get("labels", {})
-    require(desired.get("apiVersion") == "v1" and metadata.get("name") == ARCHIVE_NAME
-            and archive_labels_match(labels, release)
-            and annotations.get(ATTEMPT_ANNOTATION) == nonce
-            and annotations.get("helm.sh/hook") == "pre-upgrade"
-            and annotations.get("helm.sh/hook-delete-policy") == "hook-failed"
-            and annotations.get("helm.sh/resource-policy") == "keep"
-            and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", annotations.get("openclaw.dev/archive-location-id", "")),
-            "original archive provisioning hook identity is invalid")
-    return desired
-
-
-def validate_archive_receipt(directory, receipt):
-    nonce = receipt.get("sourceNonce")
-    require(isinstance(nonce, str) and str(uuid.UUID(nonce)) == nonce and receipt.get("uid"),
-            "archive claim receipt has no original attempt or UID")
-    root = directory / "helm-attempts" / nonce
-    record = load(root / "attempt.json")
-    intent = load(root / "intent.json")
-    require(intent.get("attempt") == record and receipt.get("sourceIntentSha256") == sha(read(root / "intent.json"))
-            and record.get("nonce") == nonce and record.get("valuesSha256") == sha(read(root / "values.yaml"))
-            and record.get("renderedSha256") == sha(read(root / "rendered.yaml"))
-            and documents(read(root / "values.yaml"))[0].get("auditArchive", {}).get("_provisionClaim") is True,
-            "original archive provisioning evidence changed")
-    observed = root / "observed-archive-claim.json"
-    if observed.exists() or observed.is_symlink():
-        require(load(observed) == receipt, "original archive claim observation changed")
-    return provisioner(root, nonce, intent["predecessor"]["name"])
-
-
-def check_archive_claim(desired, nonce, release, kubeconfig, context, namespace, uid=None, allow_absent=False):
-    actual = archive_get("persistentvolumeclaim", kubeconfig, context, namespace)
-    if actual is None and allow_absent:
-        return None
-    require(actual is not None, "previously provisioned archive claim is absent")
-    verify_hook(desired, actual, nonce, [])
-    require(actual["metadata"].get("labels", {}).get("app.kubernetes.io/instance") == release
-            and (uid is None or actual["metadata"]["uid"] == uid),
-            "previously provisioned archive claim identity changed")
-    return actual
-
-
-def verify_live_claim_from_receipt(directory, receipt, release, kubeconfig, context, namespace):
-    desired = validate_archive_receipt(directory, receipt)
-    actual = check_archive_claim(desired, receipt["sourceNonce"], release, kubeconfig, context, namespace, receipt["uid"])
-    return desired, actual
-
-
-def check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace):
-    inherited = "archiveClaimSha256" in record
-    path = root / ("archive-claim.json" if inherited else "observed-archive-claim.json")
-    if not inherited and not (path.exists() or path.is_symlink()):
-        return None
-    receipt = load(path)
-    require((receipt.get("sourceNonce") != record["nonce"]) if inherited
-            else receipt.get("sourceNonce") == record["nonce"],
-            "archive claim receipt does not identify the selected provisioning attempt")
-    return verify_live_claim_from_receipt(directory, receipt, release, kubeconfig, context, namespace)
-
-
-def reconcile_archive_retry(directory, release, helm_args):
-    baseline = documents(read(directory / "candidate-values.yaml"))[0].get("auditArchive", {})
-    if baseline.get("_provisionClaim") is not True:
-        return None
-    root, record = attempt(directory)
-    def flag(name):
-        require(name in helm_args and helm_args.index(name) + 1 < len(helm_args), "archive retry target is incomplete")
-        return helm_args[helm_args.index(name) + 1]
-    kubeconfig, context, namespace = flag("--kubeconfig"), flag("--kube-context"), flag("--namespace")
-    if "archiveClaimSha256" in record:
-        receipt = load(root / "archive-claim.json")
-        verify_live_claim_from_receipt(directory, receipt, release, kubeconfig, context, namespace)
-        return receipt
-    desired = provisioner(root, record["nonce"], release)
-    observed = root / "observed-archive-claim.json"
-    receipt = load(observed) if observed.exists() or observed.is_symlink() else None
-    if receipt is not None:
-        validate_archive_receipt(directory, receipt)
-    actual = check_archive_claim(desired, record["nonce"], release, kubeconfig, context, namespace,
-                                 receipt["uid"] if receipt is not None else None, allow_absent=receipt is None)
-    if actual is None:
-        current = load(directory / "current-helm-status.json")
-        intent = load(root / "intent.json")
-        if current.get("version") != intent.get("previousRevision"):
-            matches = [hook for hook in current.get("hooks", []) if hook.get("name") == ARCHIVE_NAME]
-            require(len(matches) == 1 and matches[0].get("last_run", {}).get("phase") not in ("Running", "Succeeded")
-                    and matches[0].get("last_run", {}).get("phase") in ("Failed", ""),
-                    "archive provisioning outcome is unconfirmed; the claim is absent")
-        return None
-    receipt = {"sourceNonce": record["nonce"], "sourceIntentSha256": sha(read(root / "intent.json")),
-               "uid": actual["metadata"]["uid"]}
-    # Bind the first confirmed UID to its submitted provisioning attempt before
-    # preparing another attempt. A failed render or interrupted preparation must
-    # not discard this observation or alter the original hashed manifest.
-    stage_json(observed, receipt, "original archive claim observation changed")
-    return receipt
 
 
 def resource_key(value, namespace=""):
@@ -689,30 +509,12 @@ def candidate_release_matches(state, rendered, values, release, namespace):
     return ordinary, actual_hooks
 
 
-def release_matches(state, rendered, values, release, namespace, recovered_running=()):
+def release_matches(state, rendered, values, release, namespace):
     ordinary, actual_hooks = candidate_release_matches(state, rendered, values, release, namespace)
     hooks = state.get("hooks", [])
     require(sum(item["kind"] == "Job" for item in actual_hooks) == 1
-            and sum(item["kind"] == "PersistentVolumeClaim" for item in actual_hooks) <= 1
-            and all(item["kind"] in ("Job", "ServiceAccount", "NetworkPolicy", "PersistentVolumeClaim") for item in actual_hooks),
-            "recovery requires one initializer Job and only approved companion hooks")
-    for hook, item in zip(hooks, actual_hooks):
-        if item["kind"] != "PersistentVolumeClaim":
-            continue
-        metadata = item.get("metadata", {})
-        annotations = metadata.get("annotations", {})
-        labels = metadata.get("labels", {})
-        require(item.get("apiVersion") == "v1" and metadata.get("name") == ARCHIVE_NAME
-                and archive_labels_match(labels, release)
-                and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", annotations.get("openclaw.dev/archive-location-id", ""))
-                and annotations.get("helm.sh/hook") == "pre-upgrade"
-                and annotations.get("helm.sh/hook-delete-policy") == "hook-failed"
-                and annotations.get("helm.sh/resource-policy") == "keep"
-                and hook.get("events") == ["pre-upgrade"]
-                and (hook.get("last_run", {}).get("phase") == "Succeeded"
-                     or (state.get("info", {}).get("status") == "pending-upgrade" or metadata.get("name") in recovered_running)
-                     and hook.get("last_run", {}).get("phase") == "Running"),
-                "archive claim hook is not the confirmed retained pre-upgrade provisioner")
+            and all(item["kind"] in ("Job", "ServiceAccount", "NetworkPolicy") for item in actual_hooks),
+            "recovery requires one initializer Job and only ServiceAccount or NetworkPolicy companion hooks")
     require(hooks and all(set(item.get("events", [])) <= {"pre-install", "pre-upgrade"}
                           and "pre-upgrade" in item.get("events", []) for item in hooks),
             "recovery requires only completed pre-upgrade hooks; other hook events are unsupported")
@@ -729,12 +531,6 @@ def verify_hook(desired, actual, nonce, kube):
     if desired["kind"] == "Job":
         # Pod comparison below understands API quantity normalization.
         expected_hook["spec"]["template"]["spec"] = {}
-    elif desired["kind"] == "PersistentVolumeClaim":
-        requested = expected_hook.get("spec", {}).get("resources", {}).get("requests", {})
-        observed = actual.get("spec", {}).get("resources", {}).get("requests", {}).get("storage")
-        require(resource_quantities_equal([[observed, requested.get("storage")]]),
-                "live archive claim storage quantity differs from its candidate")
-        requested["storage"] = observed
     require(contains(actual, expected_hook), "live hook specification differs from its candidate")
     if desired["kind"] == "Job":
         require(pod_matches(actual["spec"]["template"]["spec"], desired["spec"]["template"]["spec"]),
@@ -798,26 +594,14 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
     verify_custom_specs(custom_specs, kubeconfig, context, namespace)
     verify_workload_changes(changed_workloads, kubeconfig, context, namespace, retired_only=True)
     observed = []
-    receipted_claim = check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
-    if receipted_claim:
-        claim, actual_claim = receipted_claim
-        claim_key = resource_key(claim, namespace)
-        claim_hooks = [hook for hook in hooks if resource_key(hook, namespace) == claim_key]
-        claim_ordinary = [item for item in ordinary if resource_key(item, namespace) == claim_key]
-        original_hook = claim["metadata"]["annotations"][ATTEMPT_ANNOTATION] == record["nonce"]
-        require(not claim_ordinary and ((len(claim_hooks) == 1 and claim_hooks[0] == claim)
-                                        if original_hook else not claim_hooks),
-                "archive claim is not the selected original hook or an inherited claim")
-        if not original_hook:
-            observed.append(receipted_claim)
+    claim = verify_archive_identity(directory, root / "values.yaml", release, namespace, kubeconfig, context, required=True)
+    if claim:
+        observed.append(claim)
     for desired in [*ordinary, *hooks]:
         actual = get(desired)
         metadata = actual["metadata"]
         require(metadata.get("uid") and not metadata.get("deletionTimestamp"),
                 "a recovery resource is missing or being deleted")
-        if receipted_claim and resource_key(desired, namespace) == claim_key:
-            require(metadata["uid"] == actual_claim["metadata"]["uid"],
-                    "previously provisioned archive claim identity changed")
         if desired in hooks:
             pod = verify_hook(desired, actual, record["nonce"], kube)
             if pod is not None:
@@ -871,7 +655,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
     verify_custom_specs(custom_specs, kubeconfig, context, namespace)
     verify_workload_changes(changed_workloads, kubeconfig, context, namespace, retired_only=True)
     installation_switch_secrets(directory, kubeconfig, context, namespace)
-    check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
+    verify_archive_identity(directory, root / "values.yaml", release, namespace, kubeconfig, context, required=True)
     # Stock rollback runs rollback-event hooks only. release_matches refused
     # those events, so this exact candidate has no hooks to suppress or rerun.
     with (target / "rollback.log").open("xb") as output:
@@ -896,7 +680,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
     verify_custom_specs(custom_specs, kubeconfig, context, namespace)
     verify_workload_changes(changed_workloads, kubeconfig, context, namespace)
     installation_switch_secrets(directory, kubeconfig, context, namespace)
-    check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
+    verify_archive_identity(directory, root / "values.yaml", release, namespace, kubeconfig, context, required=True)
     write_json(target / "acknowledged.json", {"intentSha256": sha(read(target / "intent.json")),
                                                "release": after})
 
@@ -1007,11 +791,8 @@ def verify_recovery(directory, release, kubeconfig, context, namespace):
             and current["info"]["status"] == "deployed",
             "live Helm revision differs from the acknowledged recovery")
     release_matches(before, root / "rendered.yaml", root / "values.yaml", release, namespace)
-    release_matches(current, root / "rendered.yaml", root / "values.yaml", release, namespace,
-                    recovered_running={hook.get("name") for hook in before.get("hooks", [])
-                                       if before.get("info", {}).get("status") == "pending-upgrade"
-                                       and hook.get("last_run", {}).get("phase") == "Running"})
-    check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
+    release_matches(current, root / "rendered.yaml", root / "values.yaml", release, namespace)
+    verify_archive_identity(directory, root / "values.yaml", release, namespace, kubeconfig, context, required=True)
     installation_switch_secrets(directory, kubeconfig, context, namespace)
     require_absent(predecessor_only(submission, before, namespace), kubeconfig, context, namespace)
     verify_workload_changes(workload_changes(submission, before, namespace), kubeconfig, context, namespace)
@@ -1032,10 +813,8 @@ def main():
     directory = Path(location)
     if action == "validate-archive-transition":
         validate_archive_transition(Path(args[0]), Path(args[1]))
-    elif action == "resolve-archive":
-        resolve_archive(directory, Path(args[0]), *args[1:])
-    elif action == "verify-archive":
-        verify_archive_identity(directory, Path(args[0]), *args[1:])
+    elif action in ("verify-archive", "verify-deployed-archive"):
+        verify_archive_identity(directory, Path(args[0]), *args[1:], required=action == "verify-deployed-archive")
     elif action == "new":
         new_attempt(directory, args[0], Path(args[1]), args[2:])
     elif action == "select":

@@ -239,7 +239,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       const claim = record(state.retainedArchiveClaim, "retained archive claim");
       record(claim.metadata, "archive claim metadata").uid = "replacement";
       record(state.recoveryResources, "recovery resources")[
-        "PersistentVolumeClaim/openclaw-enterprise-audit-archive"
+        "PersistentVolumeClaim/archive-openclaw-enterprise-audit-archive-0"
       ] = structuredClone(claim);
     };
     const out = (value: unknown) =>
@@ -374,10 +374,6 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         return fail(9, "synthetic server dry-run diagnostic");
       } else if (args[0] === "upgrade" && !args.includes("--dry-run=server")) {
         assert.ok(args.includes("--wait"), "mandatory release readiness must remain enabled");
-        assert.ok(
-          !args.includes("--wait-for-jobs"),
-          "optional archive Job must not gate ordinary work",
-        );
         if (state.api !== 0 || state.worker !== 0) {
           return fail(2, "old writers were not stopped");
         }
@@ -389,73 +385,34 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         log("migration");
         state.version = journalInteger(state.version, "Helm revision", 1) + 1;
         copyFileSync(requiredArg("--values"), join(root, "live-values"));
-        const partialArchiveIdentity = take("fail-after-archive-identity");
-        if (partialArchiveIdentity || take("fail-after-archive-claim")) {
-          const rendered = await standInChart(
-            tools,
-            requiredArg("--values"),
-            Boolean(state.preflightPolicy),
-            state.initializationResources,
-            state.recoveryCandidateResources,
-            Boolean(state.installationSuccessor),
-          );
-          const claim = renderedDocuments(rendered).find(
-            (item) => optionalField(item, "kind") === "PersistentVolumeClaim",
-          );
-          assert.ok(claim, "the submitted attempt must provision an archive claim");
+        // The Kubernetes controller creates a missing claim from the StatefulSet
+        // template. Existing claims are not recreated on another Helm attempt.
+        const set = list(state.recoveryCandidateResources ?? [], "candidate resources").find(
+          (item) =>
+            optionalField(item, "kind") === "StatefulSet" &&
+            optionalResourceField(item, "name") === "openclaw-enterprise-audit-archive",
+        );
+        const template = optionalField(
+          optionalField(optionalField(set, "spec"), "volumeClaimTemplates"),
+          0,
+        );
+        if (template && !state.retainedArchiveClaim) {
           state.retainedArchiveClaim = {
-            ...properties(structuredClone(claim)),
+            apiVersion: "v1",
+            kind: "PersistentVolumeClaim",
             metadata: {
-              ...record(field(claim, "metadata"), "archive claim metadata"),
+              ...properties(field(template, "metadata")),
+              name: "archive-openclaw-enterprise-audit-archive-0",
               namespace: "system",
               uid: "archive-claim-uid",
               resourceVersion: "1",
             },
+            spec: { ...properties(field(template, "spec")), volumeName: "volume-a" },
           };
-          if (partialArchiveIdentity) {
-            const docs = renderedDocuments(rendered);
-            const identity = docs.find(
-              (item) =>
-                optionalField(item, "kind") === "ConfigMap" &&
-                optionalField(optionalField(item, "metadata"), "name") ===
-                  "openclaw-enterprise-audit-archive",
-            );
-            assert.ok(identity, "the candidate must render an archive identity");
-            state.liveArchiveIdentity = {
-              ...properties(structuredClone(identity)),
-              metadata: {
-                ...record(field(identity, "metadata"), "archive identity metadata"),
-                namespace: "system",
-                uid: "archive-identity-uid",
-                resourceVersion: "1",
-                annotations: {
-                  "meta.helm.sh/release-name": state.release,
-                  "meta.helm.sh/release-namespace": "system",
-                },
-              },
-            };
-            const hooks = docs.filter((item) =>
-              optionalField(optionalField(field(item, "metadata"), "annotations"), "helm.sh/hook"),
-            );
-            state.recoveryRelease = {
-              manifest: docs
-                .filter((item) => !hooks.includes(item))
-                .map((item) => JSON.stringify(item))
-                .join("\n---\n"),
-              hooks: hooks.map((item) => ({
-                name: field(field(item, "metadata"), "name"),
-                manifest: JSON.stringify(item),
-                events: String(
-                  optionalField(
-                    optionalField(field(item, "metadata"), "annotations"),
-                    "helm.sh/hook",
-                  ),
-                ).split(","),
-                last_run: { phase: "Succeeded" },
-              })),
-            };
-            state.archiveJobPresent = false;
-          }
+          state.claimCreations = journalInteger(state.claimCreations ?? 0, "claim creations") + 1;
+        }
+        if (take("fail-after-archive-claim")) {
+          assert.ok(state.retainedArchiveClaim);
           state.helmStatus = "failed";
           save();
           return fail(9);
@@ -466,11 +423,6 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           return fail(9);
         }
         state.helmStatus = "deployed";
-        if (state.archiveJobPresent === false) {
-          delete state.recoveryRelease;
-          state.archiveJobPresent = true;
-          state.recoveryBaselineResources = state.recoveryCandidateResources;
-        }
         const values = await yamlFile(requiredArg("--values"));
         state.controller = yqRaw(optionalField(optionalField(values, "images"), "controller"));
         state.checksum = yqRaw(
@@ -566,15 +518,21 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
       }
     } else if (tool === "kubectl") {
-      if (args.includes("get") && args.includes("configmap/openclaw-enterprise-audit-archive")) {
+      if (
+        args.includes("get") &&
+        ["configmap", "statefulset"].some((kind) =>
+          args.includes(kind + "/openclaw-enterprise-audit-archive"),
+        )
+      ) {
         const baseline = list(state.recoveryBaselineResources ?? [], "baseline archive resources");
         const identity =
           state.liveArchiveIdentity ??
           baseline.find(
             (item) =>
-              optionalField(item, "kind") === "ConfigMap" &&
-              optionalField(optionalField(item, "metadata"), "name") ===
-                "openclaw-enterprise-audit-archive",
+              optionalResourceField(item, "name") === "openclaw-enterprise-audit-archive" &&
+              args.includes(
+                String(field(item, "kind")).toLowerCase() + "/openclaw-enterprise-audit-archive",
+              ),
           );
         if (identity) {
           out(identity);
@@ -583,16 +541,22 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       }
       if (
         args.includes("get") &&
-        args.includes("persistentvolumeclaim/openclaw-enterprise-audit-archive")
+        args.some((arg) => arg.startsWith("persistentvolumeclaim/")) &&
+        args.includes("--ignore-not-found")
       ) {
         if (
-          existsSync(join(root, "evidence", "helm-recovery", "intent.json")) &&
-          take("replace-archive-claim-before-rollback")
+          state.retainedArchiveClaim &&
+          args.includes(
+            "persistentvolumeclaim/" + optionalResourceField(state.retainedArchiveClaim, "name"),
+          )
         ) {
-          replaceArchiveClaim();
-          save();
-        }
-        if (state.retainedArchiveClaim) {
+          if (
+            existsSync(join(root, "evidence", "helm-recovery", "intent.json")) &&
+            take("replace-archive-claim-before-rollback")
+          ) {
+            replaceArchiveClaim();
+            save();
+          }
           out(state.retainedArchiveClaim);
         }
         return io.exit(0);

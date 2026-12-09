@@ -1894,22 +1894,10 @@ test(
   async () => {
     const { stdout } = await render(controlPlaneSelectorValues);
     const objects = await resources(stdout);
-    // Only the controller API and isolated archive status are reachable within the cluster.
-    // Neither service may expose a public ingress or select the other workload.
+    // The chart exposes exactly one internal controller Service and no public ingress surface.
     const services = objects.filter(({ kind }) => kind === "Service");
-    assert.deepEqual(
-      services
-        .map(({ metadata, spec }) => [
-          metadata.name,
-          spec.type,
-          spec.selector["app.kubernetes.io/component"],
-        ])
-        .sort(),
-      [
-        ["openclaw-enterprise-api", "ClusterIP", "api"],
-        ["openclaw-enterprise-audit-archive", "ClusterIP", "audit-archive"],
-      ],
-    );
+    assert.equal(services.length, 1);
+    assert.equal(services[0].spec.type, "ClusterIP");
     assert.ok(!objects.some(({ metadata }) => metadata.name.includes("repository-credentials")));
     for (const deployment of objects.filter(({ kind }) => kind === "Deployment")) {
       const { containers, volumes } = deployment.spec.template.spec;
@@ -3424,9 +3412,9 @@ test(
       },
     );
     assert.ok(!tenantApi.rules.some(({ resources }) => resources.includes("httproutes")));
-    assert.deepEqual(
-      configured.filter(({ kind }) => kind === "ConfigMap").map(({ metadata }) => metadata.name),
-      ["openclaw-enterprise-audit-archive"],
+    assert.equal(
+      configured.some(({ kind }) => kind === "ConfigMap"),
+      false,
     );
     assert.equal(
       configured.some(({ kind }) => kind === "Secret"),
@@ -3610,13 +3598,7 @@ test(
       assert.deepEqual(rule.verbs, ["get"]);
       assert.equal(rule.resourceNames.length, 1);
     }
-    assert.deepEqual(
-      sealed
-        .filter(({ kind }) => kind === "Job")
-        .map(({ metadata }) => metadata.labels?.["app.kubernetes.io/component"]),
-      ["audit-archive"],
-      "a sealed installation must never run an initialization Job",
-    );
+    assert.ok(!sealed.some(({ kind }) => kind === "Job"), "do not bootstrap a sealed installation");
   },
 );
 

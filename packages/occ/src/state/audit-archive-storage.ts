@@ -198,7 +198,7 @@ export function createArchiveWriter(locations: ArchiveLocations) {
     async writeImmutable(id: string, key: string, bytes: Uint8Array): Promise<void> {
       const path = await backend.pathFor(id, key, true);
       const parent = dirname(path);
-      const temporary = join(parent, `.oce-archive-write-${randomUUID()}`);
+      const temporary = join(backend.root(id), `.oce-archive-write-${randomUUID()}`);
       const file = await open(
         temporary,
         constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
@@ -216,7 +216,7 @@ export function createArchiveWriter(locations: ArchiveLocations) {
         await syncDirectory(parent);
       } finally {
         await unlink(temporary);
-        await syncDirectory(parent);
+        await syncDirectory(backend.root(id));
       }
     },
   });

@@ -361,7 +361,7 @@ spec:
             {{- end }}
             {{- if and (eq $component "api") (include "openclaw.auditArchive.enabled" $) }}
             - name: OCC_CHART_AUDIT_ARCHIVE
-              value: {{ dict "namespace" $.Release.Namespace "locationId" (include "openclaw.auditArchive.location" $) | toJson | quote }}
+              value: {{ dict "namespace" $.Release.Namespace "locationId" $.Values.auditArchive.locationId | toJson | quote }}
             {{- end }}
             {{- if $openShellAudit }}
             - name: OCC_CHART_OPENSHELL_AUDIT

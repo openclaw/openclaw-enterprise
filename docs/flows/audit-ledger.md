@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/a410938a-a4f9-4586-a39c-5bc78c430935"
+last_updated_session: "authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007"
 ---
 
 # Audit ledger flow
@@ -231,7 +231,7 @@ the native Credential Proxy does not issue those receipts.
 
 ### 8. Archive status does not gate Agent work
 
-`audit-archive.yaml` retains claim identity and manages a separate Job with writer and read-only reader mounts. Lock acquisition retries; status stays unavailable until ownership. Helm readiness excludes archive binding. Disable or uninstall retires the writer. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` atomically publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
+`audit-archive.yaml` opts into one StatefulSet replica. Helm waits for its Pod. The reader mounts the retained disk read-only. Under the writer lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
 
 ## Debugging and Verification
 
@@ -251,6 +251,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 20:04: Trace the opt-in StatefulSet and volume identity. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 
 - 2026-12-08 15:56: Identify the archive writer source. (authoring-run/a410938a-a4f9-4586-a39c-5bc78c430935 - fec61fe88f4812e562be58a1c35dcd97e8d452f1)
 

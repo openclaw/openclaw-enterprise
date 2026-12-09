@@ -39,11 +39,6 @@ export async function loseHelmResponseWithCompletedHook(
   );
   assert.ok(hook, "expected the rendered initializer Job");
   const hookName = field(field(hook, "metadata"), "name");
-  const claims = docs.filter(
-    (doc) =>
-      field(doc, "kind") === "PersistentVolumeClaim" &&
-      asRecord(asRecord(field(doc, "metadata"))?.annotations)?.["helm.sh/hook"] === "pre-upgrade",
-  );
   const template = asRecord(asRecord(field(hook, "spec"))?.template);
   const podMetadata = asRecord(template?.metadata);
   const podSpec = asRecord(template?.spec);
@@ -61,7 +56,7 @@ export async function loseHelmResponseWithCompletedHook(
     version: intent.expectedRevision,
     config: await yamlFile(join(directory, "values.yaml")),
     manifest: docs
-      .filter((doc) => doc !== hook && !claims.includes(doc))
+      .filter((doc) => doc !== hook)
       .map((doc) => JSON.stringify(doc))
       .join("\n---\n"),
     hooks: [
@@ -71,12 +66,6 @@ export async function loseHelmResponseWithCompletedHook(
         events: ["pre-install", "pre-upgrade"],
         last_run: { phase: "Running" },
       },
-      ...claims.map((claim) => ({
-        name: field(field(claim, "metadata"), "name"),
-        manifest: JSON.stringify(claim),
-        events: ["pre-upgrade"],
-        last_run: { phase: "Running" },
-      })),
     ],
     info: { status: "pending-upgrade" },
   };
@@ -95,13 +84,13 @@ export async function loseHelmResponseWithCompletedHook(
         uid:
           desired === hook
             ? "initializer-job"
-            : kind === "Job" || kind === "PersistentVolumeClaim"
-              ? `${name}-job-uid`
+            : kind === "StatefulSet"
+              ? `${name}-set-uid`
               : `${component}-deployment-uid`,
       });
       if (desired === hook) {
         snapshot.status = { conditions: [{ type: "Complete", status: "True" }], succeeded: 1 };
-      } else if (!claims.includes(desired)) {
+      } else {
         metadata.annotations = {
           ...asRecord(metadata.annotations),
           "meta.helm.sh/release-name": state.release,
@@ -138,8 +127,8 @@ export async function loseHelmResponseWithCompletedHook(
   };
   // Both simulated Kubernetes read paths must see the same Pod mutations.
   recoveryResources["Pod/initializer-pod"] = recoveryPod;
-  if (!claims.length && state.retainedArchiveClaim) {
-    recoveryResources["PersistentVolumeClaim/openclaw-enterprise-audit-archive"] =
+  if (state.retainedArchiveClaim) {
+    recoveryResources["PersistentVolumeClaim/archive-openclaw-enterprise-audit-archive-0"] =
       state.retainedArchiveClaim;
   }
   const interrupted: RecoveryState & {
@@ -152,12 +141,6 @@ export async function loseHelmResponseWithCompletedHook(
     recoveryRelease,
     recoveryResources,
     recoveryPod,
-    ...(claims.length
-      ? {
-          retainedArchiveClaim:
-            recoveryResources["PersistentVolumeClaim/openclaw-enterprise-audit-archive"],
-        }
-      : {}),
   };
   await writeFile(join(f.directory, "state.json"), JSON.stringify(interrupted));
   return interrupted;

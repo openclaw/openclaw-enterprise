@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-08
-last_updated_session: authoring-run/8ca1a4a1-4448-4056-95b9-fa1cadba17df
+last_updated_session: authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007
 ---
 
 # Production image upgrade flow
@@ -112,8 +112,7 @@ and live mappings; invalid evidence fails.
 `scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
 Exceptions cover curated Codex plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`resolve_archive` freezes renders. `reconcile_archive_retry` durably binds the source claim UID.
-`verify_partial_archive_identity` requires the submitted ConfigMap and receipt.
+`scripts/upgrade-helm-state.py:verify_archive_identity` binds the StatefulSet claim UID and volume across retries and rollback. Helm waits for enabled archive Pods.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
@@ -375,6 +374,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 20:04: Track the retained StatefulSet claim and volume binding. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 
 - 2026-12-08 15:30: Honor source claim observations during recovery. (authoring-run/8ca1a4a1-4448-4056-95b9-fa1cadba17df - 147cd9ff03aadf0aaf3f2a75cbb23288cb79bc87)
 

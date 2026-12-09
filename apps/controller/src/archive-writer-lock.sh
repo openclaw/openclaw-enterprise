@@ -1,7 +1,8 @@
 #!/bin/sh
-# Keep the archive Job alive through temporary volume faults. The status server
+# Keep the writer container alive through temporary volume faults. The status server
 # starts only after flock owns the sole writer lock.
 set -u
+umask 077
 child=
 stop() {
   trap - TERM INT

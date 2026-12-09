@@ -37,10 +37,12 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 		completeJob     bool
 		pendingRelease  bool
 		templateFailure string
-		pendingArchive  bool
+		archive         string
 	}{
 		{name: "healthy"},
-		{name: "archive-pending", pendingArchive: true},
+		{name: "archive-disabled", archive: "disabled"},
+		{name: "archive-ready", archive: "ready"},
+		{name: "archive-pending", archive: "pending"},
 		{name: "healthy-completed-job", completeJob: true},
 		{name: "healthy-inherited-stderr"},
 		{name: "intent", failNotice: true},
@@ -87,7 +89,7 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 				releases = []json.RawMessage{installationPendingRelease(t)}
 			}
 			creates, updates := 0, 0
-			archiveCreated, claimCreated, mandatoryReady := false, false, false
+			archiveCreated, archiveChecked, mandatoryReady := false, false, false
 			var fixtureObjects = map[string]json.RawMessage{}
 			releaseContentType := "application/json"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,14 +102,14 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 					fmt.Fprint(w, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"operations"}}`)
 					return
 				}
-				if phase.pendingArchive && r.URL.Path == "/openapi/v3" {
-					fmt.Fprint(w, `{"paths":{"api/v1":{"serverRelativeURL":"/openapi/v3/api/v1"},"apis/batch/v1":{"serverRelativeURL":"/openapi/v3/apis/batch/v1"}}}`)
+				if phase.archive != "" && r.URL.Path == "/openapi/v3" {
+					fmt.Fprint(w, `{"paths":{"api/v1":{"serverRelativeURL":"/openapi/v3/api/v1"},"apis/apps/v1":{"serverRelativeURL":"/openapi/v3/apis/apps/v1"}}}`)
 					return
 				}
-				if phase.pendingArchive && strings.HasPrefix(r.URL.Path, "/openapi/v3/") {
-					group, kinds := "", []string{"Pod", "PersistentVolumeClaim"}
-					if strings.Contains(r.URL.Path, "batch") {
-						group, kinds = "batch", []string{"Job"}
+				if phase.archive != "" && strings.HasPrefix(r.URL.Path, "/openapi/v3/") {
+					group, kinds := "", []string{"Pod"}
+					if strings.Contains(r.URL.Path, "apps") {
+						group, kinds = "apps", []string{"StatefulSet"}
 					}
 					paths := map[string]any{}
 					for _, kind := range kinds {
@@ -116,15 +118,19 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"openapi": "3.0.0", "paths": paths})
 					return
 				}
-				if phase.pendingArchive && r.URL.Path == "/api/v1" {
+				if phase.archive != "" && r.URL.Path == "/api/v1" {
 					fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"v1","resources":[{"name":"pods","kind":"Pod","namespaced":true,"verbs":["get","create","list"]},{"name":"persistentvolumeclaims","kind":"PersistentVolumeClaim","namespaced":true,"verbs":["get","create"]}]}`)
 					return
 				}
-				if phase.pendingArchive && r.URL.Path == "/apis/batch/v1" {
-					fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"batch/v1","resources":[{"name":"jobs","kind":"Job","namespaced":true,"verbs":["get","create","list"]}]}`)
+				if phase.archive != "" && r.URL.Path == "/apis" {
+					fmt.Fprint(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}]},{"name":"apps","versions":[{"groupVersion":"apps/v1","version":"v1"}]}]}`)
 					return
 				}
-				if phase.pendingArchive && (strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/operations/pods") || strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/operations/persistentvolumeclaims") || strings.HasPrefix(r.URL.Path, "/apis/batch/v1/namespaces/operations/jobs/optional-archive") || r.URL.Path == "/apis/batch/v1/namespaces/operations/jobs") {
+				if phase.archive != "" && r.URL.Path == "/apis/apps/v1" {
+					fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"apps/v1","resources":[{"name":"statefulsets","kind":"StatefulSet","namespaced":true,"verbs":["get","create","list"]}]}`)
+					return
+				}
+				if phase.archive != "" && (strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/operations/pods") || strings.HasPrefix(r.URL.Path, "/apis/apps/v1/namespaces/operations/statefulsets")) {
 					mu.Lock()
 					defer mu.Unlock()
 					if r.Method == http.MethodPost {
@@ -142,16 +148,14 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 						if obj["kind"] == "Pod" {
 							obj["status"] = map[string]any{"phase": "Running", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 						}
-						if obj["kind"] == "Job" {
+						if obj["kind"] == "StatefulSet" {
 							archiveCreated = true
-							obj["status"] = map[string]any{"active": 1}
-						}
-						if obj["kind"] == "PersistentVolumeClaim" {
-							claimCreated = true
-							obj["status"] = map[string]any{"phase": "Pending"}
-							if !mandatoryReady {
-								t.Error("claim provisioned before mandatory readiness")
+							meta["generation"] = 1
+							status := map[string]any{"observedGeneration": 1, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 0, "currentRevision": "one", "updateRevision": "one"}
+							if phase.archive == "ready" {
+								status["readyReplicas"] = 1
 							}
+							obj["status"] = status
 						}
 						data, _ := json.Marshal(obj)
 						fixtureObjects[r.URL.Path+"/"+name] = data
@@ -162,6 +166,8 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 					if raw := fixtureObjects[r.URL.Path]; raw != nil {
 						if strings.HasSuffix(r.URL.Path, "/mandatory") {
 							mandatoryReady = true
+						} else if strings.HasSuffix(r.URL.Path, "/openclaw-enterprise-audit-archive") {
+							archiveChecked = true
 						}
 						_, _ = w.Write(raw)
 						return
@@ -309,7 +315,7 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 					// or treating a partial message as evidence for guidance.
 					refusal = `{{ fail (repeat 200000 .Values.privateDiagnostic) }}`
 				}
-				if phase.pendingArchive {
+				if phase.archive != "" {
 					templates := filepath.Join(chart, "templates")
 					if err := os.MkdirAll(templates, 0700); err != nil {
 						t.Fatal(err)
@@ -319,20 +325,27 @@ kind: Pod
 metadata: {name: mandatory}
 spec: {containers: [{name: api, image: fixture}]}
 ---
-apiVersion: batch/v1
-kind: Job
-metadata: {name: optional-archive}
-spec:
-  template:
-    spec: {restartPolicy: OnFailure, containers: [{name: writer, image: fixture}], volumes: [{name: archive, persistentVolumeClaim: {claimName: optional-archive}}]}
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: optional-archive
-  annotations: {"helm.sh/hook": post-install, "helm.sh/hook-delete-policy": hook-failed, "helm.sh/resource-policy": keep}
-spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
 `
+					// Exercise the shipped workload template with the real Helm waiter.
+					// The loopback API models a StatefulSet with a pending or ready Pod.
+					for _, file := range []string{"_helpers.tpl", "audit-archive.yaml"} {
+						source, err := os.ReadFile(filepath.Join("../../deploy/helm/openclaw-enterprise/templates", file))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if file == "_helpers.tpl" {
+							if err := os.WriteFile(filepath.Join(templates, file), source, 0600); err != nil {
+								t.Fatal(err)
+							}
+						} else {
+							workload, _, found := strings.Cut(string(source), "\n---\n")
+							if !found {
+								t.Fatal("archive workload is missing")
+							}
+							manifest += workload + "\n{{- end }}\n"
+						}
+					}
+					valuesData = []byte(fmt.Sprintf("auditArchive: {enabled: %t}\ncontrolPlane: {}\nimages: {controller: fixture}\nresources: {}\n", phase.archive != "disabled"))
 					if err := os.WriteFile(filepath.Join(templates, "archive.yaml"), []byte(manifest), 0600); err != nil {
 						t.Fatal(err)
 					}
@@ -370,7 +383,11 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
 				output = io.MultiWriter(&outputAttempt, &handoffFailingWriter{remaining: remaining, err: failure})
 			}
 			cmd := New(output, &stderr)
-			cmd.SetArgs([]string{"installation", "install", "--bootstrap-credentials", "existing", "--kubeconfig", config, "--context", "read", "--kube-namespace", "operations", "--release", "demo", "--chart", chart, "--values", values, "--receipt", receipt})
+			args := []string{"installation", "install", "--bootstrap-credentials", "existing", "--kubeconfig", config, "--context", "read", "--kube-namespace", "operations", "--release", "demo", "--chart", chart, "--values", values, "--receipt", receipt}
+			if phase.archive != "" {
+				args = append(args, "--wait-timeout", "3s")
+			}
+			cmd.SetArgs(args)
 			err := cmd.ExecuteContext(t.Context())
 			if phase.pendingRelease {
 				if err == nil || !strings.Contains(err.Error(), "Helm release is not confirmed unused") {
@@ -387,14 +404,17 @@ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
 				return
 			}
 			mu.Lock()
-			jobObserved, claimObserved, readyObserved := archiveCreated, claimCreated, mandatoryReady
+			created, checked, ready := archiveCreated, archiveChecked, mandatoryReady
 			mu.Unlock()
-			if phase.pendingArchive && (!jobObserved || !claimObserved || !readyObserved) {
-				t.Errorf("optional readiness proof: job=%v claim=%v mandatoryReady=%v", jobObserved, claimObserved, readyObserved)
+			if phase.archive != "" {
+				enabled := phase.archive != "disabled"
+				if created != enabled || checked != enabled || !ready {
+					t.Errorf("archive=%s created=%v checked=%v mandatoryReady=%v", phase.archive, created, checked, ready)
+				}
 			}
 			wantOutcome := "succeeded"
 			switch {
-			case phase.failHelm || phase.templateFailure != "":
+			case phase.failHelm || phase.templateFailure != "" || phase.archive == "pending":
 				wantOutcome = "failed"
 				var status *ExitStatusError
 				if !errors.As(err, &status) || status.Code != 1 {

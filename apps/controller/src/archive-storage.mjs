@@ -1,3 +1,4 @@
+import { prepareArchiveVolume } from "./audit-archive/volume.ts";
 import { startArchiveService } from "./audit-archive/service.ts";
 
 const role = process.argv[2];
@@ -8,6 +9,9 @@ const locationId = process.env.OCC_AUDIT_ARCHIVE_LOCATION_ID;
 const directory = process.env.OCC_AUDIT_ARCHIVE_DIRECTORY;
 if (!locationId || !directory) {
   throw new Error("Archive storage requires a location ID and directory.");
+}
+if (role === "writer") {
+  await prepareArchiveVolume(directory, locationId, process.env.OCC_AUDIT_ARCHIVE_OWNER);
 }
 await startArchiveService({
   role,
