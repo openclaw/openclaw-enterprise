@@ -54530,7 +54530,8 @@
                         "format": {
                           "anyOf": [
                             { "const": "agent-plugins", "type": "string" },
-                            { "const": "claude", "type": "string" }
+                            { "const": "claude", "type": "string" },
+                            { "const": "codex", "type": "string" }
                           ]
                         },
                         "mcpServers": {
@@ -54796,7 +54797,8 @@
                         "format": {
                           "anyOf": [
                             { "const": "agent-plugins", "type": "string" },
-                            { "const": "claude", "type": "string" }
+                            { "const": "claude", "type": "string" },
+                            { "const": "codex", "type": "string" }
                           ]
                         },
                         "mcpServers": {

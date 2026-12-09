@@ -7,7 +7,10 @@
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
 {{- $privateRuntimeAudit := and $.Values.controlPlaneAudit.enabled $.Values.gatewayRouting.enabled }}
 {{- $openShellAudit := and $privateRuntimeAudit $.Values.controlPlaneAudit.openShellExporterSecret }}
-{{- $gatewayCa := and $.Values.gatewayRouting.enabled (or (not $.Values.gatewayRouting.private.issuerRef.name) $.Values.gatewayRouting.private.caSecretName) }}
+{{- $gatewayPrivate := default dict $.Values.gatewayRouting.private }}
+{{- $gatewayTlsMode := toString (default "cert-manager" $gatewayPrivate.tlsMode) }}
+{{- $chartManagedCA := and (eq $gatewayTlsMode "cert-manager") (not (default dict $gatewayPrivate.issuerRef).name) }}
+{{- $gatewayCa := and $.Values.gatewayRouting.enabled (or $chartManagedCA $gatewayPrivate.caSecretName) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -268,12 +271,12 @@ spec:
             items:
               - key: occ
                 path: key
-        {{- if or (not $.Values.gatewayRouting.private.issuerRef.name) $.Values.gatewayRouting.private.caSecretName }}
+        {{- if or $chartManagedCA $.Values.gatewayRouting.private.caSecretName }}
         - name: gateway-ca
           secret:
-            secretName: {{ ternary (include "openclaw.gatewayRouting.rootSecretName" $) $.Values.gatewayRouting.private.caSecretName (not $.Values.gatewayRouting.private.issuerRef.name) | quote }}
+            secretName: {{ ternary (include "openclaw.gatewayRouting.rootSecretName" $) $.Values.gatewayRouting.private.caSecretName $chartManagedCA | quote }}
             items:
-              - key: {{ ternary "tls.crt" $.Values.gatewayRouting.private.caSecretKey (not $.Values.gatewayRouting.private.issuerRef.name) | quote }}
+              - key: {{ ternary "tls.crt" $.Values.gatewayRouting.private.caSecretKey $chartManagedCA | quote }}
                 path: ca.crt
         {{- end }}
         {{- end }}
@@ -313,10 +316,10 @@ spec:
             # Errors name the operator's Secret and key, not the fixed mount paths.
             {{- $caSources := dict "/etc/openclaw/oidc-ca/ca.crt" (printf "auth.oidc.caSecretName Secret %q key %q" $.Values.auth.oidc.caSecretName $.Values.auth.oidc.caSecretKey) }}
             {{- if $gatewayCa }}
-            {{- if $.Values.gatewayRouting.private.issuerRef.name }}
-            {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "gatewayRouting.private.caSecretName Secret %q key %q" $.Values.gatewayRouting.private.caSecretName $.Values.gatewayRouting.private.caSecretKey) }}
-            {{- else }}
+            {{- if $chartManagedCA }}
             {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "chart-managed Gateway root Secret %q key \"tls.crt\"" (include "openclaw.gatewayRouting.rootSecretName" $)) }}
+            {{- else }}
+            {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "gatewayRouting.private.caSecretName Secret %q key %q" $.Values.gatewayRouting.private.caSecretName $.Values.gatewayRouting.private.caSecretKey) }}
             {{- end }}
             {{- end }}
             - name: OCC_CA_SOURCES
@@ -644,7 +647,7 @@ spec:
             - name: gateway-api-key
               mountPath: /etc/openclaw/gateway-api-key
               readOnly: true
-            {{- if or (not $.Values.gatewayRouting.private.issuerRef.name) $.Values.gatewayRouting.private.caSecretName }}
+            {{- if or $chartManagedCA $.Values.gatewayRouting.private.caSecretName }}
             - name: gateway-ca
               mountPath: /etc/openclaw/gateway-ca
               readOnly: true

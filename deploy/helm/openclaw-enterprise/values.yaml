@@ -139,6 +139,10 @@ agentRuntimeLogs:
 # configures a private receiver for audit events from managed Agent runtimes.
 controlPlaneAudit:
   enabled: false
+  # "cert-manager" (default) auto-provisions and renews certificates; "existingSecret" reuses
+  # pre-created openclaw-enterprise-runtime-audit-tls (tls.crt, tls.key) and openclaw-enterprise-runtime-audit-root (tls.crt),
+  # delegating certificate provisioning, trust distribution, and rotation to the operator or local launcher.
+  tlsMode: cert-manager
   # Require a committed access record before returning an Agent audit page,
   # linked message or protected content. Set the same value on every API replica.
   # Defaults to false. Leave this key absent so Helm preserves an explicit null
@@ -256,6 +260,10 @@ gatewayRouting:
     # Empty derives occ-gateway-<route-hash>.<envoyNamespace>.svc.
     hostname: ""
     apiKeySecretName: ""
+    # "cert-manager" (default) auto-provisions and renews certificates; "existingSecret" reuses
+    # pre-created tlsSecretName (and optional caSecretName/caSecretKey),
+    # delegating certificate provisioning, trust distribution, and rotation to the operator or local launcher.
+    tlsMode: cert-manager
     tlsSecretName: ""
     # Helm derives the Envoy Pod port. Envoy adds 10000 to listener ports below 1024.
     listenerPort: 443
@@ -267,7 +275,7 @@ gatewayRouting:
       name: ""
       kind: ClusterIssuer
       group: cert-manager.io
-    # Only with an external issuer. Mount public CA trust into the API and worker.
+    # With an external issuer or tlsMode existingSecret. Mount public CA trust into the API and worker.
     caSecretName: ""
     caSecretKey: ""
   public:
