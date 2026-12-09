@@ -3256,9 +3256,12 @@ function logOverriddenSettings(settings) {
 // model itself, so here those rows only name models: fields that override the
 // transport, start a local service, or make Codex declare that fallback are
 // dropped, and an authored transport becomes the unreachable stub. A built-in
-// run then has no model to call.
+// run then has no model to call. nativeCodexRouting is not a transport
+// override but the migration marker that keeps this explicit catalog and its
+// codex/<model> refs through OpenClaw's first-start config migrations, so it
+// survives the pin.
 const CODEX_PROVIDER_STUB_URL = "http://127.0.0.1:9";
-const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime"]);
+const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime", "nativeCodexRouting"]);
 const CODEX_MODEL_KEPT_KEYS = new Set([
   "id", "name", "reasoning", "input", "cost", "contextWindow", "contextTokens",
   "maxTokens", "thinkingLevelMap", "agentRuntime", "mediaInput", "metadataSource",
@@ -3627,6 +3630,16 @@ function configureGateway(peerStatus) {
       "dir.list", "workspace.memory", "workspace.skills",
       ...(managedMcpGatewayTools.length ? ["mcp.tools.call.v1"] : []),
     ])];
+    if (isPlainObject(config.models) && isPlainObject(config.models.providers) &&
+        isPlainObject(config.models.providers.codex) && Array.isArray(config.models.providers.codex.models)) {
+      // A Dedicated Codex Gateway's codex catalog is always the projection OCE composed:
+      // a fresh rendering sets nativeCodexRouting itself, but a retained revision's
+      // immutable document was rendered before the marker existed. The pinned OpenClaw's
+      // first-start migrations move an unmarked catalog to models.providers.openai and
+      // leave its codex/<model> refs unresolved (openclaw/openclaw#216474), so the
+      // launcher marks the catalog before any startup or Doctor pass can see it.
+      config.models.providers.codex.nativeCodexRouting = true;
+    }
     if (environmentWorkspaceNodeId !== undefined || workspaceNodeBindingPath !== undefined) {
       // Refuse a revision that cannot host its node now, not when the node arrives.
       workspaceNodeId = environmentWorkspaceNodeId ?? readWorkspaceNodeBinding();
