@@ -2210,9 +2210,11 @@ test(
           hold.mock.restore();
           await interrupted;
         }
-        // Re-bind peer.controller as the active API owner for peerProxy and exercise
+        // Bind a fresh API controller as the active owner for peerProxy and exercise
         // POST /credentials/push while sibling directBoxAgent has its linearSource grant revoked.
-        await installTokenServiceDriver(peer.controller, withCustody(peer.drivers), state);
+        const peerPushController = selectedController(peer.drivers, issuer);
+        await installTokenServiceDriver(peerPushController, withCustody(peer.drivers), state);
+        const peerPushApp = createApp(peerPushController);
         const pushNotifications: Parameters<
           StrandsBoxCredentialProxyDriver["notifyCredentialUpdated"]
         >[0][] = [];
@@ -2233,7 +2235,7 @@ test(
             `${peerPath}/credentials/push`,
             { sources: "all" },
             200,
-            peer.app,
+            peerPushApp,
           );
           assert.deepEqual(pushAll, {
             results: [{ sourceId: linearSource.id, outcome: "succeeded" }],
@@ -2252,7 +2254,7 @@ test(
             `${peerPath}/credentials/push`,
             { sources: [nativeSource.id] },
             200,
-            peer.app,
+            peerPushApp,
           );
           assert.deepEqual(pushStatic, {
             results: [{ sourceId: nativeSource.id, outcome: "delivery_failed" }],

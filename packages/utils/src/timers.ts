@@ -16,6 +16,7 @@ export async function raceAbortSignal<T>(signal: AbortSignal, work: () => Promis
     onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
   });
+  abortPromise.catch(() => undefined);
   try {
     const task = work();
     task.catch(() => undefined);
