@@ -166,7 +166,9 @@ JSON for seven days, including successes, without cookies, OAuth exchanges,
 model text, or media. [Console visual review](../contributing/console-storybook.md#appearance-review)
 separately requires screenshots and video.
 
-## OpenShell Sandbox
+## OpenShell
+
+See [external OpenShell gateways](../guides/deploy/external-openshell-gateway.md).
 
 Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
 Gateway tool policy, model Source withdrawal, upstream outages, or Namespace

@@ -27,6 +27,7 @@ import { nativeAdminTarget } from "../../apps/controller/src/gateway/native-admi
 import {
   arrangeProductionTopology,
   assertActualModelTurn,
+  assertTenantApiRouteAccess,
   kubectl,
   resource,
   waitFor,
@@ -1581,6 +1582,7 @@ export async function runNativeAdminScenario(context) {
     includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
+  await assertTenantApiRouteAccess(topology, { canReadRoutes: true });
   assert.equal(topology.revision.gatewayManagedMode, true);
   await assertActualModelTurn(topology);
 
