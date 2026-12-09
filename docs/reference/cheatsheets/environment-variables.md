@@ -54,6 +54,8 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_CLIENT_IP_HEADER` — Lowercase header carrying the client address, such as `x-real-ip`; required by `generic` only.
 - `OCC_AGENT_NATIVE_ADMIN_ENABLED` — Enables the Agent native admin pilot; default: `false`.
 - `OCC_AGENT_RUNTIME_LOGS_ENABLED` — `false` makes the Agent runtime status and log routes answer `501`; default: `true`. Set by the chart's `agentRuntimeLogs.enabled`.
+- `OCC_AUDIT_ARCHIVE_PUBLISH`, `OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS`, `OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT` — Chart-supplied settings for the isolated archive writer. Configure their Helm values in [archive settings](../settings/audit-archive.md).
+- `OCC_AUDIT_ARCHIVE_REMOTE_WRITER` — Chart-supplied reader mode for the isolated publishing writer status service.
 - `OCC_CONTROL_PLANE_AUDIT_ENABLED` — Enables Control Plane request and worker audit and authorized Agent audit reads. Defaults to `true` in development and `false` in production. Set both processes together with `controlPlaneAudit.enabled` in Helm. See the [audit guide](../../guides/topics/audit-log.md).
 - `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT` — Require a committed record for each authorized Agent audit page or content read. API only. Defaults to `false`. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` — `shared-cookie` (default) or guarded OIDC `host-only-exchange`; see [native access](../agent-native-admin.md#host-only-session-exchange).
@@ -77,6 +79,7 @@ See [PostgreSQL settings](../settings/operations.md#postgresql-connection-authen
 for authentication modes and TLS requirements.
 
 - `OCC_DATABASE_URL` — Application-role URL for the API, worker, and bootstrap.
+- `OCC_AUDIT_ARCHIVE_DATABASE_URL` — Helm supplies the separate writer-role URL only to the opt-in [archive publisher](../settings/audit-archive.md).
 - `OCC_MIGRATION_DATABASE_URL` — Separate migrator-role URL for migrations and `pnpm auth:maintain`; never use it for the API or worker.
 - `OCC_DATABASE_POOL_MAX` — API pool size; client default: `10`.
 - `OCC_DATABASE_AUTH` — `password` (default) or `azure-workload-identity`.

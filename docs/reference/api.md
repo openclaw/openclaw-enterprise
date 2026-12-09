@@ -4058,7 +4058,14 @@ Response with Prefer: audit-monitoring=extended
       "availableBytes": 8589934592,
       "estimatedDaysLeft": null,
       "locationId": "primary",
-      "progress": null,
+      "progress": {
+        "completedEvents": 256,
+        "lastFailureAt": null,
+        "oldestPendingAt": "2026-10-01T12:00:00.000Z",
+        "pendingEvents": 12,
+        "reasonCode": null,
+        "scope": "archive_worker_process"
+      },
       "sampleWindowSeconds": null,
       "state": "available",
       "totalBytes": 10737418240,

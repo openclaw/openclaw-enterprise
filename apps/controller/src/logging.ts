@@ -448,6 +448,15 @@ export function configurationLogDetails(value: readonly unknown[]) {
 // Events whose `message` is a Compute Driver's diagnostic for the operator: a preparation
 // failure and a preflight warning.
 const MESSAGE_EVENTS = new Set(["worker.compute-prepare-failed", "compute.preflight-warning"]);
+const ARCHIVE_HEALTH_REASONS = new Set([
+  "AUDIT_ARCHIVE_FAILED",
+  "AUDIT_ARCHIVE_FULL",
+  "AUDIT_ARCHIVE_LOCATION_CHANGED",
+  "AUDIT_ARCHIVE_SEGMENT_CORRUPT",
+  "AUDIT_ARCHIVE_UNAVAILABLE",
+  "AUDIT_ARCHIVE_VOLUME_MISMATCH",
+  "AUDIT_ARCHIVE_WRITER_ROLE",
+]);
 
 function sanitizedEvent(
   event: Readonly<Record<string, unknown>>,
@@ -456,6 +465,15 @@ function sanitizedEvent(
   const eventName =
     typeof rawEvent === "string" ? (safeString(rawEvent) ?? "occ.event") : "occ.event";
   const result: Record<string, unknown> = { event: eventName };
+  if (eventName === "audit.archive_health") {
+    if (event.scope === "archive_worker_process") {
+      result.scope = event.scope;
+    }
+    if (typeof event.reasonCode === "string" && ARCHIVE_HEALTH_REASONS.has(event.reasonCode)) {
+      result.reasonCode = event.reasonCode;
+    }
+    return Object.freeze(result);
+  }
   if (eventName === "audit.delivery_health") {
     if (["healthy", "delayed", "gap"].includes(String(event.state))) {
       result.state = event.state;
@@ -621,6 +639,7 @@ export function emitOccLogEvent(logger: OccLogger, event: Readonly<Record<string
     eventName.endsWith(".warning") ||
     eventName.endsWith("-warning") ||
     WARNING_EVENTS.has(eventName) ||
+    eventName === "audit.archive_health" ||
     (eventName === "audit.delivery_health" && ["delayed", "gap"].includes(String(record.state)))
   ) {
     logger.warn(record);

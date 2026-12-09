@@ -269,6 +269,96 @@ async function requireUnambiguousTerminologyData(client: MigrationSession): Prom
   }
 }
 
+// The optional writer is provisioned after migration by a database administrator.
+// Remove only its complete, owner-granted capability set from the fingerprint;
+// every other catalog definition and ACL remains part of the qualified digest.
+async function archiveWriterCatalog(
+  client: MigrationSession,
+  catalog: Awaited<ReturnType<typeof migrationCatalog>>,
+): Promise<Awaited<ReturnType<typeof migrationCatalog>>> {
+  const expected = new Set([
+    "schema:occ:USAGE",
+    ...["audit_archive_state", "audit_archive_members"].flatMap((name) =>
+      ["SELECT", "INSERT", "UPDATE"].map((p) => `acl:relation:${name}:${p}`),
+    ),
+    ...["SELECT", "INSERT", "UPDATE", "DELETE"].map(
+      (p) => `acl:relation:audit_archive_segments:${p}`,
+    ),
+    // A sequence's ACL is a relation ACL in the catalog fingerprint.
+    "acl:relation:audit_archive_segment_id:USAGE",
+    ...[
+      "installation",
+      "audit_events",
+      "deleted_agents",
+      "agent_revisions",
+      "deleted_agent_revisions",
+      "audit_metadata_retention_policy",
+    ].map((name) => `acl:relation:${name}:SELECT`),
+    "acl:function:occ.audit_agent_owner(text,text,text,jsonb):EXECUTE",
+    "acl:function:occ.hold_audit_event(text):EXECUTE",
+  ]);
+  const seen = new Set<string>();
+  const normalized = catalog.map((row) => {
+    const schema = row.kind === "schema" && row.name === "occ";
+    const acl =
+      schema && Array.isArray(row.value)
+        ? row.value[3]
+        : row.kind.startsWith("acl:") || row.kind === "default-acl"
+          ? row.value
+          : undefined;
+    if (!Array.isArray(acl)) {
+      return row;
+    }
+    const filtered = acl.filter((entry) => {
+      if (!Array.isArray(entry) || entry[1] !== "occ_archive_writer") {
+        return true;
+      }
+      const key = `${row.kind}:${row.name}:${String(entry[2])}`;
+      if (
+        entry.length !== 4 ||
+        entry[0] !== "owner" ||
+        entry[3] !== false ||
+        !expected.has(key) ||
+        seen.has(key)
+      ) {
+        refuse("archive writer grants differ from the provisioned capability");
+      }
+      seen.add(key);
+      return false;
+    });
+    if (filtered.length === acl.length) {
+      return row;
+    }
+    if (schema && Array.isArray(row.value)) {
+      const value = [...row.value];
+      value[3] = filtered;
+      return { ...row, value };
+    }
+    return { ...row, value: filtered };
+  });
+  if (seen.size === 0) {
+    return catalog;
+  }
+  if (seen.size !== expected.size) {
+    refuse("archive writer grants are incomplete");
+  }
+  // PostgreSQL 16 and later grant a new role to its non-superuser creator, so refuse only
+  // memberships the writer itself holds.
+  const role = await client.query<{ ok: boolean }>(`
+    SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
+      AND NOT rolbypassrls AND NOT rolreplication
+      AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
+      AND NOT EXISTS (SELECT 1 FROM pg_database d WHERE d.datname=current_database() AND d.datdba=r.oid)
+      AND NOT has_database_privilege(r.oid,current_database(),'CREATE')
+      AND NOT has_table_privilege(r.oid,'occ.audit_content_payloads','SELECT')
+      AND NOT has_any_column_privilege(r.oid,'occ.audit_content_payloads','SELECT') AS ok
+    FROM pg_roles r WHERE rolname='occ_archive_writer'`);
+  if (role.rows[0]?.ok !== true) {
+    refuse("archive writer role is not isolated");
+  }
+  return normalized;
+}
+
 export async function preflight(
   client: MigrationSession,
   manifest: MigrationManifest,
@@ -294,7 +384,7 @@ export async function preflight(
     refuse("the Drizzle ledger objects or privileges have changed");
   }
   const native = manifest.catalogs[shape];
-  const actual = catalogDigest(await migrationCatalog(client));
+  const actual = catalogDigest(await archiveWriterCatalog(client, await migrationCatalog(client)));
   const aliases =
     typeof native === "string" ? manifest.logicalRestoreCatalogs?.[native] : undefined;
   if (actual !== native && !(Array.isArray(aliases) && aliases.includes(actual))) {

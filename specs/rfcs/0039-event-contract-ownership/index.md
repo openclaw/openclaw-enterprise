@@ -11,7 +11,7 @@ author: kevinlin-openai
 - **Last updated:** 2026-12-08
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
-- **Implementation:** [Milestone 4](https://github.com/openclaw/openclaw-enterprise/pull/8104) covers [background delivery and protected content](../../../docs/flows/audit-ledger.md). M5 now prepares isolated private archive storage and reports availability; archival, recovery, export, and collection remain unimplemented. Turn-only approval reporting remains proposed.
+- **Implementation:** [Milestone 4](https://github.com/openclaw/openclaw-enterprise/pull/8104) covers [background delivery and protected content](../../../docs/flows/audit-ledger.md). M5 adds isolated storage, monitoring and [opt-in Parquet publication](../../../docs/flows/audit-archive.md) of audit metadata. PostgreSQL retains originals and serves API reads. The writer replaces segments affected by expiry or purge. Archive recovery, export and collection remain unimplemented. Turn-only approval reporting remains proposed.
 - **Plan:** [Control-plane audit coverage](../../plans/0039-event-contract-ownership.md)
 
 ## Summary

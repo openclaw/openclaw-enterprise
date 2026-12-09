@@ -504,6 +504,25 @@ See the [audit guide](../../guides/topics/audit-log.md).
 - `outcome`
 - `details`
 
+### `audit_archive_state`
+
+Keeps the archive writer's location, verified volume identity, scan and sweep positions, and the segment file being written, if any. It has one row per Installation. See [archive settings](../settings/audit-archive.md).
+
+- `installation_id`, `location_id`, `volume_id`, `volume_verified`
+- `scan_at`, `scan_id`, `sweep_at`, `sweep_id`, `job_id`
+
+### `audit_archive_segments`
+
+Has one row per published archive segment file. A segment becomes `dirty` when one of its events is deleted and `retired` once replaced or emptied, until the writer removes its file. An Agent audit purge completes only when every segment is `live` and no file is being written.
+
+- `id`, `sha256`, `bytes`, `row_count`, `state`
+
+### `audit_archive_members`
+
+Places each archived audit event in its segment. Deleting the event removes the row and marks its segment `dirty`.
+
+- `event_id`, `segment_id`, `ordinal`
+
 ### `installation_audit_capture_policy`
 
 Sets the Installation capture limits, Namespace override policy and permission to request deletion.

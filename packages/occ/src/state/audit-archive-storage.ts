@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStatsFs } from "node:fs";
 import { link, lstat, mkdir, open, statfs, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -27,6 +27,9 @@ export interface ArchiveProgress {
 
 const locationPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const segmentPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+export const ARCHIVE_MIN_FREE_BYTES = 16 * 1024 * 1024;
+const MIN_FREE_INODES = 256n;
+const RESERVE_PERCENT = 5n;
 
 export function validArchiveLocationId(id: string): boolean {
   return locationPattern.test(id);
@@ -102,6 +105,26 @@ function safeBytes(value: bigint): number | null {
   return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
 }
 
+// Sample the containing filesystem, including interrupted writes and every retained
+// generation. Allow for a temporary inode, missing ancestors and directory growth.
+// This is admission control for the single writer, not a reservation against other users.
+function hasWriteRoom(stats: BigIntStatsFs, bytes: number, entries: number): boolean {
+  if (stats.bsize <= 0n || stats.blocks <= 0n) {
+    return false;
+  }
+  const inodes = BigInt(entries);
+  const dataBlocks = (BigInt(bytes) + stats.bsize - 1n) / stats.bsize;
+  const freeBlocks = stats.bavail - dataBlocks - 2n * inodes;
+  const freeInodes = stats.ffree - inodes;
+  return (
+    freeBlocks * stats.bsize >= BigInt(ARCHIVE_MIN_FREE_BYTES) &&
+    freeBlocks * 100n >= stats.blocks * RESERVE_PERCENT &&
+    // btrfs and other filesystems without a fixed inode table report zero inodes.
+    (stats.files === 0n ||
+      (freeInodes >= MIN_FREE_INODES && freeInodes * 100n >= stats.files * RESERVE_PERCENT))
+  );
+}
+
 function storage(input: ArchiveLocations) {
   const locations = locationsFrom(input);
   function root(id: string): string {
@@ -111,25 +134,55 @@ function storage(input: ArchiveLocations) {
     }
     return directory;
   }
-  async function pathFor(id: string, key: string, createParents = false): Promise<string> {
+  async function pathFor(
+    id: string,
+    key: string,
+    writeBytes?: number,
+    reserve = true,
+  ): Promise<string> {
     const parts = validateKey(key);
     let current = root(id);
     await directoryAt(current);
+    const writing = writeBytes !== undefined;
+    const reuseOnly =
+      writing &&
+      reserve &&
+      !hasWriteRoom(await statfs(current, { bigint: true }), writeBytes, parts.length);
+    function pathError(error: unknown): never {
+      if (reuseOnly && codeOf(error) === "ENOENT") {
+        throw Object.assign(new Error("Archive capacity reserve reached."), { code: "ENOSPC" });
+      }
+      throw error;
+    }
     for (const part of parts.slice(0, -1)) {
       current = join(current, part);
-      if (createParents) {
+      if (writing && !reuseOnly) {
         try {
           await mkdir(current, { mode: 0o700 });
-          await syncDirectory(dirname(current));
         } catch (error) {
           if (codeOf(error) !== "EEXIST") {
             throw error;
           }
         }
       }
-      await directoryAt(current);
+      await directoryAt(current).catch(pathError);
+      if (writing) {
+        // EEXIST can be a directory created immediately before a prior process crashed.
+        await syncDirectory(dirname(current));
+      }
     }
-    return join(current, parts.at(-1)!);
+    const path = join(current, parts.at(-1)!);
+    if (reuseOnly) {
+      // The immutable file may already have been linked before a crash. Flush
+      // that link and require the caller's bounded checksum readback on EEXIST.
+      const record = await lstat(path).catch(pathError);
+      if (!record.isFile()) {
+        throw new Error("Archive destination is not a regular file.");
+      }
+      await syncDirectory(current);
+      throw Object.assign(new Error("EEXIST: immutable archive file exists."), { code: "EEXIST" });
+    }
+    return path;
   }
   async function availability(id: string, writable: boolean): Promise<ArchiveAvailability> {
     const directory = root(id);
@@ -142,7 +195,7 @@ function storage(input: ArchiveLocations) {
       availableBytes = safeBytes(stats.bavail * stats.bsize);
       totalBytes = safeBytes(stats.blocks * stats.bsize);
       usedBytes = safeBytes((stats.blocks - stats.bfree) * stats.bsize);
-      if (stats.bavail <= 0n) {
+      if (stats.bavail <= 0n || (writable && !hasWriteRoom(stats, 1, 1))) {
         return { state: "full", locationId: id, availableBytes, totalBytes, usedBytes };
       }
       if (writable) {
@@ -209,8 +262,37 @@ export function createArchiveWriter(locations: ArchiveLocations) {
   return Object.freeze({
     read: backend.read,
     availability: (id: string) => backend.availability(id, true),
-    async writeImmutable(id: string, key: string, bytes: Uint8Array): Promise<void> {
-      const path = await backend.pathFor(id, key, true);
+    /** Remove one file that State no longer references. A missing file is already removed. */
+    async remove(id: string, key: string): Promise<void> {
+      const path = await backend.pathFor(id, key).catch((error) => {
+        if (codeOf(error) === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      });
+      if (path === undefined) {
+        return;
+      }
+      try {
+        await unlink(path);
+      } catch (error) {
+        if (codeOf(error) !== "ENOENT") {
+          throw error;
+        }
+      }
+      await syncDirectory(dirname(path));
+    },
+    /**
+     * Publish one synced file under a new key. A replacement for a file that is about to be
+     * removed may use the capacity reserve, because it returns more space than it takes.
+     */
+    async writeImmutable(
+      id: string,
+      key: string,
+      bytes: Uint8Array,
+      replacement = false,
+    ): Promise<void> {
+      const path = await backend.pathFor(id, key, bytes.byteLength, !replacement);
       const parent = dirname(path);
       const temporary = join(backend.root(id), `.oce-archive-write-${randomUUID()}`);
       const file = await open(
@@ -226,7 +308,15 @@ export function createArchiveWriter(locations: ArchiveLocations) {
           await file.close();
         }
         // A hard link publishes the fully synced inode atomically and refuses an existing key.
-        await link(temporary, path);
+        try {
+          await link(temporary, path);
+        } catch (error) {
+          if (codeOf(error) === "EEXIST") {
+            // A prior process may have linked its synced inode but died before syncing this directory.
+            await syncDirectory(parent);
+          }
+          throw error;
+        }
         await syncDirectory(parent);
       } finally {
         await unlink(temporary);

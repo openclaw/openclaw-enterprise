@@ -17,6 +17,7 @@ import {
   InstallationAuditDeliveryHealthResponse,
   InstallationAuditStorageStatusResponse,
 } from "../../packages/contracts/src/api/audit-policy.ts";
+import { type ArchiveProgress } from "../../packages/occ/src/index.ts";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -34,6 +35,7 @@ import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
 import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
+import { checkAuditArchive } from "./postgres-audit-archive-progress-case.ts";
 import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
 import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
@@ -70,7 +72,7 @@ test(
   "Agent audit reads require exact grants and honor the Installation disclosure policy",
   {
     skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 90_000,
+    timeout: 180_000,
   },
   async (t) => {
     // This test rejects audit writes and interrupts COMMIT on its own disposable database.
@@ -80,6 +82,21 @@ test(
       "Both roles must use the same disposable Agent audit read database.",
     );
     assert.ok(databaseUrl);
+    const adminUrl = new URL(verifiedMigrationUrl);
+    adminUrl.username = "postgres";
+    adminUrl.password = "openclaw-local-admin";
+    const admin = new pg.Client({ connectionString: adminUrl.href });
+    await admin.connect();
+    try {
+      await admin.query(
+        "CREATE ROLE occ_archive_writer LOGIN PASSWORD 'occ-archive-writer-test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS",
+      );
+    } finally {
+      await admin.end();
+    }
+    const writerUrl = new URL(databaseUrl);
+    writerUrl.username = "occ_archive_writer";
+    writerUrl.password = "occ-archive-writer-test";
     const proxy = await commitAckProxy(databaseUrl, {
       transactionStatement: "SELECT occ.hold_agent_audit_policy($1)",
     });
@@ -97,8 +114,10 @@ test(
       },
     });
     const archiveDirectory = await mkdtemp(join(tmpdir(), "oce-agent-archive-"));
+    let measuredArchiveProgress: ArchiveProgress | null = null;
     const archiveWriter = await startArchiveService({
       role: "writer",
+      progress: () => measuredArchiveProgress,
       directory: archiveDirectory,
       locationId: "primary",
       host: "127.0.0.1",
@@ -149,6 +168,9 @@ test(
       },
     });
     const { pool, state, principal, app, adminAccount, inject, deployAgent } = fixture;
+    await withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
+      migrator.query("SELECT occ.provision_audit_archive_writer()"),
+    );
     t.after(async () => {
       await state.auditDelivery.close();
       await auditPool.end();
@@ -411,23 +433,25 @@ test(
     assert.equal(otherSession.statusCode, 400, otherSession.body);
 
     const checkDisclosure = disclosureChecks(fixture, verifiedMigrationUrl, authSecret);
-    const { expectDenied: expectDeniedPage } = await checkDisclosure(t, {
-      namespaceId: namespace.id,
-      agentId: agent.id,
-      path: auditPath + "?end=2001-01-01T00:00:00.000Z",
-      action: disclosureAction,
-      permission: "read_audit",
-      details: { returnedCount: 0 },
-      data: { events: [] },
-    });
+    await t.test("strict page disclosure and revocation use a scoped API", async (child) => {
+      const { expectDenied: expectDeniedPage } = await checkDisclosure(child, {
+        namespaceId: namespace.id,
+        agentId: agent.id,
+        path: auditPath + "?end=2001-01-01T00:00:00.000Z",
+        action: disclosureAction,
+        permission: "read_audit",
+        details: { returnedCount: 0 },
+        data: { events: [] },
+      });
 
-    // Revocation takes effect on every page, even when the client already holds a cursor.
-    const revoked = await inject("DELETE", `${iamPath}/access-bindings/${grant.json().data.id}`);
-    assert.equal(revoked.statusCode, 204, revoked.body);
-    await expectDeniedPage();
-    const oldPage = await inject("GET", `${auditPath}?cursor=${firstPage.nextCursor}`);
-    assert.equal(oldPage.statusCode, 403, oldPage.body);
-    assert.deepEqual(await disclosure(oldPage.json().meta.requestId), []);
+      // Revocation takes effect on every page, even when the client already holds a cursor.
+      const revoked = await inject("DELETE", `${iamPath}/access-bindings/${grant.json().data.id}`);
+      assert.equal(revoked.statusCode, 204, revoked.body);
+      await expectDeniedPage();
+      const oldPage = await inject("GET", `${auditPath}?cursor=${firstPage.nextCursor}`);
+      assert.equal(oldPage.statusCode, 403, oldPage.body);
+      assert.deepEqual(await disclosure(oldPage.json().meta.requestId), []);
+    });
 
     const grantedAgain = await inject("POST", `${iamPath}/access-bindings`, binding);
     assert.equal(grantedAgain.statusCode, 201, grantedAgain.body);
@@ -863,6 +887,30 @@ test(
         await checkPurgeFairness(fixture, verifiedMigrationUrl);
       },
     );
+    await t.test("the archive writer publishes, removes and recovers segments", async (child) => {
+      state.stopAuditLifecycle();
+      try {
+        await checkAuditArchive(child, {
+          migrationUrl: verifiedMigrationUrl,
+          writerUrl: writerUrl.href,
+          appPool: pool,
+          directory: archiveDirectory,
+          installationId: fixture.controller.installation.id,
+          namespaceId: namespace.id,
+          agentId: agent.id,
+          actorId: principal.id,
+          report: (progress) => {
+            measuredArchiveProgress = progress;
+          },
+        });
+      } finally {
+        state.startAuditLifecycle();
+      }
+      const status = await monitored("/installation/audit-storage-status");
+      assert.equal(status.statusCode, 200, status.body);
+      assert.equal(status.json().data.archive.progress.scope, "archive_worker_process");
+      assert.equal((await inject("GET", agentPath)).statusCode, 200);
+    });
   },
 );
 

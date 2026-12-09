@@ -1,5 +1,11 @@
+import {
+  createArchiveWriter,
+  createPostgresPool,
+  PostgresAuditArchiveWorker,
+} from "@openclaw-enterprise/occ";
 import { prepareArchiveVolume } from "./audit-archive/volume.ts";
 import { startArchiveService } from "./audit-archive/service.ts";
+import { createOccLogger, emitOccLogEvent } from "./logging.ts";
 
 const role = process.argv[2];
 if (role !== "reader" && role !== "writer") {
@@ -13,14 +19,59 @@ if (!locationId || !directory) {
 if (role === "writer") {
   await prepareArchiveVolume(directory, locationId, process.env.OCC_AUDIT_ARCHIVE_OWNER);
 }
-await startArchiveService({
+let pool;
+let worker;
+const logger = createOccLogger({ component: "occ-audit-archive", destination: "stderr" });
+if (role === "writer" && process.env.OCC_AUDIT_ARCHIVE_PUBLISH === "true") {
+  const url = process.env.OCC_AUDIT_ARCHIVE_DATABASE_URL;
+  if (!url) {
+    throw new Error("Archive publication requires a dedicated writer database URL.");
+  }
+  pool = await createPostgresPool(url, {
+    max: 1,
+    connectionTimeoutMillis: 1000,
+    statement_timeout: 3000,
+  });
+  worker = new PostgresAuditArchiveWorker({
+    pool,
+    writer: createArchiveWriter({ [locationId]: directory }),
+    locationId,
+    paused: process.env.OCC_AUDIT_ARCHIVE_PAUSED === "true",
+    minimumAgeSeconds: Number(process.env.OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS),
+    pressurePercent: Number(process.env.OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT),
+    report: (progress) => {
+      if (progress.reasonCode) {
+        emitOccLogEvent(logger, { event: "audit.archive_health", ...progress });
+      }
+    },
+  });
+}
+const server = await startArchiveService({
   role,
   locationId,
   directory,
-  host: role === "writer" ? "127.0.0.1" : "0.0.0.0",
+  host: role === "writer" && !worker ? "127.0.0.1" : "0.0.0.0",
   port: role === "writer" ? 8081 : 8080,
-  // TODO: Supply the State job's measured progress snapshot when archive publication is implemented.
   ...(role === "reader"
-    ? { writerStatusUrl: "http://127.0.0.1:8081/internal/audit-archive/status" }
+    ? {
+        writerStatusUrl:
+          process.env.OCC_AUDIT_ARCHIVE_REMOTE_WRITER === "true"
+            ? "http://openclaw-enterprise-audit-archive-writer:8081/internal/audit-archive/status"
+            : "http://127.0.0.1:8081/internal/audit-archive/status",
+      }
     : {}),
+  ...(worker ? { progress: () => worker.progress() } : {}),
 });
+worker?.start();
+let closing = false;
+async function close() {
+  if (closing) {
+    return;
+  }
+  closing = true;
+  await worker?.stop();
+  await new Promise((resolve) => server.close(resolve));
+  await pool?.end();
+}
+process.once("SIGTERM", () => void close());
+process.once("SIGINT", () => void close());

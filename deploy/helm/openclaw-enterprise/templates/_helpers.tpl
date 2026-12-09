@@ -3,7 +3,12 @@
 {{- if kindIs "map" $archive -}}
 {{- range $key, $value := dict "locationId" "primary" "size" "10Gi" "storageClass" "" "existingClaim" "" -}}
 {{- if not (hasKey $archive $key) -}}{{- $_ := set $archive $key $value -}}{{- end -}}
-{{- end -}}{{- end -}}
+{{- end -}}
+{{- if not (hasKey $archive "publication") -}}{{- $_ := set $archive "publication" (dict "enabled" false "paused" false "minimumAgeSeconds" 604800 "pressurePercent" 85 "databaseSecretName" "occ-audit-archive-database" "databaseUrlKey" "writer-url") -}}
+{{- else if kindIs "map" $archive.publication -}}
+{{- range $key, $value := dict "enabled" false "paused" false "minimumAgeSeconds" 604800 "pressurePercent" 85 "databaseSecretName" "occ-audit-archive-database" "databaseUrlKey" "writer-url" -}}
+{{- if not (hasKey $archive.publication $key) -}}{{- $_ := set $archive.publication $key $value -}}{{- end -}}
+{{- end -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.enabled" -}}
 {{- include "openclaw.auditArchive.normalize" . -}}
@@ -228,6 +233,39 @@ true
 {{- /* Legacy --reuse-values does not contain the new chart default. Remain disabled. */ -}}
 {{- else if or (not (kindIs "map" $archive)) (not (kindIs "bool" $archive.enabled)) -}}
 {{- fail "auditArchive.enabled must be a boolean; explicitly select true or false" -}}
+{{- end -}}
+{{- if kindIs "map" $archive -}}
+{{- if not (kindIs "map" $archive.publication) -}}{{- fail "auditArchive.publication must be a map" -}}{{- end -}}
+{{- if not (kindIs "bool" $archive.publication.enabled) -}}{{- fail "auditArchive.publication.enabled must be a boolean" -}}{{- end -}}
+{{- if not (kindIs "bool" $archive.publication.paused) -}}{{- fail "auditArchive.publication.paused must be a boolean" -}}{{- end -}}
+{{- if and $archive.publication.paused (not $archive.publication.enabled) -}}{{- fail "pausing archive publication requires keeping the cleanup worker enabled" -}}{{- end -}}
+{{- if $archive.publication.enabled -}}
+{{- if not $archive.enabled -}}{{- fail "archive publication requires auditArchive.enabled=true" -}}{{- end -}}
+{{- if .Values.installation.argoCD -}}{{- fail "archive publication needs Helm upgrade checks to retain cleanup" -}}{{- end -}}
+{{- include "openclaw.validateResourceName" (dict "label" "auditArchive.publication.databaseSecretName" "value" $archive.publication.databaseSecretName) -}}
+{{- include "openclaw.validateSecretKey" (dict "label" "auditArchive.publication.databaseUrlKey" "value" $archive.publication.databaseUrlKey) -}}
+{{- if eq $archive.publication.databaseSecretName .Values.database.secretName -}}{{- fail "archive writer database credentials require a dedicated Secret" -}}{{- end -}}
+{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $archive.publication.minimumAgeSeconds))) (gt (int64 $archive.publication.minimumAgeSeconds) 315360000) -}}{{- fail "auditArchive.publication.minimumAgeSeconds must be between 1 and 315360000" -}}{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $archive.publication.pressurePercent))) (gt (int64 $archive.publication.pressurePercent) 100) -}}{{- fail "auditArchive.publication.pressurePercent must be between 1 and 100" -}}{{- end -}}
+{{- end -}}
+{{- if and .Release.IsUpgrade (not (and (kindIs "map" $archive) $archive.enabled $archive.publication.enabled)) -}}
+{{- /* Keep the cleanup worker if either the current or legacy installation shows publication. */ -}}
+{{- $name := "openclaw-enterprise-audit-archive" -}}
+{{- $set := lookup "apps/v1" "StatefulSet" .Release.Namespace $name | default dict -}}
+{{- $previous := dig "data" dict (lookup "v1" "ConfigMap" .Release.Namespace $name | default dict) -}}
+{{- $annotations := dig "metadata" "annotations" dict $set -}}
+{{- $labels := dig "spec" "template" "metadata" "labels" dict $set -}}
+{{- $writer := lookup "v1" "Service" .Release.Namespace (printf "%s-writer" $name) -}}
+{{- $reader := lookup "v1" "Service" .Release.Namespace $name | default dict -}}
+{{- $selector := dig "spec" "selector" dict $reader -}}
+{{- $marker := "openclaw.dev/archive-publication" -}}
+{{- if or $writer (eq (index $annotations $marker) "true") (eq $previous.publicationEnabled "true") -}}
+  {{- fail "archive publication cannot be disabled; keep the cleanup worker enabled and pause publication" -}}
+{{- end -}}
+{{- if or (and (hasKey $annotations $marker) (ne (index $annotations $marker) "false")) (and (hasKey $previous "publicationEnabled") (ne $previous.publicationEnabled "false")) (hasKey $labels "openclaw.dev/archive-role") (hasKey $selector "openclaw.dev/archive-role") (and (hasKey $previous "claim") (not (hasKey $previous "publicationEnabled")) (not $reader)) -}}
+  {{- fail "archive publication state is uncertain; retain the cleanup worker by enabling and pausing publication" -}}
+{{- end -}}
 {{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . -}}
 {{- if or (not (kindIs "string" $archive.locationId)) (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $archive.locationId)) -}}{{- fail "auditArchive.locationId must be a stable archive location ID" -}}{{- end -}}
@@ -779,6 +817,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if and $routing.enabled (not $routing.private.issuerRef.name) -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "installation.secretName" .Values.installation.secretName) (list "database.secretName" .Values.database.secretName) (list "auth.secretName" .Values.auth.secretName)) -}}
+{{- if and (kindIs "map" .Values.auditArchive) (kindIs "map" .Values.auditArchive.publication) .Values.auditArchive.publication.enabled -}}
+{{- $roles = append $roles (list "auditArchive.publication.databaseSecretName" .Values.auditArchive.publication.databaseSecretName) -}}
+{{- end -}}
 {{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
 {{- $roles = append $roles (list "controlPlaneAudit.contentEncryptionSecretName" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}
 {{- end -}}

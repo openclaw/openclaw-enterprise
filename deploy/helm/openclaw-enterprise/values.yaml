@@ -146,6 +146,15 @@ auditArchive:
   storageClass: ""
   # Use an operator-owned claim instead of creating one.
   existingClaim: ""
+  publication:
+    # Opt in only after enabling the State archive worker and its database access.
+    enabled: false
+    # Stop new selection and publication while retaining lifecycle cleanup.
+    paused: false
+    databaseSecretName: occ-audit-archive-database
+    databaseUrlKey: writer-url
+    minimumAgeSeconds: 604800
+    pressurePercent: 85
 
 bootstrap:
   adminEmail: ""

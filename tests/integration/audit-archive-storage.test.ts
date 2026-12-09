@@ -17,9 +17,21 @@ import { createServer, type Server } from "node:http";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { promisify } from "node:util";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
-import { createArchiveReader, createArchiveWriter } from "../../packages/occ/src/index.ts";
+import {
+  ARCHIVE_SEGMENT_BYTES,
+  ARCHIVE_SEGMENT_ROWS,
+  archiveSegmentKey,
+  createArchiveReader,
+  createArchiveWriter,
+  decodeArchiveSegment,
+  type ArchiveRecord,
+} from "../../packages/occ/src/index.ts";
+import {
+  archiveRowsJson,
+  encodeArchiveSegment,
+} from "../../packages/occ/src/state/audit-archive-segment.ts";
 import { prepareArchiveVolume } from "../../apps/controller/src/audit-archive/volume.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
@@ -54,6 +66,7 @@ type Container = {
   command?: string[];
   args?: string[];
   volumeMounts: { readOnly: boolean }[];
+  env: { name: string; value?: string; valueFrom?: unknown }[];
 };
 type Resource = {
   apiVersion: string;
@@ -71,13 +84,16 @@ type Resource = {
     resources: { requests: { storage: string } };
     replicas: number;
     serviceName: string;
+    selector: Record<string, unknown>;
     clusterIP?: string;
     type?: string;
     updateStrategy: { type: string };
     volumeClaimTemplates?: Resource[];
     persistentVolumeClaimRetentionPolicy?: { whenScaled: string; whenDeleted: string };
     template: {
+      metadata: { labels: Record<string, string> };
       spec: {
+        affinity?: unknown;
         containers: Container[];
         volumes: Volume[];
         restartPolicy: string;
@@ -86,7 +102,7 @@ type Resource = {
       };
     };
     ingress: { from: { podSelector: { matchLabels: Record<string, string> } }[] }[];
-    podSelector: { matchExpressions: { values: string[] }[] };
+    podSelector: { matchLabels?: Record<string, string>; matchExpressions: { values: string[] }[] };
     egress: object[];
   };
 };
@@ -111,6 +127,7 @@ async function upgradeWithLookup(
     const discovery: Record<string, [string, string][]> = {
       "/api/v1": [
         ["configmaps", "ConfigMap"],
+        ["services", "Service"],
         ["persistentvolumeclaims", "PersistentVolumeClaim"],
       ],
       "/apis/apps/v1": [["statefulsets", "StatefulSet"]],
@@ -427,7 +444,8 @@ test("operator claims and earlier retained archives are never replaced by a fres
     data: { managed: "true", claim: archiveName, locationId: "primary" },
   };
   const reuse = { ...enabled, "auditArchive.existingClaim": archiveName };
-  for (const records of [[identity, previous], [previous]]) {
+  const status = named(await chart(enabled), "Service", archiveName)!;
+  for (const records of [[identity, previous, status], [previous]]) {
     await assert.rejects(upgradeWithLookup(records, enabled), /archive claim/);
     const retained = named(await upgradeWithLookup(records, reuse), "StatefulSet", archiveName)!;
     assert.equal(retained.spec.volumeClaimTemplates, undefined);
@@ -487,6 +505,10 @@ test("Argo bootstrap and verify opt-in renders stay within the supplied AppProje
     );
     const optedIn = await chart({ ...values, ...enabled });
     assert.ok(named(optedIn, "StatefulSet", archiveName));
+    await assert.rejects(
+      chart({ ...values, ...enabled, "auditArchive.publication.enabled": true }),
+      /publication needs Helm upgrade checks/,
+    );
     for (const resource of [...resources, ...optedIn]) {
       const group = resource.apiVersion.includes("/") ? resource.apiVersion.split("/")[0] : "";
       assert.ok(
@@ -519,6 +541,210 @@ test("legacy reused defaults allow opting in with only enabled=true", async (t) 
   const claim = managedClaim(named(resources, "StatefulSet", archiveName)!);
   assert.equal(claim.metadata.annotations?.["openclaw.dev/archive-location-id"], "primary");
   assert.equal(claim.spec.resources.requests.storage, "10Gi");
+  assert.doesNotMatch(JSON.stringify(resources), /OCC_AUDIT_ARCHIVE_DATABASE_URL/);
+  const optedIn = await renderProductionChart(
+    { ...enabled, "auditArchive.publication.enabled": true },
+    { isUpgrade: true, chartDirectory: directory },
+  );
+  const selected = (await parseProductionChart(optedIn.stdout)).filter(Boolean) as Resource[];
+  const selectedWriter = named(selected, "StatefulSet", archiveName)!.spec.template.spec
+    .containers[0]!;
+  assert.equal(
+    selectedWriter.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS")?.value,
+    "604800",
+  );
+});
+
+test("archive publication isolates database access and coordinates reader status with the locked writer", async () => {
+  const disabled = await chart(enabled);
+  const storage = named(disabled, "StatefulSet", archiveName)!;
+  const defaultPod = storage.spec.template.spec;
+  assert.equal(
+    defaultPod.containers.some((c) =>
+      c.env.some((e) => ["OCC_DATABASE_URL", "OCC_AUDIT_ARCHIVE_DATABASE_URL"].includes(e.name)),
+    ),
+    false,
+  );
+  assert.equal(
+    named(disabled, "NetworkPolicy", "openclaw-enterprise-audit-archive-database"),
+    undefined,
+  );
+  const published = await chart({
+    ...enabled,
+    "auditArchive.publication.enabled": true,
+    "auditArchive.publication.minimumAgeSeconds": 3600,
+    "auditArchive.publication.pressurePercent": 90,
+  });
+  const writerSet = named(published, "StatefulSet", archiveName)!;
+  const readerWorkload = named(published, "Deployment", `${archiveName}-reader`)!;
+  assert.deepEqual(writerSet.spec.selector, storage.spec.selector);
+  assert.deepEqual(writerSet.spec.volumeClaimTemplates, storage.spec.volumeClaimTemplates);
+  assert.equal(writerSet.metadata.annotations?.["openclaw.dev/archive-publication"], "true");
+  assert.equal(writerSet.spec.template.metadata.labels["openclaw.dev/archive-role"], "writer");
+  assert.equal(readerWorkload.spec.template.metadata.labels["openclaw.dev/archive-role"], "reader");
+  assert.equal(
+    readerWorkload.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName,
+    claimName,
+  );
+  assert.equal(
+    named(published, "Service", archiveName)!.spec.selector["app.kubernetes.io/component"],
+    readerWorkload.spec.template.metadata.labels["app.kubernetes.io/component"],
+  );
+  const [writer] = writerSet.spec.template.spec.containers;
+  const [reader] = readerWorkload.spec.template.spec.containers;
+  assert.equal(writerSet.spec.template.spec.containers.length, 1);
+  assert.equal(readerWorkload.spec.template.spec.containers.length, 1);
+  assert.equal(
+    writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_OWNER")?.value,
+    `openclaw-system/oce/${claimName}`,
+  );
+  assert.equal(
+    writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS")?.value,
+    "3600",
+  );
+  assert.equal(
+    writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT")?.value,
+    "90",
+  );
+  assert.deepEqual(writer!.args, ["apps/controller/src/archive-writer-lock.sh"]);
+  assert.equal(writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_PUBLISH")?.value, "true");
+  assert.deepEqual(
+    writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_DATABASE_URL")?.valueFrom,
+    { secretKeyRef: { name: "occ-audit-archive-database", key: "writer-url" } },
+  );
+  assert.equal(
+    writer!.env.some((e) => e.name === "OCC_DATABASE_URL"),
+    false,
+  );
+  assert.equal(
+    reader!.env.some((e) =>
+      ["OCC_DATABASE_URL", "OCC_AUDIT_ARCHIVE_DATABASE_URL"].includes(e.name),
+    ),
+    false,
+  );
+  assert.equal(
+    reader!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_REMOTE_WRITER")?.value,
+    "true",
+  );
+  assert.equal(reader!.volumeMounts[0]!.readOnly, true);
+  assert.ok(readerWorkload.spec.template.spec.affinity);
+  const db = named(published, "NetworkPolicy", "openclaw-enterprise-audit-archive-database")!;
+  assert.equal(db.spec.podSelector.matchLabels?.["openclaw.dev/archive-role"], "writer");
+  const readerEgress = named(
+    published,
+    "NetworkPolicy",
+    "openclaw-enterprise-audit-archive-reader-egress",
+  )!;
+  assert.equal(readerEgress.spec.podSelector.matchLabels?.["openclaw.dev/archive-role"], "reader");
+  assert.equal(JSON.stringify(readerEgress.spec.egress).includes("10.45.0.12"), false);
+  await assert.rejects(
+    renderProductionChart({
+      ...enabled,
+      "auditArchive.publication.enabled": true,
+      "auditArchive.publication.databaseSecretName": "occ-database",
+    }),
+    /dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({ ...enabled, "auditArchive.publication.pressurePercent": 101 }),
+    /between 1 and 100/,
+  );
+});
+
+test("publication upgrades preserve the cleanup worker and its original claim when paused", async () => {
+  const publication = { ...enabled, "auditArchive.publication.enabled": true };
+  await assert.rejects(
+    chart({ "auditArchive.publication.enabled": true }),
+    /requires auditArchive.enabled/,
+  );
+  await assert.rejects(
+    chart({ ...enabled, "auditArchive.publication.paused": true }),
+    /cleanup worker enabled/,
+  );
+  const storage = named(await chart(enabled), "StatefulSet", archiveName)!;
+  const claim = managedClaim(storage);
+  const resources = await upgradeWithLookup([storage, claim], publication);
+  const set = named(resources, "StatefulSet", archiveName)!;
+  const writer = named(resources, "Service", `${archiveName}-writer`)!;
+  const reader = named(resources, "Service", archiveName)!;
+  for (const records of [[set, claim], [writer]]) {
+    await assert.rejects(upgradeWithLookup(records, enabled), /cannot be disabled/);
+    await assert.rejects(upgradeWithLookup(records), /cannot be disabled/);
+  }
+  const uncertain = structuredClone(set);
+  uncertain.metadata.annotations!["openclaw.dev/archive-publication"] = "unknown";
+  await assert.rejects(upgradeWithLookup([uncertain, claim]), /state is uncertain/);
+  const legacy: Resource = {
+    ...claim,
+    kind: "ConfigMap",
+    metadata: { ...claim.metadata, name: archiveName },
+    data: { managed: "true", claim: archiveName, locationId: "primary" },
+  };
+  await assert.rejects(upgradeWithLookup([legacy, writer]), /cannot be disabled/);
+  await assert.rejects(
+    upgradeWithLookup([{ ...legacy, data: { publicationEnabled: "true" } }]),
+    /cannot be disabled/,
+  );
+  await assert.rejects(
+    upgradeWithLookup([{ ...legacy, data: { publicationEnabled: "unknown" } }]),
+    /state is uncertain/,
+  );
+  for (const records of [[legacy], [reader], [legacy, reader]]) {
+    await assert.rejects(upgradeWithLookup(records), /state is uncertain/);
+  }
+  const paused = await upgradeWithLookup([set, claim, writer, reader], {
+    ...publication,
+    "auditArchive.publication.paused": true,
+  });
+  const pausedSet = named(paused, "StatefulSet", archiveName)!;
+  assert.deepEqual(pausedSet.spec.volumeClaimTemplates, set.spec.volumeClaimTemplates);
+  assert.equal(
+    pausedSet.spec.template.spec.containers[0]!.env.find(
+      (e) => e.name === "OCC_AUDIT_ARCHIVE_PAUSED",
+    )?.value,
+    "true",
+  );
+  const selected = await chart({
+    ...publication,
+    "auditArchive.existingClaim": "operator-archive",
+  });
+  for (const workload of [
+    named(selected, "StatefulSet", archiveName)!,
+    named(selected, "Deployment", `${archiveName}-reader`)!,
+  ]) {
+    assert.equal(
+      workload.spec.template.spec.volumes[0]!.persistentVolumeClaim?.claimName,
+      "operator-archive",
+    );
+  }
+});
+
+test("coordinated upgrades allow publication and pause without releasing the retained disk", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-transition-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const baseline = join(directory, "before.json");
+  const candidate = join(directory, "after.json");
+  async function validate(before: object, after: object) {
+    await writeFile(baseline, JSON.stringify({ auditArchive: before }), { mode: 0o600 });
+    await writeFile(candidate, JSON.stringify({ auditArchive: after }), { mode: 0o600 });
+    await promisify(execFile)("python3", [
+      "scripts/upgrade-helm-state.py",
+      "validate-archive-transition",
+      directory,
+      baseline,
+      candidate,
+    ]);
+  }
+  const storage = { enabled: true, locationId: "primary" };
+  const publishing = { ...storage, publication: { enabled: true } };
+  const paused = { ...storage, publication: { enabled: true, paused: true } };
+  await validate(storage, publishing);
+  await validate(publishing, paused);
+  await validate(paused, publishing);
+  await assert.rejects(validate(paused, storage), /retain cleanup/);
+  await assert.rejects(validate(publishing, { ...paused, enabled: false }), /enabled storage/);
+  await assert.rejects(validate(publishing, { ...paused, locationId: "west" }), /protected/);
+  await assert.rejects(validate(storage, { ...publishing, existingClaim: "other" }), /protected/);
 });
 
 test("archive storage persists immutable bounded files and refuses unsafe keys and symlinks", async (t) => {
@@ -665,6 +891,167 @@ test(
     );
   },
 );
+
+// Keep filesystem faults local to a child process. Install each fault before
+// loading the real writer so its named Node imports see the patched functions.
+async function runStorageProbe(t: TestContext, scenario: string) {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-probe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const moduleUrl = new URL(
+    "../../packages/occ/src/state/audit-archive-storage.ts",
+    import.meta.url,
+  ).href;
+  const code = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const directory = process.argv[1];
+
+    function failSyncWhen(shouldFail) {
+      const open = fs.promises.open;
+      fs.promises.open = async (...args) => {
+        const file = await open(...args);
+        const sync = file.sync.bind(file);
+        file.sync = async () => {
+          if (shouldFail(String(args[0]))) {
+            throw Object.assign(new Error("injected sync failure"), { code: "EIO" });
+          }
+          return sync();
+        };
+        return file;
+      };
+    }
+
+    async function loadWriter() {
+      syncBuiltinESMExports();
+      const { createArchiveWriter } = await import(${JSON.stringify(moduleUrl)});
+      return createArchiveWriter({ primary: directory });
+    }
+    ${scenario}
+  `;
+  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code, directory]);
+}
+
+test("immutable publication and retries require file and directory sync", async (t) => {
+  await runStorageProbe(
+    t,
+    `
+    let failFile = true;
+    let failDirectory = false;
+    let constrained = false;
+    const statfs = fs.promises.statfs;
+    fs.promises.statfs = async (...args) => {
+      const stats = await statfs(...args);
+      return constrained ? { ...stats, bavail: 1n } : stats;
+    };
+    failSyncWhen(path =>
+      (failFile && path.includes(".oce-archive-write-")) || (failDirectory && path === directory)
+    );
+    const writer = await loadWriter();
+    const write = () => writer.writeImmutable("primary", "batch.parquet", Buffer.from("evidence"));
+    await assert.rejects(write(), { code: "EIO" });
+    await assert.rejects(writer.read("primary", "batch.parquet", 100), { code: "ENOENT" });
+
+    failFile = false;
+    failDirectory = true;
+    await assert.rejects(write(), { code: "EIO" });
+    await assert.rejects(write(), { code: "EIO" });
+    constrained = true;
+    await assert.rejects(write(), { code: "EIO" });
+    failDirectory = false;
+    await assert.rejects(write(), { code: "EEXIST" });
+    assert.equal(Buffer.from(await writer.read("primary", "batch.parquet", 100)).toString(), "evidence");
+  `,
+  );
+});
+
+test("archive admission checks both percentage reserves and skips an absent inode table", async (t) => {
+  await runStorageProbe(
+    t,
+    `
+    const stats = { bsize: 4096n, blocks: 200000n, bfree: 50000n, bavail: 50000n, files: 20000n, ffree: 5000n };
+    fs.promises.statfs = async () => stats;
+    const writer = await loadWriter();
+    const write = key => writer.writeImmutable("primary", key, Buffer.of(1));
+    // A one-block payload with two metadata blocks leaves exactly 5% at 10003.
+    stats.bavail = 10002n;
+    await assert.rejects(write("blocks"), { code: "ENOSPC" });
+    stats.bavail++;
+    await write("blocks");
+    stats.bavail = 50000n;
+    stats.ffree = 1000n;
+    await assert.rejects(write("inodes"), { code: "ENOSPC" });
+    stats.ffree++;
+    await write("inodes");
+    // btrfs reports no inode table at all; only the block reserve applies there.
+    stats.files = 0n;
+    stats.ffree = 0n;
+    assert.equal((await writer.availability("primary")).state, "available");
+    await write("no-inode-table");
+    stats.bavail = 10002n;
+    await assert.rejects(write("no-inode-table-full"), { code: "ENOSPC" });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ["blocks", "inodes", "no-inode-table"]);
+  `,
+  );
+});
+
+test("a replacement segment may use the capacity reserve that refuses new publication", async (t) => {
+  await runStorageProbe(
+    t,
+    `
+    const stats = { bsize: 4096n, blocks: 200000n, bfree: 10002n, bavail: 10002n, files: 0n, ffree: 0n };
+    fs.promises.statfs = async () => stats;
+    const writer = await loadWriter();
+    await assert.rejects(writer.writeImmutable("primary", "segments/07/7.parquet", Buffer.of(1)), { code: "ENOSPC" });
+    await writer.writeImmutable("primary", "segments/07/7.parquet", Buffer.of(2), true);
+    assert.deepEqual([...(await writer.read("primary", "segments/07/7.parquet", 10))], [2]);
+    await assert.rejects(writer.writeImmutable("primary", "segments/08/8.parquet", Buffer.of(1)), { code: "ENOSPC" });
+    assert.deepEqual(fs.readdirSync(directory + "/segments").sort(), ["07"]);
+  `,
+  );
+});
+
+test("removing a segment file is idempotent and refuses keys outside the location", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-remove-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const writer = createArchiveWriter({ primary: directory });
+  const key = archiveSegmentKey("513");
+  await writer.writeImmutable("primary", key, Buffer.from("segment"));
+  await writer.writeImmutable("primary", archiveSegmentKey("1"), Buffer.from("neighbour"));
+  await writer.remove("primary", key);
+  await assert.rejects(writer.read("primary", key, 100), { code: "ENOENT" });
+  assert.deepEqual(await readdir(join(directory, "segments", "01")), ["1.parquet"]);
+  await writer.remove("primary", key);
+  await writer.remove("primary", archiveSegmentKey("2"));
+  assert.deepEqual(await readdir(join(directory, "segments")), ["01"]);
+  for (const unsafe of ["../secret", "/etc/passwd", "segments/../01/1.parquet", "segments//1"]) {
+    await assert.rejects(writer.remove("primary", unsafe), /relative/);
+  }
+  await symlink(directory, join(directory, "escape"));
+  await assert.rejects(writer.remove("primary", `escape/${key}`), /private directory/);
+  await assert.rejects(writer.remove("unknown", key), /Unknown/);
+  assert.equal(
+    Buffer.from(await writer.read("primary", archiveSegmentKey("1"), 100)).toString(),
+    "neighbour",
+  );
+});
+
+test("reusing an ancestor created before a crash requires its parent directory flush", async (t) => {
+  await runStorageProbe(
+    t,
+    `
+    await fs.promises.mkdir(directory + "/ancestor");
+    let fail = true;
+    failSyncWhen(path => fail && path === directory);
+    const writer = await loadWriter();
+    const write = () => writer.writeImmutable("primary", "ancestor/file", Buffer.from("evidence"));
+    await assert.rejects(write(), { code: "EIO" });
+    await assert.rejects(writer.read("primary", "ancestor/file", 100), { code: "ENOENT" });
+    fail = false;
+    await write();
+  `,
+  );
+});
 
 test(
   "the packaged archive writer retries a lock outage and holds the exclusive lock across exec",
@@ -886,8 +1273,58 @@ test(
     // An owned, networkless tmpfs fixture reaches ENOSPC without filling the host disk.
     const source = join(process.cwd(), "packages/occ/src/state/audit-archive-storage.ts");
     const service = join(process.cwd(), "apps/controller/src/audit-archive/service.ts");
-    const script = `import { writeFileSync, statfsSync, mkdirSync } from "node:fs";
-    import { createArchiveWriter } from "/storage.ts";
+    const script = `import { writeFileSync, statfsSync, mkdirSync, unlinkSync, readdirSync, symlinkSync } from "node:fs";
+    import assert from "node:assert/strict";
+    import { createArchiveReader, createArchiveWriter } from "/storage.ts";
+    const make = () => createArchiveWriter({ primary: "/guard" });
+    const old = createArchiveReader({ primary: "/guard" });
+    const job = "segments/" + crypto.randomUUID();
+    const mb = 1024 * 1024;
+    const original = Buffer.alloc(4 * mb, 7);
+    await make().writeImmutable("primary", job + "/existing", original);
+    writeFileSync("/guard/other", Buffer.alloc(10 * mb));
+    assert.equal((await make().availability("primary")).availableBytes, 18 * mb);
+    await assert.rejects(make().writeImmutable("primary", job + "/existing", original), {code:"EEXIST"});
+    assert.deepEqual(Buffer.from(await old.read("primary", job + "/existing", original.length)), original);
+    await assert.rejects(make().writeImmutable("primary", job + "/different", original), {code:"ENOSPC"});
+    symlinkSync("existing", "/guard/" + job + "/invalid");
+    await assert.rejects(make().writeImmutable("primary", job + "/invalid", original), /regular file/);
+    unlinkSync("/guard/" + job + "/invalid");
+    await make().writeImmutable("primary", job + "/metadata", Buffer.alloc(128 * 1024));
+    unlinkSync("/guard/other");
+    await make().remove("primary", job + "/existing");
+    await make().remove("primary", job + "/metadata");
+    await make().writeImmutable("primary", "prior", Buffer.of(7));
+    await make().writeImmutable("primary", job + "/segment", Buffer.alloc(mb));
+    const interrupted = "/guard/" + job + "/.oce-archive-write-" + crypto.randomUUID();
+    writeFileSync(interrupted, Buffer.alloc(14 * mb));
+    const before = readdirSync("/guard/" + job);
+    const next = () => make().writeImmutable("primary", job + "/index", Buffer.alloc(mb));
+    assert.equal((await make().availability("primary")).state, "available");
+    await assert.rejects(next(), { code: "ENOSPC" });
+    await assert.rejects(next(), { code: "ENOSPC" });
+    assert.deepEqual(readdirSync("/guard/" + job), before);
+    assert.equal((await old.read("primary", "prior", 1))[0], 7);
+    unlinkSync(interrupted);
+    await next();
+    const files = [];
+    while (statfsSync("/guard").ffree > 258) {
+      files.push("/guard/f" + files.length);
+      writeFileSync(files.at(-1), "");
+    }
+    await assert.rejects(make().writeImmutable("primary", job + "/new/node", Buffer.of(1)), { code: "ENOSPC" });
+    assert.equal(statfsSync("/guard").ffree, 258);
+    writeFileSync("/guard/one", "");
+    writeFileSync("/guard/two", "");
+    assert.equal((await make().availability("primary")).state, "full");
+    for (const file of files) unlinkSync(file);
+    assert.throws(() => writeFileSync("/guard/fill", Buffer.alloc(32 * mb)), { code: "ENOSPC" });
+    assert.equal(statfsSync("/guard").bavail, 0);
+    // Removal still works on a filesystem with no free block at all.
+    await make().remove("primary", job + "/segment");
+    await make().remove("primary", job + "/index");
+    assert.deepEqual(readdirSync("/guard/" + job), []);
+    assert.equal((await old.read("primary", "prior", 1))[0], 7);
     try { writeFileSync("/archive/fill", Buffer.alloc(1024 * 1024)); } catch (e) { if (e.code !== "ENOSPC") throw e; }
     const status = await createArchiveWriter({ primary: "/archive" }).availability("primary");
     const fs = statfsSync("/archive", { bigint: true });
@@ -914,6 +1351,8 @@ test(
         "--network=none",
         "--tmpfs",
         "/archive:rw,size=64k",
+        "--tmpfs",
+        "/guard:rw,size=32m,nr_inodes=320",
         "--mount",
         `type=bind,src=${source},dst=/storage.ts,readonly`,
         "--mount",
@@ -928,3 +1367,84 @@ test(
     );
   },
 );
+
+function segmentRow(i: number, details = "{}"): ArchiveRecord {
+  return {
+    installationId: "installation",
+    namespaceId: i % 2 ? "" : "ns_ünïcødé",
+    agentId: i % 2 ? "" : "agent-δ",
+    id: `aud_00000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`,
+    occurredAt: `2026-01-01T00:00:00.${i.toString().padStart(6, "0")}Z`,
+    kind: "mutation",
+    actorId: "actor",
+    action: "agent.updated",
+    resourceKind: "agent",
+    resourceId: `agent-${i}`,
+    outcome: "success",
+    details,
+  };
+}
+
+/** Rewrite same-length text in the Parquet footer only, keeping the file valid Parquet. */
+function patchFooter(bytes: Uint8Array, from: string, to: string): Uint8Array {
+  const file = Buffer.from(bytes);
+  const footer = file.readUInt32LE(file.length - 8);
+  const start = file.length - 8 - footer;
+  const patched = Buffer.from(
+    file
+      .subarray(start, file.length - 8)
+      .toString("latin1")
+      .replaceAll(from, to),
+    "latin1",
+  );
+  assert.notDeepEqual(patched, file.subarray(start, file.length - 8));
+  return Buffer.concat([file.subarray(0, start), patched, file.subarray(file.length - 8)]);
+}
+
+test("a segment round-trips its rows and refuses rows it cannot hold", async () => {
+  // Multibyte details just under 8 KiB, the largest row the source allows.
+  const large = JSON.stringify({ note: "€文😀".repeat(800) });
+  assert.ok(Buffer.byteLength(large) > 8000 && Buffer.byteLength(large) < 8192);
+  const rows = Array.from({ length: 200 }, (_, i) => segmentRow(i, i % 3 ? large : "{}"));
+  assert.deepEqual(await decodeArchiveSegment(encodeArchiveSegment(rows)), rows);
+  const full = Array.from({ length: ARCHIVE_SEGMENT_ROWS }, (_, i) => segmentRow(i));
+  assert.deepEqual(await decodeArchiveSegment(encodeArchiveSegment(full)), full);
+
+  const tooLarge: ArchiveRecord[] = [];
+  while (Buffer.byteLength(archiveRowsJson(tooLarge)) <= ARCHIVE_SEGMENT_BYTES) {
+    tooLarge.push(segmentRow(tooLarge.length, large));
+  }
+  for (const refused of [
+    [],
+    [...full, segmentRow(ARCHIVE_SEGMENT_ROWS)],
+    [segmentRow(1), segmentRow(2), segmentRow(1)],
+    tooLarge,
+  ]) {
+    assert.throws(() => encodeArchiveSegment(refused), /Invalid archive segment rows/);
+  }
+  assert.doesNotThrow(() => encodeArchiveSegment(tooLarge.slice(1)));
+});
+
+test("segment decoding refuses truncated files and Parquet of another shape", async () => {
+  const bytes = encodeArchiveSegment([segmentRow(1), segmentRow(2)]);
+  const corrupt = { code: "AUDIT_ARCHIVE_SEGMENT_CORRUPT" };
+  for (const damaged of [
+    new Uint8Array(),
+    bytes.subarray(0, bytes.length - 1),
+    bytes.subarray(0, bytes.length >> 1),
+    patchFooter(bytes, "oce.audit_archive", "oce.audit_archivX"),
+    patchFooter(bytes, "outcome", "outcomX"),
+  ]) {
+    await assert.rejects(decodeArchiveSegment(damaged), corrupt);
+  }
+});
+
+test("segment keys spread decimal IDs over 256 directories", () => {
+  assert.equal(archiveSegmentKey("1"), "segments/01/1.parquet");
+  assert.equal(archiveSegmentKey("255"), "segments/ff/255.parquet");
+  assert.equal(archiveSegmentKey("256"), "segments/00/256.parquet");
+  assert.equal(archiveSegmentKey("9223372036854775807"), "segments/ff/9223372036854775807.parquet");
+  for (const id of ["", "0", "01", "-1", "1.5", "1e3", "0x10", " 1", "12345678901234567890"]) {
+    assert.throws(() => archiveSegmentKey(id), /Invalid archive segment ID/);
+  }
+});

@@ -3,20 +3,26 @@
 Archive storage is off by default on installs and upgrades. Set
 `auditArchive.enabled: true` to run one archive StatefulSet replica. The API and
 worker have no archive mount or startup probe. This setting leaves audit
-collection unchanged. OCE does not move or remove PostgreSQL events in this release.
+collection unchanged. Publication is a second opt-in and retains PostgreSQL originals.
 
-| Helm value                   | Default   | Behavior                                                                                       |
-| ---------------------------- | --------- | ---------------------------------------------------------------------------------------------- |
-| `auditArchive.enabled`       | `false`   | Start the archive service and report its availability to administrators.                       |
-| `auditArchive.size`          | `10Gi`    | Initial storage request. Choose a size before provisioning. The chart cannot resize the claim. |
-| `auditArchive.storageClass`  | empty     | Use the cluster default, a named class, or `-` for no class.                                   |
-| `auditArchive.existingClaim` | empty     | Mount an existing private claim without creating one.                                          |
-| `auditArchive.locationId`    | `primary` | Stable internal directory identifier. Keep it with the disk.                                   |
+| Helm value                                    | Default                      | Behavior                                                                                                                |
+| --------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `auditArchive.enabled`                        | `false`                      | Start the archive service and report its availability to administrators.                                                |
+| `auditArchive.size`                           | `10Gi`                       | Initial storage request. Choose a size before provisioning. The chart cannot resize the claim.                          |
+| `auditArchive.storageClass`                   | empty                        | Use the cluster default, a named class, or `-` for no class.                                                            |
+| `auditArchive.existingClaim`                  | empty                        | Mount an existing private claim without creating one.                                                                   |
+| `auditArchive.locationId`                     | `primary`                    | Stable internal directory identifier. Keep it with the disk.                                                            |
+| `auditArchive.publication.enabled`            | `false`                      | Enable the State publisher with a separate, limited database credential.                                                |
+| `auditArchive.publication.paused`             | `false`                      | Stop new publication; the writer keeps removing deleted events from the volume. Requires publication to remain enabled. |
+| `auditArchive.publication.databaseSecretName` | `occ-audit-archive-database` | Operator-owned Secret containing the dedicated writer database URL.                                                     |
+| `auditArchive.publication.databaseUrlKey`     | `writer-url`                 | Key for the writer URL in that Secret.                                                                                  |
+| `auditArchive.publication.minimumAgeSeconds`  | `604800`                     | Copy committed metadata at least seven days old absent pressure.                                                        |
+| `auditArchive.publication.pressurePercent`    | `85`                         | Copy younger committed metadata when audit-event and descriptor relations reach this percentage of the metadata quota.  |
 
 ## Choose and keep a disk
 
 By default Kubernetes creates `archive-openclaw-enterprise-audit-archive-0` from
-the StatefulSet's `ReadWriteOnce` claim template. Disabling storage, uninstalling,
+the StatefulSet's `ReadWriteOnce` claim template. For storage-only installations, disabling storage, uninstalling,
 or rolling back to a revision without the StatefulSet retires the writer and
 retains this claim. Re-enable with the same release, namespace, location ID,
 size and class. Keep a defaulted class omitted, even if the claim now lists a
@@ -42,7 +48,7 @@ predates the first observation. Back up the claim separately from PostgreSQL.
 
 ## Installation and recovery
 
-With storage enabled, Helm `--wait` waits for the archive Pod. A missing claim
+With storage enabled, Helm `--wait` waits for the archive Pods. A missing claim
 or pending volume can therefore time out installation or upgrade even when the
 API and worker are healthy. Check the release and installation receipt before
 retrying. Restore the original binding and follow the normal upgrade recovery
@@ -53,6 +59,51 @@ Kubernetes replaces deleted Pods and restarts exited containers. The writer
 retries lock failures with capped backoff. A running Pod can still report
 unavailable storage. Helm supplies `OCC_CHART_AUDIT_ARCHIVE` to the API for
 on-demand checks.
+
+## Enable and pause publication
+
+Keep `auditArchive.enabled: true` and set `auditArchive.publication.enabled: true`
+after provisioning the writer role. The StatefulSet keeps the same claim and runs
+the writer under its exclusive lock. The read-only status service moves to a
+separate Deployment on the writer's node. Only the writer receives database
+credentials and database network access. The reader can reach DNS and the
+writer's status port. Argo CD supports storage alone because offline renders
+cannot check the previous publication state.
+
+To pause new writes, set `auditArchive.publication.paused: true` and keep
+publication enabled. The writer continues removing expired and purged events.
+Resume by setting `paused: false`. A coordinated upgrade can change publication
+settings while preserving the storage settings. Helm refuses to remove an
+active or unconfirmed cleanup worker. If the identity is missing but the writer
+Service survives, preserve the original claim and enable publication in paused
+mode while reconciling the installation.
+
+There is no supported drain to disable publication. Do not uninstall or roll
+back to a revision without cleanup while archive data remains. Older charts
+and Helm rollback cannot enforce this guard. A disk containing segments without
+the release identity requires operator investigation. The writer will not adopt it.
+
+### Provision the writer
+
+Before opting into publication, a database administrator creates a separate
+`occ_archive_writer` LOGIN role without superuser, database creation, role creation,
+replication or bypass-RLS attributes. The role must not be a member of any other role,
+must not own the OCE database, and must not have effective database `CREATE` permission.
+A role created by a `CREATEROLE` administrator is accepted: PostgreSQL 16 and later grant
+such a role to its creator, which gives the writer nothing. Set its password with the
+existing operator credential workflow, without putting it in values or logs.
+
+After migration, the migrator runs `SELECT occ.provision_audit_archive_writer();`. It checks
+the role and grants only what the writer uses: the three archive tables, the segment
+sequence, read access to audit metadata and retention settings, and the functions that
+resolve an event's Agent and hold an event during publication. It never grants read access
+to encrypted content payloads. Place the role's database URL in the dedicated Secret
+above. The writer refuses the shared application credential and any role that fails these
+checks with `AUDIT_ARCHIVE_WRITER_ROLE`. Migration preflight accepts exactly this grant set.
+
+A PostgreSQL logical dump does not create roles: recreate the writer role on the restore
+target before restoring its ownership and ACLs, then run migration preflight before starting
+the writer. A storage-only install needs neither role nor Secret.
 
 ## Check availability
 
@@ -88,6 +139,21 @@ make `usedBytes + availableBytes` smaller than `totalBytes`. These values do
 not measure archive files alone, a PVC quota, snapshots, or backup storage.
 OCE does not scan archive directories to answer a status request.
 
+Before each immutable write, the writer checks free blocks and inodes on that
+filesystem. It budgets for the file and its path, aiming to leave at least 5%
+of each resource free, with minimums of 16 MiB and 256 inodes. This includes
+space consumed by interrupted writes and unrelated files.
+The check cannot guarantee space against concurrent use or hidden quotas.
+A filesystem without an inode table, such as btrfs, is checked for blocks only.
+
+`full` can therefore appear with free bytes remaining. A larger write may
+report `AUDIT_ARCHIVE_FULL` even when a small probe succeeds. A full volume
+stops new publication but not removal: the writer still replaces segments that
+hold deleted events. A replacement can use the reserve but still needs space
+for the new file before removing the old one. Pausing frees no space. Expand the same filesystem
+or free unrelated space, keeping the volume identity intact. The writer
+rechecks capacity on its next pass. Do not manually remove archive files.
+
 `estimatedDaysLeft` is unknown (`null`) until the same API process has two
 successful samples at least 60 seconds apart for the same location and total
 capacity, with a decrease in available bytes. `sampleWindowSeconds` identifies
@@ -95,10 +161,37 @@ the measured interval. The estimate assumes that the observed filesystem
 consumption rate continues. Other filesystem users can change it. A restart,
 capacity change, outage, or nonpositive consumption leaves the estimate unknown.
 
-`progress` is unknown until the archive worker supplies a measured, bounded
-snapshot. Its scope is always `archive_worker_process`: one worker's view. Counts
-must not be inferred from missing audit rows.
+When publication is enabled, `progress` is a bounded measurement for the archive writer process. Completed counts reset on restart; this is not an Installation-wide backlog. Without publication, progress is unknown.
 
 If storage is unavailable, inspect the claim binding, StorageClass, Pod events,
 filesystem permissions, and free space. The API and worker still start without
 the claim.
+
+## Publication limits
+
+Publication writes audit metadata, never protected content, to Parquet segment files and
+keeps the PostgreSQL originals. The API still reads PostgreSQL. A segment holds at most
+1,024 events and 2 MiB of source rows. A writer pass runs every 30 seconds and publishes
+several segments until no work remains or 15 seconds have passed. Each pass also re-examines
+up to 50,000 events behind its cursor for events that were committed late.
+
+When expiry or a purge deletes an archived event, the writer rewrites its segment without
+that event and removes the old file. A purge completes only after that removal, so it waits
+for a running writer; with publication enabled and the writer stopped or its volume missing,
+purges stay pending. The volume records the Installation it belongs to; restoring from it or
+moving to a replaced volume is not supported in this release. See the
+[publication flow](../../flows/audit-archive.md).
+
+## Reason codes
+
+The writer reports one code in `archive.progress.reasonCode` and in `audit.archive_health` logs.
+
+| Code                             | Meaning and action                                                                                       |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `AUDIT_ARCHIVE_FULL`             | The volume is below its reserve. Removal continues; new publication waits. Add space.                    |
+| `AUDIT_ARCHIVE_UNAVAILABLE`      | The volume is missing, read-only or unreachable. Check the claim, Pod events and permissions.            |
+| `AUDIT_ARCHIVE_WRITER_ROLE`      | The database credential is not the isolated writer role. Fix the role as described above.                |
+| `AUDIT_ARCHIVE_VOLUME_MISMATCH`  | The volume is empty or names another Installation or volume. Mount the volume this Installation created. |
+| `AUDIT_ARCHIVE_LOCATION_CHANGED` | `auditArchive.locationId` differs from the recorded location. Restore the original value.                |
+| `AUDIT_ARCHIVE_SEGMENT_CORRUPT`  | A written segment did not read back equal to its source rows. Check the volume; the writer retries.      |
+| `AUDIT_ARCHIVE_FAILED`           | Any other failure. The writer retries on its next pass; check the writer Pod logs and PostgreSQL access. |

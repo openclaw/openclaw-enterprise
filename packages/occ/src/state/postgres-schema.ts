@@ -1664,6 +1664,71 @@ export const auditContentPayloads = occSchema.table(
   ],
 );
 
+export const auditArchiveState = occSchema.table(
+  "audit_archive_state",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    locationId: text("location_id").notNull(),
+    volumeId: uuid("volume_id").notNull().defaultRandom(),
+    volumeVerified: boolean("volume_verified").notNull().default(false),
+    scanAt: timestamp("scan_at", { withTimezone: true }),
+    scanId: text("scan_id"),
+    sweepAt: timestamp("sweep_at", { withTimezone: true }),
+    sweepId: text("sweep_id"),
+    jobId: bigint("job_id", { mode: "number" }),
+  },
+  (t) => [
+    check(
+      "audit_archive_state_location_id_check",
+      sql`${t.locationId} ~ '^[a-z0-9][a-z0-9_-]{0,63}$'`,
+    ),
+    check("audit_archive_state_job_id_check", sql`${t.jobId} > 0`),
+    check("audit_archive_state_check", sql`(${t.scanAt} IS NULL) = (${t.scanId} IS NULL)`),
+    check("audit_archive_state_check1", sql`(${t.sweepAt} IS NULL) = (${t.sweepId} IS NULL)`),
+    check("audit_archive_state_check2", sql`${t.volumeVerified} OR ${t.jobId} IS NULL`),
+  ],
+);
+
+export const auditArchiveSegments = occSchema.table(
+  "audit_archive_segments",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey(),
+    sha256: text("sha256").notNull(),
+    bytes: integer("bytes").notNull(),
+    rowCount: integer("row_count").notNull(),
+    state: text("state").notNull().default("live"),
+  },
+  (t) => [
+    index("audit_archive_segments_unsettled_idx")
+      .on(t.id)
+      .where(sql`${t.state} <> 'live'`),
+    check("audit_archive_segments_id_check", sql`${t.id} > 0`),
+    check("audit_archive_segments_sha256_check", sql`${t.sha256} ~ '^[a-f0-9]{64}$'`),
+    check("audit_archive_segments_bytes_check", sql`${t.bytes} > 0`),
+    check("audit_archive_segments_row_count_check", sql`${t.rowCount} > 0`),
+    check("audit_archive_segments_state_check", sql`${t.state} IN ('live','dirty','retired')`),
+  ],
+);
+
+export const auditArchiveMembers = occSchema.table(
+  "audit_archive_members",
+  {
+    eventId: text("event_id")
+      .primaryKey()
+      .references(() => auditEvents.id, { onDelete: "cascade" }),
+    segmentId: bigint("segment_id", { mode: "number" })
+      .notNull()
+      .references(() => auditArchiveSegments.id),
+    ordinal: integer("ordinal").notNull(),
+  },
+  (t) => [
+    unique("audit_archive_members_segment_id_ordinal_key").on(t.segmentId, t.ordinal),
+    check("audit_archive_members_ordinal_check", sql`${t.ordinal} >= 0`),
+  ],
+);
+
 export const auditMetadataRetentionPolicy = occSchema.table(
   "audit_metadata_retention_policy",
   {

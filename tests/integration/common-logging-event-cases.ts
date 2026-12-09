@@ -119,6 +119,30 @@ export function registerEventCases(): void {
     });
   });
 
+  test("archive health logs keep every reason the archive writer reports", () => {
+    const output = captureLogs("occ-audit-archive", "info");
+    const reasons = [
+      "AUDIT_ARCHIVE_FAILED",
+      "AUDIT_ARCHIVE_FULL",
+      "AUDIT_ARCHIVE_LOCATION_CHANGED",
+      "AUDIT_ARCHIVE_SEGMENT_CORRUPT",
+      "AUDIT_ARCHIVE_UNAVAILABLE",
+      "AUDIT_ARCHIVE_VOLUME_MISMATCH",
+      "AUDIT_ARCHIVE_WRITER_ROLE",
+    ];
+    for (const reasonCode of [...reasons, "AUDIT_ARCHIVE_ARBITRARY"]) {
+      emitOccLogEvent(output.logger, {
+        event: "audit.archive_health",
+        scope: "archive_worker_process",
+        reasonCode,
+      });
+    }
+    assert.deepEqual(
+      output.lines.map((line) => line.reasonCode),
+      [...reasons, undefined],
+    );
+  });
+
   test("OCC event sanitizer drops arbitrary fields and unsafe diagnostic text", () => {
     const output = captureLogs("occ-worker", "info");
     const { logger } = output;

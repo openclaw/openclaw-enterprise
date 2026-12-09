@@ -50,7 +50,11 @@ import {
 } from "../../scripts/migration-catalog.ts";
 import { migrateWithHistory } from "../../scripts/migration-history.mjs";
 import { createPostgresPool } from "../../packages/occ/src/state/postgres-pool.ts";
-import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import {
+  createArchiveWriter,
+  PostgresAuditArchiveWorker,
+  PostgresWorkQueue,
+} from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   assertReleasedControllerCompatibility,
@@ -1304,6 +1308,7 @@ async function assertCompletedHistory(
     WHERE n.nspname='occ' AND p.prosecdef ORDER BY identity`)
     ).rows,
     [
+      ["occ.audit_archive_settled()", false],
       ["occ.audit_content_release_capacity()", false],
       ["occ.audit_content_reserve_capacity()", false],
       // The app records a standing execution; only the Agent lifecycle trigger can close it.
@@ -1318,7 +1323,9 @@ async function assertCompletedHistory(
       ["occ.hold_audit_event(text)", true],
       ["occ.hold_deleted_agent(text,text)", true],
       ["occ.hold_deleted_agent_audit(text,text,text)", true],
+      ["occ.mark_audit_archive_segment_dirty()", false],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
+      ["occ.provision_audit_archive_writer()", false],
       ["occ.purge_agent_audit_batch(integer)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
@@ -1910,6 +1917,7 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preAuditArchive"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3873,6 +3881,7 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preAuditArchive"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6780,6 +6789,7 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preAuditArchive"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6836,6 +6846,412 @@ async function logicalRestoreSnapshot(db, identityReader = db.app) {
     sequence: sequence.rows,
   };
 }
+
+// The writer may hold exactly what occ.provision_audit_archive_writer() grants.
+const archiveWriterGrants = [
+  "schema:occ:USAGE",
+  ...["audit_archive_state", "audit_archive_members"].flatMap((name) =>
+    ["INSERT", "SELECT", "UPDATE"].map((privilege) => `relation:${name}:${privilege}`),
+  ),
+  ...["DELETE", "INSERT", "SELECT", "UPDATE"].map(
+    (privilege) => `relation:audit_archive_segments:${privilege}`,
+  ),
+  "relation:audit_archive_segment_id:USAGE",
+  ...[
+    "agent_revisions",
+    "audit_events",
+    "audit_metadata_retention_policy",
+    "deleted_agent_revisions",
+    "deleted_agents",
+    "installation",
+  ].map((name) => `relation:${name}:SELECT`),
+  "function:occ.audit_agent_owner(text,text,text,jsonb):EXECUTE",
+  "function:occ.hold_audit_event(text):EXECUTE",
+].sort();
+
+const archiveWriterGrantQuery = `SELECT kind || ':' || name || ':' || privilege AS grant FROM (
+    SELECT 'schema' AS kind, n.nspname::text AS name, x.privilege_type AS privilege, x.grantee
+      FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) x WHERE n.nspname='occ'
+    UNION ALL SELECT 'relation', c.relname::text, x.privilege_type, x.grantee
+      FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      CROSS JOIN LATERAL aclexplode(c.relacl) x WHERE n.nspname='occ'
+    UNION ALL SELECT 'column', c.relname || '.' || a.attname, x.privilege_type, x.grantee
+      FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+      CROSS JOIN LATERAL aclexplode(a.attacl) x WHERE n.nspname='occ'
+    UNION ALL SELECT 'function', p.oid::regprocedure::text, x.privilege_type, x.grantee
+      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+      CROSS JOIN LATERAL aclexplode(p.proacl) x WHERE n.nspname='occ'
+  ) granted WHERE grantee='occ_archive_writer'::regrole`;
+
+async function archiveWriterGrantsIn(db) {
+  const { rows } = await db.migrator.query(archiveWriterGrantQuery);
+  return rows.map((row) => row.grant).sort();
+}
+
+function roleUrl(db, role) {
+  const url = new URL(db.migrationUrl);
+  url.username = role;
+  url.password = `${role.replaceAll("_", "-")}-test`;
+  return url.href;
+}
+
+test(
+  "Archive writer provisioning survives migration preflight and logical restore",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const source = await historyDatabase(context, fixture, "archive_writer");
+    assert.deepEqual(await runHistoryCommand(source, "production"), { ok: true, history: "empty" });
+    // PostgreSQL 16 and later grant a role created by a non-superuser CREATEROLE user to its
+    // creator with ADMIN OPTION. That grant gives the writer nothing, so it must be accepted.
+    await fixture.admin.query(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='occ_archive_admin') THEN
+      CREATE ROLE occ_archive_admin LOGIN CREATEROLE PASSWORD 'occ-archive-admin-test';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='occ_archive_peer') THEN
+      CREATE ROLE occ_archive_peer NOLOGIN;
+    END IF;
+  END $$`);
+    const roleAdmin = new pg.Client({ connectionString: roleUrl(source, "occ_archive_admin") });
+    await roleAdmin.connect();
+    try {
+      await roleAdmin.query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='occ_archive_writer') THEN
+        CREATE ROLE occ_archive_writer LOGIN PASSWORD 'occ-archive-writer-test';
+      END IF;
+    END $$`);
+    } finally {
+      await roleAdmin.end();
+    }
+    assert.deepEqual(
+      (
+        await fixture.admin.query(`SELECT r.rolname AS member, m.admin_option
+      FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member
+      WHERE m.roleid='occ_archive_writer'::regrole`)
+      ).rows,
+      [{ member: "occ_archive_admin", admin_option: true }],
+    );
+    await source.migrator.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Archive fixture',now())",
+      [`ins_${randomUUID()}`],
+    );
+    await source.app.query(
+      "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome) VALUES($1,now()-interval '8 days','mutation','fixture','ordinary.write','installation','fixture','success')",
+      [`aud_${randomUUID()}`],
+    );
+    const archiveDirectory = await mkdtemp(join(tmpdir(), "oce-writer-restore-"));
+    context.after(() => rm(archiveDirectory, { recursive: true, force: true }));
+    const writer = createArchiveWriter({ primary: archiveDirectory });
+    const ready = { ok: true, history: "completed" };
+    const refused = { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" };
+    const writerPool = (db) =>
+      new pg.Pool({ connectionString: roleUrl(db, "occ_archive_writer"), max: 1 });
+    const pass = async (pool) => {
+      const worker = new PostgresAuditArchiveWorker({
+        pool,
+        writer,
+        locationId: "primary",
+        minimumAgeSeconds: 604800,
+        pressurePercent: 85,
+      });
+      await worker.runOnce();
+      return worker.progress().reasonCode;
+    };
+
+    await source.migrator.query(
+      "GRANT SELECT(sealed) ON occ.audit_content_payloads TO occ_archive_writer",
+    );
+    await assert.rejects(
+      source.migrator.query("SELECT occ.provision_audit_archive_writer()"),
+      /separate limited archive writer role/,
+    );
+    await source.migrator.query(
+      "REVOKE SELECT(sealed) ON occ.audit_content_payloads FROM occ_archive_writer",
+    );
+    await source.migrator.query("SELECT occ.provision_audit_archive_writer()");
+    assert.deepEqual(await archiveWriterGrantsIn(source), archiveWriterGrants);
+    assert.deepEqual(await runHistoryCommand(source, "production", "--check"), ready);
+
+    const pool = writerPool(source);
+    try {
+      await source.migrator.query(
+        "GRANT SELECT(sealed) ON occ.audit_content_payloads TO occ_archive_writer",
+      );
+      assert.equal(await pass(pool), "AUDIT_ARCHIVE_WRITER_ROLE");
+      assert.equal(
+        (await source.migrator.query("SELECT count(*)::int AS n FROM occ.audit_archive_state"))
+          .rows[0].n,
+        0,
+      );
+      assert.deepEqual(await runHistoryCommand(source, "production", "--check"), refused);
+      await source.migrator.query(
+        "REVOKE SELECT(sealed) ON occ.audit_content_payloads FROM occ_archive_writer",
+      );
+
+      // A writer that is a member of another role inherits authority the checks cannot see.
+      await fixture.admin.query("GRANT occ_archive_peer TO occ_archive_writer");
+      try {
+        await assert.rejects(
+          source.migrator.query("SELECT occ.provision_audit_archive_writer()"),
+          /separate limited archive writer role/,
+        );
+        assert.deepEqual(await runHistoryCommand(source, "production", "--check"), refused);
+        assert.equal(await pass(pool), "AUDIT_ARCHIVE_WRITER_ROLE");
+      } finally {
+        await fixture.admin.query("REVOKE occ_archive_peer FROM occ_archive_writer");
+      }
+      assert.deepEqual(await runHistoryCommand(source, "production", "--check"), ready);
+
+      // The provisioned grants suffice to publish a segment.
+      assert.equal(await pass(pool), null);
+      assert.deepEqual(
+        (
+          await source.migrator.query(`SELECT
+        (SELECT volume_verified FROM occ.audit_archive_state) AS verified,
+        (SELECT array_agg(state) FROM occ.audit_archive_segments) AS segments,
+        (SELECT count(*)::int FROM occ.audit_archive_members) AS members`)
+        ).rows[0],
+        { verified: true, segments: ["live"], members: 1 },
+      );
+
+      const databaseAuthority = [];
+      for (const kind of ["create", "owner"]) {
+        if (kind === "create") {
+          await historyAdmin(
+            fixture,
+            source.name,
+            `GRANT CREATE ON DATABASE ${source.name} TO occ_archive_writer`,
+          );
+        } else {
+          await fixture.admin.query(`ALTER DATABASE ${source.name} OWNER TO occ_archive_writer`);
+          await historyAdmin(
+            fixture,
+            source.name,
+            `REVOKE CREATE ON DATABASE ${source.name} FROM occ_archive_writer`,
+          );
+        }
+        try {
+          const authority = (
+            await source.migrator.query(`SELECT
+            datdba='occ_archive_writer'::regrole AS owns_database,
+            has_database_privilege('occ_archive_writer',current_database(),'CREATE') AS can_create
+            FROM pg_database WHERE datname=current_database()`)
+          ).rows[0];
+          let provisionAccepted = false;
+          try {
+            await source.migrator.query("SELECT occ.provision_audit_archive_writer()");
+            provisionAccepted = true;
+          } catch (error) {
+            assert.match(error.message, /separate limited archive writer role/);
+          }
+          const checked = await runHistoryCommand(source, "production", "--check");
+          databaseAuthority.push({
+            kind,
+            ...authority,
+            provisionAccepted,
+            preflightAccepted: checked.ok,
+            workerReason: await pass(pool),
+          });
+        } finally {
+          if (kind === "owner") {
+            await fixture.admin.query(`ALTER DATABASE ${source.name} OWNER TO postgres`);
+          }
+          await historyAdmin(
+            fixture,
+            source.name,
+            `REVOKE CREATE ON DATABASE ${source.name} FROM occ_archive_writer`,
+          );
+        }
+      }
+      const refusedAuthority = {
+        provisionAccepted: false,
+        preflightAccepted: false,
+        workerReason: "AUDIT_ARCHIVE_WRITER_ROLE",
+      };
+      assert.deepEqual(databaseAuthority, [
+        { kind: "create", owns_database: false, can_create: true, ...refusedAuthority },
+        { kind: "owner", owns_database: true, can_create: false, ...refusedAuthority },
+      ]);
+      assert.deepEqual(await runHistoryCommand(source, "production", "--check"), ready);
+      assert.equal(
+        await pass(pool),
+        null,
+        "an ordinary isolated writer resumes after database privileges are removed",
+      );
+    } finally {
+      await pool.end();
+    }
+
+    await source.migrator.query(
+      "REVOKE DELETE ON occ.audit_archive_segments FROM occ_archive_writer",
+    );
+    assert.deepEqual(
+      await runHistoryCommand(source, "production", "--check"),
+      refused,
+      "a partial writer grant set is not accepted",
+    );
+    await source.migrator.query("SELECT occ.provision_audit_archive_writer()");
+    assert.deepEqual(await runHistoryCommand(source, "production", "--check"), ready);
+    await source.migrator.query("GRANT DELETE ON occ.audit_archive_members TO occ_archive_writer");
+    assert.deepEqual(
+      await runHistoryCommand(source, "production", "--check"),
+      refused,
+      "additional writer privileges are not normalized away",
+    );
+    await source.migrator.query(
+      "REVOKE DELETE ON occ.audit_archive_members FROM occ_archive_writer",
+    );
+    const restored = await restoreHistoryArchive(
+      context,
+      fixture,
+      await dumpHistoryArchive(fixture, source),
+    );
+    assert.deepEqual(await runHistoryCommand(restored, "production", "--check"), ready);
+    assert.deepEqual(await archiveWriterGrantsIn(restored), archiveWriterGrants);
+    await assert.rejects(
+      restored.app.query("UPDATE occ.audit_archive_segments SET state='live'"),
+      /permission denied/,
+    );
+    const restoredPool = writerPool(restored);
+    try {
+      assert.equal(await pass(restoredPool), null);
+    } finally {
+      await restoredPool.end();
+    }
+  },
+);
+
+test(
+  "Archive index follows metadata expiry and Agent audit purge in PostgreSQL",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "archive_index");
+    assert.deepEqual(await runHistoryCommand(db, "production"), { ok: true, history: "empty" });
+    const installation = `ins_${randomUUID()}`;
+    await db.migrator.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Archive fixture',now())",
+      [installation],
+    );
+    const namespace = `ns_${randomUUID()}`;
+    const event = async (agent) => {
+      const id = `aud_${randomUUID()}`;
+      await db.app.query(
+        "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now()-interval '2 days','mutation','fixture','openclaw.agents.deploy',$2,'agent',$3,'success')",
+        [id, namespace, agent ?? `agt_${randomUUID()}`],
+      );
+      return id;
+    };
+    const segment = async (members) => {
+      const { id } = (
+        await db.migrator.query(
+          "INSERT INTO occ.audit_archive_segments(id,sha256,bytes,row_count) VALUES(nextval('occ.audit_archive_segment_id'),repeat('a',64),1,$1) RETURNING id::text",
+          [members.length],
+        )
+      ).rows[0];
+      await db.migrator.query(
+        "INSERT INTO occ.audit_archive_members(event_id,segment_id,ordinal) SELECT t.id,$1,t.position-1 FROM unnest($2::text[]) WITH ORDINALITY AS t(id,position)",
+        [id, members],
+      );
+      return id;
+    };
+    const index = async () =>
+      (
+        await db.migrator.query(`SELECT occ.audit_archive_settled() AS settled,
+        (SELECT array_agg(state ORDER BY id) FROM occ.audit_archive_segments) AS segments,
+        (SELECT array_agg(event_id ORDER BY event_id COLLATE "C") FROM occ.audit_archive_members) AS members`)
+      ).rows[0];
+    const deletionJob = async (agent) => {
+      await db.migrator.query(
+        "INSERT INTO occ.deleted_agents(agent_id,namespace_id,name,deleted_by_actor_id,deleted_at,audit_disposition) VALUES($1,$2,'deleted','fixture',now(),'delete_requested')",
+        [agent, namespace],
+      );
+      await db.migrator.query(
+        "INSERT INTO occ.agent_audit_deletion_jobs(namespace_id,agent_id,requested_by,policy_version) VALUES($1,$2,'fixture',$3)",
+        [namespace, agent, randomUUID()],
+      );
+    };
+    // Each call finds the job due, as a later purge pass would.
+    const purge = async (agent) => {
+      await db.migrator.query(
+        "UPDATE occ.agent_audit_deletion_jobs SET next_attempt_at=clock_timestamp() WHERE agent_id=$1",
+        [agent],
+      );
+      return (await db.app.query("SELECT occ.purge_agent_audit_batch(100) AS n")).rows[0].n;
+    };
+    const job = async (agent) =>
+      (
+        await db.migrator.query(
+          "SELECT j.completed_at IS NOT NULL AS completed, d.audit_disposition FROM occ.agent_audit_deletion_jobs j JOIN occ.deleted_agents d USING (agent_id) WHERE agent_id=$1",
+          [agent],
+        )
+      ).rows[0];
+
+    // Without archive rows the purge is the Milestone 4 purge.
+    const plain = `agt_${randomUUID()}`;
+    await event(plain);
+    await event(plain);
+    await deletionJob(plain);
+    assert.equal(await purge(plain), 2);
+    assert.equal(await purge(plain), 0);
+    assert.deepEqual(await job(plain), { completed: true, audit_disposition: "deleted" });
+    assert.deepEqual(await index(), { settled: true, segments: null, members: null });
+
+    // Expiry deletes an archived event; its member row goes and the segment turns dirty.
+    const expiring = await event();
+    const kept = [await event(), await event()].sort();
+    const expired = await segment([expiring]);
+    await segment(kept);
+    await db.app.query(
+      "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')",
+      [installation, randomUUID()],
+    );
+    await db.migrator.query(
+      "INSERT INTO occ.audit_archive_state(installation_id,location_id,volume_verified) VALUES($1,'primary',true)",
+      [installation],
+    );
+    assert.equal((await db.app.query("SELECT occ.expire_audit_metadata(1) AS n")).rows[0].n, 1);
+    assert.equal(
+      (await db.migrator.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [expiring])).rowCount,
+      0,
+    );
+    assert.deepEqual(await index(), { settled: false, segments: ["dirty", "live"], members: kept });
+    await db.app.query("DELETE FROM occ.audit_metadata_retention_policy");
+    await db.migrator.query("DELETE FROM occ.audit_archive_segments WHERE id=$1", [expired]);
+    assert.deepEqual(await index(), { settled: true, segments: ["live"], members: kept });
+
+    // A purge waits while any segment is dirty or retired or a file is being written.
+    const purged = `agt_${randomUUID()}`;
+    const archived = await event(purged);
+    await event(purged);
+    await segment([archived]);
+    await deletionJob(purged);
+    assert.equal(await purge(purged), 2);
+    assert.deepEqual(await index(), {
+      settled: false,
+      segments: ["live", "dirty"],
+      members: kept,
+    });
+    for (const unsettled of [
+      "UPDATE occ.audit_archive_segments SET state='retired' WHERE state='dirty'",
+      `UPDATE occ.audit_archive_segments SET state='live' WHERE state='retired';
+       UPDATE occ.audit_archive_state SET job_id=nextval('occ.audit_archive_segment_id')`,
+    ]) {
+      assert.equal(await purge(purged), -1);
+      assert.deepEqual(await job(purged), {
+        completed: false,
+        audit_disposition: "delete_requested",
+      });
+      await db.migrator.query(unsettled);
+      assert.equal((await index()).settled, false);
+    }
+    assert.equal(await purge(purged), -1);
+    await db.migrator.query("UPDATE occ.audit_archive_state SET job_id=NULL");
+    assert.equal((await index()).settled, true);
+    assert.equal(await purge(purged), 0);
+    assert.deepEqual(await job(purged), { completed: true, audit_disposition: "deleted" });
+  },
+);
 
 test(
   "Current canonical logical restore preserves data and refuses catalog tampering",
@@ -6957,6 +7373,7 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preAuditArchive"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7693,6 +8110,7 @@ test(
       [129, "preAuditMilestone4"],
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
+      [132, "preAuditArchive"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7737,6 +8155,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [132, "CREATE FUNCTION"],
                 [131, "CREATE FUNCTION"],
                 [130, "CREATE FUNCTION"],
                 [129, "GRANT"],
@@ -7812,6 +8231,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preAuditArchive") {
+          // Abort the purge replacement after the archive tables, trigger and functions exist.
+          failAt =
+            "IF to_regprocedure('occ.provision_audit_archive_writer()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubActionsRepositoryReads") {
           // Fail the final authority guard replacement after the request validator changed.
           rollbackEvent = "ddl_command_end";

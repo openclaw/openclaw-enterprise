@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/9e46f731-06c7-47e0-9064-468dee84af41"
+last_updated_session: "authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27"
 ---
 
 # Audit ledger flow
@@ -232,13 +232,13 @@ Namespace read and exact `read_audit`, respects retained denies and returns no c
 
 ### 8. Archive status does not gate Agent work
 
-When enabled, `audit-archive.yaml` runs one StatefulSet replica. Helm `--wait`
-includes its Pod. The reader mounts the retained disk read-only. Under the writer
-lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter`
-probes capacity and atomically publishes synced files without replacement.
-`handleAuditPolicyOperation` rechecks authority after I/O. `fetchArchiveStatus`
-rejects inconsistent capacity or timestamps and preserves valid worker progress
-across local faults. `ArchiveCapacitySamples` retains one sample.
+Helm waits for the opt-in StatefulSet. Under lock, `apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume`
+checks disk identity. `createArchiveWriter` probes capacity and atomically
+links synced files. [Publication](audit-archive.md) isolates the read-only
+reader and preserves cleanup during pauses.
+`handleAuditPolicyOperation` reauthorizes after I/O. `fetchArchiveStatus`
+validates capacity and timestamps, preserving progress across local faults.
+`ArchiveCapacitySamples` keeps one sample.
 
 ## Debugging and Verification
 
@@ -259,6 +259,8 @@ across local faults. `ArchiveCapacitySamples` retains one sample.
 
 ## Changelog
 
+- 2026-12-08 20:35: Trace isolated publication. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
+
 - 2026-12-08 20:27: Trace opt-in archive monitoring. (authoring-run/9e46f731-06c7-47e0-9064-468dee84af41 - 7e45c4144fd697c5cba5998668ca8af991b934bd)
 
 - 2026-12-08 20:04: Trace the opt-in StatefulSet and volume identity. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
@@ -268,6 +270,7 @@ across local faults. `ArchiveCapacitySamples` retains one sample.
 - 2026-12-08 14:56: Clarify monitoring preference parsing. (authoring-run/b64c40f7-caa4-4660-a71f-b680b2a9dfc8 - 776530650a1e94ca3c68ff1085cb5f420a3aae62)
 
 - 2026-12-08 14:46: Trace suppression, negotiated monitoring and archive validation. (authoring-run/d4700ac2-c227-403e-8624-118f7ff34a5e - 559fd880392f7afc15cd49fc0a45eb647feb6cef)
+- 2026-12-08 12:20: Link publication handoff. (authoring-run/178c0be8-58ad-45eb-ab1f-3f87553fe7ef - f82e6dddb57f12b489c60c972b4db77c451c76ab)
 
 - 2026-12-08 12:05: Integrate archive Job safety with monitoring and status compatibility. (authoring-run/afef62d4-fb41-4e9e-8627-62c969f4dec1 - 631a86932dd8987f59a6d5f975d3c1cd93d88f7c)
 

@@ -7,7 +7,11 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
+import {
+  createOccLogger,
+  createWorkerLogEmitter,
+  emitOccLogEvent,
+} from "../../apps/controller/src/logging.ts";
 import {
   attributeEntries,
   attributes,
@@ -132,6 +136,8 @@ test("the Collector exports every OCC API and worker event the docs name", async
   assert.deepEqual(dropped, [], "documented OCC events the Collector drops");
   assert.ok(pattern.test("audit.delivery_health"));
   assert.equal(pattern.test("audit.delivery_health.detail"), false);
+  assert.ok(pattern.test("audit.archive_health"));
+  assert.equal(pattern.test("audit.archive_health.detail"), false);
   const records: string[] = [];
   const logger = createOccLogger({
     component: "occ-worker",
@@ -160,6 +166,102 @@ test("the Collector exports every OCC API and worker event the docs name", async
   assert.equal(record.content, undefined);
   assert.equal(record.arbitrary, undefined);
 });
+
+test(
+  "native Collector exports only bounded archive-writer health diagnostics",
+  { skip: selected ? false : "Prepare the logging-collector lane.", timeout: 180_000 },
+  async (t) => {
+    const kubernetes = await readCollectorYaml("kubernetes.yaml");
+    const metadata = asRecord(asRecord(kubernetes.processors)?.k8sattributes);
+    const labels = asRecord(metadata?.extract)?.labels;
+    assert.ok(Array.isArray(labels));
+    assert.deepEqual(
+      labels.find((label) => asRecord(label)?.tag_name === "occ.archive_role"),
+      { tag_name: "occ.archive_role", key: "openclaw.dev/archive-role", from: "pod" },
+    );
+    const fixture = await collectorFixture(t, "archive-health");
+    const receiver = await startKubernetesProcessors(fixture);
+    const canary = `private-${fixture.suffix}`;
+    const lines: string[] = [];
+    const logger = createOccLogger({
+      component: "occ-audit-archive",
+      destination: { write: (line) => lines.push(line) },
+    });
+    emitOccLogEvent(logger, {
+      event: "audit.archive_health",
+      scope: "archive_worker_process",
+      reasonCode: "AUDIT_ARCHIVE_FULL",
+      pendingEvents: 123,
+      oldestPendingAt: new Date().toISOString(),
+      path: canary,
+      content: canary,
+      requestId: `req_${randomUUID()}`,
+    });
+    const safe = JSON.parse(lines[0]!);
+    assert.equal(safe.service, "occ-audit-archive");
+    assert.equal(safe.severity, "WARN");
+    assert.equal(JSON.stringify(safe).includes(canary), false);
+    assert.equal(safe.pendingEvents, undefined);
+    const resource = (component: string, role: string) => ({
+      attributes: Object.entries({
+        "occ.application": "openclaw-enterprise",
+        "occ.component": component,
+        "occ.archive_role": role,
+        "k8s.pod.uid": `pod-${randomUUID()}`,
+        "openclaw.namespace.id": `ns_${randomUUID()}`,
+      }).map(([key, value]) => ({ key, value: { stringValue: value } })),
+    });
+    const logs = (component: string, role: string, records: Record<string, unknown>[]) => ({
+      resource: resource(component, role),
+      scopeLogs: [
+        {
+          logRecords: records.map((record) => ({
+            timeUnixNano: String(BigInt(Date.now()) * 1000000n),
+            body: { stringValue: JSON.stringify(record) },
+            attributes: [{ key: "log.iostream", value: { stringValue: "stderr" } }],
+          })),
+        },
+      ],
+    });
+    await postLogs(receiver, [
+      logs("audit-archive", "writer", [
+        {
+          ...safe,
+          path: canary,
+          content: canary,
+          requestId: `req_${randomUUID()}`,
+          pendingEvents: 123,
+        },
+        { ...safe, event: "audit.archive_health.detail" },
+        { ...safe, event: "audit.delivery_health" },
+      ]),
+      logs("audit-archive", "reader", [safe]),
+      logs("worker", "writer", [safe]),
+      sentinelLogs({
+        attributes: [
+          { key: "occ.managed_by", value: { stringValue: "openclaw-enterprise" } },
+          { key: "occ.role", value: { stringValue: "gateway" } },
+        ],
+      }),
+    ]);
+    const exported = await exportedThroughSentinel(fixture, (resource, record) => ({
+      resource: attributes(asRecord(resource.resource)?.attributes),
+      fields: attributes(record.attributes),
+      body: otlpObject(record.body).stringValue,
+      severity: record.severityText,
+    }));
+    assert.equal(exported.length, 1);
+    assert.equal(exported[0]!.resource["service.name"], "occ-audit-archive");
+    assert.equal(exported[0]!.body, "audit.archive_health");
+    assert.equal(exported[0]!.severity, "WARN");
+    assert.equal(exported[0]!.fields["occ.reason_code"], "AUDIT_ARCHIVE_FULL");
+    assert.equal(exported[0]!.fields["occ.archive.scope"], "archive_worker_process");
+    assert.equal(exported[0]!.fields["request.id"], undefined);
+    assert.equal(exported[0]!.resource["openclaw.namespace.id"], undefined);
+    assert.equal(exported[0]!.fields["openclaw.namespace.id"], undefined);
+    assert.equal(JSON.stringify(exported).includes(canary), false);
+  },
+);
 
 registerKubernetesProcessorCases();
 

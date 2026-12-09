@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-08
-last_updated_session: authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007
+last_updated_session: authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27
 ---
 
 # Production image upgrade flow
@@ -106,15 +106,16 @@ Preview rejects `preprovisionedNamespace` bindings. Preparation rechecks the bas
 the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
-`matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings; invalid evidence fails.
+`matches_yaml` validates candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
+and live mappings.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`.
 `scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
 Exceptions cover curated Codex plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`scripts/upgrade-helm-state.py:verify_archive_identity` binds the StatefulSet claim UID and volume across retries and rollback. Helm waits for enabled archive Pods.
+`scripts/upgrade-helm-state.py:validate_archive_transition` protects cleanup during pauses.
+`verify_archive_identity` pins claim UID and volume through retries and rollback. Helm awaits archive Pods.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
+For distinct stock Strands Box images, `preview_inputs` rejects fresh baseline runtime selection. `check_stock_box_images` runs before evidence allocation and after Secret matching. Controller-only upgrades and recovery continue. Extra active drain-selector Deployments or StatefulSets block preparation.
 
 `read_restart_inventory` requires authorized inventory without nonterminal deployments. Running revisions need Harness settings and an accepted [restart assessment](../reference/repository-credentials/worker-replacement.md); unknown assessments block rehearsal. Runtime upgrades check replacement draft images, sizes, baseline versions and Namespace readiness, excluding stopped/deleting Agents and allowing pending repository cleanup.
 
@@ -374,6 +375,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 20:35: Preserve archive cleanup. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
 
 - 2026-12-08 20:04: Track the retained StatefulSet claim and volume binding. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 

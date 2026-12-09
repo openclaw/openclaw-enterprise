@@ -1134,7 +1134,14 @@ export const monitoringResponseExamples = {
       usedBytes: 2147483648,
       estimatedDaysLeft: null,
       sampleWindowSeconds: null,
-      progress: null,
+      progress: {
+        scope: "archive_worker_process",
+        pendingEvents: 12,
+        oldestPendingAt: time,
+        completedEvents: 256,
+        lastFailureAt: null,
+        reasonCode: null,
+      },
     },
   },
 };

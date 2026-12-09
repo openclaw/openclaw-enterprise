@@ -479,3 +479,12 @@ export type {
   ArchiveLocations,
   ArchiveProgress,
 } from "./state/audit-archive-storage.ts";
+export {
+  ARCHIVE_SEGMENT_BYTES,
+  ARCHIVE_SEGMENT_ROWS,
+  archiveSegmentKey,
+  decodeArchiveSegment,
+} from "./state/audit-archive-segment.ts";
+export type { ArchiveRecord } from "./state/audit-archive-segment.ts";
+export { PostgresAuditArchiveWorker } from "./state/postgres-audit-archive.ts";
+export type { AuditArchiveWorkerOptions } from "./state/postgres-audit-archive.ts";

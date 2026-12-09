@@ -144,8 +144,20 @@ def validate_archive_transition(baseline, candidate):
     require(before is None or isinstance(before, dict), "installed archive settings are invalid")
     require(isinstance(after, dict) and type(after.get("enabled")) is bool,
             "archive transitions require an explicit boolean enabled setting")
-    allowed = {"enabled", "locationId", "size", "storageClass", "existingClaim", "_provisionClaim"}
+    allowed = {"enabled", "locationId", "size", "storageClass", "existingClaim", "_provisionClaim", "publication"}
     require(not (set(after) - allowed), "archive transition contains unknown settings")
+    previous = (before or {}).get("publication", {})
+    publication = after.get("publication", {})
+    require(isinstance(previous, dict) and isinstance(publication, dict)
+            and not set(publication) - {"enabled", "paused", "databaseSecretName", "databaseUrlKey",
+                                        "minimumAgeSeconds", "pressurePercent"}
+            and type(previous.get("enabled", False)) is bool
+            and type(publication.get("enabled", False)) is bool,
+            "archive publication settings are invalid")
+    publishing = publication.get("enabled", False)
+    require(not publishing or after["enabled"], "archive publication requires enabled storage")
+    require(not previous.get("enabled") or publishing,
+            "keep archive publication enabled and pause it to retain cleanup")
     require(after.get("_provisionClaim") == (before or {}).get("_provisionClaim"),
             "archive provisioning evidence cannot be changed by an operator candidate")
     if after["enabled"] is False:
@@ -157,7 +169,11 @@ def validate_archive_transition(baseline, candidate):
         # StatefulSet may only make that exact existing disk explicit.
         legacy = (before or {}).get("enabled") is True and not before.get("existingClaim") and (
             after == {**before, "existingClaim": ARCHIVE_NAME})
-        require((before or {}).get("enabled", False) in (False, "auto") or legacy,
+        # Starting or pausing publication must not authorize changing a mounted disk.
+        publication_only = (before and before.get("enabled") is True and previous != publication
+                            and {k: v for k, v in before.items() if k != "publication"} ==
+                            {k: v for k, v in after.items() if k != "publication"})
+        require((before or {}).get("enabled", False) in (False, "auto") or legacy or publication_only,
                 "archive settings on an enabled installation are protected")
         if (before or {}).get("existingClaim"):
             require(after.get("existingClaim") == before["existingClaim"]
