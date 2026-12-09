@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c"
 ---
 
 # Run the Strands Box companion
@@ -192,17 +192,15 @@ first. Box can pick up a projected replacement on its next lookup.
 
 `StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`.
 During maintenance with a pending non-model withdrawal, the [Worker](../../apps/controller/src/worker.ts)
-can wait up to five seconds for `observeCredentialDeployment`. Only a timely `failed` result
-triggers a credential failure here. Claim loss and Compute ownership failures propagate.
+accepts only `failed` results from `observeCredentialDeployment` received before five seconds.
+It checks elapsed time even if the timer fires late. Claim loss and Compute ownership errors propagate.
 
-For a published revision, the Worker records terminal credential failure and queues
-retirement in one `READ COMMITTED` transaction under the Namespace and Agent locks.
-It keeps the credential error code. Pending Git removal cannot replace retirement.
+Under Namespace and Agent locks, one `READ COMMITTED` transaction records the published
+revision’s terminal credential error code and queues retirement. Pending Git removal cannot replace retirement.
 
-When withdrawal blocks first activation, the Worker records `CREDENTIAL_WITHDRAWN`
-at the deadline or on retry exhaustion. [Queue recovery](../../packages/occ/src/state/postgres-work-queue.ts)
-also handles exhausted work. It checks withdrawals after acquiring the locks so it
-can see requests committed during the wait. See the
+If withdrawal blocks first activation, the deadline or retry limit triggers `CREDENTIAL_WITHDRAWN`.
+[Queue recovery](../../packages/occ/src/state/postgres-work-queue.ts) checks exhausted work
+after locking to include withdrawals committed during the wait. See the
 [retirement contract](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#driver-owned-retirement-and-retained-status).
 
 After Compute confirms Pod and credential removal, retirement and Stop settle late withdrawals
@@ -211,15 +209,21 @@ matching active revision. A newer deployment can supersede Stop.
 
 ## Kubernetes startup convergence
 
-Before you deploy a controller that reports `gateway-state-lock` from
-`workspace-node`, rebuild the companion with the matching bridge modules.
-Pin its digest in `drivers.compute.configuration.images.agent` before or with
-the controller update, then redeploy affected Agents. An older companion
-rejects this check before it opens the diagnostic listener.
+For controllers checking `gateway-state-lock` on `workspace-node`, rebuild the companion
+with matching bridge modules. Pin `drivers.compute.configuration.images.agent` to its digest
+before or during the controller update, then redeploy affected Agents. Older companions
+reject the check before opening the diagnostic listener.
 
-[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Endpoint discovery keeps the original certificate pinned across Pod replacement.
+[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint and reads status.
+The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) pins the Deployment UID, Pod UID and certificate
+in an owned, immutable listener receipt. Pod replacement preserves the original certificate pin.
 
-Compute reports `running` only when the recorded Pod is the sole match and has one `Ready=True` condition. The TLS supervisor (`agent`) must be running on its first start. If the Pod has a separate Box launcher (`box-workload`), that container must also be running on its first start. A missing pinned Pod, a replacement Deployment or a confirmed exit of either process means the execution is `lost`. Compute checks for exit even during `Pending`. Failed reads and ambiguous observations return `unknown`. If the [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) cannot initialize its Kubernetes client, the next observation retries setup. Successful setup reuses the client.
+Compute reports `running` only for the sole matching pinned Pod with exactly one `Ready=True`
+condition. The TLS supervisor (`agent`) and separate launcher (`box-workload`, if present)
+must each be running on their first start. A missing pinned Pod, replacement Deployment or
+confirmed process exit means `lost`, even during `Pending`. Failed or ambiguous reads return
+`unknown`. The [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
+retries Kubernetes client initialization on the next observation after failure and reuses a successful client.
 
 Before the first receipt exists, startup is pending only for an empty Pod list or one revision-labelled Pod with a valid UID, no deletion request and a verified controller chain through its ReplicaSet to the expected Deployment. Its phase must be absent, `Pending` or `Running`. The initializer must be absent, running, or waiting with no reason, `ContainerCreating` or `PodInitializing`. A terminal Pod cannot establish the first pin. Neither can a Pod whose supervisor or separate Box launcher has exited or restarted. After initializer success, discovery can pin the certificate while these containers are waiting to start or before their statuses appear.
 
@@ -291,6 +295,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
+- 2026-12-08 18:32: Tighten retirement and startup guidance. (authoring-run/4c372366-7e0d-40c9-a8f2-1cd344da411c - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
+- 2026-12-08 03:28: Clarify the status deadline. (authoring-run/1fb47cbe-abfb-4e00-b62d-55d9a4f15604 - a996dbc76edec11dd3bf850770f528ec1441c62c)
 - 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
 - 2026-12-07 18:29: Distinguish tenant Configuration checks from Installation credential storage. (authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261 - e369f91b42961fd937bd3877534e20d5dbe400d3)
 - 2026-12-07 18:05: Clarify retirement transactions. (authoring-run/886a784e-5ca1-412c-8940-70ecd55c319e - 42275c20ac56db2291b23aed5c6450686ceb633a)

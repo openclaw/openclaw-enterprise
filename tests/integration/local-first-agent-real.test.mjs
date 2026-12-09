@@ -29,6 +29,10 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/sanitize.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
+import {
+  assertManagedHarnessBinding,
+  managedHarnessPodSelector,
+} from "../helpers/openshell-kubernetes-real.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   failNativeProvisioningDeadline,
@@ -285,10 +289,6 @@ async function readKubernetes({ stateDirectory, cluster, env }, args, label, out
 
 function readKubernetesJson(kube, args, label) {
   return readKubernetes(kube, args, label, "json");
-}
-
-function nativeAgentPodSelector(agentId, revisionId) {
-  return `openclaw.dev/agent=${agentId},openclaw.dev/revision=${revisionId},openclaw.dev/workload-role=agent`;
 }
 
 async function readTokenServiceCustodyVersion(
@@ -993,8 +993,12 @@ test(
               sessionFile: previous?.sessionFile,
             });
             turn = await checkAudit(revisionId, proof, false);
-            await assertAgentAuditMessage(reader, turn, proof.source, {
-              checkGrant: stage === "first",
+            // If the first proof failed partway through granting access, start
+            // the replacement check with a known metadata-only reader.
+            const messageReader =
+              stage === "replacement" && !linkedEventId ? await createReader() : reader;
+            await assertAgentAuditMessage(messageReader, turn, proof.source, {
+              checkGrant: !linkedEventId,
             });
             if (linkedEventId) {
               // The transcript survived. Only the active revision may return its messages.
@@ -1046,7 +1050,7 @@ test(
             "pods",
             "--all-namespaces",
             "--selector",
-            nativeAgentPodSelector(nativeAgent.id, revisionId),
+            managedHarnessPodSelector(nativeNamespace.id, nativeAgent.id),
           ],
           "the native OpenShell Harness",
         );
@@ -1056,7 +1060,6 @@ test(
         assert.ok(
           pod.status.conditions.some(({ type, status }) => type === "Ready" && status === "True"),
         );
-        assert.equal(pod.metadata.labels["openclaw.dev/network-profile"], "provider-fenced-v1");
         const owner = pod.metadata.ownerReferences.find(({ kind }) => kind === "Sandbox");
         assert.ok(owner?.name && owner.uid, "OpenShell must own the native Harness Pod");
         const sandbox = await readKubernetesJson(
@@ -1064,7 +1067,12 @@ test(
           ["get", "sandboxes.agents.x-k8s.io", owner.name, "--namespace", pod.metadata.namespace],
           "the native Harness's provider-owned Sandbox",
         );
-        assert.equal(sandbox.metadata.uid, owner.uid);
+        assertManagedHarnessBinding(
+          pod.metadata.namespace,
+          { namespaceId: nativeNamespace.id, agentId: nativeAgent.id },
+          sandbox,
+          pod,
+        );
         const container = pod.spec.containers.find(({ name }) => name === "agent");
         assert.ok(container, "The Sandbox must contain its native Harness");
         assert.equal(workspaceRoot, "/sandbox/oce/workspace");

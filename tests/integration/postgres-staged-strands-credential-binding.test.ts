@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
@@ -1506,6 +1507,7 @@ test(
             },
           });
         });
+        const seedExpiresAt = Date.now() + 3_600_000;
         const linearSource = await owner.createSource(
           {
             type: "oauth2-refresh-token",
@@ -1521,7 +1523,7 @@ test(
             grant: {
               accessToken: `lin-initial-${randomUUID()}`,
               refreshToken: randomUUID(),
-              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              expiresAt: new Date(seedExpiresAt).toISOString(),
               requestedScopes: ["read"],
               grantedScopes: ["read"],
             },
@@ -1628,7 +1630,7 @@ test(
                 access_token: `lin-rotated-${randomUUID()}`,
                 refresh_token: randomUUID(),
                 token_type: "Bearer",
-                expires_in: 3600,
+                expires_in: 7200,
                 scope: "read",
               }),
           ),
@@ -1776,10 +1778,10 @@ test(
             },
           );
         }
-        // Change a static credential in custody (alongside a rotating OAuth renewal that writes
-        // -refresh) after publication and before the first activation checks its held seed.
-        // The real Compute status failure must register retirement in the same commit as failure.
-        {
+        // Rotate while held. The first revision still has the original OAuth seed, so test its
+        // deadline first. On a fresh revision, change only the static credential after rotation.
+        // Both failures must register retirement before the Worker reports terminal failure.
+        for (const failure of ["OAuth seed expiry", "static credential drift"]) {
           const { revision: held, harness: target } = await deployDirectBox();
           assert.equal(held.repositoryCredentials, undefined);
           const compute = box.drivers.computeDriver as KubernetesComputeDriver;
@@ -1789,20 +1791,26 @@ test(
           const retirementKey = repositoryRetirementWorkKey(held.id);
           const present = (suffix: string) =>
             target.hasObject("Secret", target.harnessName + suffix);
+          const activationTime = new AsyncLocalStorage<number>();
+          const now = Date.now;
+          const clock = subtest.mock.method(Date, "now", () => activationTime.getStore() ?? now());
           let rotated = false;
           let rotationError: unknown;
           const hook = subtest.mock.method(
             compute,
             "activateRevision",
             async (...args: Parameters<typeof activate>) => {
-              if (args[0].id === held.id && !rotated) {
+              if (args[0].id !== held.id) {
+                return activate(...args);
+              }
+              if (!rotated) {
                 try {
                   const agent = await request("GET", directAgentPath, undefined, 200, box.app);
                   assert.equal(agent.activeRevisionId, held.id);
                   assert.equal(target.hasPod(), true);
                   assert.equal(target.releaseCreates(), 0);
                   assert.equal(present("-material"), true);
-                  await request(
+                  const renewed = await request(
                     "POST",
                     `${base}/credential-sources/${linearSource.id}/rotate`,
                     undefined,
@@ -1810,27 +1818,55 @@ test(
                     box.app,
                   );
                   assert.equal(present("-refresh"), true);
-                  const driftedStripe = `sk-stripe-drift-${randomUUID()}`;
-                  material.push(driftedStripe);
-                  await owner.updateSource(
-                    {
-                      sourceRef: {
-                        kind: "credential_source",
-                        namespaceId,
-                        id: stripeSource.id,
+                  const fresh = await compute.observeCredentialDeployment(held, subtest.signal);
+                  assert.deepEqual(fresh, { state: "ready" });
+                  assert.equal(target.releaseCreates(), 0);
+                  if (failure === "OAuth seed expiry") {
+                    const seed = target.getObject<V1Secret>(
+                      "Secret",
+                      `${target.harnessName}-material`,
+                    );
+                    assert.equal(seed?.immutable, true);
+                    const encoded = seed?.data?.["material.json"];
+                    assert.ok(encoded);
+                    let deliveries: Array<{ sourceId: string; expiresAt?: string }>;
+                    try {
+                      ({ deliveries } = JSON.parse(
+                        Buffer.from(encoded, "base64").toString("utf8"),
+                      ));
+                    } catch {
+                      assert.fail("Invalid staged material (contents withheld)");
+                    }
+                    const token = deliveries.find(({ sourceId }) => sourceId === linearSource.id);
+                    assert.equal(token?.expiresAt, new Date(seedExpiresAt).toISOString());
+                    assert.ok(Date.now() < seedExpiresAt);
+                    assert.ok(Date.parse(renewed.status.refresh.expiresAt) > seedExpiresAt);
+                  } else {
+                    const driftedStripe = `sk-stripe-drift-${randomUUID()}`;
+                    material.push(driftedStripe);
+                    await owner.updateSource(
+                      {
+                        sourceRef: {
+                          kind: "credential_source",
+                          namespaceId,
+                          id: stripeSource.id,
+                        },
+                        tokenServiceInstanceId: instanceId,
                       },
-                      tokenServiceInstanceId: instanceId,
-                    },
-                    { secret: driftedStripe },
-                    subtest.signal,
-                  );
+                      { secret: driftedStripe },
+                      subtest.signal,
+                    );
+                  }
                   rotated = true;
                 } catch (error) {
                   rotationError = error;
                   throw error;
                 }
               }
-              return activate(...args);
+              // Only this activation sees the deadline. The queue and other revisions use wall time.
+              return failure === "OAuth seed expiry"
+                ? activationTime.run(seedExpiresAt, () => activate(...args))
+                : activate(...args);
             },
           );
           try {
@@ -1838,7 +1874,7 @@ test(
               box.drivers,
               async () => {
                 const failed = await waitFor(
-                  "terminal first activation after static credential drift",
+                  `terminal first activation after ${failure}`,
                   async () => {
                     if (rotationError) {
                       throw rotationError;
@@ -1875,6 +1911,7 @@ test(
             );
           } finally {
             hook.mock.restore();
+            clock.mock.restore();
           }
         }
 

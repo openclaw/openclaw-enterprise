@@ -160,6 +160,9 @@ switching. The API sends the client secret to the token endpoint. Only put
 Secret references in the profile. Keep the rendered `values.yaml`,
 `installation.yaml` and checksum together. Review the preflight prerequisites.
 
+If you [move an active provider to private endpoints](oidc-operations.md#move-the-api-to-private-https-endpoints),
+make that change separately from any image upgrade.
+
 ### Fresh installation
 
 1. Create the operator's reviewed profile input. For the initial password-only

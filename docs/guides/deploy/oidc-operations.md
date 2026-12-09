@@ -58,6 +58,60 @@ sign-in. Keep the old public key published until callbacks using it finish.
 The API fetches the JWKS after token exchange. No API restart is needed, and
 existing OCE sessions survive rotation.
 
+## Move the API to private HTTPS endpoints
+
+Use this procedure for a single active provider configured under `auth.oidc`.
+Choose HTTPS routes that the API can reach even when backend addresses change.
+A private DNS name alone cannot keep a fixed IP allowlist current.
+Keep the installed Helm release, namespace, chart and images. Plan for an
+interruption. The [image upgrade helper](production-upgrade.md#include-reviewed-settings)
+rejects changes to authentication settings.
+
+1. Test recovery password access. From the API network, verify DNS and TLS
+   for both private URLs. Before sending the client secret, check the active
+   proxy and IdP configuration. Trace both routes to the intended issuer.
+   For example, Keycloak can return the same `invalid_client` error for two
+   different realms. A matching JWKS cannot verify the token route.
+   For a [private CA](oidc-sign-in.md#trust-a-private-idp-ca), check the database
+   and Gateway trust prerequisites. Finish any database trust change separately.
+2. [Verify the installed values and Installation file](upgrade-baseline.md#record-the-release-and-its-configuration).
+   Keep both private. Use the complete installed `values.yaml`, including site
+   overrides. A fresh profile can reset the startup Secret, Worker replicas
+   and migration mode. In a separate `route.yaml`, set only `auth.oidc.tokenUrl`,
+   `auth.oidc.jwksUrl` and, if needed, the `auth.oidc.caSecretName` and
+   `auth.oidc.caSecretKey` pair. Keep the public issuer, browser authorization
+   URL, client and enrollment unchanged. The signed `iss` must still match
+   the issuer exactly.
+3. Compare two private renders with `helm template --is-upgrade`. Use
+   `-f values.yaml` for the baseline and `-f values.yaml -f route.yaml` for
+   the candidate. Expect only the API Deployment to change. Stop if the
+   Installation checksum, startup Secret or key, password policy, Gateway
+   routing or initialization Job changes.
+4. Check the installed image against the intended database with
+   [`--require-current`](separate-database-upgrade.md#run-a-selected-image-migration).
+   Stop if migrations are pending. The default hook can apply them.
+   Before stopping writers, compare the live API and Worker Deployments'
+   `spec.replicas` with the baseline render. Resolve any difference first.
+   Helm can restart a manually stopped Worker even if its template is unchanged.
+   Close general ingress, drain requests and
+   [stop the writers](auth-maintenance.md#stop-every-writer). Skip activation.
+   Run `helm upgrade` with `-f values.yaml -f route.yaml` and hooks enabled.
+5. Check the API rollout, CA fingerprints and expected Worker count. Through
+   [restricted access](auth-maintenance.md#close-ingress-and-use-restricted-access),
+   verify a fresh sign-in to the same account with the expected permissions
+   and test recovery password access before reopening ingress.
+6. Save `helm get values` output for this release and namespace privately
+   in YAML format. Verify that only the intended OIDC fields changed.
+   Keep the merged values as the protected `--values` input for future
+   upgrades. Retain the original file separately for rollback.
+
+Keep the previous route and CA available through verification. If the outcome
+is uncertain, check Helm history, the Job and running workloads before another
+submission. If the change took effect but verification fails, keep ingress
+restricted. Verify the old route and trust, stop the writers again, upgrade
+with only the original `-f values.yaml` and repeat the checks. If the old route is
+unavailable, use recovery access while repairing it.
+
 ## Read an outage
 
 - **The browser cannot reach the IdP.** Check the IdP and the browser's
@@ -79,13 +133,9 @@ the allowlist in your deployment configuration. Check TLS to each address with
 the configured hostname and the API's trusted CAs. With valid settings, restored
 connectivity needs no API restart.
 
-If the IdP offers stable private HTTPS endpoints, you can set
-[`auth.oidc.tokenUrl` and `auth.oidc.jwksUrl`](../../reference/settings/oidc.md)
-to those URLs. Verify both endpoints before switching. The API sends the client
-secret to the token URL. Keep the browser's authorization URL, issuer and client
-ID unchanged. The signed `iss` must match the issuer exactly. During maintenance,
-apply the [chart values](oidc-sign-in.md#configure-the-chart) with `helm upgrade`
-and wait for the API rollout. Replacing the API Pod briefly interrupts service.
+If the IdP offers stable private HTTPS routes for token exchange and signing
+keys, you can [move the API to private HTTPS endpoints](#move-the-api-to-private-https-endpoints)
+while keeping the public issuer and browser URL.
 
 After either repair, verify a fresh browser sign-in to the expected account and
 check the recovery administrator's password sign-in.

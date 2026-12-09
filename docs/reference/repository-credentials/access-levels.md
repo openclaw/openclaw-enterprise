@@ -63,9 +63,8 @@ routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
 
 ### Optional Installation limit across Clients
 
-By default, no extra limit applies. An Installation administrator can limit a
-repository across all Clients through the API. The Client form shows applicable
-limits but cannot change them.
+Installation administrators can limit a repository across Clients through the API.
+The Client form only displays them.
 
 Read `GET /credential-clients/:credentialClientId/github-app/installations/:installationId/repositories`.
 To cap grants at Read, send a separate `PUT` to the same path. Copy the current
@@ -78,11 +77,11 @@ To cap grants at Read, send a separate `PUT` to the same path. Copy the current
 }
 ```
 
-Use `none` to deny access. That denial follows the repository ID across renames
-and persists even with no grants. Use `null` to remove the limit. A reduction
-narrows existing grants and can trigger withdrawal. Raising or clearing a
-limit restores nothing automatically. Submit Namespace edits in a separate
-request with `changes`.
+Use `none` to deny access by repository ID across renames and grant removal.
+Use `null` to remove the limit. Lower limits narrow grants and can trigger
+withdrawal. Deploy rejects saved Write selections above a Read limit and
+explains the downgrade. After raising or clearing a limit, grant access again,
+then Stop and deploy Agents whose access was withdrawn. Submit Namespace `changes` separately.
 
 ## Find the GitHub App Source for an Agent revision
 
@@ -97,8 +96,8 @@ The Agent draft can omit the Source. Use the saved revision ID.
    `data.clientId` and the current repositories and permissions in `data.scope`.
 
 Deploy can reuse a matching `ready` Source if the caller can operate it.
-Overlapping first deployments can create separate Sources. A caller who can
-create Sources but cannot operate the existing one may also need another.
+Concurrent first deployments or callers who can create but cannot operate that
+Source may need separate Sources.
 
 If you cannot verify the ID, ask an operator with read access before acting.
 Never delete a Source because repositories match. Rotation can affect other
@@ -305,6 +304,7 @@ The GitHub App and Namespace registration must allow `pull_requests: write`.
 Namespace `apiLimits` can withhold creation while Git Write remains available.
 `pull_requests: read` or `none` withholds creation. `default: none` also
 withholds it unless `pull_requests: write` overrides the default.
+Console-managed grants accept only `pull_requests: write`. Omit it to withhold creation.
 The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.
