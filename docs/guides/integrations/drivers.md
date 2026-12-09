@@ -18,8 +18,8 @@ to find the required settings.
 Use bundled Kubernetes Compute. For OpenShell custody, follow the
 [Gateway and Backend setup](../../reference/credential-sources/openshell.md#configure-the-installation).
 
-For OCC custody, add this selection under `drivers` in the trusted Installation
-configuration.
+For OCC custody, keep the Kubernetes Secret Driver and add this selection
+under `drivers` in the trusted Installation configuration.
 
 ```yaml
 token_service:
@@ -45,7 +45,7 @@ See [production upgrade](../deploy/production-upgrade.md) for release preparatio
 | Implementation                                                           | Use it for                                                                                                   | Current limits                                                                                                                                                                   |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Kubernetes Compute](../../reference/drivers/kubernetes-compute.md)      | Run embedded OpenClaw or dedicated Codex Agents on Kubernetes.                                               | Managed ChatGPT credentials require dedicated Codex.                                                                                                                             |
-| [Kubernetes Secret](../../reference/drivers/kubernetes-secret.md)        | Store and deliver OCC Secrets on Kubernetes.                                                                 | The bundled Secret Driver is required in trusted Installation YAML, including when selecting SSH Compute; it cannot deliver credentials to an SSH host.                          |
+| [Kubernetes Secret](../../reference/drivers/kubernetes-secret.md)        | Store Source and Client credentials for OCC TokenService.                                                    | Required unless you select OpenShell TokenService. The Driver cannot deliver credentials to SSH hosts.                                                                           |
 | [SSH Compute](../../reference/drivers/ssh-compute.md)                    | Run embedded OpenClaw on operator-managed Linux/systemd hosts, using model credentials supplied on the host. | No dedicated Codex or OCC-managed model credentials.                                                                                                                             |
 | [Docker/Podman Compute](../../reference/drivers/docker-compute.md)       | Run the local Compose control plane for development.                                                         | Current Agent authentication cannot deploy new Agents with this Driver. Use Kubernetes for local Agent deployment.                                                               |
 | [OpenShell Sandbox](../../reference/drivers/openshell-sandbox.md)        | Run a dedicated Harness in a Sandbox.                                                                        | Verify the required Gateway and supervisor capabilities and review the [production isolation limits](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work). |

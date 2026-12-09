@@ -36,8 +36,7 @@ node scripts/ci/cleanup.ts --state "$state"
 Run cleanup after a preparation or test failure too. Preserve the private state
 file until cleanup completes. Do not run another Keycloak lane on the same host.
 
-The focused wrapper runs the fresh-install OIDC journey. The QA matrix runs that
-journey and the previous-source upgrade journey described below.
+The focused wrapper and the QA matrix run the same OIDC journey.
 Lane preparation attaches PostgreSQL to the disposable cluster before it
 discovers and publishes the host port. Test files preserve that attachment;
 lane cleanup removes PostgreSQL before the cluster network. Set
@@ -49,9 +48,8 @@ deploys only embedded OpenClaw Agents with `RuntimeDefault` seccomp. Preparing
 the full `gateway-routing` lane still requires the Codex probe for its dedicated
 execution cases. The hosted OIDC job retains a browser recording and screenshot
 of the real model exchange; recording starts after sign-in.
-To run both journeys through the QA entrypoint, prepare the full `gateway-routing`
-lane without `--selected-file`. Keep its Kubernetes, database, routing, Keycloak,
-fixed baseline image, and source receipt variables, then run:
+To run the journey through the QA entrypoint, keep the prepared Kubernetes,
+database, routing, and Keycloak environment variables and run this command.
 
 ```sh
 OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_SCENARIOS=oidc-agent-chat \
@@ -59,88 +57,11 @@ OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_SCENARIOS=oidc-agent-chat \
   node --test tests/integration/qa-matrix-real.test.mjs
 ```
 
-`OPENCLAW_ENTERPRISE_CI_STATE` must identify that full Gateway Routing state.
-The upgrade stage rejects a state focused on the fresh-install file. Both its
-standalone wrapper and the direct QA stage allocate a separate database; neither
-can reuse an Installation initialized by the fresh-install journey.
+Set `OPENCLAW_ENTERPRISE_CI_STATE` to the prepared Gateway Routing state path.
 When Keycloak belongs to a separate prepared state, also set
 `OCC_TEST_KEYCLOAK_STATE` to that private JSON file. Keep both states until their
 owners finish using the resources. The shared-lane setup needs no separate
 Keycloak state variable.
-
-## Previous-source installation upgrade
-
-The permanent upgrade case runs in the same hosted native-browser job and
-full Gateway Routing lane. To focus it, use the commands above with
-`tests/integration/native-profile-upgrade-k3d-real.test.ts` as `file` and a new state path.
-A selected run must pass without skips. Missing baseline inputs fail preparation.
-
-If this case fails in Full Integration, open `gateway-routing.json` in
-`attempt-<attempt>-full-results-gateway-routing`. For the failed case,
-`files[].tests[].error.diagnostic.stage`, when present, names the last stage
-the test entered. A failure before the first checkpoint, a teardown failure,
-or a test-runner timeout has no stage. The job log and the separate diagnostics
-artifact omit this field.
-
-Preparation builds the previous controller and runtime from the detached source
-`28593a5b76bbb2afaf86ae2972853fd5d734b0ff`, the native-profile feature's first
-parent on main, using the checkout's object store and upstream Node binaries.
-The full runtime tree fixes its bridge inventory and native source
-`82b682c627ba8bfc2c2bd51cf46ad8f51c583857`. Image labels, imported manifest
-references, and running Pod image IDs bind the observation to the selected pair.
-Old images are not obtained from mutable tags or expiring CI artifacts. The
-candidate receipt records its actual tested checkout, recipes, native pin, and
-bridge inventory independently.
-
-The case owns a new database with only administrator-provisioned roles and
-empty schemas. The old image migrates with `--expect-empty`, checks its complete
-catalog, and runs its production bootstrap entrypoint with read-only credential
-input files. No current schema
-template or current bootstrap initializes that Installation. After both old
-writers stop, the candidate runs its actual migrations and checks its own
-current catalog; it need not equal the baseline. Only initialization receives
-the migrator credential. The API and Worker use the limited application role.
-
-Two real OIDC users create history under the old shared native identity. After
-completed model turns, the fixture removes both old controller writers, runs the
-candidate migration and incumbent-bootstrap verification, and starts the new API
-and Worker. The retained old Agent revision must refuse browser access without
-a delegation credential. Normal API deploy then upgrades that same Agent; the
-test does not patch its saved authentication or invent new human ownership.
-
-Assertions retain Installation, account, Principal, Agent service-Principal, and
-Gateway PVC identities. Historical shared creator/sender records remain unchanged.
-Fresh owner/operator model turns require distinct profiles and exact scopes.
-Reconnect, Pod replacement, selective withdrawal/regrant, and the existing
-administration and sibling-Agent refusals exercise the upgraded browser boundary.
-The old trusted-proxy Control UI hello must succeed as operator and omit a device
-token. The fixture correlates the actual page, socket, signed connect, and
-successful hello. Through the authenticated browser, it reads `device.pair.list`
-and matches that device’s public key, client, trusted-proxy approval, and active
-operator/admin token summary. It checks the same public identity and original
-approval timestamps after upgrade. Missing or mismatched metadata fails the case.
-Native list responses redact bearer tokens and internal approved scopes; Control
-UI pairing does not persist a browser-origin field.
-
-The fixture does not read signing-key storage or the native database, export a
-device credential, or replay the same old bearer. Pairing metadata demonstrates
-retained approval, not bearer usability. Fail-closed proof comes from the actual
-retained-revision browser refusal before normal redeploy, operator administration
-and sibling isolation, live selective withdrawal, and delegation-Secret outage
-and recovery. These observations do not claim equivalence to an old-bearer replay.
-Existing native listener tests separately own elevated-device and alternate-auth
-regressions; this software-upgrade case does not replace their qualification.
-
-The version2 `native-profile-upgrade-receipt.json` states this replay limit. It
-contains only fixed source metadata, image references, Pod/PVC identifiers, and
-completed check predicates, not pairing responses or conversation contents.
-Screenshots and recordings begin after sign-in; credentials and raw transcripts
-are not receipts.
-
-This proves the real in-cluster production-entrypoint installation transition,
-not a Helm installation/upgrade, release publication, or a different native pin.
-Source checks and command fixtures alone do not prove it. Require the selected
-hosted case's terminal result and cleanup receipt for real upgrade qualification.
 
 ## What the test exercises
 
@@ -155,7 +76,11 @@ attached password method must resolve the same native profile as OIDC.
 The operator requests administrator scopes and sends forged reserved identity
 and browser-key headers. HTTP and WebSocket administrative operations must
 still fail. Reconnect and replacement of the test Agent's Gateway Pod with
-retained storage must preserve both profiles and their attribution.
+retained storage must preserve both profiles and their attribution. After
+replacement, the test withdraws the operator's grant, checks that only the
+operator's stream closes, and verifies that regrant restores the same profile.
+It also checks that the Gateway refuses access without its delegation Secret
+and recovers when the test restores the Secret.
 
 Related `native-admin-k3d-real.test.ts` cases cover administrator access, Agent
 boundaries, workspace persistence, and dedicated redeployment. They require
@@ -210,9 +135,10 @@ prepared server and cluster resources.
 ## Collect CI browser evidence
 
 On an eligible same-repository PR, the `full-qa` label selects the advisory
-**native Agent browser** job. It runs the complete `gateway-routing` lane:
-five cases: workspace routing, dedicated native administration, embedded sharing,
-OIDC owner/operator chat, and the previous-source installation upgrade. The existing protected environment and credential gates
+**native Agent browser** job. It runs the full `gateway-routing` lane.
+The four files check Agent network proxy selection, workspace routing, native
+administration and sharing, and OIDC owner and operator chat. The existing
+protected environment and credential gates
 still apply. See [QA advisory triggers](ci/qa-advisory.md#when-it-runs).
 
 The job uses the same Blacksmith runner and pinned Playwright Chromium setup as
@@ -241,9 +167,7 @@ Download these artifacts from the same run and attempt:
   JSON, including source SHA, per-file counts, and immutable runtime image digests.
 - `diagnostics-qa-advisory-oidc-agent-chat-gateway-routing-attempt-<attempt>`:
   preparation and runtime failure diagnostics, when available.
-- `native-browser-media-<run-id>-<attempt>`: PNG screenshots, WebM clips, and
-  `native-profile-upgrade-receipt.json` when the installation-upgrade case
-  completes. A missing receipt does not establish upgrade success.
+- `native-browser-media-<run-id>-<attempt>`: PNG screenshots and WebM clips.
 
 For example, after replacing the run and attempt values:
 
@@ -256,8 +180,8 @@ gh run download "$run" --repo openclaw/openclaw-enterprise \
 ```
 
 Verify that the PR merge commit contains the intended head, the result has full
-lane scope, and all five manifest-selected cases pass without skips. Check the
-upgrade receipt, open the images, and play the clips before attaching them to the
+lane scope, and all five tests in the four files pass without skips. Open the
+images and play the clips before attaching them to the
 PR. These captures are raw E2E footage, not a paced Console walkthrough. Label the
 exact tested revision and runtime images, and state any missing or truncated
 visual proof. An artifact upload alone does not establish that the requested

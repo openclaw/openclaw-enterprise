@@ -270,23 +270,41 @@ export async function insertNativeIAMPrincipal(
       ],
     );
   }
-  if ((seed.groupIds ?? []).length > 0) {
-    // A configuration change that deletes one of these Groups commits before or after this.
-    await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
-      IAM_CONFIGURATION_LOCK_KEY,
-    ]);
-  }
-  for (const groupId of seed.groupIds ?? []) {
-    const inserted = await client.query(
-      `INSERT INTO occ.iam_group_memberships (namespace_id, group_id, principal_id)
-       SELECT NULL, id, $2 FROM occ.iam_groups WHERE id = $1 AND namespace_id IS NULL`,
-      [groupId, seed.principal.id],
-    );
-    if (inserted.rowCount !== 1) {
-      throw new ScopeViolationError(`The configured IAM Group ${groupId} does not exist.`);
-    }
-  }
+  await addLocalGroupMemberships(client, seed.principal.id, seed.groupIds ?? []);
   return installation.id;
+}
+
+/** Directory-linked Groups only accept membership changes from SCIM. */
+export async function addLocalGroupMemberships(
+  client: PostgresQueryClient,
+  principalId: string,
+  groupIds: readonly string[],
+): Promise<readonly string[]> {
+  if (groupIds.length === 0) {
+    return [];
+  }
+  await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
+    IAM_CONFIGURATION_LOCK_KEY,
+  ]);
+  const result = await client.query(
+    `WITH requested AS (SELECT DISTINCT unnest($1::text[]) AS id),
+       targets AS (
+         SELECT g.id FROM requested r JOIN occ.iam_groups g USING (id) WHERE g.namespace_id IS NULL
+       ), added AS (
+         INSERT INTO occ.iam_group_memberships(namespace_id,group_id,principal_id)
+         SELECT NULL,t.id,$2 FROM targets t
+         WHERE NOT EXISTS (SELECT FROM occ.scim_groups g WHERE g.iam_group_id=t.id)
+         ORDER BY t.id ON CONFLICT (group_id,principal_id) DO NOTHING RETURNING group_id
+       )
+       SELECT (SELECT id FROM requested EXCEPT SELECT id FROM targets LIMIT 1) AS missing,
+              ARRAY(SELECT group_id FROM added ORDER BY group_id) AS added`,
+    [groupIds, principalId],
+  );
+  const { missing, added } = result.rows[0] as { missing: string | null; added: string[] };
+  if (missing !== null) {
+    throw new ScopeViolationError(`The configured IAM Group ${missing} does not exist.`);
+  }
+  return added;
 }
 
 export function validateIAMState(state: PersistedNativeIAMState, requireComplete: boolean): void {
