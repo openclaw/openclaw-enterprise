@@ -223,9 +223,8 @@ trigger a second send. Earlier `egress_send` records came from the retired Proxy
 the native Credential Proxy does not issue those receipts.
 
 Installation status requires a human session and `administer`. Health is independent
-of ledger writes. Only a top-level `Prefer: audit-monitoring=extended` selects extra
-metrics. Malformed quotes preserve the default. Deleted-Agent discovery requires
-Namespace read and exact `read_audit`, respects retained denies and returns no content.
+of ledger writes. Deleted-Agent discovery requires Namespace read and exact `read_audit`,
+respects retained denies and returns no content.
 
 ### 8. Archive status does not gate Agent work
 

@@ -18438,23 +18438,8 @@
     },
     "/installation/audit-delivery-health": {
       "get": {
-        "description": "Requires a human session with administer permission on the Installation. The default response reports this controller process's queue depth and bytes, failures, losses, and unconfirmed writes. Send Prefer: audit-monitoring=extended for queue age, confirmed ordinary deliveries, average rate since process start, and the last failure reason code. The rate is unknown during the first second. Counts exclude other processes, direct runtime writes, generated gap records, and deliberately purged events. A crash can leave uncounted losses. Reporting does not wait for an audit insert.",
+        "description": "Requires a human session with administer permission on the Installation. Reports this controller process's queue depth, bytes and age, confirmed ordinary deliveries, average rate since process start, failures, losses, unconfirmed writes, and the last failure time and reason code. The rate is unknown during the first second. Counts exclude other processes, direct runtime writes, generated gap records, and deliberately purged events. A crash can leave uncounted losses. Reporting does not wait for an audit insert.",
         "operationId": "getInstallationAuditDeliveryHealth",
-        "parameters": [
-          {
-            "description": "Send audit-monitoring=extended to opt in to monitoring fields. Older controllers ignore this preference and return the legacy response.",
-            "examples": {
-              "example": {
-                "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "audit-monitoring=extended"
-              }
-            },
-            "in": "header",
-            "name": "prefer",
-            "required": false,
-            "schema": { "type": "string" }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -18462,25 +18447,6 @@
                 "examples": {
                   "example": {
                     "summary": "Example response",
-                    "value": {
-                      "data": {
-                        "scope": "controller_process",
-                        "writer": {
-                          "failedDeliveries": 0,
-                          "lostContentItems": 0,
-                          "lostEvents": 0,
-                          "queuedBytes": 0,
-                          "queuedEvents": 0,
-                          "state": "healthy",
-                          "unconfirmedContentItems": 0,
-                          "unconfirmedEvents": 0
-                        }
-                      },
-                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
-                    }
-                  },
-                  "monitoring": {
-                    "summary": "Response with Prefer: audit-monitoring=extended",
                     "value": {
                       "data": {
                         "scope": "controller_process",
@@ -18505,158 +18471,93 @@
                   }
                 },
                 "schema": {
-                  "anyOf": [
-                    {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
                       "additionalProperties": false,
                       "properties": {
-                        "data": {
+                        "scope": { "const": "controller_process", "type": "string" },
+                        "writer": {
                           "additionalProperties": false,
                           "properties": {
-                            "scope": { "const": "controller_process", "type": "string" },
-                            "writer": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "failedDeliveries": { "minimum": 0, "type": "integer" },
-                                "firstFailureAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                  "type": "string"
-                                },
-                                "lastFailureAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                  "type": "string"
-                                },
-                                "lostContentItems": { "minimum": 0, "type": "integer" },
-                                "lostEvents": { "minimum": 0, "type": "integer" },
-                                "queuedBytes": { "minimum": 0, "type": "integer" },
-                                "queuedEvents": { "minimum": 0, "type": "integer" },
-                                "reasonCode": { "maxLength": 64, "type": "string" },
-                                "state": { "enum": ["healthy", "delayed", "gap"] },
-                                "unconfirmedContentItems": { "minimum": 0, "type": "integer" },
-                                "unconfirmedEvents": { "minimum": 0, "type": "integer" }
-                              },
-                              "required": [
-                                "state",
-                                "queuedEvents",
-                                "queuedBytes",
-                                "failedDeliveries",
-                                "lostEvents",
-                                "unconfirmedEvents",
-                                "lostContentItems",
-                                "unconfirmedContentItems"
-                              ],
-                              "type": "object"
-                            }
-                          },
-                          "required": ["scope", "writer"],
-                          "type": "object"
-                        },
-                        "meta": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "requestId": {
-                              "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                            "deliveredEvents": { "minimum": 0, "type": "integer" },
+                            "eventsPerSecond": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
+                            "failedDeliveries": { "minimum": 0, "type": "integer" },
+                            "firstFailureAt": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
                               "type": "string"
-                            }
+                            },
+                            "lastFailureAt": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            "lastFailureReasonCode": { "maxLength": 64, "type": "string" },
+                            "lostContentItems": { "minimum": 0, "type": "integer" },
+                            "lostEvents": { "minimum": 0, "type": "integer" },
+                            "observedSince": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            "oldestQueuedAgeSeconds": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
+                            "oldestQueuedAt": {
+                              "anyOf": [
+                                {
+                                  "format": "date-time",
+                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "queuedBytes": { "minimum": 0, "type": "integer" },
+                            "queuedEvents": { "minimum": 0, "type": "integer" },
+                            "reasonCode": { "maxLength": 64, "type": "string" },
+                            "state": { "enum": ["healthy", "delayed", "gap"] },
+                            "unconfirmedContentItems": { "minimum": 0, "type": "integer" },
+                            "unconfirmedEvents": { "minimum": 0, "type": "integer" }
                           },
-                          "required": ["requestId"],
+                          "required": [
+                            "state",
+                            "queuedEvents",
+                            "queuedBytes",
+                            "oldestQueuedAt",
+                            "oldestQueuedAgeSeconds",
+                            "deliveredEvents",
+                            "observedSince",
+                            "eventsPerSecond",
+                            "failedDeliveries",
+                            "lostEvents",
+                            "unconfirmedEvents",
+                            "lostContentItems",
+                            "unconfirmedContentItems"
+                          ],
                           "type": "object"
                         }
                       },
-                      "required": ["data", "meta"],
+                      "required": ["scope", "writer"],
                       "type": "object"
                     },
-                    {
+                    "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "data": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "scope": { "const": "controller_process", "type": "string" },
-                            "writer": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "deliveredEvents": { "minimum": 0, "type": "integer" },
-                                "eventsPerSecond": {
-                                  "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                                },
-                                "failedDeliveries": { "minimum": 0, "type": "integer" },
-                                "firstFailureAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                  "type": "string"
-                                },
-                                "lastFailureAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                  "type": "string"
-                                },
-                                "lastFailureReasonCode": { "maxLength": 64, "type": "string" },
-                                "lostContentItems": { "minimum": 0, "type": "integer" },
-                                "lostEvents": { "minimum": 0, "type": "integer" },
-                                "observedSince": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                  "type": "string"
-                                },
-                                "oldestQueuedAgeSeconds": {
-                                  "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                                },
-                                "oldestQueuedAt": {
-                                  "anyOf": [
-                                    {
-                                      "format": "date-time",
-                                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                      "type": "string"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "queuedBytes": { "minimum": 0, "type": "integer" },
-                                "queuedEvents": { "minimum": 0, "type": "integer" },
-                                "reasonCode": { "maxLength": 64, "type": "string" },
-                                "state": { "enum": ["healthy", "delayed", "gap"] },
-                                "unconfirmedContentItems": { "minimum": 0, "type": "integer" },
-                                "unconfirmedEvents": { "minimum": 0, "type": "integer" }
-                              },
-                              "required": [
-                                "state",
-                                "queuedEvents",
-                                "queuedBytes",
-                                "oldestQueuedAt",
-                                "oldestQueuedAgeSeconds",
-                                "deliveredEvents",
-                                "observedSince",
-                                "eventsPerSecond",
-                                "failedDeliveries",
-                                "lostEvents",
-                                "unconfirmedEvents",
-                                "lostContentItems",
-                                "unconfirmedContentItems"
-                              ],
-                              "type": "object"
-                            }
-                          },
-                          "required": ["scope", "writer"],
-                          "type": "object"
-                        },
-                        "meta": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "requestId": {
-                              "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["requestId"],
-                          "type": "object"
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
                         }
                       },
-                      "required": ["data", "meta"],
+                      "required": ["requestId"],
                       "type": "object"
                     }
-                  ]
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
                 }
               }
             },
@@ -18901,23 +18802,8 @@
     },
     "/installation/audit-storage-status": {
       "get": {
-        "description": "Requires a human session with administer permission on the Installation. The default response reports audit-event and descriptor relation sizes including indexes, writer limits, encrypted usage, and available and total archive capacity. Send Prefer: audit-monitoring=extended for whole-database size, archive used space, remaining-days estimates, and progress. Used space includes other filesystem users; available space excludes reserved blocks. Estimates require comparable samples from this API process. Installation-wide throughput and archive progress are unknown unless independently measured. Authority is rechecked after archive status I/O.",
+        "description": "Requires a human session with administer permission on the Installation. Reports whole-database size, audit-event and descriptor relation sizes including indexes, writer limits, encrypted usage, archive capacity and used space, remaining-days estimates, and progress. Used space includes other filesystem users; available space excludes reserved blocks. Estimates require comparable samples from this API process. Installation-wide throughput and archive progress are unknown unless independently measured. Authority is rechecked after archive status I/O.",
         "operationId": "getInstallationAuditStorageStatus",
-        "parameters": [
-          {
-            "description": "Send audit-monitoring=extended to opt in to monitoring fields. Older controllers ignore this preference and return the legacy response.",
-            "examples": {
-              "example": {
-                "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "audit-monitoring=extended"
-              }
-            },
-            "in": "header",
-            "name": "prefer",
-            "required": false,
-            "schema": { "type": "string" }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -18925,40 +18811,6 @@
                 "examples": {
                   "example": {
                     "summary": "Example response",
-                    "value": {
-                      "data": {
-                        "archive": {
-                          "availableBytes": 8589934592,
-                          "locationId": "primary",
-                          "state": "available",
-                          "totalBytes": 10737418240
-                        },
-                        "metadata": {
-                          "auditEventsRelationBytes": 1048576,
-                          "descriptorsRelationBytes": 65536,
-                          "maxBytes": 1073741824,
-                          "maxBytesSource": "default",
-                          "totalRelationBytes": 1114112,
-                          "writerThresholdPercent": {
-                            "allEvents": 100,
-                            "descriptors": 90,
-                            "gatewayRuntime": 90,
-                            "openShell": 75
-                          }
-                        },
-                        "protectedContent": {
-                          "capacityState": "disabled",
-                          "capturePolicyVersion": "off",
-                          "policyCapacityBytes": null,
-                          "usedBytes": 0
-                        },
-                        "scope": "installation_database"
-                      },
-                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
-                    }
-                  },
-                  "monitoring": {
-                    "summary": "Response with Prefer: audit-monitoring=extended",
                     "value": {
                       "data": {
                         "archive": {
@@ -19005,457 +18857,234 @@
                   }
                 },
                 "schema": {
-                  "anyOf": [
-                    {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
                       "additionalProperties": false,
                       "properties": {
-                        "data": {
+                        "archive": {
                           "additionalProperties": false,
                           "properties": {
-                            "archive": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "availableBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "locationId": {
-                                  "anyOf": [{ "type": "string" }, { "type": "null" }]
-                                },
-                                "state": {
-                                  "enum": [
-                                    "disabled",
-                                    "available",
-                                    "missing",
-                                    "read_only",
-                                    "full",
-                                    "unavailable"
-                                  ]
-                                },
-                                "totalBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                }
-                              },
-                              "required": ["state", "locationId", "availableBytes", "totalBytes"],
-                              "type": "object"
-                            },
-                            "metadata": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "auditEventsRelationBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "descriptorsRelationBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "maxBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "maxBytesSource": { "enum": ["default", "configured", "unknown"] },
-                                "totalRelationBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "writerThresholdPercent": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "allEvents": { "const": 100, "type": "number" },
-                                    "descriptors": { "const": 90, "type": "number" },
-                                    "gatewayRuntime": { "const": 90, "type": "number" },
-                                    "openShell": { "const": 75, "type": "number" }
-                                  },
-                                  "required": [
-                                    "openShell",
-                                    "gatewayRuntime",
-                                    "descriptors",
-                                    "allEvents"
-                                  ],
-                                  "type": "object"
-                                }
-                              },
-                              "required": [
-                                "auditEventsRelationBytes",
-                                "descriptorsRelationBytes",
-                                "totalRelationBytes",
-                                "maxBytes",
-                                "maxBytesSource",
-                                "writerThresholdPercent"
-                              ],
-                              "type": "object"
-                            },
-                            "protectedContent": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "capacityState": { "enum": ["configured", "disabled"] },
-                                "capturePolicyVersion": {
-                                  "maxLength": 100,
-                                  "minLength": 1,
-                                  "type": "string"
-                                },
-                                "policyCapacityBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "usedBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "usedBytes",
-                                "policyCapacityBytes",
-                                "capacityState",
-                                "capturePolicyVersion"
-                              ],
-                              "type": "object"
-                            },
-                            "scope": { "const": "installation_database", "type": "string" }
-                          },
-                          "required": ["scope", "metadata", "protectedContent", "archive"],
-                          "type": "object"
-                        },
-                        "meta": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "requestId": {
-                              "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["requestId"],
-                          "type": "object"
-                        }
-                      },
-                      "required": ["data", "meta"],
-                      "type": "object"
-                    },
-                    {
-                      "additionalProperties": false,
-                      "properties": {
-                        "data": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "archive": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "availableBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "estimatedDaysLeft": {
-                                  "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                                },
-                                "locationId": {
-                                  "anyOf": [{ "type": "string" }, { "type": "null" }]
-                                },
-                                "progress": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "completedEvents": {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        "lastFailureAt": {
-                                          "anyOf": [
-                                            {
-                                              "format": "date-time",
-                                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                              "type": "string"
-                                            },
-                                            { "type": "null" }
-                                          ]
-                                        },
-                                        "oldestPendingAt": {
-                                          "anyOf": [
-                                            {
-                                              "format": "date-time",
-                                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                              "type": "string"
-                                            },
-                                            { "type": "null" }
-                                          ]
-                                        },
-                                        "pendingEvents": {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        "reasonCode": {
-                                          "anyOf": [
-                                            {
-                                              "pattern": "^AUDIT_[A-Z0-9_]{1,58}$",
-                                              "type": "string"
-                                            },
-                                            { "type": "null" }
-                                          ]
-                                        },
-                                        "scope": {
-                                          "const": "archive_worker_process",
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "scope",
-                                        "pendingEvents",
-                                        "oldestPendingAt",
-                                        "completedEvents",
-                                        "lastFailureAt",
-                                        "reasonCode"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "sampleWindowSeconds": {
-                                  "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                                },
-                                "state": {
-                                  "enum": [
-                                    "disabled",
-                                    "available",
-                                    "missing",
-                                    "read_only",
-                                    "full",
-                                    "unavailable"
-                                  ]
-                                },
-                                "totalBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "usedBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "state",
-                                "locationId",
-                                "availableBytes",
-                                "totalBytes",
-                                "usedBytes",
-                                "estimatedDaysLeft",
-                                "sampleWindowSeconds",
-                                "progress"
-                              ],
-                              "type": "object"
-                            },
-                            "databaseBytes": {
+                            "availableBytes": {
                               "anyOf": [
                                 { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
                                 { "type": "null" }
                               ]
                             },
-                            "metadata": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "auditEventsRelationBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "descriptorsRelationBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "maxBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "maxBytesSource": { "enum": ["default", "configured", "unknown"] },
-                                "totalRelationBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "writerThresholdPercent": {
+                            "estimatedDaysLeft": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
+                            "locationId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+                            "progress": {
+                              "anyOf": [
+                                {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "allEvents": { "const": 100, "type": "number" },
-                                    "descriptors": { "const": 90, "type": "number" },
-                                    "gatewayRuntime": { "const": 90, "type": "number" },
-                                    "openShell": { "const": 75, "type": "number" }
+                                    "completedEvents": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "lastFailureAt": {
+                                      "anyOf": [
+                                        {
+                                          "format": "date-time",
+                                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "oldestPendingAt": {
+                                      "anyOf": [
+                                        {
+                                          "format": "date-time",
+                                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "pendingEvents": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "reasonCode": {
+                                      "anyOf": [
+                                        { "pattern": "^AUDIT_[A-Z0-9_]{1,58}$", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "scope": { "const": "archive_worker_process", "type": "string" }
                                   },
                                   "required": [
-                                    "openShell",
-                                    "gatewayRuntime",
-                                    "descriptors",
-                                    "allEvents"
+                                    "scope",
+                                    "pendingEvents",
+                                    "oldestPendingAt",
+                                    "completedEvents",
+                                    "lastFailureAt",
+                                    "reasonCode"
                                   ],
                                   "type": "object"
-                                }
-                              },
-                              "required": [
-                                "auditEventsRelationBytes",
-                                "descriptorsRelationBytes",
-                                "totalRelationBytes",
-                                "maxBytes",
-                                "maxBytesSource",
-                                "writerThresholdPercent"
-                              ],
-                              "type": "object"
-                            },
-                            "protectedContent": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "capacityState": { "enum": ["configured", "disabled"] },
-                                "capturePolicyVersion": {
-                                  "maxLength": 100,
-                                  "minLength": 1,
-                                  "type": "string"
                                 },
-                                "policyCapacityBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "usedBytes": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "usedBytes",
-                                "policyCapacityBytes",
-                                "capacityState",
-                                "capturePolicyVersion"
-                              ],
-                              "type": "object"
+                                { "type": "null" }
+                              ]
                             },
-                            "scope": { "const": "installation_database", "type": "string" }
+                            "sampleWindowSeconds": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
+                            "state": {
+                              "enum": [
+                                "disabled",
+                                "available",
+                                "missing",
+                                "read_only",
+                                "full",
+                                "unavailable"
+                              ]
+                            },
+                            "totalBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "usedBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            }
                           },
                           "required": [
-                            "scope",
-                            "databaseBytes",
-                            "archive",
-                            "metadata",
-                            "protectedContent"
+                            "state",
+                            "locationId",
+                            "availableBytes",
+                            "totalBytes",
+                            "usedBytes",
+                            "estimatedDaysLeft",
+                            "sampleWindowSeconds",
+                            "progress"
                           ],
                           "type": "object"
                         },
-                        "meta": {
+                        "databaseBytes": {
+                          "anyOf": [
+                            { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "metadata": {
                           "additionalProperties": false,
                           "properties": {
-                            "requestId": {
-                              "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                              "type": "string"
+                            "auditEventsRelationBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "descriptorsRelationBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "maxBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "maxBytesSource": { "enum": ["default", "configured", "unknown"] },
+                            "totalRelationBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "writerThresholdPercent": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "allEvents": { "const": 100, "type": "number" },
+                                "descriptors": { "const": 90, "type": "number" },
+                                "gatewayRuntime": { "const": 90, "type": "number" },
+                                "openShell": { "const": 75, "type": "number" }
+                              },
+                              "required": [
+                                "openShell",
+                                "gatewayRuntime",
+                                "descriptors",
+                                "allEvents"
+                              ],
+                              "type": "object"
                             }
                           },
-                          "required": ["requestId"],
+                          "required": [
+                            "auditEventsRelationBytes",
+                            "descriptorsRelationBytes",
+                            "totalRelationBytes",
+                            "maxBytes",
+                            "maxBytesSource",
+                            "writerThresholdPercent"
+                          ],
                           "type": "object"
+                        },
+                        "protectedContent": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "capacityState": { "enum": ["configured", "disabled"] },
+                            "capturePolicyVersion": {
+                              "maxLength": 100,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "policyCapacityBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "usedBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "usedBytes",
+                            "policyCapacityBytes",
+                            "capacityState",
+                            "capturePolicyVersion"
+                          ],
+                          "type": "object"
+                        },
+                        "scope": { "const": "installation_database", "type": "string" }
+                      },
+                      "required": [
+                        "scope",
+                        "databaseBytes",
+                        "archive",
+                        "metadata",
+                        "protectedContent"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
                         }
                       },
-                      "required": ["data", "meta"],
+                      "required": ["requestId"],
                       "type": "object"
                     }
-                  ]
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
                 }
               }
             },

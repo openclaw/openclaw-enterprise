@@ -531,17 +531,6 @@ export const occApiRoutes = [
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
-      headers: Type.Object(
-        {
-          prefer: Type.Optional(
-            Type.String({
-              description:
-                "Send audit-monitoring=extended to opt in to monitoring fields. Older controllers ignore this preference and return the legacy response.",
-            }),
-          ),
-        },
-        { additionalProperties: true },
-      ),
       response: {
         200: InstallationAuditDeliveryHealthResponse,
         ...readErrors,
@@ -561,17 +550,6 @@ export const occApiRoutes = [
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
-      headers: Type.Object(
-        {
-          prefer: Type.Optional(
-            Type.String({
-              description:
-                "Send audit-monitoring=extended to opt in to monitoring fields. Older controllers ignore this preference and return the legacy response.",
-            }),
-          ),
-        },
-        { additionalProperties: true },
-      ),
       response: {
         200: InstallationAuditStorageStatusResponse,
         ...readErrors,
