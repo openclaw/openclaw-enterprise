@@ -11,7 +11,7 @@ export type {
   NamespaceLifecycleEvidence,
   NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
-export type { PersistedNamespace } from "./ports/namespaces.ts";
+export { publicNamespaceShape, type PersistedNamespace } from "./ports/namespaces.ts";
 export { recognizedRuntimeFailureValues, runtimeFailureCause } from "./runtime-failure-cause.ts";
 export type {
   CompleteNamespaceConnectionInput,
@@ -43,10 +43,7 @@ export {
   eligibleRepositoryApprovalScope,
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
-export {
-  preparedGitHubLive,
-  preparedGitHubRejectedMaterialMatch,
-} from "./state/prepared-github-state.ts";
+export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
   AcceptedEgressAssociation,
@@ -85,7 +82,10 @@ export type {
   ValidateAgentCreateInput,
 } from "./agent-drafts.ts";
 export type { HarnessResolver } from "./agent-harness-topology.ts";
-export type { PlannedSecretHarnessAuth } from "./harness-auth.ts";
+export {
+  developmentCredentialRefusal,
+  type DedicatedModelDelivery,
+} from "./agent-credential-delivery.ts";
 export type { UpdateManagedCredentialSourceInput } from "./managed-credential-sources.ts";
 export type {
   AuthorityFence,
@@ -102,7 +102,6 @@ export type {
   AgentCredentialPushResult,
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
-export type { CreateSecretInput, UpdateSecretInput } from "./secret-operations.ts";
 export type {
   CreateServiceAccountInput,
   ServiceAccountDeletion,
@@ -168,7 +167,6 @@ export {
   CredentialWithdrawalNotFoundError,
   CredentialWithdrawalRefusedError,
   GatewayPasswordValueError,
-  HarnessAuthSecretDriverError,
   IAMAccessBindingRoleError,
   IAMPolicyValidationError,
   IAMRoleInUseError,
@@ -182,7 +180,6 @@ export {
   NoActiveAgentRevisionError,
   NotImplementedError,
   PluginPolicyValidationError,
-  ProvisioningSecretDriverError,
   QualifiedAuthorizationDeniedError,
   HiddenResourceAuthorizationDeniedError,
   quotedSettingKey,
@@ -216,11 +213,8 @@ export {
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   SecretBindingValidationError,
-  SecretDriverOwnershipError,
   SecretBackendMissingError,
   SecretBackendUnavailableError,
-  SecretStorageDriverError,
-  SecretValueError,
   StoredCredentialSourceConfigError,
   TransientDependencyError,
   WorkClaimLostError,
@@ -380,7 +374,9 @@ export type {
   RepositoryStandingApproval,
 } from "./ports/repository-sessions.ts";
 export {
-  appendReceiptAuthorization,
+  type ReceiptAuditObserver,
+  type ReceiptAuditScope,
+  type ReceiptAuditDetails,
   PostgresCertificateRejectedError,
   PostgresPlatformState,
 } from "./state/postgres-state.ts";

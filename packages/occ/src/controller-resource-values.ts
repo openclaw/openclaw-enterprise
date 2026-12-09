@@ -9,7 +9,6 @@ const resourceIdPrefixes = {
   configuration: "cfg",
   preset: "pre",
   service_account: "sa",
-  secret: "sec",
   agent: "agt",
   agent_revision: "rev",
   credential_source: "cs",
@@ -29,8 +28,8 @@ export function createControllerResourceValues(
   }
 
   function nextDeviceAuthorizationSessionId(): string {
-    // The existing ID override receives the secret kind for device-login handles.
-    return createId ? nextIdentifier("secret") : `sec_${crypto.randomUUID()}`;
+    // Device login sessions have their own persisted identifier format.
+    return `sec_${crypto.randomUUID()}`;
   }
 
   function timestamp(): string {

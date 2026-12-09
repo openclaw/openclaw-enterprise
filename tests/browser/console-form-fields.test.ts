@@ -1,6 +1,5 @@
 import {
   openAdvancedSettings,
-  openCreateSecretDialog,
   waitForCreateFormReads,
   useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
@@ -8,13 +7,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 
-import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
-import {
-  CONSOLE_NAMESPACE_NOT_READY,
-  RESOURCE_CONFLICT,
-  SECRET_CREATE_DENIED,
-  SECRET_NAME_CONFLICT,
-} from "../helpers/refusal-text.mjs";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture as createBaseConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
@@ -31,7 +24,10 @@ import {
   nonAuthWriteRequests,
   shippedPreset,
 } from "./console-agents-browser-helpers.ts";
-import { routeInstallationWithoutProvisioning } from "./console-agents-test-support.ts";
+import {
+  directModelOptions,
+  routeInstallationWithoutProvisioning,
+} from "./console-agents-test-support.ts";
 
 // Form fields share one pattern (UX plan C3): a label, the control, its error, then its help.
 // The console checks required fields itself, so the browser's transient bubble never shows; it
@@ -44,6 +40,7 @@ const defaultCodexPreset = await shippedPreset("default-codex");
 const standardCodexPreset = await shippedPreset("standard-codex");
 // The app options of every test here: the default Codex Preset.
 const presets = { defaultPresets: [defaultCodexPreset] };
+const modelPresets = { ...presets, ...directModelOptions };
 const createConsoleAppFixture = (t: TestContext, options = {}) =>
   createBaseConsoleAppFixture(t, { ...presets, ...options });
 
@@ -146,7 +143,6 @@ test("Create Agent form fields", async (t) => {
         await selector.selectOption(presetId(preset.data));
         const name = page.getByLabel("Name", { exact: true });
         const model = page.locator(".create-preset").getByLabel("Model", { exact: true });
-        const secret = page.getByLabel("Model Secret", { exact: true });
         await name.waitFor();
         // A single-line value is an input, not a resizable textarea.
         assert.equal(await name.evaluate((node) => node.tagName), "INPUT");
@@ -183,11 +179,6 @@ test("Create Agent form fields", async (t) => {
           error: "Model is required.",
           help: "Codex model ID without the codex/ prefix",
         });
-        await assertFieldError(page, secret, {
-          name: "Model Secret",
-          error: "Model Secret is required.",
-          help: "Model API key; stored as a Secret when you create the Agent",
-        });
         // The Preset group's own alert stays empty: the errors are under the fields.
         assert.equal(
           await page.getByRole("group", { name: "Preset" }).getByRole("alert").textContent(),
@@ -207,12 +198,6 @@ test("Create Agent form fields", async (t) => {
         await page.getByRole("button", { name: "Use Preset", exact: true }).click();
         assert.equal(await focusedId(page), await model.getAttribute("id"));
         assert.deepEqual(await invalidEvents(), []);
-        // A field another choice turns off loses its error: an existing Secret replaces the typed one.
-        await page
-          .getByLabel("Secret source for Model Secret", { exact: true })
-          .selectOption("existing");
-        assert.equal(await errorPlacement(secret), null);
-        assert.equal(await secret.getAttribute("aria-invalid"), null);
       },
     );
   }
@@ -298,33 +283,30 @@ test("Create Agent form fields", async (t) => {
   );
 
   await t.test(
-    "the Create Secret dialog checks its fields without the browser bubble",
+    "the Credential Source dialog checks required fields without the browser bubble",
     async (t) => {
-      const namespace = await fixture.createNamespace("Secret fields", { ready: true });
+      const namespace = await fixture.createNamespace("Source fields", { ready: true });
       const { page } = await newPage(t, fixture, { browser });
       const invalidEvents = await countInvalidEvents(page);
-      await routeInstallationWithoutProvisioning(page, fixture);
       const requests = apiRequests(page, fixture.origin);
-      await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-      await useDefaultPreset(page);
-      await waitForCreateFormReads(page);
-      await openCreateSecretDialog(page, "API key Secret");
-      const dialog = page.getByRole("dialog", { name: "Create model credential Secret" });
-      const name = dialog.getByLabel("Name", { exact: true });
-      const value = dialog.getByLabel("Value", { exact: true });
-      await name.fill("  ");
-      await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
+      await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
+      await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Create Credential Source", exact: true });
+      await dialog
+        .getByLabel("Preset or Connection Template", { exact: true })
+        .selectOption("model:openai");
+      const name = dialog.getByLabel("Source name", { exact: true });
+      const value = dialog.getByLabel("Credential value", { exact: true });
+      await dialog.getByRole("button", { name: "Create Source", exact: true }).click();
       assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
       assert.equal(await focusedId(page), await name.getAttribute("id"));
       await assertFieldError(page, name, {
-        name: "Name",
-        error: "Name is required.",
-        help: "Unique within this Namespace.",
+        name: "Source name",
+        error: "Source name is required.",
       });
       await assertFieldError(page, value, {
-        name: "Value",
-        error: "Value is required.",
-        help: "Stored as a Namespace Secret. The value is never read back.",
+        name: "Credential value",
+        error: "Credential value is required.",
       });
       assert.deepEqual(nonAuthWriteRequests(requests), []);
     },
@@ -373,12 +355,13 @@ test("Share Agent checks its fields without the browser bubble", async (t) => {
   assert.deepEqual(await invalidEvents(), []);
 });
 
-// Choosing a Secret from the picker fires no input event, so the picker clears its own "is
-// required" error; without that, the stale error and aria-invalid stayed under the field after a
-// refused Create (finding 1983).
-test("choosing a model credential Secret by click clears its required error", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Picker fields", presets);
-  await fixture.createSecret(namespace.id, "Picked model key", "synthetic-picked-key");
+// Selecting Add new credential clears the Source picker's required error before a write.
+test("choosing a model credential clears its required error", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(
+    t,
+    "Picker fields",
+    modelPresets,
+  );
   const { page } = await newPage(t, fixture, { browser });
   const invalidEvents = await countInvalidEvents(page);
   await routeInstallationWithoutProvisioning(page, fixture);
@@ -387,22 +370,16 @@ test("choosing a model credential Secret by click clears its required error", as
   await useDefaultPreset(page);
   await waitForCreateFormReads(page);
   await page.getByLabel("Agent name", { exact: true }).fill("Picker Agent");
-  const picker = page.getByLabel("API key Secret", { exact: true });
+  const picker = page.getByLabel("Model credential", { exact: true });
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-  assert.equal(await focusedId(page), "provider-credential-secret");
   await assertFieldError(page, picker, {
-    name: "API key Secret",
-    error: "API key Secret is required.",
+    name: "Model credential",
+    error: "Model credential is required.",
   });
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-  // A click opens the list; picking by pointer types nothing into the field.
-  await picker.click();
-  await page.getByRole("option", { name: "Picked model key", exact: true }).click();
-  await page.getByText("Secret selected. Create Agent binds it.", { exact: true }).waitFor();
-  assert.equal(await picker.getAttribute("aria-invalid"), null, "aria-invalid cleared");
-  assert.equal((await accessible(page, picker)).invalid, "false");
+  await picker.selectOption("new");
   assert.equal(await errorPlacement(picker), null, "the required error is gone");
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
 // No shipped form needs these two today: every form's own submit handler checks its fields
@@ -483,204 +460,58 @@ test("the shared submit check stops a failing form and opens the collapsed secti
   });
 });
 
-// The required Secret picker as the console's check leaves it: the error names the label the
-// page shows (finding 1987), and the list stays closed so it does not cover that error (finding
-// 1988). Click, typing and ArrowDown still open it.
-const pickerState = (control: Locator) =>
-  control.evaluate((node) => {
-    const error = globalThis.document.getElementById(`${node.id}-error`);
-    const listboxId = node.getAttribute("aria-controls");
-    const listbox = listboxId && globalThis.document.getElementById(listboxId);
-    if (!listbox || !error) {
-      throw new Error(`Missing listbox or error for ${node.id}`);
-    }
-    const box = error.getBoundingClientRect();
-    const top = globalThis.document.elementFromPoint(box.left + 4, box.top + box.height / 2);
-    return {
-      expanded: node.getAttribute("aria-expanded"),
-      listboxHidden: listbox.hidden,
-      errorOnTop: error.contains(top),
-      focused: globalThis.document.activeElement === node,
-    };
-  });
-
-const closedPicker = { expanded: "false", listboxHidden: true, errorOnTop: true, focused: true };
-
 for (const viewport of consoleViewports) {
-  test(`Create Agent's required Secret error names its field and stays in sight at ${viewport.width}px`, async (t) => {
-    const { fixture, namespace } = await createReadyConsoleNamespace(t, "Picker label", presets);
-    await fixture.createSecret(namespace.id, "Label model key", "synthetic-label-key");
+  test(`Create Agent names a missing model credential at ${viewport.width}px`, async (t) => {
+    const { fixture, namespace } = await createReadyConsoleNamespace(
+      t,
+      "Credential label",
+      modelPresets,
+    );
     const { page } = await newPage(t, fixture, { browser, context: { viewport } });
-    const invalidEvents = await countInvalidEvents(page);
     await routeInstallationWithoutProvisioning(page, fixture);
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
     await useDefaultPreset(page);
     await waitForCreateFormReads(page);
-    await page.getByLabel("Agent name", { exact: true }).fill("Picker Label Agent");
-    // A valid picker still opens on focus alone, as Tab gives it (#2922; finding 2076).
-    const apiKey = page.getByLabel("API key Secret", { exact: true });
-    await apiKey.focus();
-    assert.equal(await apiKey.getAttribute("aria-expanded"), "true");
-    assert.equal(
-      await apiKey.evaluate((node) => {
-        const id = node.getAttribute("aria-controls");
-        return id && globalThis.document.getElementById(id)?.hidden;
-      }),
-      false,
-      "its list shows",
-    );
-    await apiKey.press("Escape");
-    assert.equal(await apiKey.getAttribute("aria-expanded"), "false");
-    const create = page.getByRole("button", { name: "Create Agent", exact: true });
-    await create.click();
-    assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-    await assertFieldError(page, apiKey, {
-      name: "API key Secret",
-      error: "API key Secret is required.",
+    await page.getByLabel("Agent name", { exact: true }).fill("Credential Agent");
+    const picker = page.getByLabel("Model credential", { exact: true });
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await assertFieldError(page, picker, {
+      name: "Model credential",
+      error: "Model credential is required.",
     });
-    assert.deepEqual(await pickerState(apiKey), closedPicker);
-    // Another method renames the field; the shown error follows, and a second check uses it.
-    await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
-    const token = page.getByLabel("Service account token Secret", { exact: true });
-    await assertFieldError(page, token, {
-      name: "Service account token Secret",
-      error: "Service account token Secret is required.",
-    });
-    await create.click();
-    await assertFieldError(page, token, {
-      name: "Service account token Secret",
-      error: "Service account token Secret is required.",
-    });
-    assert.deepEqual(await pickerState(token), closedPicker);
+    assert.equal(await focusedId(page), await picker.getAttribute("id"));
+    await picker.selectOption("new");
+    assert.equal(await errorPlacement(picker), null);
+    assert.equal(await page.getByLabel("API key", { exact: true }).isVisible(), true);
     assert.deepEqual(nonAuthWriteRequests(requests), []);
-    // Click, ArrowDown and typing still open the list.
-    await token.click();
-    assert.equal(await token.getAttribute("aria-expanded"), "true");
-    await token.press("Escape");
-    assert.equal(await token.getAttribute("aria-expanded"), "false");
-    await token.press("ArrowDown");
-    assert.equal(await token.getAttribute("aria-expanded"), "true");
-    await token.press("Escape");
-    await token.pressSequentially("Label");
-    assert.equal(await token.getAttribute("aria-expanded"), "true");
-    await page.getByRole("option", { name: "Label model key", exact: true }).click();
-    await page.getByText("Secret selected. Create Agent binds it.", { exact: true }).waitFor();
-    assert.equal(await errorPlacement(token), null, "the required error is gone");
   });
 }
 
-// A Create Secret refusal other than a name conflict disables the submit while it runs; the
-// refusal then takes focus inside the dialog, in view, instead of the page behind it (finding
-// 1989).
-for (const viewport of consoleViewports) {
-  test(`a refused Create Secret keeps focus in the dialog, on the refusal, at ${viewport.width}px`, async (t) => {
-    const { fixture, namespace } = await createReadyConsoleNamespace(t, "Secret refusals", presets);
-    const { page } = await newPage(t, fixture, { browser, context: { viewport } });
-    await routeInstallationWithoutProvisioning(page, fixture);
-    let refusal = apiErrorResponse(409, "NAMESPACE_NOT_READY", "refused");
-    await page.route(`**/namespaces/${namespace.id}/secrets`, (route, request) =>
-      request.method() === "POST" ? route.fulfill(refusal) : route.fallback(),
-    );
-    await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await useDefaultPreset(page);
-    await waitForCreateFormReads(page);
-    await openCreateSecretDialog(page, "API key Secret");
-    const dialog = page.getByRole("dialog", { name: "Create model credential Secret" });
-    await dialog.getByLabel("Value", { exact: true }).fill("synthetic-refused-value");
-    const focusedRefusal = () =>
-      page.evaluate(() => {
-        const active = globalThis.document.activeElement;
-        if (!active) {
-          throw new Error("Expected a focused refusal");
-        }
-        const box = active.getBoundingClientRect();
-        return {
-          inDialog: Boolean(active.closest("dialog[open]")),
-          role: active.getAttribute("role"),
-          text: active.textContent,
-          inView: box.top >= 0 && box.bottom <= globalThis.innerHeight,
-        };
-      });
-    // The Secret API never answers 429: a rate limit in front of it (an ingress or proxy) does,
-    // with its own page and no API envelope.
-    const cases = [
-      [apiErrorResponse(409, "NAMESPACE_NOT_READY", "refused"), CONSOLE_NAMESPACE_NOT_READY],
-      [apiErrorResponse(403, "FORBIDDEN", "refused"), SECRET_CREATE_DENIED],
-      [proxyErrorResponse(429), "Too many requests. Wait before trying again."],
-    ] as const;
-    // While the request runs, every control that could change or reveal the value is disabled.
-    const pending = await holdRequests(t, page, `**/namespaces/${namespace.id}/secrets`, {
-      once: true,
-      method: "POST",
-      fulfill: apiErrorResponse(409, "NAMESPACE_NOT_READY", "refused"),
-    });
-    await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-    await pending.requested;
-    for (const control of [
-      dialog.getByRole("button", { name: "Create Secret", exact: true }),
-      dialog.getByRole("button", { name: "Show value", exact: true }),
-      dialog.getByLabel("Name", { exact: true }),
-      dialog.getByLabel("Value", { exact: true }),
-    ]) {
-      assert.equal(await control.isDisabled(), true, "disabled while creating");
-    }
-    pending.release();
-    await dialog.getByRole("alert").filter({ hasText: cases[0][1] }).waitFor();
-    for (const [response, text] of cases) {
-      const { status } = response;
-      refusal = response;
-      await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-      await dialog.getByRole("alert").filter({ hasText: text }).waitFor();
-      const focused = await focusedRefusal();
-      assert.equal(focused.inDialog, true, `${status}: focus stays in the dialog`);
-      assert.equal(focused.role, "alert", `${status}: on the refusal`);
-      assert.ok(focused.text.startsWith(text), `${status}: ${focused.text}`);
-      assert.equal(focused.inView, true, `${status}: in view`);
-    }
-    // A name conflict shows the API's sentence and still puts focus on Name to change it.
-    refusal = apiErrorResponse(409, "RESOURCE_CONFLICT", SECRET_NAME_CONFLICT);
-    await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-    await dialog.getByRole("alert").filter({ hasText: SECRET_NAME_CONFLICT }).waitFor();
-    assert.equal(
-      await focusedId(page),
-      await dialog.getByLabel("Name", { exact: true }).getAttribute("id"),
-    );
-    // A conflict that names no reason, either with no message at all (a body without the API's
-    // envelope) or with the API's generic text, keeps the dialog's name and Namespace guidance
-    // instead of the generic "Refresh, then try again" (review of #3690).
-    const unexplained =
-      "Secret creation conflicted. A Secret with this name may already exist in this Namespace. Check the name and Namespace state before trying again.";
-    for (const response of [
-      proxyErrorResponse(409),
-      apiErrorResponse(409, "RESOURCE_CONFLICT", RESOURCE_CONFLICT),
-    ]) {
-      refusal = response;
-      await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-      await dialog.getByRole("alert").filter({ hasText: unexplained }).waitFor();
-      assert.equal(await dialog.getByText(/Refresh, then try again/).count(), 0);
-      assert.equal(await dialog.getByText(SECRET_NAME_CONFLICT).count(), 0);
-    }
-    // An unknown outcome disables Name, Value and the submit, so its message takes focus like a
-    // refusal (finding 2075). It is last: the dialog refuses another try until a refresh.
-    refusal = apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "refused");
-    const unknown = "Secret creation outcome could not be confirmed. Refresh before trying again.";
-    await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-    await dialog.getByRole("alert").filter({ hasText: unknown }).waitFor();
-    const focused = await focusedRefusal();
-    assert.equal(focused.inDialog, true, "503: focus stays in the dialog");
-    assert.equal(focused.role, "alert", "503: on the message");
-    assert.ok(focused.text.startsWith(unknown), `503: ${focused.text}`);
-    assert.equal(focused.inView, true, "503: in view");
-    for (const control of [
-      dialog.getByRole("button", { name: "Create Secret", exact: true }),
-      dialog.getByRole("button", { name: "Show value", exact: true }),
-      dialog.getByLabel("Name", { exact: true }),
-      dialog.getByLabel("Value", { exact: true }),
-    ]) {
-      assert.equal(await control.isDisabled(), true, "503: no other try until a refresh");
-    }
-    // The value the outcome may have stored is not kept in the page.
-    assert.equal(await dialog.getByLabel("Value", { exact: true }).inputValue(), "");
+test("a refused Source creation clears the write-only value and prevents another submission", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Source refusal", presets);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Create Credential Source", exact: true });
+  await dialog
+    .getByLabel("Preset or Connection Template", { exact: true })
+    .selectOption("model:openai");
+  await dialog.getByLabel("Source name", { exact: true }).fill("Refused key");
+  const value = dialog.getByLabel("Credential value", { exact: true });
+  await value.fill("synthetic-refused-value");
+  const pending = await holdRequests(t, page, `**/namespaces/${namespace.id}/credential-sources`, {
+    once: true,
+    method: "POST",
+    fulfill: apiErrorResponse(403, "FORBIDDEN", "refused"),
   });
-}
+  const submit = dialog.getByRole("button", { name: "Create Source", exact: true });
+  await submit.click();
+  await pending.requested;
+  assert.equal(await submit.isDisabled(), true);
+  assert.equal(await value.isDisabled(), true);
+  pending.release();
+  await dialog.getByText("Source not confirmed", { exact: true }).waitFor();
+  assert.equal(await value.inputValue(), "");
+  assert.equal(await submit.isDisabled(), true);
+});

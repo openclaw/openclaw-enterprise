@@ -16,6 +16,7 @@ import { createInstallationDriverConfiguration } from "../helpers/installation-d
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   createInjectedControllerFixture,
+  enrollStaticSource,
   injectedRequest,
   readyNamespaceFixture,
 } from "./occ-api-injected-fixture.ts";
@@ -151,6 +152,7 @@ test("SSH Compute deployment refuses an enabled channel without an installed Cha
     return fixture.request(
       "POST",
       `/namespaces/${namespace.id}/agents/${agent.body.data.id}/deploy`,
+      { body: { development: true } },
     );
   };
   // Without the Slack Driver, an Agent with Slack enabled records no revision.
@@ -168,6 +170,7 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
   const computeDriver = createReadyComputeDriver("compute-provisioning-no-channels", {
     agentProvisioning: { executionModes: ["dedicated"] },
     validateAgentProvisioning() {},
+    validateHarnessAuth() {},
     async provisionAgentRuntimeCredentials() {
       return { transportConfigured: true };
     },
@@ -199,13 +202,16 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
   );
   const controller = fixture.controller;
   assert(controller, "bootstrap must create the controller");
-  const harnessSecret = await controller.createSecret(fixture.principal.id, {
-    namespaceId: namespace.id,
-    name: "provisioning-model-key",
-    value: "synthetic-model-key",
-  });
+  const { source } = await enrollStaticSource(
+    fixture,
+    namespace.id,
+    "provisioning-model-key",
+    "synthetic-model-key",
+    "openai",
+  );
   const provision = (enabled: boolean, requestId: string) =>
     controller.provisionAgent(fixture.principal.id, {
+      development: true,
       namespaceId: namespace.id,
       requestId,
       name: requestId,
@@ -218,7 +224,7 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
           channels: { slack: { enabled, mode: "socket" } },
         },
       },
-      harnessAuth: { method: "api_key", source: harnessSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.id },
     });
   // The worker that would deploy this Agent has no Channel Drivers, so the API refuses the
   // request before anything is stored or queued.

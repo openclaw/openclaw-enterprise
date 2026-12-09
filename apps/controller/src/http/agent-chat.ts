@@ -5,6 +5,8 @@ import { request as httpsRequest } from "node:https";
 import { once } from "node:events";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AuditEventFactory, AuditSink } from "@openclaw-enterprise/audit";
+import type { AuditEvent, AuditContentKind } from "@openclaw-enterprise/contracts";
+import { ProtectedChatOutput } from "./protected-chat-output.ts";
 import { AgentChatAccessUnavailableError, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
 import type { RequestContext } from "./types.ts";
@@ -75,6 +77,16 @@ interface AgentChatOptions {
   readonly reauthenticate: () => Promise<void>;
   readonly permissionCheckUnavailable: () => void;
   readonly auditFailure: (error: unknown) => void;
+  readonly observeContent?: (
+    event: AuditEvent,
+    items: readonly {
+      kind: AuditContentKind;
+      value: unknown;
+      available?: boolean;
+      partial?: boolean;
+    }[],
+  ) => boolean;
+  readonly captureMaximum?: (namespaceId: string) => number | undefined;
   readonly abort?: AbortController;
 }
 
@@ -211,47 +223,62 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     const startedAt = new Date().toISOString();
     const messageCount = (body.messages as unknown[]).length;
     let completionIdHash: string | undefined;
+    const maximum = options.captureMaximum?.(agent.namespaceId);
+    const output = maximum === undefined ? undefined : new ProtectedChatOutput(maximum);
+    let observedOutput: { available: boolean; value: unknown; partial?: boolean } = {
+      available: false,
+      value: undefined,
+    };
     const audit = async (outcome: "admitted" | "completed" | "interrupted" | "failed") => {
-      await options.auditSink.append(
-        options.factory.create({
-          installationId: options.installationId,
-          namespaceId: agent.namespaceId,
-          kind: "mutation",
-          source: "occ",
-          actor: {
-            principalId: context.actorId,
-            kind: principalKind,
-            issuer: context.issuer,
-            subject: context.subject,
-          },
+      const event = options.factory.create({
+        installationId: options.installationId,
+        namespaceId: agent.namespaceId,
+        kind: "mutation",
+        source: "occ",
+        actor: {
+          principalId: context.actorId,
+          kind: principalKind,
+          issuer: context.issuer,
+          subject: context.subject,
+        },
+        resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
+        authorization: {
+          principalId: context.actorId,
+          action: "operate",
           resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
-          authorization: {
-            principalId: context.actorId,
-            action: "operate",
-            resource: { kind: "agent", id: agent.id, namespaceId: agent.namespaceId },
-          },
-          action: `openclaw.agents.chat.${outcome}`,
-          outcome: outcome === "admitted" || outcome === "completed" ? "success" : "failure",
-          requestId: request.id,
-          ...(checkUnavailable ? { reasonCode: "PERMISSION_CHECK_UNAVAILABLE" } : {}),
-          admissionDecisionId: context.admissionDecisionId,
-          details: {
-            revisionId: revision.id,
-            authenticationMethod: admission.method,
-            streaming: body.stream === true,
-            messageCount,
-            startedAt,
-            ...(outcome === "admitted" ? {} : { finishedAt: new Date().toISOString() }),
-            ...(outcome !== "admitted" && completionIdHash !== undefined
-              ? { completionIdHash }
-              : {}),
-            ...(admission.method === "api_key" && admission.serviceKeyId !== undefined
-              ? { actorServiceKeyId: admission.serviceKeyId }
-              : {}),
-            executionOutcome: outcome === "interrupted" ? "uncertain" : outcome,
-          },
-        }),
-      );
+        },
+        action: `openclaw.agents.chat.${outcome}`,
+        outcome: outcome === "admitted" || outcome === "completed" ? "success" : "failure",
+        requestId: request.id,
+        ...(checkUnavailable ? { reasonCode: "PERMISSION_CHECK_UNAVAILABLE" } : {}),
+        admissionDecisionId: context.admissionDecisionId,
+        details: {
+          revisionId: revision.id,
+          authenticationMethod: admission.method,
+          streaming: body.stream === true,
+          messageCount,
+          startedAt,
+          ...(outcome === "admitted" ? {} : { finishedAt: new Date().toISOString() }),
+          ...(outcome !== "admitted" && completionIdHash !== undefined ? { completionIdHash } : {}),
+          ...(admission.method === "api_key" && admission.serviceKeyId !== undefined
+            ? { actorServiceKeyId: admission.serviceKeyId }
+            : {}),
+          executionOutcome: outcome === "interrupted" ? "uncertain" : outcome,
+        },
+      });
+      const item =
+        outcome === "admitted"
+          ? { kind: "http_message_list" as const, value: body.messages }
+          : {
+              kind: "message_output" as const,
+              ...(outcome === "completed"
+                ? observedOutput
+                : { available: false, value: undefined }),
+            };
+      if (options.observeContent?.(event, [item])) {
+        return;
+      }
+      await options.auditSink.append(event);
     };
     if (abort.signal.aborted) {
       throw abort.signal.reason;
@@ -260,7 +287,6 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       await audit("admitted");
     } catch (error) {
       options.auditFailure(error);
-      throw dependencyUnavailable();
     }
     terminalAudit = () => audit(result);
     if (abort.signal.aborted) {
@@ -364,6 +390,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       let eventPrefix = "";
       let nativeStreamError = false;
       for await (const chunk of response) {
+        output?.push(chunk);
         if (abort.signal.aborted) {
           throw dependencyUnavailable();
         }
@@ -403,6 +430,9 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       await verifyCurrentAdmission();
       finished = true;
       result = response.statusCode === 200 && !nativeStreamError ? "completed" : "failed";
+      if (result === "completed") {
+        observedOutput = output?.finish(streaming) ?? observedOutput;
+      }
       await recordTerminalAudit();
       reply.raw.end(pending);
     } catch {

@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { openShellLogDecision } from "../../apps/controller/src/drivers/sandbox/openshell/log-decisions.ts";
@@ -100,7 +101,7 @@ function sandboxRecord(
   fields: Partial<OpenShellSandboxResponse>,
 ): OpenShellSandboxResponse {
   return {
-    name: "sb-x",
+    name: "oc-x",
     labels: {},
     annotations: { "openclaw.dev/revision-id": revisionId },
     serviceUrls: {},
@@ -109,8 +110,8 @@ function sandboxRecord(
 }
 
 /**
- * A gateway client that only answers the reads `GetSandboxLogs` and `GetSandbox` (from
- * `state.sandbox`, absent by default). Every other member is recorded and fails.
+ * A gateway client that only answers log and observation reads.
+ * The Sandbox record is absent by default. All mutation calls fail.
  */
 function logOnlyGatewayClient(retainUntimed = false) {
   const state: {
@@ -163,6 +164,14 @@ function logOnlyGatewayClient(retainUntimed = false) {
       if (property === "getSandboxLogs" || property === "getSandbox") {
         return target[property];
       }
+      if (property === "getPolicyStatus") {
+        return async () => ({
+          version: 1,
+          activeVersion: 1,
+          state: "POLICY_STATUS_LOADED",
+          policy: {},
+        });
+      }
       return () => {
         throw new Error(`The log path reached the OpenShell ${String(property)} RPC.`);
       };
@@ -179,15 +188,14 @@ function openShellSandboxDriver(gatewayClient: OpenShellGatewayClient) {
         ? Reflect.get(namespaceProtocol, property)
         : Reflect.get(target, property),
   });
-  return new OpenShellSandboxDriver(
+  return new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
@@ -484,7 +492,7 @@ test("sandbox log pages never contain planted credentials from command lines or 
   assertSensitiveValuesAbsent(download.text, "sandboxDownload", values);
   assertLogSecurityCondition(download.status === 200, "sandboxDownload", "status");
   assertLogSecurityCondition(
-    /^# agent=\S+ revision=\S+ source=sandbox sandbox=sb-[0-9a-f]+ /.test(download.text),
+    /^# agent=\S+ revision=\S+ source=sandbox sandbox=oc-[0-9a-f]+ /.test(download.text),
     "sandboxDownload",
     "header",
   );
@@ -498,7 +506,7 @@ test("sandbox log pages never contain planted credentials from command lines or 
     "sandboxPage",
     "metadata",
   );
-  assertLogSecurityCondition(/^sb-[0-9a-f]+$/.test(first.sandbox), "sandboxPage", "metadata");
+  assertLogSecurityCondition(/^oc-[0-9a-f]+$/.test(first.sandbox), "sandboxPage", "metadata");
   assert.equal(first.lines, 1000);
   assertLogSecurityCondition(
     logs.data.stream?.sandbox === first.sandbox,
@@ -1004,7 +1012,7 @@ test("a lost OpenShell Harness Sandbox is reported by the runtime description an
   }
   const read = sandboxRequest(gateway.requests.find((request) => "getSandbox" in request));
   assert.equal(read.workspace, kubernetesNamespaceName(target.namespace.id));
-  assert.match(read.name, /^sb-[0-9a-f]+$/);
+  assert.match(read.name, /^oc-[0-9a-f]+$/);
 
   // An unreadable record is unknown; the gateway's error text never reaches the caller.
   gateway.state.sandboxError = Object.assign(new Error("permission denied: sandbox:read secret"), {
@@ -1053,8 +1061,8 @@ test("a lost OpenShell Harness Sandbox is reported by the runtime description an
     { component: "agent", check: "sandbox", state: "unknown", checkedAt: undefined },
   );
 
-  // Observation reads only; nothing else in OpenShell was touched.
-  assert.deepEqual([...new Set(gateway.touched)], ["getSandbox"]);
+  // Observation reads only; managed readiness confirms the active policy.
+  assert.deepEqual([...new Set(gateway.touched)], ["getSandbox", "getPolicyStatus"]);
 });
 
 // Nothing restarts a lost Sandbox (finding 2152): after a node restart OpenShell can leave the
@@ -1162,7 +1170,7 @@ test("an Agent reader sees a stopped OpenShell Sandbox; an unreadable record is 
   assert.deepEqual(denials, [{ action: "read", kind: "agent", id: sibling.agent.id }]);
   assert.equal(gateway.requests.length, siblingReads);
 
-  // A stopped Agent's Sandbox is removed by design, so it is not read or reported.
+  // With no active revision, the retained Sandbox is not read or reported.
   const stop = await fixture.request(
     "POST",
     `/namespaces/${target.namespace.id}/agents/${target.agent.id}/stop`,
@@ -1170,7 +1178,7 @@ test("an Agent reader sees a stopped OpenShell Sandbox; an unreadable record is 
   assert.equal(stop.status, 202, stop.text);
   assert.deepEqual((await read(reader.session)).data, { status: "unobserved" });
   assert.equal(gateway.requests.length, reads);
-  assert.deepEqual([...new Set(gateway.touched)], ["getSandbox"]);
+  assert.deepEqual([...new Set(gateway.touched)], ["getSandbox", "getPolicyStatus"]);
 });
 
 test("a crash-looping OpenShell Harness is reported as restarting, not starting", async () => {
@@ -1346,48 +1354,6 @@ test("the OpenShell Sandbox Driver observes only its own dedicated revisions", a
 // Finding 1127: Compute admits a revision's workspace-node relay to its Agent
 // Gateway by the labels the Driver returns; OpenShell's supervisor Pod carries the
 // Sandbox's gateway-minted ID, not the Sandbox name Compute could derive.
-test("the OpenShell Sandbox Driver names only its own revision's supervisor as the workspace-node peer", async () => {
-  const { gateway, driver, context, foreignOwner, embedded } = await driverUnderTest();
-  for (const foreign of [...foreignOwner, embedded]) {
-    await assert.rejects(driver.workspaceNodePeerLabels(foreign), /outside its selected dedicated/);
-  }
-  assert.deepEqual(gateway.requests, [], "a refused lookup reads nothing");
-  // No Sandbox yet: no peer.
-  assert.equal(await driver.workspaceNodePeerLabels(context), undefined);
-  const name = sandboxRequest(gateway.requests[0]).name;
-  assert.equal(name, driver.harnessResource(context).resourceName);
-  const sandboxId = "0f4c1d0e-7b7e-4a55-9a64-3c1e0f5d2b11";
-  gateway.state.sandbox = sandboxRecord(context.revision.id, {
-    name,
-    id: sandboxId,
-    phase: "SANDBOX_PHASE_READY",
-  });
-  assert.deepEqual(await driver.workspaceNodePeerLabels(context), {
-    "openshell.ai/sandbox-id": sandboxId,
-    "openshell.ai/boundary-role": "supervisor",
-  });
-  // Another revision's Sandbox, or one without a usable ID, is refused.
-  gateway.state.sandbox = {
-    ...gateway.state.sandbox,
-    annotations: { "openclaw.dev/revision-id": "rev_other" },
-  };
-  await assert.rejects(
-    driver.workspaceNodePeerLabels(context),
-    /without exact AgentRevision ownership/,
-  );
-  for (const id of [undefined, "", "not a label value", "x".repeat(64)]) {
-    gateway.state.sandbox = sandboxRecord(context.revision.id, {
-      name,
-      ...(id === undefined ? {} : { id }),
-    });
-    await assert.rejects(
-      driver.workspaceNodePeerLabels(context),
-      /no ID usable as a supervisor Pod label/,
-    );
-  }
-  assert.deepEqual([...new Set(gateway.touched)], ["getSandbox"]);
-});
-
 test("without a log-reading Sandbox Driver the sandbox source is absent", async () => {
   const fixture = await createRuntimeLogFixture();
   const target = checkedTarget(await fixture.deployAgent("no-sandbox"));

@@ -34,8 +34,7 @@ process startup procedures.
 - `NODE_ENV=development` or `NODE_ENV=production` and the application-role
   `OCC_DATABASE_URL`.
 - In production, the shared absolute `OCC_CONFIG_PATH` to trusted Installation
-  startup YAML selecting approved IAM, Compute, and Configuration Drivers and the
-  bundled Kubernetes Secret Driver.
+  startup YAML with the [required Driver selections](drivers/selection.md#supported-selections).
 
 The worker does not support process-local state. Never start it with migration or
 PostgreSQL administrator credentials.
@@ -60,8 +59,9 @@ processes must use the same migrated PostgreSQL database.
 ## Startup and readiness contract
 
 Both processes resolve the persisted singleton Installation internally. Their
-YAML selects approved IAM, Compute, and Configuration Drivers and the bundled
-Kubernetes Secret Driver. Reviewed bundled and installed implementations are
+YAML selects approved IAM, Compute, and Configuration Drivers. It also requires
+the Kubernetes Secret Driver unless OpenShell TokenService owns credentials.
+Reviewed bundled and installed implementations are
 available according to the [Driver selection reference](drivers/selection.md#supported-selections).
 Driver-owned closed schemas are validated before construction;
 missing files, unknown fields, unavailable implementations, or plaintext
@@ -287,8 +287,7 @@ A prepared repository App key that cannot sign stops the worker with
   `OCC_DATABASE_URL` to the migrated application's `postgresql:` connection.
 - **Worker mode is rejected:** Set `NODE_ENV=development` or
   `NODE_ENV=production` explicitly. Production additionally requires valid
-  trusted startup YAML selecting approved Drivers, including the bundled
-  Kubernetes Secret Driver.
+  trusted startup YAML selecting approved Drivers.
 - **`AUTHORIZATION_DENIED` or `ACTOR_REVOKED`:** Inspect the initiating actor's
   current role, binding, exact-Namespace Restrictions, and `read` permission on
   any service account captured in the immutable version; see [IAM](authorization.md).

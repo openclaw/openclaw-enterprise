@@ -278,7 +278,7 @@ export function registerQaAgentLifecycleDiagnosticsCases(): void {
           calls.push(`${method} ${path}`);
           if (path === root + "/deploy") {
             assert.equal(agent.stopped, false);
-            assert.deepEqual(body, { harnessOverrides: {} });
+            assert.deepEqual(body, { development: true, harnessOverrides: {} });
             return { id: "rev-1" };
           }
           if (path === revision) {
