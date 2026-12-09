@@ -1859,6 +1859,14 @@ preflight_startup() {
   local preflight_action=${1:-job} expected_migration=${2:-} attempt=. writer_qualifier=''
   ((resume == 0)) || writer_qualifier='additional '
   [[ "$evidence_dir" == "$upgrade_evidence_dir" ]] || attempt=${evidence_dir##*/}
+
+  # Helm's render and dry-run notes stay in private evidence. Never echo their contents.
+  if yaml_json "$candidate_values" 2>/dev/null &&
+    jq -e 'any(.auth.oidc, .auth.google; type == "object" and has("egressCidrs"))' \
+      >/dev/null 2>&1 <<<"$yaml_text"; then
+    progress "WARNING: The chart ignores auth.oidc.egressCidrs and auth.google.egressCidrs. It permits unrestricted egress from API and worker Pods. Verify independent network controls before applying."
+  fi
+
   local suffix secret delete_options
   local drafts='' channel_targets='' drafts_flag=none guarded_migration_id=''
   suffix=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
