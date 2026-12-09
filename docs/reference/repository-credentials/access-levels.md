@@ -282,11 +282,11 @@ denial. Use verified HTTPS: [OpenShell #6138](https://github.com/ai-openshell/op
 tracks plaintext HTTP accepted on inspected port 443.
 `policy.deploymentNetworkGrants: false` disables new admission.
 
-[Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject and
-GET-only Cedar rules. It requires `api.github.com:443` for API access,
-`allowRepositoryAccess: true` and `public-https-443` mode.
-`allowActionsDownloads: false` disables new admission; `pinned-endpoints`
-disables downloads entirely.
+[Stock Strands Box](../drivers/strands-box.md) applies GET-only Cedar rules
+to the whole Agent. Downloads use no GitHub credentials and require an eligible
+repository grant and `public-https-443`. API access requires `api.github.com:443`.
+`policy.deploymentNetworkGrants: false` blocks new admission.
+`pinned-endpoints` blocks downloads.
 
 Rules stay absent while idle and are removed with the repository binding,
 including Stop. Admission-only opt-outs preserve saved grants during recovery
