@@ -953,9 +953,17 @@ const migrationScripts = readFile(join(repositoryRoot, "package.json"), "utf8").
  * @param {import("./postgres-migration-transaction-command-cases.ts").MigrationCommandFlag | "--check-for-installation" | "--apply-for-installation" | "--require-current-for-installation"} [flag]
  * @param {RegExp} [refusal]
  * @param {string} [installationId]
+ * @param {RegExp} [forbiddenReceiptValues]
  * @returns {Promise<import("./postgres-migration-transaction-command-cases.ts").MigrationCommandResult>}
  */
-async function runHistoryCommand(db, mode = "development", flag, refusal, installationId) {
+async function runHistoryCommand(
+  db,
+  mode = "development",
+  flag,
+  refusal,
+  installationId,
+  forbiddenReceiptValues,
+) {
   const script = (await migrationScripts)[
     mode === "production" ? "db:migrate:production" : "db:migrate"
   ];
@@ -1011,6 +1019,7 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     const stderr = error instanceof Error && "stderr" in error ? error.stderr : undefined;
     const output = `${stdout ?? ""}\n${stderr ?? ""}`;
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_UNSUPPORTED"')) {
+      assert.ok(!forbiddenReceiptValues?.test(output), "Receipt values leaked in command output.");
       if (refusal !== undefined) {
         assert.match(output, refusal);
       }
@@ -8108,7 +8117,7 @@ test(
       manifest.entries.slice(59).map(({ sha256, when }) => [sha256, when]),
     );
 
-    // A valid first and last receipt cannot vouch for the interior 0061 receipt.
+    // Valid first and last receipts cannot vouch for the intervening history.
     // Start each fault from accepted history so rejection cannot pass merely because
     // a retired preview hash was already unsupported.
     const middle = completed.receipts.at(-3);
@@ -8128,6 +8137,22 @@ test(
         assert.deepEqual(receipts[0], completed.receipts[0]);
         assert.deepEqual(receipts.at(-1), completed.receipts.at(-1));
         await assertHistoryRefused(db, receiptRefusal);
+        if (label === "changed interior hash") {
+          // Ledger IDs have gaps. The Provider lineage first diverges at position 15.
+          const position = completed.receipts.length - 2;
+          const details = new RegExp(
+            `Canonical history first differs at receipt ${position}\\. Provider history first differs at receipt 15\\.`,
+          );
+          const values = new RegExp(
+            `\\b(?:${middle.id}|${middle.created_at}|${middle.hash}|${preview[1]})\\b`,
+          );
+          const snapshot = await historySnapshot(db);
+          assert.deepEqual(
+            await runHistoryCommand(db, "production", "--check", details, undefined, values),
+            { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" },
+          );
+          assert.deepEqual(await historySnapshot(db), snapshot);
+        }
         assert.deepEqual(await canonicalData(db), upgradedData);
         await db.migrator.query(
           `INSERT INTO drizzle.__drizzle_migrations(id,hash,created_at) VALUES($1,$2,$3)
