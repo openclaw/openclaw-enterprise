@@ -130,20 +130,6 @@ async function upgradeWithLookup(
           { name: "jobs", singularName: "job", namespaced: true, kind: "Job", verbs: ["get"] },
         ],
       };
-    } else if (path === "/apis/apps/v1") {
-      value = {
-        kind: "APIResourceList",
-        groupVersion: "apps/v1",
-        resources: [
-          {
-            name: "deployments",
-            singularName: "deployment",
-            namespaced: true,
-            kind: "Deployment",
-            verbs: ["get"],
-          },
-        ],
-      };
     } else if (
       path === "/api/v1/namespaces/openclaw-system/configmaps/openclaw-enterprise-audit-archive"
     ) {

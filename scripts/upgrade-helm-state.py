@@ -258,9 +258,8 @@ def resolve_archive(directory, candidate, release, namespace, kubeconfig, contex
     require(isinstance(manifest, str), "archive predecessor has no release manifest")
     objects = documents(manifest.encode()) if manifest.strip() else []
     records = archive_resources(objects, "ConfigMap")
-    deployments = archive_resources(objects, "Deployment")
-    require(len(records) + len(deployments) <= 1, "archive predecessor contains duplicate identities")
-    active = records[0] if records else deployments[0] if deployments else None
+    require(len(records) <= 1, "archive predecessor contains duplicate identities")
+    active = records[0] if records else None
     if configured is None and active is None:
         return  # An untouched legacy release stays disabled, including --reuse-values.
     archive = dict(configured or {})
@@ -274,22 +273,8 @@ def resolve_archive(directory, candidate, release, namespace, kubeconfig, contex
         labels = active["metadata"].get("labels", {})
         require(archive_labels_match(labels, release),
                 "archive predecessor ownership is unconfirmed")
-        if records:
-            identity = active.get("data", {})
-            check_live_archive_record(active, release, kubeconfig, context, namespace)
-        else:
-            annotations = active["metadata"].get("annotations", {})
-            pod = active["spec"]["template"]["spec"]
-            volumes = [volume for volume in pod.get("volumes", []) if volume.get("name") == "archive"]
-            writers = [container for container in pod.get("containers", []) if container.get("name") == "writer"]
-            require(len(volumes) == 1 and len(writers) == 1, "archive predecessor writer or claim is unconfirmed")
-            locations = [entry.get("value") for entry in writers[0].get("env", [])
-                         if entry.get("name") == "OCC_AUDIT_ARCHIVE_LOCATION_ID"]
-            require(len(locations) == 1, "archive predecessor location is unconfirmed")
-            identity = {"claim": volumes[0].get("persistentVolumeClaim", {}).get("claimName"),
-                        "locationId": locations[0], "managed": annotations.get("openclaw.dev/archive-claim-managed"),
-                        "size": annotations.get("openclaw.dev/archive-size"),
-                        "storageClass": annotations.get("openclaw.dev/archive-storage-class")}
+        identity = active.get("data", {})
+        check_live_archive_record(active, release, kubeconfig, context, namespace)
         claim, location = identity.get("claim"), identity.get("locationId")
         managed, size, storage_class = identity.get("managed"), identity.get("size"), identity.get("storageClass")
         require(isinstance(claim, str) and re.fullmatch(r"[a-z0-9]([-a-z0-9.]*[a-z0-9])?", claim)

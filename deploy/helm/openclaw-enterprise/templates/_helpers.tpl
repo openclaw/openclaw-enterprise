@@ -13,19 +13,7 @@
 {{- if not (and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm")) -}}{{- fail "the archive identity ConfigMap is not owned by this release" -}}{{- end -}}
 {{- include "openclaw.auditArchive.validateIdentity" (dict "root" . "identity" $record.data) -}}
 {{- $record.data | toJson -}}
-{{- else -}}
-{{- /* Preserve a claim created by an earlier archive chart. */ -}}
-{{- $deployment := lookup "apps/v1" "Deployment" .Release.Namespace "openclaw-enterprise-audit-archive" -}}
-{{- if $deployment -}}
-{{- $labels := $deployment.metadata.labels | default dict -}}
-{{- if and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm") -}}
-{{- $annotations := $deployment.metadata.annotations | default dict -}}
-{{- $claim := "" -}}{{- $location := "" -}}
-{{- range $volume := $deployment.spec.template.spec.volumes -}}{{- if eq $volume.name "archive" -}}{{- $claim = $volume.persistentVolumeClaim.claimName -}}{{- end -}}{{- end -}}
-{{- range $container := $deployment.spec.template.spec.containers -}}{{- if eq $container.name "writer" -}}{{- range $env := $container.env -}}{{- if eq $env.name "OCC_AUDIT_ARCHIVE_LOCATION_ID" -}}{{- $location = $env.value -}}{{- end -}}{{- end -}}{{- end -}}{{- end -}}
-{{- $identity := dict "claim" $claim "locationId" $location "managed" (index $annotations "openclaw.dev/archive-claim-managed") "size" (index $annotations "openclaw.dev/archive-size") "storageClass" (index $annotations "openclaw.dev/archive-storage-class") -}}
-{{- include "openclaw.auditArchive.validateIdentity" (dict "root" . "identity" $identity) -}}{{- $identity | toJson -}}
-{{- end -}}{{- end -}}{{- end -}}{{- end -}}
+{{- end -}}{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.validateIdentity" -}}
 {{- $id := .identity | default dict -}}{{- $root := .root -}}{{- $managed := $id.managed -}}
