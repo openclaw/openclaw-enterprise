@@ -112,10 +112,8 @@ export class ArchiveCapacitySamples {
     }
     return {
       ...status,
-      capacityScope: "filesystem" as const,
       estimatedDaysLeft,
       sampleWindowSeconds: this.window,
-      estimateScope: "controller_process" as const,
     };
   }
 }

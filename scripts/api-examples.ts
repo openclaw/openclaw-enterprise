@@ -1132,10 +1132,8 @@ export const monitoringResponseExamples = {
     archive: {
       ...responseExamples.getInstallationAuditStorageStatus.archive,
       usedBytes: 2147483648,
-      capacityScope: "filesystem",
       estimatedDaysLeft: null,
       sampleWindowSeconds: null,
-      estimateScope: "controller_process",
       progress: null,
     },
   },

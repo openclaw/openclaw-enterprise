@@ -4056,8 +4056,6 @@ Response with Prefer: audit-monitoring=extended
   "data": {
     "archive": {
       "availableBytes": 8589934592,
-      "capacityScope": "filesystem",
-      "estimateScope": "controller_process",
       "estimatedDaysLeft": null,
       "locationId": "primary",
       "progress": null,

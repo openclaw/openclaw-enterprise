@@ -17599,8 +17599,6 @@
                       "data": {
                         "archive": {
                           "availableBytes": 8589934592,
-                          "capacityScope": "filesystem",
-                          "estimateScope": "controller_process",
                           "estimatedDaysLeft": null,
                           "locationId": "primary",
                           "progress": null,
@@ -17831,11 +17829,6 @@
                                     { "type": "null" }
                                   ]
                                 },
-                                "capacityScope": { "const": "filesystem", "type": "string" },
-                                "estimateScope": {
-                                  "const": "controller_process",
-                                  "type": "string"
-                                },
                                 "estimatedDaysLeft": {
                                   "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
                                 },
@@ -17943,10 +17936,8 @@
                                 "availableBytes",
                                 "totalBytes",
                                 "usedBytes",
-                                "capacityScope",
                                 "estimatedDaysLeft",
                                 "sampleWindowSeconds",
-                                "estimateScope",
                                 "progress"
                               ],
                               "type": "object"

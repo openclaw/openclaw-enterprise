@@ -167,10 +167,8 @@ const storageMonitoringResponse = Type.Object(
             availableBytes: byteCount,
             totalBytes: byteCount,
             usedBytes: byteCount,
-            capacityScope: Type.Literal("filesystem"),
             estimatedDaysLeft: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
             sampleWindowSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
-            estimateScope: Type.Literal("controller_process"),
             progress: Type.Union([
               Type.Object(
                 {
@@ -236,14 +234,7 @@ const legacyStorageResponse = Type.Object(
         ...legacyStorageData.properties,
         archive: Type.Omit(
           storageData.properties.archive,
-          [
-            "usedBytes",
-            "capacityScope",
-            "estimatedDaysLeft",
-            "sampleWindowSeconds",
-            "estimateScope",
-            "progress",
-          ],
+          ["usedBytes", "estimatedDaysLeft", "sampleWindowSeconds", "progress"],
           closed,
         ),
       },
