@@ -74,11 +74,11 @@ on-demand checks.
 
 When Control Plane audit is enabled, an authorized administrator can call
 `GET /installation/audit-storage-status` for database size, archive capacity and usage,
-forecast and progress. `GET /installation/audit-delivery-health` reports delivery metrics.
+and progress. `GET /installation/audit-delivery-health` reports delivery metrics.
 
 With archive storage off, `archive.state` is `disabled`. The API skips the archive
 probe and still reports database usage and delivery health. The archive location,
-capacity, forecast and progress are unknown.
+capacity and progress are unknown.
 
 With storage enabled, `archive.state` is `available`, `missing`, `read_only`, `full`
 or `unavailable`. A pending claim or unreachable service reports `unavailable`.
