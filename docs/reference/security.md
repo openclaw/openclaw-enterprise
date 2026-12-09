@@ -261,8 +261,17 @@ to the Collector, and responses carry `Cache-Control: no-store`.
   Codex protocol traffic, payload keys such as `prompt` and `content`, and
   pretty-printed JSON spread over several lines, is withheld and counted. Retained text passes pattern redaction, which is
   best-effort. The `content` class has no producer. A failed Codex login or model
-  check keeps only its `failureClass` (`network`, `tls`, `http_401_403`,
+  check reports its `failureClass` (`network`, `tls`, `http_401_403`,
   `http_5xx`, `http_other`, `timeout`, `empty` or `unknown`), never Codex's error output.
+  For ordinary Compute-owned Codex, the Agent's `model-probe` startup phase
+  can also identify the final attempt (`probeAttempt`, 1 or 2) and the events
+  the wrapper observed (`probeEvents`). Values are `none`, `started`, `failed`
+  (a failed turn), `completed` (completion seen), `answered` (the wrapper
+  recognized a reply), `other`, or `invalid`. Even an answered probe can exit
+  unsuccessfully. Missing fields leave the stage unknown. A workload can imitate
+  a phase record. Match the Agent stream and attempt to a unique
+  `codex.model_probe` result and check the deployment outcome before drawing
+  conclusions.
 - **Events.** Pod Event reasons and messages reach the `operate` audience after
   credential redaction. Node names, image references and Secret and ConfigMap
   names are masked in the standard scheduler and kubelet message shapes; the

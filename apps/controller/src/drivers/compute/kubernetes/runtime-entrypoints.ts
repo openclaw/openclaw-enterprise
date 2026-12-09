@@ -4529,6 +4529,20 @@ const EXPLICIT_PROXY_PROBE_ENVIRONMENT =
 
 export const CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT = "OPENCLAW_SHELL_DIRECT_PLACEHOLDERS";
 
+const CODEX_PROBE_EVENTS = `// Report observations only. A failed turn takes precedence over any reply, and a
+// complete reply can still end in a process failure. Never retain event names or text.
+function observedProbeEvents(events, answered) {
+  if (events === undefined) return "invalid";
+  if (events.length === 0) return "none";
+  if (events.some((event) => event.type === "turn.failed")) return "failed";
+  if (answered) return "answered";
+  if (events.some((event) => event.type === "turn.completed")) return "completed";
+  if (events.some((event) => event.type === "turn.started")) return "started";
+  return "other";
+}
+
+`;
+
 // Nested Codex children use their own plugin lifecycle. Keep standalone commands
 // stable while omitting the unused native installer from the bounded supervisor.
 // Zero provider retry budgets do not disable native connection waiting. Protected
@@ -4545,7 +4559,7 @@ function agentRuntimeEntrypoint({
   explicitProxy = false,
   nativeGit = false,
   directCredentialShellEnv = false,
-  holdProbeDirectoryFailure = false,
+  currentComputeLaunch = false,
 } = {}): string {
   const processFailed = patRecovery ? "!cleanExit" : "result.status !== 0 || result.error";
   let httpsArguments = "";
@@ -4555,15 +4569,19 @@ function agentRuntimeEntrypoint({
     httpsArguments = nativeHttpsProviderArguments("chatgptAuthTokens");
   }
   // Provider-owned Sandbox commands and saved repository comparison inputs retain their bytes.
+  const failedProbeArgs = currentComputeLaunch
+    ? ", undefined, undefined, attempt, result.probeEvents"
+    : "";
+  const readyProbeArgs = currentComputeLaunch ? ', "ok"' + failedProbeArgs : "";
   const allocateDirectory = String.raw`mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-")`;
   const removeDirectory = "rmSync(directory, { recursive: true, force: true });";
-  const probeDirectoryAllocation = holdProbeDirectoryFailure
+  const probeDirectoryAllocation = currentComputeLaunch
     ? `  let directory;
   try {
     directory = ${allocateDirectory};`
     : `  const directory = ${allocateDirectory};
   try {`;
-  const probeDirectoryCleanup = holdProbeDirectoryFailure
+  const probeDirectoryCleanup = currentComputeLaunch
     ? `    if (directory !== undefined) {
       ${removeDirectory}
     }`
@@ -4580,7 +4598,7 @@ ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
 ${CODEX_PLUGIN_STDIO_HELPER}
 ${nativeGit ? HARNESS_NATIVE_GIT_ENROLLMENT_HELPER : HARNESS_EGRESS_ENROLLMENT_HELPER}
-${startupPhaseHelper("agent")}
+${startupPhaseHelper("agent", currentComputeLaunch)}
 ${computeOwned ? CODEX_READINESS_HELPER + "\n" : ""}
 // codex is the npm launcher: a timeout's SIGKILL ended only it and left its native child
 // running (finding 2274). Login and the model check run that native binary instead.
@@ -4964,12 +4982,12 @@ function codexProbeStatusFailure(message, detail, modelId) {
   };
 }
 
-function probeCodexAuthentication(timeout) {
+${currentComputeLaunch ? CODEX_PROBE_EVENTS : ""}function probeCodexAuthentication(timeout) {
   let result;
   // Set once stdout parsed into well-formed events; malformed output classifies stderr only.
   let parsedEvents;
-  const finish = (failure) => ({
-    ...(typeof failure === "string" ? { code: failure } : failure),
+${currentComputeLaunch ? "  let replySeen = false;\n" : ""}  const finish = (failure) => ({
+${currentComputeLaunch ? "    probeEvents: result === undefined ? undefined : observedProbeEvents(parsedEvents, replySeen),\n" : ""}    ...(typeof failure === "string" ? { code: failure } : failure),
     // A failed check that ran names the class of its error output (stderr and its
     // error events), never the output.
     ...(failure !== undefined && result !== undefined
@@ -5112,7 +5130,7 @@ ${
     }
 `
     : ""
-}    if (transientFailure !== undefined &&
+}${currentComputeLaunch ? "    replySeen = answered;\n" : ""}    if (transientFailure !== undefined &&
       (unrecoveredTransientFailure || !answered || ${processFailed})) return finish(transientFailure);
     // A timeout cannot make an observed tool call or protocol failure retryable.
     if (result.error?.code === "ETIMEDOUT") return finish("MODEL_PROBE_TIMEOUT");
@@ -5176,14 +5194,14 @@ function startAuthenticatedCodex(attempt = 1, deadline = performance.now() + 610
     return;
   }
   if (result.code !== undefined) {
-    logStartupPhase("model-probe", modelProbeStartedAt, "failed");
+    logStartupPhase("model-probe", modelProbeStartedAt, "failed"${failedProbeArgs});
     // The held cause is the last attempt's, and its detail says the check was retried.
     holdFailedAuthentication("model-probe", result.code, attempt > 1 && result.cause?.detail !== undefined
       ? { ...result.cause, detail: result.cause.detail + "-attempt" + attempt }
       : result.cause);
     return;
   }
-  if (!noInference) logStartupPhase("model-probe", modelProbeStartedAt);
+  if (!noInference) logStartupPhase("model-probe", modelProbeStartedAt${readyProbeArgs});
 
 function forwardTermination(child) {
   let terminating = false;
@@ -5326,7 +5344,7 @@ export const PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ prote
 // Sandbox commands keep their existing bytes and provider readiness contract.
 export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
   computeOwned: true,
-  holdProbeDirectoryFailure: true,
+  currentComputeLaunch: true,
 });
 export const COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
   computeOwned: true,
@@ -6010,7 +6028,7 @@ export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
 );
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   nodeProgramArguments(
-    agentRuntimeEntrypoint({ withNode: true, computeOwned: true, holdProbeDirectoryFailure: true }),
+    agentRuntimeEntrypoint({ withNode: true, computeOwned: true, currentComputeLaunch: true }),
   ),
 );
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
