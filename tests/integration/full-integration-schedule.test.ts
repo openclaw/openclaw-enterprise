@@ -135,6 +135,12 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     const jobs = [
       ...(split
         ? [
+            // GitHub can record a skipped job's completion before its start.
+            {
+              ...job("Approve manual integration", null, startedAgo + 3),
+              started_at: earlier(startedAgo + 2.9),
+              conclusion: "skipped",
+            },
             {
               ...job("Dispatch Preflight", null, startedAgo + 1),
               started_at: earlier(startedAgo + 2),
@@ -618,7 +624,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     finishedAgo: number,
     step: Record<string, unknown> = {},
     laneStartedAgo = startedAgo,
-  ): GithubReader => {
+  ) => {
     const history = previousRun({
       startedAgo,
       finishedAgo,
@@ -626,7 +632,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       headSha: "b".repeat(40),
       finishedLane: { startedAgo: laneStartedAgo, step },
     });
-    return async (request) => {
+    return async (request: Parameters<GithubReader>[0]) => {
       const response = await history(request);
       return "artifacts" in response ? { ...response, total_count: 2 } : response;
     };
@@ -700,7 +706,22 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
           return { ...response, ...fields };
         };
       };
+      // Keep a valid executed lane alongside a second job with an invalid clock.
+      const changeApproval = (fields: Record<string, unknown>): GithubReader => {
+        const history = shortFinished(100, 5);
+        return async (request) => {
+          const response = await history(request);
+          if ("jobs" in response) {
+            const approval = response.jobs.find((job) => job.name === "Approve manual integration");
+            assert.ok(approval);
+            Object.assign(approval, fields);
+          }
+          return response;
+        };
+      };
       for (const [name, github] of [
+        ["reversed executed job", changeApproval({ conclusion: "success" })],
+        ["skipped job starts after run completion", changeApproval({ started_at: earlier(4) })],
         ["at the start boundary", shortFinished(60, 30)],
         ["at the finish boundary", shortFinished(100, 15)],
         ["after both boundaries", shortFinished(101, 16)],
