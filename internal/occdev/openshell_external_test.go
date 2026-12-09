@@ -515,3 +515,22 @@ func TestReadExternalOpenShellGatewayID(t *testing.T) {
 		t.Fatalf("a gateway ID without an external endpoint must be refused: %v", err)
 	}
 }
+
+func TestDestinationTrustSkipsTheExternalProfile(t *testing.T) {
+	// configureOpenShellDestinationTrust upgrades the bundled OpenShell release,
+	// which the external profile never installs, so the step must not run there
+	// or Helm fails with "has no deployed releases".
+	assets := &openShellDevelopmentAssets{}
+	if !openShellDestinationTrustRequired(&developmentState{}, assets, "10.42.0.0/24") {
+		t.Fatal("the bundled profile with private routing must stage the destination CA")
+	}
+	if openShellDestinationTrustRequired(&developmentState{openShellExternal: &externalOpenShell{}}, assets, "10.42.0.0/24") {
+		t.Fatal("an external gateway must skip the bundled destination-trust upgrade")
+	}
+	if openShellDestinationTrustRequired(&developmentState{}, assets, "") {
+		t.Fatal("without private routing there is no gateway CA to stage")
+	}
+	if openShellDestinationTrustRequired(&developmentState{}, nil, "10.42.0.0/24") {
+		t.Fatal("without OpenShell assets there is no release to upgrade")
+	}
+}

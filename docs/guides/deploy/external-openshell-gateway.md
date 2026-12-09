@@ -76,7 +76,12 @@ The external gateway must reconcile Workspaces in the launcher's cluster:
 5. configure its OIDC validation with the audience you request, and give the
    OCC client's token the gateway's admin role (default `openshell-admin`) or
    membership in every Workspace it reconcils. Tokens without that authority
-   are refused on Workspace operations.
+   are refused on Workspace operations; and
+6. give the gateway's Supervisors the launcher's private Gateway CA, because
+   inspected workspace-node connections terminate TLS in the Supervisor. The
+   bundled profile stages that CA through
+   `supervisor.network.additionalCaConfigMapName`; configure the equivalent on
+   the external gateway.
 
 The gateway's workspace namespaces are named `openshell-{gateway id}-{workspace}`;
 OCE never creates or labels them. The credentialed OpenShell proofs in the
