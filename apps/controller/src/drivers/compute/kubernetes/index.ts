@@ -4,6 +4,7 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
+import { currentRepositoryRequest } from "../../credential-proxy/openshell/repository-requests.ts";
 import { runtimeAuditReplayVerifier } from "@openclaw-enterprise/audit";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelCallbacks, type ChannelCallback } from "./channel-callbacks.ts";
@@ -15244,17 +15245,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       );
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [];
       const publicationAllowed = grants.some(({ repository }) => {
-        const publication = githubPullRequestCreationRequest(repository);
-        const agentPublication = {
-          subject: "agent" as const,
-          host: publication.host,
-          ports: publication.ports,
-          requestPolicy: publication.requestPolicy,
-        };
+        const publication = githubPullRequestCreationRequest(repository, { binary: "/**" });
+        const agentPublication = githubPullRequestCreationRequest(repository, { subject: "agent" });
         return injection?.allowedRequests.some((rule) => {
           const request = injectionRequestMatch(rule);
           return (
-            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication)
+            isDeepStrictEqual(currentRepositoryRequest(request), publication) ||
+            isDeepStrictEqual(request, agentPublication)
           );
         });
       });

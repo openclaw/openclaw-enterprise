@@ -1177,9 +1177,10 @@ for (const { name, ...auth } of [
 }
 
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
-  for (const [harnessId, publicationAllowed, direct = false] of [
+  // A revision deployed before pull request creation moved to every process keeps gh.
+  for (const [harnessId, publicationAllowed, direct = false, retainedGh = false] of [
     ["codex", false],
-    ["codex", true],
+    ["codex", true, false, true],
     ["openclaw", true],
     ["openclaw", true, true],
   ]) {
@@ -1272,7 +1273,13 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         ];
         const repositoryRequests = [
           ...openShellRepositoryCredentialRequests(grants),
-          ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
+          ...(publicationAllowed
+            ? [
+                githubPullRequestCreationRequest("octo/project", {
+                  binary: retainedGh ? "/usr/local/bin/gh" : "/**",
+                }),
+              ]
+            : []),
         ];
         const configuration = createHarnessConfiguration(harnessId, "gpt-5");
         // A caller can also list a home directory. OpenShell must leave its contents alone.
