@@ -2,35 +2,15 @@ import { type ErrorDetail } from "@openclaw-enterprise/contracts";
 import { requireConfiguration, ConfigurationValidationError } from "@openclaw-enterprise/contracts";
 /// <reference lib="es2024.string" />
 
-import type { CredentialInputRead, VersionedSecretValue } from "@openclaw-enterprise/contracts";
-
+import { isNonEmptyString, numericErrorStatus, sha256Hex } from "@openclaw-enterprise/utils";
+import type { CoreV1Api, V1Secret } from "@kubernetes/client-node";
+import type { PrivateSecretRef, JSONSchema, SecretDriver } from "@openclaw-enterprise/contracts";
 import {
-  asRecord,
-  isNonEmptyString,
-  numericErrorStatus,
-  sha256Hex,
-} from "@openclaw-enterprise/utils";
-import { randomUUID } from "node:crypto";
-import type { CoreV1Api, V1ObjectMeta, V1Secret } from "@kubernetes/client-node";
-import type {
-  PrivateSecretRef,
-  PrivateSecretStore,
-  JSONSchema,
-  Secret,
-  SecretBackendRef,
-  SecretDriver,
-  SecretIdentity,
-} from "@openclaw-enterprise/contracts";
-import {
-  DependencyUnavailableError,
+  SecretBackendMissingError,
+  SecretBackendUnavailableError,
   ResourceConflictError,
   ScopeViolationError,
 } from "@openclaw-enterprise/occ";
-import {
-  type PreprovisionedKubernetesNamespace,
-  resolveKubernetesControlNamespace,
-} from "../../compute/kubernetes/index.ts";
-import { withComputeOperationDeadline } from "../../compute/operation-context.ts";
 import { createKubernetesClientConfiguration } from "../../kubernetes/client.ts";
 import { kubernetesRequest } from "../../kubernetes/request.ts";
 import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
@@ -46,28 +26,18 @@ export interface KubernetesSecretDriverOptions {
 
 interface KubernetesSecretDriverSelection {
   readonly installationSecretNamespace?: string | undefined;
-  readonly preprovisionedNamespace?: PreprovisionedKubernetesNamespace | undefined;
   readonly id?: string;
   readonly implementation?: string;
 }
 
 export class SecretValidationError extends ScopeViolationError {}
 export class SecretOwnershipError extends ScopeViolationError {}
-export class SecretBackendUnavailableError extends DependencyUnavailableError {}
+export { SecretBackendUnavailableError };
 export class SecretConflictError extends ResourceConflictError {}
-class SecretBackendMissingError extends SecretBackendUnavailableError {}
-// A request refused before it was sent: the API write's deadline left too little time.
-class SecretRequestNotSentError extends SecretBackendUnavailableError {}
-
 const MANAGER = "openclaw-enterprise";
 const IMPLEMENTATION = "occ/kubernetes-secret";
 const SECRET_KEY = "value";
 const MAX_SECRET_VALUE_BYTES = 65_536;
-const NAMESPACE_LABEL = "openclaw.dev/namespace";
-const SECRET_LABEL = "openclaw.dev/secret";
-const NAMESPACE_ANNOTATION = "openclaw.dev/namespace-id";
-const SECRET_ANNOTATION = "openclaw.dev/secret-id";
-const SECRET_NAME_ANNOTATION = "openclaw.dev/secret-name";
 const DRIVER_ANNOTATION = "openclaw.dev/secret-driver-id";
 
 function required(value: unknown, description: string): string {
@@ -75,26 +45,6 @@ function required(value: unknown, description: string): string {
     throw new SecretValidationError(`${description} must be a nonempty string.`);
   }
   return value;
-}
-
-function kubernetesSecretName(identity: SecretIdentity): string {
-  return `secret-${sha256Hex(identity.namespaceId, 12)}-${sha256Hex(identity.id, 12)}-${sha256Hex(randomUUID(), 12)}`;
-}
-
-function validateIdentity(identity: SecretIdentity): void {
-  const value = asRecord(identity);
-  if (value === undefined) {
-    throw new SecretValidationError("Secret identity is required.");
-  }
-  const id = required(value.id, "Secret ID");
-  const namespaceId = required(value.namespaceId, "Secret Namespace ID");
-  required(value.name, "Secret name");
-  if (!id.startsWith("sec_")) {
-    throw new SecretValidationError("Secret IDs must use the sec_ prefix.");
-  }
-  if (!namespaceId.startsWith("ns_")) {
-    throw new SecretValidationError("Secret Namespace IDs must use the ns_ prefix.");
-  }
 }
 
 function validateValue(value: string): void {
@@ -112,21 +62,15 @@ function validateValue(value: string): void {
   }
 }
 
-function validateBackendRef(reference: SecretBackendRef): void {
-  const value = asRecord(reference);
-  if (value === undefined) {
-    throw new SecretValidationError("Secret backend reference is required.");
-  }
-  required(value.namespaceName, "Secret backend namespace");
-  required(value.name, "Secret backend name");
-  const key = required(value.key, "Secret backend key");
-  required(value.uid, "Secret backend UID");
-  if (key !== SECRET_KEY) {
-    throw new SecretOwnershipError("Secret backend key is unsupported.");
+// Deletion retries must still be able to check ownership and the exact Kubernetes UID.
+function requireUsable(observed: V1Secret): void {
+  if (observed.metadata?.deletionTimestamp) {
+    throw new SecretBackendUnavailableError("The Kubernetes Secret is being deleted.");
   }
 }
 
 function decodedValue(observed: V1Secret): string {
+  requireUsable(observed);
   const encoded = observed.data?.[SECRET_KEY];
   try {
     if (
@@ -199,9 +143,8 @@ export class KubernetesSecretDriver implements SecretDriver {
 
   readonly id: string;
   readonly capability = "secret" as const;
-  readonly privateSecrets: PrivateSecretStore;
   readonly implementation: string;
-  private readonly preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
+  private readonly installationSecretNamespace: string;
   private readonly options: KubernetesSecretDriverOptions;
   private client: Promise<CoreV1Api> | undefined;
 
@@ -215,196 +158,80 @@ export class KubernetesSecretDriver implements SecretDriver {
     if (this.implementation !== IMPLEMENTATION) {
       throw new SecretValidationError("Unsupported Kubernetes Secret implementation.");
     }
-    this.preprovisionedNamespace = selection.preprovisionedNamespace;
-    this.privateSecrets = this.privateSecretStore(
-      selection.installationSecretNamespace ?? "oce-installation-secrets",
-    );
+    this.installationSecretNamespace =
+      selection.installationSecretNamespace ?? "oce-installation-secrets";
     this.options = Object.freeze({ authentication: Object.freeze({ ...options.authentication }) });
   }
 
-  /** TokenService Secrets live outside tenant placement and are never inventoried as Namespace Secrets. */
-  private privateSecretStore(namespace: string): PrivateSecretStore {
-    const identity = (ref: PrivateSecretRef) => ({
+  private credentialAddress(ref: PrivateSecretRef): { name: string; namespace: string } {
+    return {
       name: `occ-private-${sha256Hex(JSON.stringify([ref.installationId, ref.id]), 40)}`,
-      namespace,
-    });
-    const ownership = (ref: PrivateSecretRef) => ({
+      namespace: this.installationSecretNamespace,
+    };
+  }
+
+  private storageAnnotations(ref: PrivateSecretRef): Record<string, string> {
+    return {
       "openclaw.dev/installation-id": ref.installationId,
       "openclaw.dev/private-secret-id": ref.id,
       [DRIVER_ANNOTATION]: this.id,
-    });
-    const verify = (secret: V1Secret, ref: PrivateSecretRef) => {
-      const metadata = secret.metadata;
-      if (
-        metadata?.namespace !== namespace ||
-        metadata.name !== identity(ref).name ||
-        !isNonEmptyString(metadata.uid) ||
-        !isNonEmptyString(metadata.resourceVersion) ||
-        secret.type !== "Opaque" ||
-        secret.immutable === true ||
-        metadata.labels?.["app.kubernetes.io/managed-by"] !== MANAGER ||
-        Object.entries(ownership(ref)).some(([key, value]) => metadata.annotations?.[key] !== value)
-      ) {
-        throw new SecretOwnershipError(
-          "Installation Secret does not match its private registration.",
-        );
-      }
-      return metadata;
-    };
-    const read = async (ref: PrivateSecretRef) => {
-      const client = await this.core();
-      const secret = await this.request(() => client.readNamespacedSecret(identity(ref)), "read");
-      const metadata = verify(secret, ref);
-      return { client, secret, metadata };
-    };
-    const replace = async (
-      ref: PrivateSecretRef,
-      { client, metadata }: Awaited<ReturnType<typeof read>>,
-      value: string,
-    ) => {
-      const secret = await this.request(
-        () =>
-          client.replaceNamespacedSecret({
-            ...identity(ref),
-            body: { metadata, type: "Opaque", stringData: { [SECRET_KEY]: value } },
-          }),
-        "update",
-        { mutating: true },
-      );
-      verify(secret, ref);
-    };
-    return {
-      create: async (ref, value) => {
-        validateValue(value);
-        const client = await this.core();
-        const requested = identity(ref);
-        const secret = await this.request(
-          () =>
-            client.createNamespacedSecret({
-              namespace,
-              body: {
-                metadata: {
-                  ...requested,
-                  labels: { "app.kubernetes.io/managed-by": MANAGER },
-                  annotations: ownership(ref),
-                },
-                type: "Opaque",
-                stringData: { [SECRET_KEY]: value },
-              },
-            }),
-          "create",
-          { mutating: true },
-        );
-        try {
-          verify(secret, ref);
-        } catch (error) {
-          await withoutMutationDeadline(() =>
-            this.discardRefusedCreate(client, requested.namespace, requested.name, secret),
-          );
-          throw error;
-        }
-      },
-      update: async (ref, value) => {
-        validateValue(value);
-        await replace(ref, await read(ref), value);
-      },
-      compareAndSwap: async (ref, expected, value) => {
-        validateValue(expected);
-        validateValue(value);
-        const current = await read(ref);
-        if (decodedValue(current.secret) !== expected) {
-          return false;
-        }
-        try {
-          await replace(ref, current, value);
-          return true;
-        } catch (error) {
-          if (error instanceof SecretConflictError) {
-            return false;
-          }
-          throw error;
-        }
-      },
-      withValue: async (ref, use) => use(decodedValue((await read(ref)).secret)),
-      delete: async (ref) => {
-        try {
-          const { client, metadata } = await read(ref);
-          await this.request(
-            () =>
-              client.deleteNamespacedSecret({
-                ...identity(ref),
-                body: {
-                  preconditions: { uid: metadata.uid!, resourceVersion: metadata.resourceVersion! },
-                },
-              }),
-            "delete",
-            { mutating: true },
-          );
-        } catch (error) {
-          if (!(error instanceof SecretBackendMissingError)) {
-            throw error;
-          }
-        }
-      },
     };
   }
 
-  async create(identity: SecretIdentity, value: string): Promise<SecretBackendRef> {
-    validateIdentity(identity);
+  private checkStoredCredential(observed: V1Secret, ref: PrivateSecretRef): void {
+    const { name, namespace } = this.credentialAddress(ref);
+    const metadata = observed.metadata;
+    if (
+      metadata?.namespace !== namespace ||
+      metadata.name !== name ||
+      !isNonEmptyString(metadata.uid) ||
+      !isNonEmptyString(metadata.resourceVersion) ||
+      observed.type !== "Opaque" ||
+      observed.immutable === true ||
+      metadata.labels?.["app.kubernetes.io/managed-by"] !== MANAGER ||
+      Object.entries(this.storageAnnotations(ref)).some(
+        ([key, value]) => metadata.annotations?.[key] !== value,
+      )
+    ) {
+      throw new SecretOwnershipError(
+        "Installation Secret does not match its private registration.",
+      );
+    }
+  }
+
+  async create(ref: PrivateSecretRef, value: string): Promise<void> {
     validateValue(value);
     const client = await this.core();
-    const namespace = await this.readyNamespace(client, identity.namespaceId);
-
-    const name = kubernetesSecretName(identity);
-    let observed: V1Secret;
+    const requested = this.credentialAddress(ref);
+    const observed = await this.request(
+      () =>
+        client.createNamespacedSecret({
+          namespace: requested.namespace,
+          body: {
+            metadata: {
+              ...requested,
+              labels: { "app.kubernetes.io/managed-by": MANAGER },
+              annotations: this.storageAnnotations(ref),
+            },
+            type: "Opaque",
+            stringData: { [SECRET_KEY]: value },
+          },
+        }),
+      "create",
+      { mutating: true },
+    );
     try {
-      observed = await this.request(
-        () =>
-          client.createNamespacedSecret({
-            namespace,
-            body: this.manifest(identity, namespace, name, value),
-          }),
-        "create",
-        { mutating: true },
-      );
-    } catch (error) {
-      // A create refused before it was sent stored nothing: a cleanup read would only delay
-      // the answer and, if it failed, report a clean "not sent" as "outcome unknown". Any other
-      // failure is cleaned up, even when the request's deadline ended the create.
-      if (!(error instanceof SecretRequestNotSentError)) {
-        await withoutMutationDeadline(() =>
-          this.discardFailedCreate(client, namespace, name, identity),
-        );
-      }
-      throw error;
-    }
-    try {
-      const reference = this.checkedBackendRef(observed, identity, namespace);
-      // An answer under another name would record a backendRef that does not name what this
-      // create stored, so it is refused like any other nonconforming answer (finding 1121).
-      if (reference.name !== name) {
-        throw new SecretOwnershipError("Secret backend does not match exact OCC ownership.");
-      }
-      return reference;
+      this.checkStoredCredential(observed, ref);
     } catch (error) {
       await withoutMutationDeadline(() =>
-        this.discardRefusedCreate(client, namespace, name, observed),
+        this.discardRefusedCreate(client, requested.namespace, requested.name, observed),
       );
       throw error;
     }
   }
 
-  /**
-   * A create the API server stored but answered with an object that fails the ownership check
-   * (a mutating admission webhook rewrote it, or a nonconforming server) is refused, yet the
-   * stored object holds the value and no OCC metadata names it (finding 1111). Re-checking
-   * ownership, as discardFailedCreate does, would find the same rewrite and keep it. So the
-   * driver deletes the object it was answered with, by its own name with the answered uid and
-   * resourceVersion as preconditions: a different object under that name, or a later version,
-   * is never deleted. When that delete cannot finish, the outcome is reported as unknown, as it
-   * is when nothing is found under that name but the answer named another object, which may
-   * be where it was stored (finding 1121).
-   */
+  // Admission can rewrite the object so it fails our ownership checks. Only the
+  // returned UID and version authorize cleanup. Never adopt a later object.
   private async discardRefusedCreate(
     client: CoreV1Api,
     namespace: string,
@@ -416,77 +243,33 @@ export class KubernetesSecretDriver implements SecretDriver {
     if (!isNonEmptyString(uid) || !isNonEmptyString(resourceVersion)) {
       throw this.unknownCreateOutcome();
     }
+    const address = { namespace, name };
     try {
       await this.request(
         () =>
           client.deleteNamespacedSecret({
-            namespace,
-            name,
+            ...address,
             body: { preconditions: { uid, resourceVersion } },
           }),
         "delete",
         { mutating: true },
       );
     } catch (error) {
+      // A missing requested name cannot settle a reply that named another object.
       if (error instanceof SecretBackendMissingError && observed.metadata?.name === name) {
         return;
       }
       throw this.unknownCreateOutcome();
     }
-  }
-
-  /**
-   * A create that applied but answered with an error (the request deadline, a lost response)
-   * would leave a Secret no OCC metadata names, under a name only this call knows (finding
-   * 916). So a failed create reads its own name and deletes the object it finds, but only when
-   * it carries this exact identity's ownership; an absent object, or one that is not this
-   * Secret's, means the create never applied and its own error stands. When that cannot be
-   * checked, the outcome is reported as unknown and uncleaned. A create still in flight that
-   * lands after this read is not covered.
-   */
-  private async discardFailedCreate(
-    client: CoreV1Api,
-    namespace: string,
-    name: string,
-    identity: SecretIdentity,
-  ): Promise<void> {
-    let existing: V1Secret;
-    let uid: string;
     try {
-      existing = await this.request(() => client.readNamespacedSecret({ namespace, name }), "read");
+      // A finalizer can retain the value after Kubernetes accepts the exact deletion.
+      await this.request(() => client.readNamespacedSecret(address), "read");
     } catch (error) {
       if (error instanceof SecretBackendMissingError) {
         return;
       }
-      throw this.unknownCreateOutcome();
     }
-    try {
-      ({ uid } = this.checkedBackendRef(existing, identity, namespace));
-    } catch {
-      // Someone else's object under this name: nothing of this create's is stored.
-      return;
-    }
-    try {
-      const resourceVersion = existing.metadata?.resourceVersion;
-      if (!isNonEmptyString(resourceVersion)) {
-        throw new SecretOwnershipError("Secret resource version is required for delete.");
-      }
-      await this.request(
-        () =>
-          client.deleteNamespacedSecret({
-            namespace,
-            name,
-            body: { preconditions: { uid, resourceVersion } },
-          }),
-        "delete",
-        { mutating: true },
-      );
-    } catch (error) {
-      if (error instanceof SecretBackendMissingError) {
-        return;
-      }
-      throw this.unknownCreateOutcome();
-    }
+    throw this.unknownCreateOutcome();
   }
 
   private unknownCreateOutcome(): Error {
@@ -495,16 +278,20 @@ export class KubernetesSecretDriver implements SecretDriver {
     );
   }
 
-  async update(secret: Secret, value: string): Promise<void> {
+  async update(secret: PrivateSecretRef, value: string): Promise<void> {
     validateValue(value);
-    const { observed } = await this.readOwnedSecret(secret);
+    const observed = await this.readStoredCredential(secret);
     await this.replaceOwnedSecret(secret, observed, value);
   }
 
-  async compareAndSwap(secret: Secret, expected: string, value: string): Promise<boolean> {
+  async compareAndSwap(
+    secret: PrivateSecretRef,
+    expected: string,
+    value: string,
+  ): Promise<boolean> {
     validateValue(expected);
     validateValue(value);
-    const { observed } = await this.readOwnedSecret(secret);
+    const observed = await this.readStoredCredential(secret);
     if (decodedValue(observed) !== expected) {
       return false;
     }
@@ -520,231 +307,75 @@ export class KubernetesSecretDriver implements SecretDriver {
   }
 
   private async replaceOwnedSecret(
-    secret: Secret,
+    secret: PrivateSecretRef,
     existing: V1Secret,
     value: string,
   ): Promise<void> {
+    requireUsable(existing);
     const client = await this.core();
-    const namespace = secret.backendRef.namespaceName;
+    const address = this.credentialAddress(secret);
+    const metadata = existing.metadata;
+    if (!metadata || !isNonEmptyString(metadata.resourceVersion)) {
+      throw new SecretOwnershipError("Secret resource version is required for update.");
+    }
     const desired: V1Secret = {
       apiVersion: "v1",
       kind: "Secret",
-      metadata: this.retainedMetadata(existing.metadata, secret, namespace),
+      metadata,
       type: "Opaque",
       immutable: false,
       stringData: { [SECRET_KEY]: value },
     };
     const observed = await this.request(
-      () =>
-        client.replaceNamespacedSecret({ namespace, name: secret.backendRef.name, body: desired }),
+      () => client.replaceNamespacedSecret({ ...address, body: desired }),
       "update",
       { mutating: true },
     );
-    this.checkedBackendRef(observed, secret, namespace, secret.backendRef);
+    this.checkStoredCredential(observed, secret);
   }
 
-  async delete(secret: Secret): Promise<void> {
-    validateIdentity(secret);
-    validateBackendRef(secret.backendRef);
-    const client = await this.core();
-    const namespace = await this.readyNamespace(client, secret.namespaceId);
-    if (secret.backendRef.namespaceName !== namespace) {
-      throw new SecretOwnershipError("Secret backend namespace no longer matches placement.");
-    }
-    let existing: V1Secret;
+  async delete(secret: PrivateSecretRef): Promise<void> {
     try {
-      existing = await this.request(
-        () => client.readNamespacedSecret({ namespace, name: secret.backendRef.name }),
-        "read",
+      const observed = await this.readStoredCredential(secret);
+      const uid = required(observed.metadata?.uid, "Secret backend UID");
+      const resourceVersion = observed.metadata?.resourceVersion;
+      if (!isNonEmptyString(resourceVersion)) {
+        throw new SecretOwnershipError("Secret resource version is required for delete.");
+      }
+      const client = await this.core();
+      await this.request(
+        () =>
+          client.deleteNamespacedSecret({
+            ...this.credentialAddress(secret),
+            body: { preconditions: { uid, resourceVersion } },
+          }),
+        "delete",
+        { mutating: true },
       );
+      // Kubernetes can acknowledge DELETE while a finalizer retains the value.
+      // Keep the owner's record until the exact address is absent.
+      await this.readStoredCredential(secret);
+      throw new SecretBackendUnavailableError("The Kubernetes Secret deletion is still pending.");
     } catch (error) {
-      if (error instanceof SecretBackendMissingError) {
-        return;
+      if (!(error instanceof SecretBackendMissingError)) {
+        throw error;
       }
-      throw error;
     }
-    this.checkedBackendRef(existing, secret, namespace, secret.backendRef);
-    const resourceVersion = existing.metadata?.resourceVersion;
-    if (typeof resourceVersion !== "string" || resourceVersion.length === 0) {
-      throw new SecretOwnershipError("Secret resource version is required for delete.");
-    }
-    await this.request(
-      () =>
-        client.deleteNamespacedSecret({
-          namespace,
-          name: secret.backendRef.name,
-          body: {
-            preconditions: {
-              uid: secret.backendRef.uid,
-              resourceVersion,
-            },
-          },
-        }),
-      "delete",
-      { mutating: true },
-    );
   }
 
-  async resolve(secret: Secret): Promise<SecretBackendRef> {
-    const { reference } = await this.readOwnedSecret(secret);
-    return reference;
-  }
-
-  async readCredentialInput(input: CredentialInputRead): Promise<VersionedSecretValue> {
-    if (input.retention !== "none") {
-      throw new SecretOwnershipError("Credential read retention must be none.");
-    }
-    // Namespace verification, Secret GET and retries share the effective enclosing lifetime.
-    return withComputeOperationDeadline(input.lifetime, async (lifetime) => {
-      const { observed } = await this.readOwnedSecret(input.secret);
-      lifetime.signal.throwIfAborted();
-      const version = observed.metadata?.resourceVersion;
-      if (!isNonEmptyString(version) || lifetime.deadline <= Date.now()) {
-        throw new SecretOwnershipError("Versioned credential material is unavailable.");
-      }
-      return {
-        value: decodedValue(observed),
-        version,
-        authoritativeObservedAt: new Date().toISOString(),
-      };
-    });
-  }
-
-  async withValue<T>(secret: Secret, use: (value: string) => Promise<T>): Promise<T> {
-    const { observed } = await this.readOwnedSecret(secret);
+  async withValue<T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T> {
+    const observed = await this.readStoredCredential(ref);
     return use(decodedValue(observed));
   }
 
-  private async readOwnedSecret(
-    secret: Secret,
-  ): Promise<{ observed: V1Secret; reference: SecretBackendRef }> {
-    validateIdentity(secret);
-    validateBackendRef(secret.backendRef);
-    if (secret.driverId !== this.id) {
-      throw new SecretOwnershipError("Secret Driver identity changed.");
-    }
+  private async readStoredCredential(secret: PrivateSecretRef): Promise<V1Secret> {
     const client = await this.core();
-    const namespace = await this.readyNamespace(client, secret.namespaceId);
-    if (secret.backendRef.namespaceName !== namespace) {
-      throw new SecretOwnershipError("Secret backend namespace no longer matches placement.");
-    }
     const observed = await this.request(
-      () => client.readNamespacedSecret({ namespace, name: secret.backendRef.name }),
+      () => client.readNamespacedSecret(this.credentialAddress(secret)),
       "read",
     );
-    const reference = this.checkedBackendRef(observed, secret, namespace, secret.backendRef);
-    return { observed, reference };
-  }
-
-  private manifest(
-    identity: SecretIdentity,
-    namespace: string,
-    name: string,
-    value: string,
-  ): V1Secret {
-    return {
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: {
-        name,
-        namespace,
-        labels: this.labels(identity),
-        annotations: this.annotations(identity),
-      },
-      immutable: false,
-      type: "Opaque",
-      stringData: { [SECRET_KEY]: value },
-    };
-  }
-
-  private labels(identity: SecretIdentity): Record<string, string> {
-    return {
-      "app.kubernetes.io/managed-by": MANAGER,
-      [NAMESPACE_LABEL]: identity.namespaceId,
-      [SECRET_LABEL]: identity.id,
-    };
-  }
-
-  private annotations(identity: SecretIdentity): Record<string, string> {
-    return {
-      [NAMESPACE_ANNOTATION]: identity.namespaceId,
-      [SECRET_ANNOTATION]: identity.id,
-      [SECRET_NAME_ANNOTATION]: identity.name,
-      [DRIVER_ANNOTATION]: this.id,
-    };
-  }
-
-  private retainedMetadata(
-    existing: V1ObjectMeta | undefined,
-    secret: Secret,
-    namespace: string,
-  ): V1ObjectMeta {
-    if (existing === undefined || !isNonEmptyString(existing.resourceVersion)) {
-      throw new SecretOwnershipError("Secret resource version is required for update.");
-    }
-    return {
-      ...existing,
-      name: secret.backendRef.name,
-      namespace,
-      uid: secret.backendRef.uid,
-      resourceVersion: existing.resourceVersion,
-      labels: { ...existing.labels, ...this.labels(secret) },
-      annotations: { ...existing.annotations, ...this.annotations(secret) },
-    };
-  }
-
-  private checkedBackendRef(
-    observed: V1Secret,
-    identity: SecretIdentity,
-    namespace: string,
-    expected?: SecretBackendRef,
-  ): SecretBackendRef {
-    const metadata = observed.metadata;
-    const labels = metadata?.labels;
-    const annotations = metadata?.annotations;
-    const data = asRecord(observed.data);
-    const name = required(metadata?.name, "Secret backend name");
-    const uid = required(metadata?.uid, "Secret backend UID");
-    if (
-      observed.type !== "Opaque" ||
-      observed.immutable === true ||
-      metadata?.namespace !== namespace ||
-      labels?.["app.kubernetes.io/managed-by"] !== MANAGER ||
-      labels[NAMESPACE_LABEL] !== identity.namespaceId ||
-      labels[SECRET_LABEL] !== identity.id ||
-      annotations?.[NAMESPACE_ANNOTATION] !== identity.namespaceId ||
-      annotations[SECRET_ANNOTATION] !== identity.id ||
-      annotations[DRIVER_ANNOTATION] !== this.id ||
-      data === undefined ||
-      !Object.hasOwn(data, SECRET_KEY)
-    ) {
-      throw new SecretOwnershipError("Secret backend does not match exact OCC ownership.");
-    }
-    const resolved = Object.freeze({ namespaceName: namespace, name, key: SECRET_KEY, uid });
-    if (
-      expected !== undefined &&
-      (expected.namespaceName !== resolved.namespaceName ||
-        expected.name !== resolved.name ||
-        expected.key !== resolved.key ||
-        expected.uid !== resolved.uid)
-    ) {
-      throw new SecretOwnershipError("Secret backend identity changed.");
-    }
-    return resolved;
-  }
-
-  private async readyNamespace(client: CoreV1Api, namespaceId: string): Promise<string> {
-    try {
-      const placement = await this.request(
-        () =>
-          this.preprovisionedNamespace?.read(client, namespaceId) ??
-          resolveKubernetesControlNamespace(client, namespaceId),
-        "namespace verification",
-      );
-      return placement.name;
-    } catch (error) {
-      throw sanitizedFailure(error, "namespace verification");
-    }
+    this.checkStoredCredential(observed, secret);
+    return observed;
   }
 
   private async request<T>(
@@ -759,7 +390,7 @@ export class KubernetesSecretDriver implements SecretDriver {
           new SecretBackendUnavailableError(`The Kubernetes Secret ${action} was cancelled.`),
         timedOut: () => timeoutFailure(action),
         deadlineElapsed: () =>
-          new SecretRequestNotSentError(
+          new SecretBackendUnavailableError(
             `The Kubernetes Secret ${action} was not sent: the request ran out of time.`,
           ),
         failed: (error) => sanitizedFailure(error, action),

@@ -508,6 +508,7 @@ p {
 }
 .auth-providers button {
   width: 100%;
+  overflow-wrap: anywhere;
   margin-top: var(--space-4);
 }
 .auth-provider-icon {
@@ -945,6 +946,44 @@ p {
   grid-area: actions;
   justify-content: end;
 }
+/* Keep Refresh and Open draft in place while browser access changes. Only the
+   last action needs a slot. When neither control is shown, leave it empty. */
+@media (width > 520px) {
+  .page-header--agent
+    .agent-toolbar-actions:has(> .agent-ui-launch[hidden] + .agent-ui-unavailable[hidden])::after {
+    content: "";
+  }
+  .page-header--agent :is(.agent-ui-launch, .agent-ui-unavailable),
+  .page-header--agent .agent-toolbar-actions::after {
+    width: 10.5rem;
+    min-height: var(--control-h);
+    justify-content: center;
+  }
+}
+@media (max-width: 520px) {
+  .page-header--agent:has(.agent-ui-launch) {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-2);
+  }
+  .page-header--agent:has(.agent-ui-launch) > .page-back {
+    padding-right: var(--space-1);
+  }
+  .page-header--agent:has(.agent-ui-launch) > .page-actions {
+    justify-content: flex-start;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+  }
+  .page-header--agent:has(.agent-ui-launch) .agent-toolbar-actions {
+    align-items: flex-start;
+    min-width: 0;
+    gap: var(--space-2);
+  }
+  .page-header--agent:has(.agent-ui-launch) .page-actions .button {
+    padding-inline: var(--space-1);
+  }
+}
 .page-header--agent h1 {
   margin-bottom: 0;
   font-size: var(--text-display);
@@ -1150,10 +1189,6 @@ p {
 }
 .collection-toolbar > input[type="search"] {
   max-width: 360px;
-}
-.credential-inventories {
-  display: grid;
-  gap: var(--space-8);
 }
 .agent-list-toolbar {
   container-type: inline-size;
@@ -1941,6 +1976,9 @@ select:not([multiple])[size="1"] {
     background-image: none;
   }
 }
+.agent-access-badge {
+  margin-bottom: var(--space-4);
+}
 .agent-toolbar-actions {
   display: flex;
   align-items: center;
@@ -2531,6 +2569,22 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 290px;
   max-width: 100%;
 }
+/* Let the refusal wrap beside the date without pushing the tabs down. */
+.agent-version-info {
+  display: contents;
+}
+.agent-version-info:has(.badge:not([hidden])) {
+  display: flex;
+  flex: 1 1 min-content;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-3);
+  white-space: nowrap;
+}
+/* Keep a stacked badge and creation date within the height of the picker. */
+.agent-version-info .badge {
+  padding-block: 0;
+}
 .agent-version-date,
 .agent-version-context {
   font-size: var(--text-sm);
@@ -2698,9 +2752,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin: var(--space-4) 0 0;
 }
 @media (max-width: 520px) {
-  /* Phone: Deploy is full width, its status under it. */
+  /* Phone: keep the next deployment action close to its checklist. */
+  .agent-draft-actions .card-actions {
+    column-gap: var(--space-2);
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
+  /* Keep the development choice beside Deploy when both fit. */
   .agent-draft-actions .card-actions > button {
-    flex: 1 1 100%;
+    flex: 1 1 auto;
   }
   .agent-draft-actions .card-actions > [role="status"] {
     order: 0;
@@ -2756,11 +2816,34 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .agent-form {
   max-width: 960px;
 }
-/* The Preset a Create Agent form started from, above its first field (UX plan A2). */
+/* On Basics the applied Preset sits between the chooser and the fields it filled.
+   Other sections show it with their first heading or field. */
 .create-agent-origin {
   margin: 0;
 }
-/* A long Preset name wraps inside the card instead of running past it at phone width. */
+.create-agent-origin:first-child {
+  margin-bottom: var(--space-2);
+}
+/* Keep the editor still when a Preset arrives. Its name fits beside the JSON
+   label on wider screens. Let the whole label move below longer names. */
+#create-panel-configuration > .create-agent-origin:has(+ .field) {
+  float: inline-end;
+  max-width: 100%;
+  margin-bottom: var(--space-1);
+  padding-inline-start: var(--space-2);
+}
+#create-panel-configuration > .create-agent-origin:has(+ .field) .badge {
+  padding: 0 var(--space-1);
+}
+#create-panel-configuration > .create-agent-origin + .field {
+  margin-top: 0;
+}
+#create-panel-configuration > .create-agent-origin + .field > label {
+  display: flow-root;
+  width: max-content;
+  max-width: 100%;
+}
+/* A long Preset name wraps within the panel at phone width. */
 .create-agent-origin .badge {
   max-width: 100%;
   white-space: normal;
@@ -2838,51 +2921,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin-top: var(--space-1);
   font-size: var(--text-md);
   color: var(--color-text-muted);
-}
-.secret-typeahead {
-  position: relative;
-}
-.secret-typeahead-listbox {
-  position: absolute;
-  z-index: 20;
-  inset: calc(100% + var(--space-1)) 0 auto;
-  max-height: 240px;
-  overflow: auto;
-  border: 1px solid var(--input-border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
-}
-.channel-secrets .secret-typeahead-listbox {
-  position: static;
-  margin-top: var(--space-1);
-}
-.secret-typeahead-listbox [role="option"],
-.secret-typeahead-empty {
-  padding: var(--space-3);
-  overflow-wrap: anywhere;
-}
-.secret-typeahead-listbox [role="option"] {
-  cursor: pointer;
-}
-.secret-typeahead-listbox [role="option"][aria-selected="true"],
-.secret-typeahead-listbox [role="option"].secret-typeahead-active {
-  background: var(--accent-subtle);
-}
-.secret-typeahead-create {
-  font-weight: var(--weight-medium);
-}
-/* Secret create denied by the permission answer: listed with the reason, not chosen. */
-.secret-typeahead-listbox [role="option"][aria-disabled="true"] {
-  color: var(--muted);
-  cursor: not-allowed;
-}
-.secret-typeahead-create[aria-disabled="true"] small {
-  display: block;
-  font-weight: var(--weight-regular);
-}
-.secret-typeahead-empty {
-  color: var(--muted);
 }
 .form-actions {
   display: flex;
@@ -3429,7 +3467,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: min(38rem, calc(100% - 2 * var(--space-4)));
 }
 .connection-template-dialog {
-  width: min(46rem, calc(100% - 2 * var(--space-4)));
+  width: min(54rem, calc(100% - 2 * var(--space-4)));
+}
+.connection-template-details {
+  display: grid;
+  gap: var(--space-1);
 }
 .connection-template-fields {
   min-inline-size: 0;
@@ -3440,6 +3482,52 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .connection-template-fields legend {
   font-weight: var(--weight-semibold);
   margin-block-start: var(--space-4);
+}
+.github-access[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.github-access > .dialog-body {
+  overflow: auto;
+}
+.github-list {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+.github-item,
+.github-notice {
+  min-inline-size: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+.github-check {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+.github-check input {
+  flex: none;
+}
+.github-item code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.github-account,
+.github-repository {
+  width: 100%;
+  text-align: start;
+  justify-content: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.github-account {
+  margin-bottom: var(--space-2);
+}
+.github-repository .hint {
+  display: block;
 }
 .connection-destinations {
   margin-block: var(--space-3);
@@ -3500,6 +3588,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .connection-destination-table :is(th, td):nth-child(2) {
   width: 5.5rem;
 }
+.connection-destination-table--oauth :is(th, td):nth-child(4) {
+  width: 13.5rem;
+}
 .connection-destination-table--static :is(th, td):nth-child(2) {
   width: auto;
 }
@@ -3511,7 +3602,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding-inline-end: 0;
   text-align: end;
 }
-.connection-destination-table input {
+.connection-destination-table input:not([type="checkbox"]) {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -3522,6 +3613,65 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: var(--color-surface);
   color: inherit;
   font: inherit;
+}
+.connection-destination-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+}
+.connection-destination-method {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.connection-destination-method input[type="checkbox"] {
+  width: auto;
+  min-height: auto;
+  margin: 0;
+}
+.direct-credential-rows {
+  display: grid;
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+}
+.direct-credential-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
+  gap: var(--space-2) var(--space-3);
+  align-items: end;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.direct-credential-row .form-field {
+  margin: 0;
+}
+.direct-credential-row .field-error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.direct-credential-row .code-input {
+  font-family: var(--font-mono);
+}
+.direct-credential-row-action {
+  display: flex;
+  align-items: flex-end;
+}
+.direct-credential-status-detail {
+  margin-block-start: var(--space-1);
+  margin-block-end: 0;
+}
+.direct-credentials-summary code {
+  font-family: var(--font-mono);
+}
+@media (max-width: 44rem) {
+  .direct-credential-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (max-width: 38rem) {
   .connection-destination-table thead {
@@ -3536,9 +3686,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
   .connection-destination-table td,
   .connection-destination-table td:nth-child(2),
+  .connection-destination-table--oauth td:nth-child(4),
   .connection-destination-table td:last-child {
     width: auto;
     padding: 0;
+  }
+  .connection-destination-table--oauth td.connection-destination-methods-cell {
+    grid-column: 1 / -1;
   }
   .connection-destination-table--static td:is(:first-child, :nth-child(3)) {
     width: auto;
@@ -3615,27 +3769,43 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .credential-source-catalog .oauth-catalog-table:has(.resource-row-actions) thead th:last-child {
   width: 20rem;
 }
-.connection-template-catalog .oauth-catalog-table thead th:nth-last-child(2) {
-  width: 6rem;
-}
 /* Leave room for Rotate and Delete together, including their focus outlines. */
 .credential-client-catalog .oauth-catalog-table thead th:last-child {
   width: 11rem;
 }
-.connection-template-catalog .oauth-catalog-table thead th:last-child {
-  width: 9rem;
+.connection-template-catalog .oauth-catalog-table {
+  table-layout: auto;
+}
+.connection-template-catalog .oauth-catalog-table thead th {
+  white-space: nowrap;
+}
+/* Size Version and Actions to their contents so long issuers can use the remaining space. */
+.connection-template-catalog .oauth-catalog-table thead th:is(:last-child, :nth-last-child(2)) {
+  width: 1%;
 }
 .oauth-catalog-table .resource-row-actions {
   width: max-content;
   margin-inline-start: auto;
   align-items: center;
 }
-.credential-source-catalog .oauth-catalog-table .resource-row-actions {
+:is(.credential-source-catalog, .credential-client-catalog, .connection-template-catalog)
+  .oauth-catalog-table
+  .resource-row-actions {
   width: auto;
   flex-wrap: wrap;
   justify-content: flex-end;
 }
 
+@container oauth-catalog (min-width: 60rem) {
+  .connection-template-catalog .oauth-catalog-table .resource-row-actions {
+    flex-wrap: nowrap;
+  }
+}
+@container oauth-catalog (46rem < width < 60rem) {
+  .connection-template-catalog .oauth-catalog-table :is(th, td) {
+    padding-inline: var(--space-2);
+  }
+}
 @container oauth-catalog (max-width: 46rem) {
   .oauth-catalog-table,
   .oauth-catalog-table tbody {
@@ -3665,6 +3835,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   .oauth-catalog-table td:last-child {
     grid-area: 1 / 2;
     width: auto;
+  }
+  .connection-template-catalog .oauth-catalog-table td:last-child {
+    grid-area: auto / 1 / auto / -1;
   }
   .oauth-catalog-table td[data-label] {
     grid-column: 1 / -1;
@@ -3701,10 +3874,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-2);
   margin-top: var(--space-5);
 }
-/* The Secret dialog's grid gap spaces its fields; their page margins would add to it. */
-.credential-secret-dialog .form-field {
-  margin: 0;
-}
 .secret-list-heading {
   display: flex;
   align-items: center;
@@ -3713,28 +3882,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: var(--space-3) var(--space-4);
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
-}
-.secret-row {
-  scroll-margin-block: var(--space-1);
-  padding: var(--space-3) var(--space-10) var(--space-3) var(--space-4);
-}
-.secret-row::after {
-  content: "";
-  position: absolute;
-  inset: 50% var(--space-4) auto auto;
-  width: 6px;
-  height: 6px;
-  border: solid currentColor;
-  border-width: 1px 1px 0 0;
-  transform: translateY(-50%) rotate(45deg);
-  color: var(--color-link);
-  pointer-events: none;
-}
-.secret-consumers {
-  margin-block: 0 var(--space-4);
-  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6);
-  background: var(--color-surface-2);
-  border-radius: var(--radius-sm);
 }
 .secret-value-field {
   display: grid;
@@ -4694,40 +4841,31 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 
 /* Progressive disclosure keeps the launch form focused on everyday choices. */
-/* The start cards keep the card's own padding, which narrows on a phone (finding 2404). */
-.launch-intro {
-  margin: var(--space-5) 0;
-}
-/* A card heading sits a step under the page title on the type scale (finding 2097). */
-.launch-intro h2 {
-  font-size: var(--text-xl);
-  line-height: var(--text-xl--line-height);
-  margin-bottom: var(--space-3);
-}
-.launch-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-.launch-preset {
-  margin-top: var(--space-5);
-}
-.launch-preset fieldset {
+.create-preset {
   border: 0;
   padding: 0;
   margin: 0;
 }
-.launch-preset legend {
+.create-preset legend {
   display: none;
 }
-.launch-advanced,
+/* A tab's first field starts at the card's padding: the chooser on Basics, the JSON on
+   Configuration. */
+.create-preset > .field:first-of-type,
+#create-agent-form > [role="tabpanel"] > .field:first-child {
+  margin-top: 0;
+}
+/* Use Preset ends a chosen Preset's variables, a field's gap above the form's own fields. */
+.create-preset > button {
+  margin-bottom: var(--space-5);
+}
 .launch-runtime,
-.repository-customize {
+.repository-customize,
+#create-agent-form .direct-credentials-section {
   border-top: 1px solid var(--line);
   padding-top: var(--space-4);
   margin-top: var(--space-5);
 }
-.launch-advanced > summary,
 .launch-runtime > summary,
 .repository-customize > summary {
   cursor: pointer;
@@ -4742,9 +4880,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.launch-advanced[open] > .form-field:first-of-type {
-  margin-top: var(--space-5);
-}
 @media (max-width: 760px) {
   .repository-profiles {
     grid-template-columns: 1fr;
@@ -4757,6 +4892,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
 }
 
+/* Native fieldsets disable all credential enrollment controls without disabling Remove. */
+.credential-binding-controls {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .harness-auth-fields {
   border: 0;
   border-top: 1px solid var(--line);
@@ -4784,12 +4926,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .harness-auth-fields .model-selection .form-field {
   margin-bottom: 0;
 }
-.launch-intro,
-.launch-preset,
-#create-agent-form ~ .create-channels,
-#create-agent-form ~ .card,
+/* Keep the tabs, messages, recovery card and action bar as wide as the Create Agent form. */
+#create-agent-tabs,
+#create-agent-form ~ [role="tabpanel"],
 #create-agent-form ~ p[role="alert"],
 #create-agent-form ~ p[role="status"],
+#create-agent-form ~ .agent-card,
 #create-agent-form ~ .form-actions {
   max-width: 960px;
 }
@@ -4803,6 +4945,16 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-top: 1px solid var(--color-border);
   background: var(--color-canvas);
 }
+/* The line that names repository choices as the cause takes its own row above the buttons. */
+#create-agent-repository-block {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: end;
+}
+/* The Channels tab's editor is outside the form, so the form's card would show empty. */
+#create-agent-form:not(:has(> [role="tabpanel"]:not([hidden]))) {
+  display: none;
+}
 /* Allow for two action rows or the measured bar plus room for the focus ring. */
 html:has(#create-agent-form) {
   --create-action-row-space: calc(var(--control-h) + 2 * var(--space-3));
@@ -4815,17 +4967,17 @@ html:has(#create-agent-form) {
 }
 /* Leave room for a wrapped syntax diagnostic above the sticky actions. */
 @media (max-height: 32rem) {
-  .launch-advanced #configuration-json {
+  #create-agent-form #configuration-json {
     height: max(5lh, calc(100dvh - var(--create-action-row-space) - 3lh));
   }
 }
 @media (max-width: 520px) and (max-height: 36rem) {
-  .launch-advanced #configuration-json {
+  #create-agent-form #configuration-json {
     height: max(5lh, calc(100dvh - var(--create-actions-space) - 3lh));
   }
 }
 /* Reserve two lines and the gap above the error, even when the sidebar narrows the form. */
-.launch-advanced #configuration-json {
+#create-agent-form #configuration-json {
   --create-editor-actions-height: var(--create-action-row-space);
   max-height: calc(100dvh - var(--create-editor-actions-height) - 2lh - var(--space-3));
 }
@@ -5014,7 +5166,7 @@ html:has(#create-agent-form) {
 }
 .repository-grant > .field {
   min-width: 0;
-  width: 10.5rem;
+  width: 12rem;
   margin: 0;
 }
 .repository-grant select {
@@ -6669,23 +6821,35 @@ html:has(#create-agent-form) {
   margin: var(--space-5) 0;
 }
 .workspace-file-tabs {
+  container: workspace-files / inline-size;
+  font-size: var(--text-md);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border-bottom: 1px solid var(--line);
   background: var(--color-surface-2);
 }
 .workspace-file-tab {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
+  /* Reserve one line of the status badge even when the file is clean. */
+  --badge-height: calc(var(--text-xs) * var(--text-sm--line-height) + 2 * var(--space-1));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(var(--badge-height), auto);
+  align-content: start;
+  place-items: start;
+  gap: calc(var(--space-1) / 2);
   min-height: 82px;
-  padding: var(--space-4);
+  padding: var(--space-2) clamp(var(--space-2), 6%, var(--space-4));
+  overflow-wrap: anywhere;
   border: 0;
   border-right: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
   text-align: left;
+}
+@container workspace-files (width < 32em) {
+  .workspace-file-tab {
+    grid-column: span 2;
+  }
 }
 .workspace-file-tab:last-child {
   border-right: 0;
@@ -6708,7 +6872,9 @@ html:has(#create-agent-form) {
 }
 .workspace-file-badge {
   font-size: var(--text-xs);
-  margin-top: var(--space-1);
+  padding-inline: var(--space-1);
+  max-width: 100%;
+  white-space: normal;
 }
 .workspace-file-tab:focus-visible {
   outline: var(--focus-ring);
@@ -6740,6 +6906,11 @@ html:has(#create-agent-form) {
   border: 0;
   background: transparent;
   border-radius: 0;
+}
+/* Keep equally long request IDs the same width without changing the alert's size or color. */
+.workspace-request-id {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
 }
 .workspace-file-panel .configuration-editor {
   min-height: 260px;

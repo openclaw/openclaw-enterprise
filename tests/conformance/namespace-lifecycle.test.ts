@@ -12,7 +12,7 @@ import {
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { captureNamespaceHint } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { SandboxNamespaceRefusedError } from "../../packages/occ/src/errors.ts";
 import {
   namespaceCleanupPlan,

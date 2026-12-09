@@ -1,0 +1,204 @@
+import type {
+  BackendSummary,
+  ChannelProviderDriver,
+  ComputeDriver,
+  ConfigurationDriver,
+  Installation,
+  OccApiRoute,
+  SandboxDriver,
+  SecretDriver,
+} from "@openclaw-enterprise/contracts";
+import type { OpenClawController } from "@openclaw-enterprise/occ";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { createBootstrapResources } from "../composition/installation-bootstrap.ts";
+import { dependencyUnavailable, failure } from "./errors.ts";
+import type { CreateAuditEvent, RequireInstallationAdmin } from "./service-key-routes.ts";
+import type { RequestContext } from "./types.ts";
+
+export function clientInstallation(
+  installation: Readonly<Installation>,
+  computeDriver: Readonly<ComputeDriver> | undefined,
+  nativeAdminEnabled: boolean,
+): Record<string, unknown> {
+  const agentProvisioning = computeDriver?.agentProvisioning;
+  const capabilities = {
+    ...installation.capabilities,
+    ...(nativeAdminEnabled ? { nativeAdmin: true } : {}),
+    ...(agentProvisioning === undefined
+      ? {}
+      : {
+          agentProvisioning: { executionModes: [...agentProvisioning.executionModes] },
+        }),
+  };
+  return {
+    id: installation.id,
+    name: installation.name,
+    createdAt: installation.createdAt,
+    ...(Object.keys(capabilities).length === 0 ? {} : { capabilities }),
+  };
+}
+
+export interface InstallationHandlersDeps {
+  readonly installationId: string;
+  readonly getController: () => OpenClawController | undefined;
+  readonly setController: (controller: OpenClawController) => void;
+  readonly getCreateController: () =>
+    ((installation: Installation) => OpenClawController) | undefined;
+  readonly computeDriver: ComputeDriver | undefined;
+  readonly configurationDriver: ConfigurationDriver | undefined;
+  readonly secretDriver: SecretDriver | undefined;
+  readonly channelDrivers: readonly ChannelProviderDriver[] | undefined;
+  readonly sandboxDriver: SandboxDriver | undefined;
+  readonly nativeAdminEnabled: boolean;
+  readonly getBackendSummaries: () => readonly BackendSummary[] | undefined;
+  readonly getObservabilityUrl: () => string | undefined;
+  readonly requireInstallationAdmin: RequireInstallationAdmin;
+  readonly event: CreateAuditEvent;
+}
+
+export interface BootstrapInstallationInput {
+  readonly operation: OccApiRoute;
+  readonly context: RequestContext;
+  readonly request: FastifyRequest;
+  readonly reply: FastifyReply;
+  readonly body: Record<string, unknown> | undefined;
+}
+
+export interface InstallationHandlerInput {
+  readonly controller: OpenClawController;
+  readonly operation: OccApiRoute;
+  readonly context: RequestContext;
+  readonly request: FastifyRequest;
+  readonly reply: FastifyReply;
+}
+
+export function createInstallationHandlers(deps: InstallationHandlersDeps) {
+  let bootstrapping = false;
+
+  async function bootstrapInstallation({
+    operation,
+    context,
+    request,
+    reply,
+    body,
+  }: BootstrapInstallationInput): Promise<void> {
+    if (deps.getController() || bootstrapping) {
+      throw failure(409, "INSTALLATION_EXISTS", "The deployment already owns an Installation.");
+    }
+    bootstrapping = true;
+    try {
+      const { selected, target, decision } = await deps.requireInstallationAdmin(
+        request,
+        operation,
+        context,
+      );
+      const createController = deps.getCreateController();
+      if (!createController) {
+        throw dependencyUnavailable();
+      }
+      const installation: Installation = {
+        id: deps.installationId,
+        name: body?.name as string,
+        createdAt: new Date().toISOString(),
+      };
+      const created = createController(installation);
+      created.registerDriver(selected);
+      created.selectDriver("iam", selected.id);
+      if (deps.computeDriver) {
+        created.registerDriver(deps.computeDriver);
+        created.selectDriver("compute", deps.computeDriver.id);
+      }
+      if (deps.configurationDriver) {
+        created.registerDriver(deps.configurationDriver);
+        created.selectDriver("configuration", deps.configurationDriver.id);
+      }
+      if (deps.secretDriver) {
+        created.registerDriver(deps.secretDriver);
+        created.selectDriver("secret", deps.secretDriver.id);
+      }
+      if (deps.channelDrivers) {
+        created.installChannelDrivers(deps.channelDrivers);
+      }
+      if (deps.sandboxDriver) {
+        created.registerDriver(deps.sandboxDriver);
+        created.selectDriver("sandbox", deps.sandboxDriver.id);
+      }
+      await created.transact(async (unit) => {
+        await createBootstrapResources(created, context.actorId);
+        await unit.audit.append(
+          deps.event(operation, request, target, "bootstrap", context, decision.evidence),
+        );
+      });
+      await created.applyIAMConfiguration();
+      deps.setController(created);
+      reply.status(201).send({
+        data: clientInstallation(created.installation, deps.computeDriver, deps.nativeAdminEnabled),
+        meta: { requestId: request.id },
+      });
+    } finally {
+      bootstrapping = false;
+    }
+  }
+
+  async function handle({
+    controller,
+    operation,
+    context,
+    request,
+    reply,
+  }: InstallationHandlerInput): Promise<boolean> {
+    if (operation.operationId === "discoverInstallationConfigurations") {
+      const configurations = await controller.discoverConfigurations(context.actorId, {
+        scope: "installation",
+      });
+      reply.send({ data: { configurations }, meta: { requestId: request.id } });
+      return true;
+    }
+
+    if (operation.operationId === "getInstallation") {
+      reply.send({
+        data: clientInstallation(
+          await controller.getInstallation(context.actorId),
+          deps.computeDriver,
+          deps.nativeAdminEnabled,
+        ),
+        meta: { requestId: request.id },
+      });
+      return true;
+    }
+
+    if (operation.operationId === "getInstallationDeploymentInventory") {
+      reply.send({
+        data: await controller.getInstallationDeploymentInventory(context.actorId),
+        meta: { requestId: request.id },
+      });
+      return true;
+    }
+
+    if (operation.operationId === "listBackends") {
+      await deps.requireInstallationAdmin(request, operation, context);
+      const backends = deps.getBackendSummaries();
+      if (backends === undefined) {
+        throw dependencyUnavailable();
+      }
+      reply.send({
+        data: backends.map((backend) => ({ id: backend.id, type: backend.type })),
+        meta: { requestId: request.id },
+      });
+      return true;
+    }
+
+    if (operation.operationId === "getObservability") {
+      await deps.requireInstallationAdmin(request, operation, context);
+      reply.send({
+        data: { url: deps.getObservabilityUrl() ?? null },
+        meta: { requestId: request.id },
+      });
+      return true;
+    }
+
+    return false;
+  }
+
+  return { bootstrapInstallation, handle };
+}

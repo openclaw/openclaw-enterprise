@@ -106,6 +106,7 @@ clearTimeout(identityDeadline);
 // Other Compute Drivers keep the load-only check.
 const startupCheck = `
 let drivers;
+let dedicatedModelDelivery;
 let kubernetesCompute;
 let formatConfigurationFailure;
 try {
@@ -116,9 +117,9 @@ try {
     const { loadConsoleTheme } = await import("/app/apps/controller/src/composition/console-theme.ts");
     await loadConsoleTheme(process.env.OCC_CONSOLE_THEME_DIR);
   }
-  const { loadInstallationConfiguration, loadStartupConfigurationSnapshot } = await import(
-    "/app/apps/controller/src/composition/installation-config.ts"
-  );
+  const installation = await import("/app/apps/controller/src/composition/installation-config.ts");
+  const { loadInstallationConfiguration, loadStartupConfigurationSnapshot } = installation;
+  dedicatedModelDelivery = installation.dedicatedModelDelivery;
   const startupConfiguration = await loadStartupConfigurationSnapshot({ mode: "production" });
   drivers = await loadInstallationConfiguration({ mode: "production", startupConfiguration });
   const auth = drivers?.installation?.backend?.find(({ type }) => type === "openshell")?.configuration.auth;
@@ -228,12 +229,12 @@ if (process.env.${draftsVariable} !== undefined) {
   } catch {
     settings = {};
   }
-  if (typeof settings.refuseUndeployableConfigurationValues !== "function") {
-    process.stdout.write("agent-draft-check-unavailable\\n");
-  } else {
-    // The resolver predates the shared settings rules. A missing or broken resolver in an
-    // image with those rules is an incomplete check, not the older-image absence path.
-    let resolveConfiguredHarnessId;
+  // A fleet upgrade always requests fresh deployments with development off.
+  // Images with per-deployment opt-in expose the placement decision at composition.
+  const checkDelivery = dedicatedModelDelivery &&
+    (await import("/app/packages/occ/src/agent-credential-delivery.ts")).requireCredentialDelivery;
+  let resolveConfiguredHarnessId;
+  if (drafts.configurations && typeof settings.refuseUndeployableConfigurationValues === "function") {
     try {
       ({ resolveConfiguredHarnessId } = await import("/app/packages/occ/src/configured-harness.ts"));
       if (typeof resolveConfiguredHarnessId !== "function") {
@@ -243,25 +244,42 @@ if (process.env.${draftsVariable} !== undefined) {
       process.stderr.write("Agent draft check could not load the configured Harness resolver.\\n");
       process.exit(1);
     }
-    let refused = false;
-    for (const agent of drafts.agents) {
-      try {
-        resolveConfiguredHarnessId(drafts.configurations[agent.configurationId]);
-        settings.refuseUndeployableConfigurationValues(
-          drafts.configurations[agent.configurationId],
-        );
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        process.stdout.write(
-          ${JSON.stringify(draftRefusal)} + " " + JSON.stringify({ ...agent, message }) + "\\n",
-        );
-        refused = true;
+  }
+  let refused = false;
+  for (const { workload, ...agent } of drafts.agents) {
+    try {
+      if (resolveConfiguredHarnessId) {
+        const values = drafts.configurations[agent.configurationId];
+        resolveConfiguredHarnessId(values);
+        settings.refuseUndeployableConfigurationValues(values);
       }
+      if (dedicatedModelDelivery) {
+        try {
+          checkDelivery({ dedicatedModelDelivery }, drivers.sandboxDriver, workload, false);
+        } catch (error) {
+          if (error.name !== "ResourceStateConflictError") {
+            throw error;
+          }
+          throw new Error(error.message + " The upgrade cannot opt in. Stop this Agent before the upgrade. Afterward, review and deploy it manually with --development.");
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stdout.write(
+        ${JSON.stringify(draftRefusal)} + " " + JSON.stringify({ ...agent, message }) + "\\n",
+      );
+      refused = true;
     }
-    if (refused) {
-      process.exit(1);
-    }
+  }
+  if (refused) {
+    process.exit(1);
+  }
+  if (resolveConfiguredHarnessId) {
     process.stdout.write("agent-drafts-accepted\\n");
+  } else if (!drafts.configurations) {
+    process.stdout.write("agent-configuration-omitted\\n");
+  } else {
+    process.stdout.write("agent-draft-check-unavailable\\n");
   }
 }
 ${identityCheck}
@@ -276,6 +294,7 @@ type AgentDraftIdentity = {
   agentId: JsonValue | undefined;
   name: JsonValue | undefined;
   configurationId: JsonValue | undefined;
+  workload: JsonObject;
 };
 
 type NamedReference = JsonObject & { name: string };
@@ -475,8 +494,8 @@ function documents(path: string): JsonObject[] {
 }
 
 // Gathers the helper's per-Agent drafts (one JSON line each: the Agent, its name and its saved
-// Configuration) into separate API and worker inputs. If the API inputs fit beside the
-// Installation, reserve their space before considering the worker's channel targets.
+// Configuration) into separate API and Worker inputs. Reserve space for the deployment
+// decision first, then Configuration values and the Worker’s channel targets.
 function drafts([draftsPath, installationPath, outputPath, channelTargetsPath]: [
   string,
   string,
@@ -494,9 +513,23 @@ function drafts([draftsPath, installationPath, outputPath, channelTargetsPath]: 
     if (draft == null) {
       fail("cannot read a recorded Agent draft.");
     }
-    const { namespaceId, agentId, name, configurationId, executionMode, values } =
-      object(draft) ?? {};
-    agents.push({ namespaceId, agentId, name, configurationId });
+    const {
+      namespaceId,
+      agentId,
+      name,
+      configurationId,
+      executionMode,
+      harnessAuth,
+      repositoryAccess,
+      values,
+    } = object(draft) ?? {};
+    agents.push({
+      namespaceId,
+      agentId,
+      name,
+      configurationId,
+      workload: { executionMode, harnessAuth, repositoryAccess },
+    });
     configurations[String(configurationId)] = values;
 
     const channels = object(object(values)?.channels);
@@ -522,10 +555,22 @@ function drafts([draftsPath, installationPath, outputPath, channelTargetsPath]: 
       });
     }
   }
-  const document = gzipSync(JSON.stringify({ agents, configurations }));
+  let document = gzipSync(JSON.stringify({ agents, configurations }));
   const installationBytes = readFileSync(installationPath).length;
   const draftFits = installationBytes + document.length <= secretLimitBytes;
-  const channelBudget = secretLimitBytes - installationBytes - (draftFits ? document.length : 0);
+  if (!draftFits) {
+    // Keep the delivery check even when saved Configuration values exceed the Secret budget.
+    document = gzipSync(JSON.stringify({ agents }));
+    if (installationBytes + document.length > secretLimitBytes) {
+      fail(
+        "Agent deployment inputs do not fit in the startup preflight Secret. Stop affected Agents and review their deployments manually after the upgrade.",
+      );
+    }
+    process.stderr.write(
+      "upgrade-production-images: the recorded Agents' Configuration values do not fit in the startup preflight Secret. OCC checks those values at deploy.\n",
+    );
+  }
+  const channelBudget = secretLimitBytes - installationBytes - document.length;
   if (channelTargets.length > 0) {
     const projection = gzipSync(JSON.stringify(channelTargets));
     if (projection.length > channelBudget) {
@@ -536,12 +581,6 @@ function drafts([draftsPath, installationPath, outputPath, channelTargetsPath]: 
     } else {
       writeFileSync(channelTargetsPath, projection, { mode: 0o600 });
     }
-  }
-  if (!draftFits) {
-    process.stderr.write(
-      `upgrade-startup-preflight: ${agents.length} Agent drafts take ${document.length} bytes gzipped; with the ${installationBytes}-byte candidate Installation that is over the ${secretLimitBytes}-byte Secret limit.\n`,
-    );
-    process.exit(3);
   }
   writeFileSync(outputPath, document, { mode: 0o600 });
   return agents.length;
@@ -1019,6 +1058,14 @@ function job(
   }
   const application = preflightContainer(applicationReference);
   const container: Container = selectFields(application, containerFields);
+  // Startup checks never read OpenShell credentials with the operator identity.
+  // They also skip the audit transport, whose certificates may not exist yet.
+  if (container.volumeMounts) {
+    const auditVolume = component === "api" ? "runtime-audit-tls" : "runtime-audit-ca";
+    container.volumeMounts = container.volumeMounts.filter(
+      ({ name }) => name !== "openshell-operator" && name !== auditVolume,
+    );
+  }
   // The image entrypoint is node; name it so a chart command cannot change the check.
   container.command = ["node"];
   const volumeReferences = namedReferences(spec.volumes);
@@ -1309,12 +1356,43 @@ function phase([statusPath, jobPath]: [string, string]): string {
     }),
   );
   if (unscheduled) {
-    const message = String(unscheduled.message ?? "")
-      .replace(/\s+/g, " ")
-      .slice(0, 300);
-    return `Pending:${String(unscheduled.reason ?? "Unschedulable")}: ${message}`;
+    return `Pending:${report(unscheduled.reason, unscheduled.message, "Unschedulable")}`;
   }
   return "Running";
+}
+
+function report(reason: unknown, message: unknown, fallback: string): string {
+  const text = String(message ?? "")
+    .replace(/\s+/g, " ")
+    .slice(0, 300);
+  return `${String(reason ?? fallback)}: ${text}`;
+}
+
+// Prints the newest Warning event for the Pod, such as FailedMount, or nothing.
+function podWarning([eventsPath, podUid]: [string, string]): string {
+  const items = readObject(eventsPath).items;
+  if (!Array.isArray(items)) {
+    fail("cannot read startup preflight Pod events.");
+  }
+  // A repeated event keeps its first time in eventTime; series holds the latest.
+  const time = (event: JsonObject) =>
+    Date.parse(
+      String(
+        object(event.series)?.lastObservedTime ??
+          event.lastTimestamp ??
+          event.eventTime ??
+          object(event.metadata)?.creationTimestamp,
+      ),
+    ) || 0;
+  const [latest] = items
+    .flatMap((item) => {
+      const event = object(item);
+      return event?.type === "Warning" && object(event.involvedObject)?.uid === podUid
+        ? [event]
+        : [];
+    })
+    .sort((a, b) => time(b) - time(a));
+  return latest ? report(latest.reason, latest.message, "Warning") : "";
 }
 
 type Command =
@@ -1328,7 +1406,8 @@ type Command =
   | { action: "remaining"; input: Parameters<typeof remaining>[0] }
   | { action: "refusals"; input: Parameters<typeof refusals>[0] }
   | { action: "networkpolicy"; input: Parameters<typeof networkPolicy>[0] }
-  | { action: "phase"; input: Parameters<typeof phase>[0] };
+  | { action: "phase"; input: Parameters<typeof phase>[0] }
+  | { action: "pod-warning"; input: Parameters<typeof podWarning>[0] };
 
 function parseCommand([action, ...input]: string[]): Command {
   switch (action) {
@@ -1395,6 +1474,7 @@ function parseCommand([action, ...input]: string[]): Command {
     case "networkpolicy":
       return { action, input: argumentsOf(input, 4) };
     case "phase":
+    case "pod-warning":
       return { action, input: argumentsOf(input, 2) };
     default:
       return failUsage();
@@ -1450,6 +1530,8 @@ function run(command: Command): string | number {
       return JSON.stringify(networkPolicy(command.input));
     case "phase":
       return phase(command.input);
+    case "pod-warning":
+      return podWarning(command.input);
   }
 }
 

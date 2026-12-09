@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
+import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
+import { asRecord } from "../../packages/utils/src/index.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { resolveChannelRouting } from "../../apps/controller/src/drivers/channel/routing.ts";
 import { createRuntimeAuthFixture } from "../browser/console-agents-runtime-auth-fixture.ts";
 import { nativeValues } from "../browser/console-agents-browser-helpers.ts";
@@ -12,6 +16,7 @@ import { createInstallationDriverConfiguration } from "../helpers/installation-d
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   createInjectedControllerFixture,
+  enrollStaticSource,
   injectedRequest,
   readyNamespaceFixture,
 } from "./occ-api-injected-fixture.ts";
@@ -147,6 +152,7 @@ test("SSH Compute deployment refuses an enabled channel without an installed Cha
     return fixture.request(
       "POST",
       `/namespaces/${namespace.id}/agents/${agent.body.data.id}/deploy`,
+      { body: { development: true } },
     );
   };
   // Without the Slack Driver, an Agent with Slack enabled records no revision.
@@ -164,6 +170,7 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
   const computeDriver = createReadyComputeDriver("compute-provisioning-no-channels", {
     agentProvisioning: { executionModes: ["dedicated"] },
     validateAgentProvisioning() {},
+    validateHarnessAuth() {},
     async provisionAgentRuntimeCredentials() {
       return { transportConfigured: true };
     },
@@ -195,13 +202,16 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
   );
   const controller = fixture.controller;
   assert(controller, "bootstrap must create the controller");
-  const harnessSecret = await controller.createSecret(fixture.principal.id, {
-    namespaceId: namespace.id,
-    name: "provisioning-model-key",
-    value: "synthetic-model-key",
-  });
+  const { source } = await enrollStaticSource(
+    fixture,
+    namespace.id,
+    "provisioning-model-key",
+    "synthetic-model-key",
+    "openai",
+  );
   const provision = (enabled: boolean, requestId: string) =>
     controller.provisionAgent(fixture.principal.id, {
+      development: true,
       namespaceId: namespace.id,
       requestId,
       name: requestId,
@@ -214,7 +224,7 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
           channels: { slack: { enabled, mode: "socket" } },
         },
       },
-      harnessAuth: { method: "api_key", source: harnessSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: source.id },
     });
   // The worker that would deploy this Agent has no Channel Drivers, so the API refuses the
   // request before anything is stored or queued.
@@ -228,4 +238,56 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
     name: "DependencyUnavailableError",
     message: /requires durable PostgreSQL state/,
   });
+});
+
+test("Configuration save protects a declared callback against native hook dispatch", async (t) => {
+  // Exercise the production API and Compute admission with an installed callback
+  // declaration. The bundled Slack transport itself has no public handler.
+  const driver = Object.assign(new SlackChannelDriver(), {
+    publicCallbackPath(configuration: OpenClawConfigurationDocument) {
+      const channel = asRecord(asRecord(configuration.channels)?.example);
+      if (channel?.path !== undefined) {
+        throw new ConfigurationHarnessError(
+          "channels.example.path cannot override the signed handler",
+        );
+      }
+      return "/api/messages" as const;
+    },
+  });
+  const fixture = await createConsoleAppFixture(t, {
+    channelRuntime: true,
+    channelDrivers: [{ provider: "example", driver }],
+  });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Callback admission", { ready: true });
+  const save = (path: string, enabled = true, debug = false, channelPath?: string) =>
+    fixture.request("POST", `/namespaces/${namespace.id}/configurations`, {
+      body: {
+        kind: "agent",
+        values: {
+          ...nativeValues("callback", {
+            harnessId: "codex",
+            channels: { example: { enabled, ...(channelPath && { path: channelPath }) } },
+          }),
+          hooks: { enabled: true, path },
+          commands: { debug },
+        },
+      },
+    });
+  for (const path of ["api/", "/api/messages", "/${HOOK_BASE}"]) {
+    const refused = await save(path);
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.match(refused.body.error.message, /hooks.path/);
+  }
+  const unsigned = await save("/hooks", true, false, "/unsigned");
+  assert.equal(unsigned.status, 400, JSON.stringify(unsigned.body));
+  assert.match(unsigned.body.error.message, /channels.example.path/);
+  const overrides = await save("/hooks", true, true);
+  assert.equal(overrides.status, 400, JSON.stringify(overrides.body));
+  assert.match(overrides.body.error.message, /commands.debug/);
+  // Save can precede installation of the domain. Only a deployed callback
+  // needs it. A sibling hook or a disabled channel cannot claim this route.
+  for (const response of [await save("/api/message"), await save("/api", false)]) {
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+  }
 });

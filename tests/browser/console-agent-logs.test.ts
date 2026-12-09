@@ -7,10 +7,11 @@ import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page, Route } from "playwright";
 
-import type {
-  AgentRevisionWire,
-  AgentWire,
-  NamespaceWire,
+import {
+  AgentResponse,
+  type AgentRevisionWire,
+  type AgentWire,
+  type NamespaceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import type { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import type {
@@ -28,17 +29,16 @@ import {
   fileConsoleApp,
 } from "../helpers/console-app.mjs";
 import { grantRole } from "../helpers/iam-grants.ts";
-import { STOP_REQUESTED_FIRST_DEPLOYMENT } from "../helpers/refusal-text.mjs";
 import {
-  LOG_TEXT_DENIED,
+  STOP_REQUESTED_FIRST_DEPLOYMENT,
+  VERSION_READ_DENIED_HEADING,
+} from "../helpers/refusal-text.mjs";
+import {
   RUNTIME_STATUS_DENIED,
   RUNTIME_STATUS_OPERATE_DENIED,
   RUNTIME_STATUS_VERSION_UNREADABLE,
 } from "../helpers/refusal-access.ts";
-import {
-  createProviderSandboxDriver,
-  createRuntimeLogComputeDriver,
-} from "../helpers/runtime-logs.ts";
+import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
   deploymentStatusResponse,
   routeFailedDeployment,
@@ -65,6 +65,8 @@ import {
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { withholdPermissionSummary } from "./console-agents-test-support.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
+import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { within } from "../helpers/wait-for.ts";
 
@@ -150,7 +152,48 @@ async function logsFixture(t: TestContext) {
   });
   const agent = await fixture.createAgent(namespace.id, "Logs Agent", nativeValues("v1"));
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  return { fixture, computeDriver, namespace, agent, revisionId: active.revision.id };
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+
+  async function requestStop() {
+    const response = await fixture.request("POST", `${agentPath}/stop`);
+    const stopped = fixture.fixtureResponse(response, 202, AgentResponse, "Stop Agent").data;
+    assert.equal(stopped.id, agent.id);
+    assert.equal(stopped.namespaceId, namespace.id);
+    assert.equal(stopped.desiredRuntimeState, "stopped");
+  }
+
+  async function clearActiveRevision(revisionId: string) {
+    assert.ok(
+      await logsState.state?.transact((unit) =>
+        unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, revisionId),
+      ),
+    );
+  }
+
+  return {
+    fixture,
+    computeDriver,
+    namespace,
+    agent,
+    revisionId: active.revision.id,
+    agentPath,
+    requestStop,
+    clearActiveRevision,
+  };
+}
+
+type LogsFixture = Awaited<ReturnType<typeof logsFixture>>;
+
+// Count a settled Agent read even if it failed. Each case checks what the page learned.
+async function advanceAgentPoll(page: Page, path: string) {
+  const before = await settledFetches(page, path);
+  await page.clock.runFor(10_000);
+  await waitForSettledFetches(page, path, before + 1);
+}
+
+async function settleAgentPoll(page: Page, agentPath: string) {
+  await advanceAgentPoll(page, agentPath);
+  await waitForIdleFetches(page);
 }
 
 function line(second: number, raw: string) {
@@ -189,6 +232,36 @@ function succeededDeployment(namespace: NamespaceWire, agent: AgentWire, revisio
 const browser = fileBrowser();
 
 const atBottom = (node: Element) => node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
+const atFullBottom = (node: Element) => node.scrollHeight - node.clientHeight - node.scrollTop < 1;
+
+// Wait for a keyboard smooth scroll to both reach its target and emit scrollend so a later
+// filter resize or opposite-direction key press cannot race an active compositor animation.
+async function settlePaneScroll(
+  pane: Locator,
+  action: () => Promise<void>,
+  predicate: (node: Element) => boolean,
+  message: string,
+) {
+  await pane.evaluate((node) => {
+    const state = node as Element & { __scrollEnded?: boolean };
+    state.__scrollEnded = false;
+    node.addEventListener(
+      "scrollend",
+      () => {
+        state.__scrollEnded = true;
+      },
+      { once: true },
+    );
+  });
+  await action();
+  await waitForCondition(
+    async () =>
+      (await pane.evaluate(
+        (node) => (node as Element & { __scrollEnded?: boolean }).__scrollEnded === true,
+      )) && (await pane.evaluate(predicate)),
+    message,
+  );
+}
 
 function logWordBounds(message: Locator, word: string) {
   return message.evaluate((span, word) => {
@@ -1583,23 +1656,10 @@ test("an operator without administer sees status but no log text and is never re
   await login(page, fixture, url, operator.credentials);
 
   await page.locator(".runtime-pod").getByRole("heading", { name: "Gateway" }).waitFor();
-  await page.getByText(LOG_TEXT_DENIED).waitFor();
+  await page.getByRole("tab", { name: "Runtime", selected: true }).waitFor();
+  assert.equal(await page.getByRole("log", { name: "Runtime log output" }).count(), 0);
   assert.equal(await page.getByText("operator must not see this").count(), 0);
-  // Every log control is disabled and described by the refusal beside it (finding D749), and
-  // Tab still reaches it (finding 2899).
-  const refusal = (await page.locator(".log-error").textContent())?.trim() ?? "";
-  assert.ok(refusal.startsWith(LOG_TEXT_DENIED));
-  for (const control of [
-    page.locator("#runtime-log-source"),
-    page.getByLabel("Previous instance"),
-    page.getByLabel("Include debug"),
-    page.getByRole("button", { name: "Follow" }),
-    page.getByRole("button", { name: "Refresh logs" }),
-    page.getByRole("button", { name: "Download" }),
-  ]) {
-    assert.equal(await control.isDisabled(), true);
-    await expectReachableReason(page, control, refusal);
-  }
+  assert.equal(await page.getByRole("button", { name: "Refresh logs" }).count(), 0);
   // The permission answer says log text is denied, so the read the API would refuse and audit
   // is never sent (finding D758).
   const denied = logRequests(requests, revisionId).length;
@@ -1808,22 +1868,18 @@ test("log controls a version with no running Pod leaves unavailable name that re
 // selected for service, and said only that it had no running Pod. Its status poll now rereads
 // the Agent, so the page names the new version and the view links to that version's Logs.
 test("Logs of a stopped version name the redeployed version and link to its Logs", async (t) => {
-  const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
+  const logs = await logsFixture(t);
+  const { fixture, computeDriver, namespace, agent, revisionId, agentPath } = logs;
   computeDriver.state.lines = [line(1, "the first version serves")];
-  const { page } = await newPage(t, fixture);
-  await trackSettledFetches(page);
-  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
   // The Agent's own address, as the dogfood reader opened it: no version chosen.
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, undefined, "logs"));
-  const pane = page.getByRole("log", { name: "Runtime log output" });
+  const page = await openLogsWithClock(t, logs, undefined);
+  const pane = runtimeLogOutput(page);
   await pane.getByText("the first version serves").waitFor();
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const notice = page.locator(".log-running-version");
   const noPod = "This version has no running Pod for this source.";
 
   // A stop leaves no version running: the view says so and names no other version.
-  const stopped = await fixture.request("POST", `${agentPath}/stop`);
-  assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
+  await logs.requestStop();
   computeDriver.state.podlessRevisions.push(revisionId);
   await page.clock.runFor(10_000);
   await page.getByRole("status").filter({ hasText: noPod }).waitFor();
@@ -1863,10 +1919,10 @@ test("Logs of a stopped version name the redeployed version and link to its Logs
 // A version picked on purpose stays selected. The Logs notice only links to the version
 // selected for service after an Agent read confirms it.
 test("Logs of an older version stay on it and link only to a confirmed serving version", async (t) => {
-  const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
+  const logs = await logsFixture(t);
+  const { fixture, computeDriver, namespace, agent, revisionId, agentPath } = logs;
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id, revisionId);
   computeDriver.state.podlessRevisions.push(revisionId);
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const agentUrl = `${fixture.origin}${agentPath}`;
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1971,8 +2027,7 @@ test("Logs of an older version stay on it and link only to a confirmed serving v
   assert.equal(page.url(), returnedUrl);
 
   // Once the Agent is stopped, no version runs, so the view names none.
-  const stopped = await fixture.request("POST", `${agentPath}/stop`);
-  assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
+  await logs.requestStop();
   await page.clock.runFor(10_000);
   await page.getByText("Stop requested", { exact: true }).waitFor();
   await waitForCondition(
@@ -1986,17 +2041,11 @@ test("Logs of an older version stay on it and link only to a confirmed serving v
 // The notice is redrawn only when the version it names changes, so a keyboard reader on its link
 // keeps focus through later polls.
 test("Logs of a version replaced while the Agent runs name the new version and keep focus on its link", async (t) => {
-  const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
+  const logs = await logsFixture(t);
+  const { fixture, computeDriver, namespace, agent, revisionId, agentPath } = logs;
   computeDriver.state.lines = [line(1, "the first version serves")];
-  const { page } = await newPage(t, fixture);
-  await trackSettledFetches(page);
-  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, undefined, "logs"));
-  await page
-    .getByRole("log", { name: "Runtime log output" })
-    .getByText("the first version serves")
-    .waitFor();
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const page = await openLogsWithClock(t, logs, undefined);
+  await runtimeLogOutput(page).getByText("the first version serves").waitFor();
   const notice = page.locator(".log-running-version");
 
   // Another operator's deployment selects v2 and v1's Pod goes; the Agent stays running.
@@ -2011,10 +2060,7 @@ test("Logs of a version replaced while the Agent runs name the new version and k
 
   await open.focus();
   for (let poll = 0; poll < 2; poll += 1) {
-    const agentReads = await settledFetches(page, agentPath);
-    await page.clock.runFor(10_000);
-    await waitForSettledFetches(page, agentPath, agentReads + 1);
-    await waitForIdleFetches(page);
+    await settleAgentPoll(page, agentPath);
     assert.equal(
       await open.evaluate((node) => node === globalThis.document.activeElement),
       true,
@@ -2027,15 +2073,11 @@ test("Logs of a version replaced while the Agent runs name the new version and k
 // and requested runtime state, so the deleting status alone must update the page, which then
 // shows only its deletion row.
 test("Logs of a stopped version show a deletion from elsewhere", async (t) => {
-  const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const stopped = await fixture.request("POST", `${agentPath}/stop`);
-  assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
+  const logs = await logsFixture(t);
+  const { fixture, computeDriver, revisionId, agentPath } = logs;
+  await logs.requestStop();
   computeDriver.state.podlessRevisions.push(revisionId);
-  const { page } = await newPage(t, fixture);
-  await trackSettledFetches(page);
-  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revisionId, "logs"));
+  const page = await openLogsWithClock(t, logs, logs.revisionId);
   await page
     .getByRole("status")
     .filter({ hasText: "This version has no running Pod for this source." })
@@ -2046,11 +2088,9 @@ test("Logs of a stopped version show a deletion from elsewhere", async (t) => {
   assert.equal(after.status, "deleting");
   assert.equal(after.activeRevisionId, before.activeRevisionId);
   assert.equal(after.desiredRuntimeState, before.desiredRuntimeState);
-  const agentReads = await settledFetches(page, agentPath);
-  await page.clock.runFor(10_000);
-  await waitForSettledFetches(page, agentPath, agentReads + 1);
+  await advanceAgentPoll(page, agentPath);
   await page.locator(".badge").filter({ hasText: "Deleting" }).waitFor();
-  assert.equal(await page.getByRole("log", { name: "Runtime log output" }).count(), 0);
+  assert.equal(await runtimeLogOutput(page).count(), 0);
 });
 
 // The notice rests on runtime status: without a Pod answer the view cannot say this version has
@@ -2090,12 +2130,12 @@ test("a refused status poll clears the notice naming the version selected for se
 // and answers the version list reads so far.
 async function openStoppedLogs(
   t: TestContext,
-  { fixture, computeDriver, namespace, agent, revisionId }: Awaited<ReturnType<typeof logsFixture>>,
-  credentials = fixture.credentials,
+  logs: LogsFixture,
+  credentials = logs.fixture.credentials,
   pageOptions = {},
 ) {
+  const { fixture, computeDriver, namespace, agent, revisionId, agentPath } = logs;
   computeDriver.state.lines = [line(1, "the first version serves")];
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const revisionsPath = `${agentPath}/revisions`;
   const { page } = await newPage(t, fixture, pageOptions);
   // The first version's deployment completed, as the worker records it.
@@ -2122,10 +2162,7 @@ async function openStoppedLogs(
     // The runtime status route admits each caller 2 reads a second per Agent after a burst of
     // 10, in real time; longer runs of polls stay under that.
     await new Promise((resolve) => setTimeout(resolve, 500));
-    const agentReads = await settledFetches(page, agentPath);
-    await page.clock.runFor(10_000);
-    await waitForSettledFetches(page, agentPath, agentReads + 1);
-    await waitForIdleFetches(page);
+    await settleAgentPoll(page, agentPath);
     return settledFetches(page, revisionsPath);
   };
 
@@ -2138,24 +2175,18 @@ async function openStoppedLogs(
     .waitFor();
   assert.equal(await poll(), running);
 
-  const stopped = await fixture.request("POST", `${agentPath}/stop`);
-  assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
-  assert.ok(
-    await logsState.state?.transact((unit) =>
-      unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, revisionId),
-    ),
-  );
+  await logs.requestStop();
+  await logs.clearActiveRevision(revisionId);
   await poll();
   await shows(/Selected for service\s+None/);
-  return { agentPath, page, shows, poll };
+  return { page, shows, poll };
 }
 
 async function routeQueuedDeployment(
   page: Page,
-  { fixture, namespace, agent }: Awaited<ReturnType<typeof logsFixture>>,
+  { fixture, namespace, agent, agentPath }: LogsFixture,
   { id, createdAt }: Pick<AgentRevisionWire, "id" | "createdAt">,
 ) {
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   await page.route(`${fixture.origin}${agentPath}/deployments/${id}`, (route) =>
     route.fulfill(
       deploymentStatusResponse(
@@ -2207,8 +2238,8 @@ test("Logs of a stopped version show a redeploy from elsewhere that failed", asy
 // minute: v3 shows within a minute, then its own failure.
 test("Logs show a second redeploy from elsewhere after a failed one, then its own failure", async (t) => {
   const logs = await logsFixture(t);
-  const { fixture, namespace, agent } = logs;
-  const { agentPath, page, shows, poll } = await openStoppedLogs(t, logs);
+  const { fixture, namespace, agent, agentPath } = logs;
+  const { page, shows, poll } = await openStoppedLogs(t, logs);
   const second = await fixture.deployAgent(namespace.id, agent.id);
   await routeFailedDeployment(page, fixture, {
     namespaceId: namespace.id,
@@ -2255,8 +2286,7 @@ test("Logs show a second redeploy from elsewhere after a failed one, then its ow
 
   // Within the minute after v3 was listed, another session stops the Agent and deploys v4. Only
   // an unchanged Agent waits for the minute: the poll that sees it running again lists v4 at once.
-  const stopped = await fixture.request("POST", `${agentPath}/stop`);
-  assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
+  await logs.requestStop();
   const beforeFourth = await poll();
   const fourth = await fixture.deployAgent(namespace.id, agent.id);
   await routeQueuedDeployment(page, logs, fourth);
@@ -2327,8 +2357,8 @@ async function holdAgentRead(
 // requested" until the next poll. An answer that a newer Agent state overtook is now dropped.
 test("a Logs reread answered after this page's Stop keeps the Stop", async (t) => {
   const logs = await logsFixture(t);
-  const { fixture, namespace, agent } = logs;
-  const { agentPath, page, shows, poll } = await openStoppedLogs(t, logs);
+  const { fixture, namespace, agent, agentPath } = logs;
+  const { page, shows, poll } = await openStoppedLogs(t, logs);
   // Another session deploys v2, which stays queued: the Agent runs with no version selected.
   const deployed = await fixture.deployAgent(namespace.id, agent.id);
   await routeQueuedDeployment(page, logs, deployed);
@@ -2372,7 +2402,7 @@ test("a Logs reread answered after this page's Stop keeps the Stop", async (t) =
 // the poll lists the versions at most once a minute.
 test("Logs of a redeploy the caller cannot read list the versions once a minute and keep the chooser", async (t) => {
   const logs = await logsFixture(t);
-  const { fixture, namespace, agent, revisionId } = logs;
+  const { fixture, namespace, agent, revisionId, agentPath } = logs;
   const { account } = await logsMember(
     fixture,
     namespace,
@@ -2387,7 +2417,7 @@ test("Logs of a redeploy the caller cannot read list the versions once a minute 
     permissions: { agent_revision: ["read"] },
     resource: { kind: "agent_revision", id: revisionId },
   });
-  const { agentPath, page, poll } = await openStoppedLogs(t, logs, account.credentials);
+  const { page, poll } = await openStoppedLogs(t, logs, account.credentials);
   const revisionsPath = `${agentPath}/revisions`;
 
   // Another session deploys v2, which this caller cannot read: the list still shows v1 alone.
@@ -2424,7 +2454,7 @@ test("Logs of a redeploy the caller cannot read list the versions once a minute 
 // and a redeploy made elsewhere left "A version you cannot read" selected until a reload.
 async function openUnreadableCurrent(
   t: TestContext,
-  logs: Awaited<ReturnType<typeof logsFixture>>,
+  logs: LogsFixture,
   name: string,
   tab: string,
   actions: PermissionAction[] = ["read", "operate", "read_logs"],
@@ -2449,7 +2479,6 @@ async function openUnreadableCurrent(
     agent.id,
     revisionId,
   );
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const { page } = await newPage(t, fixture, pageOptions);
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
@@ -2463,74 +2492,55 @@ async function openUnreadableCurrent(
   const summary = page.getByRole("region", { name: "Agent state at a glance" });
   const shows = (pattern: RegExp) =>
     waitForCondition(async () => pattern.test(await summary.innerText()), String(pattern));
-  await shows(/Selected for service\s+A (newer )?version you cannot read/);
-  const versionContext = page.locator(".agent-version-context");
-  await versionContext.getByText(/version you cannot read remains selected/).waitFor();
+  await page
+    .getByText(actions.includes("operate") ? "Operator access" : "View access", {
+      exact: true,
+    })
+    .waitFor();
+  await page
+    .getByRole("tab", { name: tab === "logs" ? "Logs" : "Workspace files", selected: true })
+    .waitFor();
+  assert.equal(await summary.getByText("Selected for service", { exact: true }).isVisible(), false);
+  assert.equal(await page.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
 
   // Another session stops the Agent; the stop clears its selected version.
   const stopElsewhere = async () => {
-    const stopped = await fixture.request("POST", `${agentPath}/stop`);
-    assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
-    assert.ok(
-      await logsState.state?.transact((unit) =>
-        unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, hidden.id),
-      ),
-    );
+    await logs.requestStop();
+    await logs.clearActiveRevision(hidden.id);
   };
-  // The viewed version was selected for service, so it exists: once it is no longer selected the
-  // page names it in words, not by its ID as a version that may not exist.
-  const namesFormerVersion = async () => {
-    await page
-      .getByText("You cannot read the version that was selected for service, so", { exact: false })
-      .waitFor();
+  const expectNoUnreadableVersionDetails = async () => {
     const shown = await page.locator("main").innerText();
-    assert.doesNotMatch(shown, /does not exist/);
+    assert.doesNotMatch(shown, /does not exist|You cannot read the version that was selected/);
     assert.ok(!shown.includes(hidden.id.slice(0, 12)), shown);
   };
   return {
-    agentPath,
     grantVersion,
     hidden,
-    namesFormerVersion,
+    expectNoUnreadableVersionDetails,
     page,
     requests,
     shows,
     stopElsewhere,
-    versionContext,
   };
 }
 
 test("a refocus shows a stop made elsewhere while a version the caller cannot read was selected", async (t) => {
   const logs = await logsFixture(t);
-  const { agentPath, namesFormerVersion, page, shows, stopElsewhere, versionContext } =
+  const { expectNoUnreadableVersionDetails, page, shows, stopElsewhere } =
     await openUnreadableCurrent(t, logs, "hidden-current-refocus", "configuration");
   await stopElsewhere();
-  const agentReads = await settledFetches(page, agentPath);
+  const agentReads = await settledFetches(page, logs.agentPath);
   await refocus(page);
   await page.locator(settledView).waitFor();
-  await waitForSettledFetches(page, agentPath, agentReads + 1);
+  await waitForSettledFetches(page, logs.agentPath, agentReads + 1);
   // The page applies the Agent's state in place, as a reload would show it.
   await shows(/Selected for service\s+None/);
-  await versionContext.getByText(/^No version is selected for service\./).waitFor();
-  await namesFormerVersion();
-
-  // Finding 3004: a tab built after the stop named the version as one that may not exist ("Version
-  // not found or not shared"), below the line that says it was selected for service.
-  const panelHeading = page.getByRole("heading", {
-    name: /^(You cannot read this version|Version not found or not shared)$/,
-  });
-  for (const name of ["Deployment", "Configuration"]) {
-    const tab = page.getByRole("tab", { name, exact: true });
-    await tab.click();
-    await waitForCondition(
-      async () => (await tab.getAttribute("aria-selected")) === "true",
-      `${name} selected`,
-    );
-    await waitForIdleFetches(page);
-    await waitForCondition(async () => (await panelHeading.count()) === 1, `${name} panel`);
-    assert.equal(await panelHeading.innerText(), "You cannot read this version", name);
-    await namesFormerVersion();
-  }
+  await expectNoUnreadableVersionDetails();
+  assert.equal(await page.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click();
+  await waitForIdleFetches(page);
+  assert.equal(await page.getByRole("heading", { name: VERSION_READ_DENIED_HEADING }).count(), 0);
+  await expectNoUnreadableVersionDetails();
 });
 
 // Finding 3012 (dogfood r63, D825): the stop showed only in the page summary, which at 390 px wide
@@ -2544,12 +2554,11 @@ for (const viewport of [
 ]) {
   test(`Logs of a version the caller cannot read show a stop and a redeploy made elsewhere at ${viewport.width}x${viewport.height}`, async (t) => {
     const logs = await logsFixture(t);
-    const { fixture, namespace, agent } = logs;
+    const { fixture, namespace, agent, agentPath } = logs;
     const {
-      agentPath,
       grantVersion,
       hidden,
-      namesFormerVersion,
+      expectNoUnreadableVersionDetails,
       page,
       requests,
       shows,
@@ -2561,12 +2570,6 @@ for (const viewport of [
     await page.locator(settledView).waitFor();
     await waitForIdleFetches(page);
     const denied = authorizationDenials(fixture.auditSink).length;
-    const poll = async () => {
-      const agentReads = await settledFetches(page, agentPath);
-      await page.clock.runFor(10_000);
-      await waitForSettledFetches(page, agentPath, agentReads + 1);
-      await waitForIdleFetches(page);
-    };
     const view = page.locator("section.agent-logs");
     const notice = view.locator(".log-serving-change");
     assert.equal(await notice.filter({ hasText: /\S/ }).count(), 0);
@@ -2575,9 +2578,9 @@ for (const viewport of [
 
     // The poll rereads the Agent alone, so the stop shows without a reload.
     await stopElsewhere();
-    await poll();
+    await settleAgentPoll(page, agentPath);
     await shows(/Selected for service\s+None/);
-    await namesFormerVersion();
+    await expectNoUnreadableVersionDetails();
     const STOPPED =
       "Stop requested. This Agent will not start again until a new version is deployed.";
     await notice.getByText(STOPPED, { exact: true }).waitFor();
@@ -2595,14 +2598,14 @@ for (const viewport of [
     const writes = await recordWrites(page, [
       [".log-serving-change", { childList: true, subtree: true, characterData: true }],
     ]);
-    await poll();
+    await settleAgentPoll(page, agentPath);
     assert.deepEqual(await writes.jsonValue(), []);
     await writes.dispose();
 
     // Another session deploys v3, which this caller may read: the view names it and links to it.
     const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id, undefined);
     grantVersion(revision.id);
-    await poll();
+    await settleAgentPoll(page, agentPath);
     await shows(/Selected for service\s+v3/);
     await notice
       .getByText("This version is no longer selected for service.", { exact: true })
@@ -2625,7 +2628,7 @@ for (const viewport of [
 // 2998). Applied, it showed the stopped version as selected for service again.
 test("a refocus recheck's older Agent answer leaves a newer poll's state", async (t) => {
   const logs = await logsFixture(t);
-  const { agentPath, hidden, page, shows, stopElsewhere } = await openUnreadableCurrent(
+  const { hidden, page, shows, stopElsewhere } = await openUnreadableCurrent(
     t,
     logs,
     "hidden-current-race",
@@ -2635,7 +2638,7 @@ test("a refocus recheck's older Agent answer leaves a newer poll's state", async
   await waitForIdleFetches(page);
   // The recheck's Agent read takes the server's answer now, while v2 is still selected, and is
   // answered only after the poll below.
-  const release = await holdAgentRead(t, page, `${logs.fixture.origin}${agentPath}`, () =>
+  const release = await holdAgentRead(t, page, `${logs.fixture.origin}${logs.agentPath}`, () =>
     refocus(page),
   );
 
@@ -2661,19 +2664,17 @@ test("a refocus recheck's older Agent answer leaves a newer poll's state", async
 // version read, and still sends no status read, so no denial is audited on a timer.
 test("Logs of a version a reader without operate cannot read show a stop made elsewhere", async (t) => {
   const logs = await logsFixture(t);
-  const { fixture } = logs;
-  const { agentPath, namesFormerVersion, page, requests, shows, stopElsewhere } =
+  const { fixture, agentPath } = logs;
+  const { expectNoUnreadableVersionDetails, page, requests, shows, stopElsewhere } =
     await openUnreadableCurrent(t, logs, "hidden-current-reader", "logs", ["read", "read_logs"]);
   await page.getByText(RUNTIME_STATUS_DENIED, { exact: true }).waitFor();
   await waitForIdleFetches(page);
   const denied = authorizationDenials(fixture.auditSink).length;
 
   await stopElsewhere();
-  const agentReads = await settledFetches(page, agentPath);
-  await page.clock.runFor(10_000);
-  await waitForSettledFetches(page, agentPath, agentReads + 1);
+  await advanceAgentPoll(page, agentPath);
   await shows(/Selected for service\s+None/);
-  await namesFormerVersion();
+  await expectNoUnreadableVersionDetails();
   await waitForIdleFetches(page);
   assert.equal(
     requests.some(({ path }) => path.endsWith("/runtime")),
@@ -2682,19 +2683,19 @@ test("Logs of a version a reader without operate cannot read show a stop made el
   assert.equal(authorizationDenials(fixture.auditSink).length, denied);
 });
 
-// The same reader on a version she can read: her status denial is remembered too, so a stop and
-// a redeploy made elsewhere showed only after a refocus (finding 3005). The Agent poll names the
-// new version and links to its Logs (finding 2975) without a status read.
-test("Logs whose runtime status is denied show a stop and a redeploy made elsewhere", async (t) => {
-  const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
-  computeDriver.state.lines = [line(1, "the first version serves")];
-  const { account } = await logsMember(fixture, namespace, "status-denied-poll", [
-    "read",
-    "read_logs",
-  ]);
+async function openLogsWithoutOperate(
+  t: TestContext,
+  { fixture, namespace, agent }: LogsFixture,
+  memberName: string,
+  permissionSummary: "available" | "withheld",
+) {
+  const { account } = await logsMember(fixture, namespace, memberName, ["read", "read_logs"]);
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
+  if (permissionSummary === "withheld") {
+    await withholdPermissionSummary(page, fixture, namespace.id, agent.id);
+  }
   await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
   await login(
     page,
@@ -2702,30 +2703,37 @@ test("Logs whose runtime status is denied show a stop and a redeploy made elsewh
     detailUrl(fixture, namespace.id, agent.id, undefined, "logs"),
     account.credentials,
   );
+  return { page, requests };
+}
+
+// The same reader on a version she can read: her status denial is remembered too, so a stop and
+// a redeploy made elsewhere showed only after a refocus (finding 3005). The Agent poll names the
+// new version and links to its Logs (finding 2975) without a status read.
+test("Logs whose runtime status is denied show a stop and a redeploy made elsewhere", async (t) => {
+  const logs = await logsFixture(t);
+  const { fixture, computeDriver, namespace, agent, revisionId, agentPath } = logs;
+  computeDriver.state.lines = [line(1, "the first version serves")];
+  const { page, requests } = await openLogsWithoutOperate(
+    t,
+    logs,
+    "status-denied-poll",
+    "available",
+  );
   await page.getByText(RUNTIME_STATUS_OPERATE_DENIED, { exact: true }).waitFor();
-  const pane = page.getByRole("log", { name: "Runtime log output" });
-  await pane.getByText("the first version serves").waitFor();
+  await runtimeLogOutput(page).getByText("the first version serves").waitFor();
   await waitForIdleFetches(page);
   const denied = authorizationDenials(fixture.auditSink).length;
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const poll = async () => {
-    const agentReads = await settledFetches(page, agentPath);
-    await page.clock.runFor(10_000);
-    await waitForSettledFetches(page, agentPath, agentReads + 1);
-    await waitForIdleFetches(page);
-  };
 
   // Another session stops the Agent; the next poll shows it.
-  const stopped = await fixture.request("POST", `${agentPath}/stop`);
-  assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
+  await logs.requestStop();
   computeDriver.state.podlessRevisions.push(revisionId);
-  await poll();
+  await settleAgentPoll(page, agentPath);
   await page.getByText("Stop requested", { exact: true }).waitFor();
 
   // Another session deploys v2; the next poll names it and links to its Logs.
   const before = (await fixture.request("GET", agentPath)).data;
   await fixture.seedActiveAgentRevision(namespace.id, agent.id, before.activeRevisionId);
-  await poll();
+  await settleAgentPoll(page, agentPath);
   const notice = page.locator(".log-running-version");
   await notice.getByText("v2 is selected for service.").waitFor();
   await notice.getByRole("link", { name: "Open v2 Logs" }).waitFor();
@@ -2744,40 +2752,27 @@ test("Logs whose runtime status is denied show a stop and a redeploy made elsewh
 // one (finding 3005), so a stop made elsewhere showed only after Back or a tab rebuild. The poll
 // rereads the Agent alone and never asks for status again, so the one audited denial stays one.
 test("Logs whose first status read is refused show a stop made elsewhere", async (t) => {
-  const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
+  const logs = await logsFixture(t);
+  const { fixture, computeDriver, revisionId, agentPath } = logs;
   computeDriver.state.lines = [line(1, "the refused reader's version serves")];
-  const { account } = await logsMember(fixture, namespace, "status-refused-poll", [
-    "read",
-    "read_logs",
-  ]);
-  const { page } = await newPage(t, fixture);
-  await trackSettledFetches(page);
-  const requests = apiRequests(page, fixture.origin);
-  await withholdPermissionSummary(page, fixture, namespace.id, agent.id);
-  await page.clock.install({ time: new Date("2026-09-30T12:00:00Z") });
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, undefined, "logs"),
-    account.credentials,
+  const { page, requests } = await openLogsWithoutOperate(
+    t,
+    logs,
+    "status-refused-poll",
+    "withheld",
   );
   // The real Native IAM Driver refuses the status read; log text needs no operate.
   await page.getByText(RUNTIME_STATUS_DENIED).waitFor();
-  const pane = page.getByRole("log", { name: "Runtime log output" });
-  await pane.getByText("the refused reader's version serves").waitFor();
+  await runtimeLogOutput(page).getByText("the refused reader's version serves").waitFor();
   await waitForIdleFetches(page);
   const statusReads = () => requests.filter(({ path }) => path.endsWith("/runtime")).length;
   assert.equal(statusReads(), 1);
   const denied = authorizationDenials(fixture.auditSink).length;
 
   // Another session stops the Agent; the next poll shows it.
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const stopped = await fixture.request("POST", `${agentPath}/stop`);
-  assert.ok(stopped.status < 300, JSON.stringify(stopped.body));
+  await logs.requestStop();
   computeDriver.state.podlessRevisions.push(revisionId);
-  const agentReads = await settledFetches(page, agentPath);
-  await page.clock.runFor(10_000);
-  await waitForSettledFetches(page, agentPath, agentReads + 1);
+  await advanceAgentPoll(page, agentPath);
   await page.getByText("Stop requested", { exact: true }).waitFor();
   await waitForIdleFetches(page);
 
@@ -2797,8 +2792,8 @@ for (const viewport of [
 ]) {
   test(`Logs say in place that a redeploy from elsewhere failed at ${viewport.width}x${viewport.height}`, async (t) => {
     const logs = await logsFixture(t);
-    const { fixture, namespace, agent } = logs;
-    const { agentPath, page, shows, poll } = await openStoppedLogs(t, logs, fixture.credentials, {
+    const { fixture, namespace, agent, agentPath } = logs;
+    const { page, shows, poll } = await openStoppedLogs(t, logs, fixture.credentials, {
       context: { viewport },
     });
     const view = page.locator("section.agent-logs");
@@ -2927,14 +2922,12 @@ function rateLimitedResponse(retryAfter?: number) {
   };
 }
 
-type LogsFixture = Awaited<ReturnType<typeof logsFixture>>;
-
 function runtimeLogOutput(page: Page) {
   return page.getByRole("log", { name: "Runtime log output" });
 }
 
-function revisionRuntimePath({ namespace, agent, revisionId }: LogsFixture) {
-  return `/namespaces/${namespace.id}/agents/${agent.id}/deployments/${revisionId}/runtime`;
+function revisionRuntimePath({ agentPath, revisionId }: LogsFixture) {
+  return `${agentPath}/deployments/${revisionId}/runtime`;
 }
 
 function revisionLogsPath(logs: LogsFixture) {
@@ -2943,7 +2936,8 @@ function revisionLogsPath(logs: LogsFixture) {
 
 async function openLogsWithClock(
   t: TestContext,
-  { fixture, namespace, agent, revisionId }: LogsFixture,
+  { fixture, namespace, agent }: LogsFixture,
+  revisionId: string | undefined,
 ) {
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
@@ -3416,7 +3410,7 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   const logs = await logsFixture(t);
   const { computeDriver } = logs;
   computeDriver.state.lines = [line(1, "keep first"), line(2, "hide first")];
-  const page = await openLogsWithClock(t, logs);
+  const page = await openLogsWithClock(t, logs, logs.revisionId);
   const pane = runtimeLogOutput(page);
   await pane.getByText("hide first").waitFor();
   await page.locator("#runtime-log-filter").fill("keep");
@@ -3490,9 +3484,10 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   // A reader who scrolled up keeps their place when more rows become visible.
   await filter.fill("keep");
   assert.equal(await pane.evaluate(overflows), true);
-  await pane.press("Home");
-  await waitForCondition(
-    () => pane.evaluate((node) => node.scrollTop === 0),
+  await settlePaneScroll(
+    pane,
+    () => pane.press("Home"),
+    (node) => node.scrollTop === 0,
     "the oldest log line",
   );
   await filter.fill("");
@@ -3505,8 +3500,7 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   });
 
   // Scrolling with the wheel leaves focus on Following, so End alone won't resume reads.
-  await pane.press("End");
-  await waitForCondition(() => pane.evaluate(atBottom), "the newest log line");
+  await settlePaneScroll(pane, () => pane.press("End"), atFullBottom, "the newest log line");
   const following = page.getByRole("button", { name: "Following", exact: true });
   await following.focus();
   await pane.hover();
@@ -3530,8 +3524,12 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   assert.equal(await settledFetches(page, path), readsBeforePause);
   await pane.focus();
   assert.equal(await pane.evaluate((node) => node === document.activeElement), true);
-  await page.keyboard.press("End");
-  await waitForCondition(() => pane.evaluate(atBottom), "End reaches the newest loaded line");
+  await settlePaneScroll(
+    pane,
+    () => page.keyboard.press("End"),
+    atFullBottom,
+    "End reaches the newest loaded line",
+  );
   await pause.waitFor({ state: "hidden" });
   assert.equal(await paneTop(), beforePauseTop, "resuming leaves the log pane in place");
   await page.clock.runFor(2_000);
@@ -3539,18 +3537,15 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   await pane.getByText("waiting while the reader scrolls", { exact: true }).waitFor();
   assert.equal(await pause.isVisible(), false);
   assert.equal((await accessibleDescription(pane)).includes(pauseHint), false);
-  // Let End finish scrolling before Filter changes the length of the log.
-  await waitForCondition(
-    () => pane.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1),
-    "the last line has settled",
-  );
+  await waitForCondition(() => pane.evaluate(atFullBottom), "the last line has settled");
   await filter.fill("keep");
   assert.equal(await pane.evaluate(overflows), true);
 
   // Reading earlier lines pauses automatic updates, but a manual Refresh is still active.
-  await pane.press("Home");
-  await waitForCondition(
-    () => pane.evaluate((node) => node.scrollTop === 0),
+  await settlePaneScroll(
+    pane,
+    () => pane.press("Home"),
+    (node) => node.scrollTop === 0,
     "the oldest log line",
   );
   await page.clock.runFor(2_000);
@@ -3633,7 +3628,7 @@ test("Follow reports the first output after an empty tail, and a failed refresh 
   const logs = await logsFixture(t);
   const { computeDriver } = logs;
   computeDriver.state.lines = [];
-  const page = await openLogsWithClock(t, logs);
+  const page = await openLogsWithClock(t, logs, logs.revisionId);
   const status = page.locator(".log-output-status");
   await status.filter({ hasText: "No info-or-higher output in the last 200 lines." }).waitFor();
 
@@ -3797,20 +3792,43 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     sandboxNamespaceName: () => "tenant-console",
   });
   const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
-  const sandbox = createProviderSandboxDriver();
-  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = sandbox.state;
-  const fixture = await createConsoleAppFixture(t, {
-    computeDriver,
-    sandboxDriver: sandbox.driver,
+  const gateway = workspaceGatewayClient();
+  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = {
+    lines: [],
+    error: undefined,
+  };
+  const logRequests: Parameters<typeof gateway.getSandboxLogs>[0][] = [];
+  gateway.getSandboxLogs = async (request) => {
+    logRequests.push(request);
+    if (sandboxState.error) {
+      throw sandboxState.error;
+    }
+    return { lines: sandboxState.lines, bufferTotal: sandboxState.lines.length };
+  };
+  // The selected OpenShell Sandbox/Proxy and model Source use production admission. Only
+  // Kubernetes log transport and the remote Gateway response are synthetic.
+  const { fixture, namespace } = await createProxyModelFixture(t, "Sandbox logs", {
+    gatewayClient: gateway,
+    computeDriverFactory(runtime) {
+      assert.ok(runtime.computeDriver.resolveHarnessConfiguration);
+      assert.ok(runtime.computeDriver.validateExecutionAdmission);
+      return {
+        ...computeDriver,
+        resolveHarnessConfiguration: runtime.computeDriver.resolveHarnessConfiguration.bind(
+          runtime.computeDriver,
+        ),
+        validateExecutionAdmission: runtime.computeDriver.validateExecutionAdmission.bind(
+          runtime.computeDriver,
+        ),
+      };
+    },
     agentRuntimeLogs: { enabled: true, cursorSecret: `console-logs-${randomUUID()}` },
   });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Sandbox logs", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
     "Sandbox Agent",
     nativeValues("v1", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    { executionMode: "dedicated", modelPreset: "openai" },
   );
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const sandboxLine = (
@@ -3884,14 +3902,19 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
   );
   // A process launch is not a policy decision: no provenance, no join label.
   assert.equal(await rowFor("PROC:LAUNCH").locator(".log-provenance").count(), 0);
-  await page.getByText(/Showing policy decisions and supervisor output of sandbox sb-/).waitFor();
+  await page.getByText(/Showing policy decisions and supervisor output of sandbox /).waitFor();
   assert.equal(await page.getByText(secret).count(), 0);
   assert.equal(await page.locator("#runtime-log-pod").isVisible(), false);
   assert.equal(await page.getByLabel("Previous instance").isDisabled(), true);
-  assert.equal(sandbox.logRequests.at(-1)?.namespace, "tenant-console");
+  assert.ok(logRequests.at(-1)?.sandbox);
+  assert.ok(
+    computeDriver.calls.some(
+      (call) => call.operation === "resolveSandboxNamespace" && call.namespaceId === namespace.id,
+    ),
+  );
 
-  const { RuntimeLogsForbiddenByClusterError } = await import("../../packages/occ/src/index.ts");
-  sandboxState.error = new RuntimeLogsForbiddenByClusterError();
+  // OpenShell reports gRPC PERMISSION_DENIED; its real Driver maps that to the Console refusal.
+  sandboxState.error = Object.assign(new Error("permission denied"), { code: 7 });
   await page.getByRole("button", { name: "Refresh logs" }).click();
   await page
     .getByText(/grant the OpenClaw Enterprise gateway identity the sandbox:read scope/)
@@ -3903,12 +3926,16 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
 // runs without a Sandbox, so RUNTIME_LOGS_SOURCE_UNAVAILABLE shows the reason the snapshot would
 // have given, not a read error (finding 2484).
 test("Policy denials says a version runs without a Sandbox when only the log answer can tell", async (t) => {
-  const { fixture, namespace, agent, revisionId } = await logsFixture(t);
+  const { fixture, namespace, agent, revisionId, agentPath } = await logsFixture(t);
   const { account: reader } = await logsMember(fixture, namespace, "policy-log-reader", [
     "read",
     "read_logs",
   ]);
-  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  grantRole(fixture.policy, reader.principal.id, {
+    id: "role-policy-log-editor",
+    namespaceId: namespace.id,
+    permissions: { agent: ["update"] },
+  });
   const logsPath = `${agentPath}/deployments/${revisionId}/runtime/logs`;
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -4044,10 +4071,8 @@ test("the Gateway hint skips a rollout's old Harness Pod and reports a previousl
     .waitFor();
 });
 
-// The permission answer already says the reader lacks operate and log text, so neither the status
-// read nor the log text read, each an audited denial, is sent (findings 2454, D758); the strip and
-// the log pane each say what they need.
-test("a reader without operate learns what log text needs and is not asked for status", async (t) => {
+// A reader with neither runtime grant lands on readable Configuration from a Logs link.
+test("a reader without runtime grants is not offered Logs or status", async (t) => {
   const { fixture, namespace, agent, revisionId } = await logsFixture(t);
   const { account: reader } = await logsMember(fixture, namespace, "runtime-reader", ["read"]);
   const { page } = await newPage(t, fixture);
@@ -4055,28 +4080,13 @@ test("a reader without operate learns what log text needs and is not asked for s
   const url = detailUrl(fixture, namespace.id, agent.id, revisionId, "logs");
   await login(page, fixture, url, reader.credentials);
 
-  await page.getByText(RUNTIME_STATUS_OPERATE_DENIED, { exact: true }).waitFor();
-  await page.locator(".log-error").getByText(LOG_TEXT_DENIED, { exact: true }).waitFor();
-  // One refusal, one sentence: only the log pane says what log text needs (finding D763).
-  assert.equal(await page.getByText(/read_logs/).count(), 1);
-  const statusReads = () =>
-    requests.filter(({ path }) => path.endsWith(`/deployments/${revisionId}/runtime`)).length;
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
   await settlePageRequests(page);
-  assert.equal(statusReads(), 0);
-  assert.equal(logRequests(requests, revisionId).length, 0);
-  // Neither refusal shows a Request ID: nothing was sent.
-  assert.doesNotMatch(
-    (await page.getByText(/^Runtime status requires Agent operate/).textContent()) ?? "",
-    /Request ID/,
+  assert.equal(
+    requests.filter(({ path }) => path.endsWith(`/deployments/${revisionId}/runtime`)).length,
+    0,
   );
-
-  // Reopening the tab does not ask either.
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  await page.getByRole("tab", { name: "Logs", exact: true }).click();
-  // The reopened tab shows this text only after its status decision, so a read would have started.
-  await page.getByText(RUNTIME_STATUS_OPERATE_DENIED, { exact: true }).waitFor();
-  await settlePageRequests(page);
-  assert.equal(statusReads(), 0);
   assert.equal(logRequests(requests, revisionId).length, 0);
 });
 
@@ -4162,6 +4172,7 @@ test("a status denial for one operator does not carry over to the next sign-in o
   const { fixture, namespace, agent, revisionId } = await logsFixture(t);
   const { account: reader } = await logsMember(fixture, namespace, "runtime-switch-reader", [
     "read",
+    "read_logs",
   ]);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -4485,7 +4496,8 @@ test("a member's Back reuses a followed Logs view, and not once log access is re
   changeGrant(role, "read_logs", false);
   const wasPainted = await watchPainted(page, { text: "member before leaving" });
   await page.goBack();
-  await page.getByText(LOGS_CHANGED).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
   assert.equal(await wasPainted(), false);
   assert.equal(await panel.evaluate((node) => node.isConnected), false);
   assert.equal(await pane.getByText("member before leaving").count(), 0);
@@ -4541,11 +4553,10 @@ test("Back rebuilds an Agent view whose runtime status or version read was refus
   await leaveTaggedView(page);
   revoke("agent_revision", "read");
   await page.goBack();
-  // The page names the current version in words once its read is refused (finding D791).
-  await page
-    .locator(".agent-current-summary")
-    .getByText("A version you cannot read", { exact: true })
-    .waitFor();
+  // Log text has its own permission. Back removes the unavailable snapshot while
+  // retaining the caller's ability to read the output.
+  await pane.getByText("operator output").waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
   assert.equal(await viewKept(page), false);
 });
 
@@ -4716,7 +4727,8 @@ test("a refused follow poll clears the shown output, Back rebuilds the view, and
   await leave();
   const wasPainted = await watchPainted(page, { text: "read before revoke" });
   await page.goBack();
-  await page.getByText(LOGS_CHANGED).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
   await waitForIdleFetches(page);
   assert.equal(await viewKept(page), false);
   assert.equal(await wasPainted(), false);
@@ -4832,6 +4844,35 @@ for (const delayed of ["follow", "download"]) {
     assert.equal(logReads(), reads, "do not retry the refusal");
   });
 }
+
+test("a permission recheck discards a pending log download after Runtime replaces Logs", async (t) => {
+  const { logs, role, page } = await openAuthorizedRuntimeLogs(t, "download-recheck", "log text");
+  await waitForIdleFetches(page);
+  await page.clock.runFor(100);
+  await page.locator(settledView).waitFor();
+  const panel = await page.locator(".agent-logs").elementHandle();
+  const download = page.getByRole("button", { name: "Download", exact: true });
+  let downloads = 0;
+  page.on("download", () => {
+    downloads += 1;
+  });
+  const release = await holdGet(t, page, revisionLogRead(logs, "download"), () => download.click());
+
+  // The Controller admitted the download before the policy changed. Keep operate so the
+  // same panel remains mounted as Runtime while its log permission is withdrawn.
+  changeGrant(role, "read_logs", false);
+  await refocus(page);
+  await page.getByRole("tab", { name: "Runtime", selected: true }).waitFor();
+  await page.locator(".runtime-pod").first().waitFor();
+  assert.equal(await panel.evaluate((node) => node.isConnected), true, "keep the original panel");
+  const { response } = await release();
+  assert.equal(response.status(), 200);
+  assert.match(await response.text(), /log text/);
+  await waitForIdleFetches(page);
+  await page.clock.runFor(200);
+  assert.equal(downloads, 0);
+  assert.equal(await download.count(), 0);
+});
 
 // Back checks runtime status itself, not only through the permission answer: a status read
 // refused since, with that answer unchanged, keeps the cached Pod cards off screen. The answer
@@ -5058,50 +5099,27 @@ test("Back keeps a view whose refusal is unchanged and rebuilds one granted or r
   assert.equal(await back(), false);
 });
 
-// Log denials last for a sign-in, not for the tab. A status denial is asked once more when the
-// permission answer allows operate again (finding 1563).
-test("a restored operate grant shows status on Back, and a new sign-in asks for log text again", async (t) => {
-  const { logs, account, role, page, logReads, leave, statusReads, permissionReads } =
-    await openMemberLogs(t, "restored", ["read"], { lines: [line(1, "granted output")] });
-  await page.getByText(/Log text requires Agent read_logs/).waitFor();
-  // The answer says no operate and no log text, so neither is asked (findings 2454, D758).
-  assert.equal(statusReads(), 0);
-  assert.equal(logReads(), 0);
-
-  // Each Back that rebuilds the page reads the answer twice: Back's check and the page's own
-  // read, which the rebuilt Logs view reuses while it is in flight.
-  await leave();
-  changeGrant(role, "operate", true);
-  let permissionsBefore = permissionReads();
-  await page.goBack();
+// Agent operate can grant Pod status independently of log text. After its revocation
+// Back must remove the runtime panel. A new sign-in with read_logs opens log output again.
+test("runtime status follows operate and a new sign-in reads permitted log text", async (t) => {
+  const { logs, account, role, page, logReads, leave } = await openMemberLogs(
+    t,
+    "restored",
+    ["read", "operate"],
+    { lines: [line(1, "granted output")] },
+  );
+  await page.getByRole("tab", { name: "Runtime", selected: true }).waitFor();
   await page.locator(".runtime-pod").first().waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(statusReads(), 1);
-  assert.equal(permissionReads() - permissionsBefore, 2);
-  // The log text denial stands for this sign-in, still without a read.
+  assert.equal(await page.getByRole("log", { name: "Runtime log output" }).count(), 0);
   assert.equal(logReads(), 0);
-  await page.getByText(/Log text requires Agent read_logs/).waitFor();
 
-  // Operate revoked: Back's check of the shown status is refused once; the rebuilt view takes
-  // that refusal and the page's answer, and does not ask again across Backs.
   await leave();
   changeGrant(role, "operate", false);
-  permissionsBefore = permissionReads();
   await page.goBack();
-  await page.getByText(STATUS_CHANGED).waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(statusReads(), 2);
-  assert.equal(permissionReads() - permissionsBefore, 2);
-  // A kept view takes the answer Back's check read; it does not ask again.
-  await leave();
-  permissionsBefore = permissionReads();
-  await page.goBack();
-  await page.getByText(STATUS_CHANGED).waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(statusReads(), 2);
-  assert.equal(permissionReads() - permissionsBefore, 1);
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
+  assert.equal(await page.locator(".runtime-pod").count(), 0);
 
-  // Sign out and in again as the same member, without reloading the tab.
   changeGrant(role, "read_logs", true);
   await signInAgain(page, account.credentials);
   const url = detailUrl(logs.fixture, logs.namespace.id, logs.agent.id, logs.revisionId, "logs");

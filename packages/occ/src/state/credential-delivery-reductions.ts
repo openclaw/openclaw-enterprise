@@ -1,5 +1,5 @@
 import type { CredentialPolicyReductionState } from "../ports/credential-policy-reduction.ts";
-import type { PostgresClient } from "./postgres-state.ts";
+import type { PostgresClient } from "./postgres-audit-client.ts";
 
 /** Public, nonsecret identity of the delivery being reduced. The Driver owns the
  * recipient shape; OCC compares it exactly and never interprets provider fields. */

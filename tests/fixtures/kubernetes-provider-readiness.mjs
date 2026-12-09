@@ -40,6 +40,7 @@ export function providerReadinessFixture({
     expirationSeconds: 900,
   },
   gatewayRouting,
+  credentialDeliveryRegistration,
   sandboxDriver,
   workspaceNodePeerLabels = async ({ revision }) => supervisorPeerLabels(revision.id),
 } = {}) {
@@ -80,6 +81,7 @@ export function providerReadinessFixture({
           return true;
         },
       },
+      credentialDeliveryRegistration,
       sandboxDriver: sandbox,
     },
   );

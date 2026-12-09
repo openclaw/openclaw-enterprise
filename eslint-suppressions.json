@@ -4,11 +4,6 @@
       "count": 1
     }
   },
-  "packages/audit/src/index.ts": {
-    "no-control-regex": {
-      "count": 1
-    }
-  },
   "packages/contracts/src/api/plain-text.ts": {
     "no-control-regex": {
       "count": 1
@@ -16,7 +11,7 @@
   },
   "packages/occ/src/state/platform-state.ts": {
     "no-control-regex": {
-      "count": 3
+      "count": 1
     }
   },
   "tests/integration/postgres-migration-compatibility.test.mjs": {

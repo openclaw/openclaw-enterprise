@@ -398,12 +398,16 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The retained Sandbox uses an unsupported workload configuration. Preserve its files, create a replacement Agent and restore the files before deleting the original Agent.";
     case "SANDBOX_POD_LABELS_NOT_PERMITTED":
       return "The Sandbox gateway refuses this revision's Harness Pod labels. Ask an admin to allow them in the gateway configuration, then deploy again.";
+    case "SANDBOX_POLICY_REJECTED":
+      return "The Sandbox gateway rejected this revision's Sandbox policy, so the controller did not retry. Ask an administrator to correct the Sandbox policy, then deploy again.";
     case "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT":
       return "Two credential sources the Agent binds use the same environment variable. Bind only one source per variable, for example one openai source and bearer-token sources with distinct env_var values, then deploy again.";
     case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":
       return "The selected Compute Driver refused Gateway credential delivery. Ask a platform operator to check the worker diagnostic, then correct the credential bindings and deploy again.";
+    case "DEVELOPMENT_MODE_REQUIRED":
+      return "This deployment requires development mode. For testing, deploy a new revision with development enabled.";
     case "CREDENTIAL_WITHDRAWN":
-      return "The Harness credential source was withdrawn from this revision, so the revision cannot start. Bind a replacement source or another authentication method, then deploy again.";
+      return "A credential source was withdrawn from this revision, so the revision cannot finish starting. Bind a replacement source, remove the binding or choose another authentication method, then deploy again.";
     case "CREDENTIAL_GATEWAY_MISMATCH":
       return "The Installation no longer selects the Credential Gateway this revision was admitted with. Bind sources registered through the selected gateway, or remove them and change harnessAuth, then deploy again.";
     case "HARNESS_AUTH_SOURCE_UNAVAILABLE":
@@ -412,6 +416,10 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The protected egress provider this revision's Harness source was admitted with is no longer selected or available. Ask an Installation administrator to reselect it, or bind a source admitted under the selected provider, then deploy again.";
     case "CREDENTIAL_SOURCE_UNAVAILABLE":
       return "A credential source this revision lists is missing, being deleted, or changed since admission. Bind available sources, then deploy again.";
+    case "GITHUB_APP_CONFIGURATION_REQUIRED":
+      return "GitHub App renewal failed. Check the installation, signing key and repository permissions. Renew the credential source after correcting the configuration, then deploy again.";
+    case "OAUTH_RECONNECT_REQUIRED":
+      return "Reconnect required. Connect the OAuth account again, select the new credential source for this Agent, then deploy again.";
     case "PLUGIN_DRIVER_MISMATCH":
       return "This revision's Plugin Driver is unavailable for its Harness. Enable the matching Driver or update the Agent's selections, then deploy again.";
     case "SECRET_DRIVER_MISMATCH":
@@ -428,7 +436,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Sandbox gateway still did not answer the controller at the deployment deadline. Deploy again; if it keeps failing, ask an operator to check the Sandbox gateway.";
     // These codes used to fall through to the fallback below, which named no step (finding 2537).
     case "INVALID_HARNESS_AUTH":
-      return "This version's Harness authentication cannot be used: its Secret or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.";
+      return "This version's Harness authentication cannot be used: its Credential Source or ServiceAccount is outside the Agent's Namespace, or its method is not supported. Choose the Harness authentication again in the Agent's Credentials, then deploy a new version.";
     case "INVALID_AGENT_PRINCIPAL":
       return "The Agent's own identity, which this version runs as, is missing from the Installation, so the controller did not start the version. Ask an Installation administrator to check the Agent and the controller worker log.";
     case "INVALID_SECRET_BINDINGS":

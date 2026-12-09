@@ -1,4 +1,7 @@
-import type { TokenServiceDriver } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClientRecoveryMode,
+  TokenServiceDriver,
+} from "@openclaw-enterprise/contracts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { clientInstance } from "./credential-client-instance.ts";
 import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
@@ -6,11 +9,15 @@ import type {
   CredentialClientRepository,
   StoredCredentialClient,
 } from "./ports/credential-clients.ts";
+import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+
+type ClientCleanupReason = "ownership_conflict" | "unconfirmed" | "store_unavailable";
+type ClientRemovalMode = "retire" | CredentialClientRecoveryMode;
 
 export interface ClientCleanupWarning {
   readonly credentialClientId: string;
   readonly namespaceId?: string;
-  readonly reasonCode: "ownership_conflict" | "unconfirmed" | "store_unavailable";
+  readonly reasonCode: ClientCleanupReason;
 }
 
 type CleanupResult = "observed" | ClientCleanupWarning | undefined;
@@ -18,7 +25,7 @@ type CleanupResult = "observed" | ClientCleanupWarning | undefined;
 /** Only OCC identifiers and fixed reasons may reach the Worker. */
 function warning(
   client: StoredCredentialClient,
-  reasonCode: ClientCleanupWarning["reasonCode"],
+  reasonCode: ClientCleanupReason,
 ): ClientCleanupWarning {
   return {
     credentialClientId: client.id,
@@ -41,27 +48,52 @@ export function createCredentialClientCleanup(
   }: Pick<ControllerTransactions, "read" | "transact" | "requireIndependentMutation">,
   select: (instanceId: string) => TokenServiceDriver,
   timeoutMs: number,
-  now: () => Date,
+  {
+    installationId,
+    now,
+    timestamp,
+  }: { installationId: string; now: () => Date; timestamp: () => string },
 ) {
   // A lost delete response is safe to retry only after the observed identity
   // has committed. Reacquire the lock and reread the row, since another Worker
   // or Namespace teardown may have taken over in the meantime.
   async function recover(
-    work: (clients: CredentialClientRepository) => Promise<CleanupResult>,
+    work: (state: PlatformUnitOfWork) => Promise<CleanupResult>,
   ): Promise<ClientCleanupWarning | undefined> {
     requireIndependentMutation("Credential client cleanup");
     for (;;) {
-      const result = await transact(({ credentialClients }) => work(credentialClients));
+      const result = await transact(work);
       if (result !== "observed") {
         return result;
       }
     }
   }
 
+  async function auditCleanup(
+    audit: PlatformUnitOfWork["audit"],
+    id: string,
+    outcome: "success" | "failure",
+  ) {
+    await audit.append({
+      id: `aud_${crypto.randomUUID()}`,
+      installationId,
+      occurredAt: timestamp(),
+      kind: "mutation",
+      actorId: "unresolved",
+      actor: { unresolved: true },
+      source: "occ",
+      action: "openclaw.credential_clients.cleanup",
+      resource: { kind: "installation", id: installationId },
+      outcome,
+      ...(outcome === "failure" ? { reasonCode: "CREDENTIAL_CLIENT_CLEANUP_RETRY" } : {}),
+      details: { credentialClientId: id },
+    });
+  }
+
   async function remove(
     clients: CredentialClientRepository,
     client: StoredCredentialClient,
-    mode: "retire" | "cleanup" | "teardown" | "confirm",
+    mode: ClientRemovalMode,
     signal: AbortSignal,
   ): Promise<CleanupResult> {
     let observedRef: Readonly<Record<string, string>>;
@@ -104,7 +136,7 @@ export function createCredentialClientCleanup(
     const ids = await read((view) => view.credentialClients.listCleanups(32));
     const warnings: ClientCleanupWarning[] = [];
     for (const id of ids) {
-      const deferred = await recover(async (credentialClients) => {
+      const deferred = await recover(async ({ credentialClients, audit }) => {
         const work = await credentialClients.lockForCleanup(id);
         if (!work) {
           return;
@@ -124,9 +156,11 @@ export function createCredentialClientCleanup(
             id,
             new Date(now().getTime() + 60_000).toISOString(),
           );
-          return blocked;
+        } else {
+          await forget(credentialClients, id);
         }
-        await forget(credentialClients, id);
+        await auditCleanup(audit, id, blocked ? "failure" : "success");
+        return blocked;
       });
       if (deferred) {
         warnings.push(deferred);
@@ -140,7 +174,7 @@ export function createCredentialClientCleanup(
     mode: "teardown" | "confirm",
     signal: AbortSignal,
   ) {
-    return recover(async (credentialClients) => {
+    return recover(async ({ credentialClients, audit }) => {
       const clients = await credentialClients.lockNamespaceCleanups(namespaceId);
       let observed = false;
       for (const client of clients) {
@@ -165,6 +199,7 @@ export function createCredentialClientCleanup(
       if (mode === "confirm") {
         for (const client of clients) {
           await forget(credentialClients, client.id);
+          await auditCleanup(audit, client.id, "success");
         }
       }
       return undefined;

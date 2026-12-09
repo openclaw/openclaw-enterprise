@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -45,9 +44,11 @@ func (r *runner) writeKubeconfigs(ctx context.Context, s *developmentState) erro
 		return err
 	}
 	contextName := "k3d-" + s.Cluster
+	r.progress("kubernetes-version")
 	if _, err := r.output(ctx, "kubectl", "--kubeconfig", host, "--context", contextName, "get", "--raw=/version"); err != nil {
 		return err
 	}
+	r.progress("kubeconfig")
 	var config map[string]any
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return fmt.Errorf("invalid k3d kubeconfig: %w", err)
@@ -217,17 +218,28 @@ func dockerHubReference(reference string) (string, bool) {
 	}
 }
 
+// Both local control-plane profiles import images that have no pullable registry
+// reference. Retain them until dev-down removes the node, including while no
+// Agent uses them. Disk-pressure eviction remains independently configured.
+func developmentImageGCArgs() []string {
+	return []string{
+		"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
+		"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
+	}
+}
+
 // runtimeFirstBuildNote matches scripts/dev-up's note for the Docker profile.
-const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this compiles Node.js from source first: " +
-	"15-60 minutes or longer, depending on CPUs and memory; later builds reuse the cache."
+const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache."
 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
 	image := r.setting("OCC_KUBERNETES_RUNTIME_IMAGE", "openclaw-enterprise-runtime:kubernetes-quickstart")
 	if r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != "" {
+		r.progress("runtime-selected")
 		if err := r.requireSelectedDevelopmentImage(ctx, "runtime", image); err != nil {
 			return "", err
 		}
 	} else {
+		r.progress("runtime-source")
 		const sourcePath = "deploy/runtime/openclaw-source.json"
 		data, err := os.ReadFile(filepath.Join(r.opts.Repository, sourcePath))
 		if err != nil {
@@ -251,23 +263,35 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 			"--build-arg", "OPENCLAW_COMMIT=" + source.Commit,
 			"--build-arg", "OPENCLAW_SOURCE_SHA256=" + source.SourceArchiveSHA256,
 			"--build-arg", "OPENCLAW_BUILD_TIMESTAMP=" + source.BuildTimestamp}
-		if path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]; path != "" {
-			if err := validateBuildCAFile(path); err != nil {
-				return "", fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
-			}
-			args = append(args, "--secret", "id=build-ca,src="+path)
+		args, err = r.appendBuildCAArgs(args)
+		if err != nil {
+			return "", err
 		}
 		args = append(args, "--tag", image, ".")
 		// Startup keeps this tag, so its absence marks a first build on this
-		// engine, which is likely to compile Node.js with no build cache.
+		// engine, which is likely to run with no build cache.
+		r.progress("runtime-inspect")
 		if _, err := r.output(ctx, r.engine, "image", "inspect", "--format", "{{.Id}}", image); err != nil {
 			fmt.Fprintln(r.opts.Out, runtimeFirstBuildNote)
 		}
+		r.progress("runtime-build")
 		if err := r.run(ctx, r.engine, args...); err != nil {
 			return "", err
 		}
 	}
+	r.progress("runtime-import")
 	return r.importDevelopmentImage(ctx, s, image)
+}
+
+func (r *runner) appendBuildCAArgs(args []string) ([]string, error) {
+	path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]
+	if path == "" {
+		return args, nil
+	}
+	if err := validateBuildCAFile(path); err != nil {
+		return nil, fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
+	}
+	return append(args, "--secret", "id=build-ca,src="+path), nil
 }
 
 // The engine parses --secret as comma-separated fields. Allow distribution CA
@@ -432,11 +456,17 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	harnessResources := map[string]any{"requests": map[string]string{"cpu": "100m", "memory": "768Mi"}, "limits": map[string]string{"cpu": "2", "memory": "6Gi"}}
 	config := map[string]any{
 		"sandboxNetworkPolicyCeiling": s.SandboxNetworkPolicyCeiling,
-		"occ":                         map[string]string{"cluster": s.Cluster}, "backend": []any{},
+		"occ":                         map[string]any{"cluster": s.Cluster},
+		"backend":                     []any{},
 		"drivers": map[string]any{
+			"token_service": map[string]any{"id": "occ", "configuration": map[string]any{}},
 			"configuration": map[string]any{"id": "config-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"iam":           map[string]any{"id": "native-iam", "configuration": map[string]any{}},
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
+			"plugin": []map[string]any{
+				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
+				{"id": "occ-plugin", "configuration": map[string]any{}},
+			},
 			"compute": map[string]any{"id": "compute-kubernetes", "configuration": map[string]any{
 				"authentication": auth, "images": map[string]any{"gateway": reference, "agent": reference, "requireImmutableDigest": true},
 				"resources":                   map[string]any{"gateway": gatewayResources, "agent": harnessResources, "namespace": map[string]any{"quota": map[string]string{"pods": "20"}, "containerDefaults": resources}},
@@ -452,9 +482,6 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	if codexSeccompProfile != "" {
 		compute := config["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)
 		compute["runtime"].(map[string]any)["codexSeccompProfile"] = codexSeccompProfile
-	}
-	config["drivers"].(map[string]any)["plugin"] = []map[string]any{
-		{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
 	}
 	if s.SandboxDriver == "none" {
 		config["presets"] = map[string]any{"includeDefaults": true}
@@ -481,9 +508,9 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"address": openShellGatewayAddress,
 			"port":    8080,
 		}
-		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
-		config["drivers"].(map[string]any)["token_service"] = map[string]any{
-			"id": "occ", "configuration": map[string]any{},
+		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, harnessResources)
+		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
+			"id": openShellSandboxID, "implementation": "openshell",
 		}
 		config["backend"] = []any{openShellBackendConfiguration(s)}
 	}
@@ -537,59 +564,27 @@ func openShellBackendConfiguration(s *developmentState) map[string]any {
 	}
 }
 
-func openShellInstallationConfiguration(s *developmentState, workspaceResources []any, harnessResources map[string]any) map[string]any {
-	gatewayNamespace := openShellGatewayNamespace
-	if s.DeploymentMode == "k3d" {
-		gatewayNamespace = s.PlatformNamespace
-	}
-	gatewayLabels := map[string]string{
-		"app.kubernetes.io/name":     "openshell",
-		"app.kubernetes.io/instance": openShellGatewayService,
-	}
+func openShellInstallationConfiguration(s *developmentState, harnessResources map[string]any) map[string]any {
 	return map[string]any{
 		"id": openShellSandboxID,
 		"configuration": map[string]any{
-			"integrationMode": "legacy",
-			"gateway": map[string]any{
-				"operatorNamespaceLabels": map[string]string{
-					openShellOperatorNamespaceLabel: openShellOperatorNamespaceValue,
-				},
-				"operatorWorkspaceResources": workspaceResources,
-				"networkPolicyResources": []any{
-					map[string]any{
-						"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-						"metadata": map[string]string{"name": "allow-openshell-sandbox-callback"},
-						"spec": map[string]any{
-							"podSelector": map[string]any{"matchLabels": map[string]string{
-								openShellManagedByLabel:    openShellManagedByValue,
-								openShellBoundaryRoleLabel: openShellSupervisorRole,
-							}},
-							"policyTypes": []string{"Egress"},
-							"egress": []any{map[string]any{"to": []any{map[string]any{
-								"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": gatewayNamespace}},
-								"podSelector":       map[string]any{"matchLabels": gatewayLabels},
-							}}, "ports": []any{map[string]any{"protocol": "TCP", "port": 8080}}}},
-						},
-					},
-				},
-			},
+			"gateway": map[string]any{},
 			"kubernetes": map[string]any{
 				"userNamespaces": false,
 				// Provider-owned Harness Pods need the same budget as Compute-owned
 				// Harnesses; otherwise the namespace's smaller default applies.
 				"agentResources":   harnessResources,
 				"serviceAccount":   map[string]string{"mode": "gatewayConfigured"},
-				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/enterprise", "readOnly": false},
+				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/oce/workspace", "readOnly": false},
 			},
 			"policy": map[string]any{
-				"process": map[string]string{"runAsUser": "1000", "runAsGroup": "1000"},
+				"process": map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
 				"networkPolicies": append([]any{
 					// Model egress comes from the credential source's OpenShell profile, which
 					// terminates TLS so the proxy can inject the key; an uninspected rule would conflict.
 					map[string]any{"name": "source-control", "endpoints": []any{map[string]any{"host": "github.com", "ports": []int{443}, "tls": "skip"}}, "binaries": []any{map[string]string{"path": "/usr/bin/git"}}},
 				}, s.SandboxNetworkPolicies...),
 			},
-			"sandboxNamePrefix": "os",
 		},
 	}
 }
@@ -602,18 +597,11 @@ func (r *runner) prepareDevelopmentCodexSandbox(ctx context.Context, state *deve
 		return "", nil
 	}
 	fmt.Fprintln(r.opts.Out, "Verifying the dedicated Codex sandbox on the owned k3d node...")
-	command := r.command(ctx, "node", "scripts/prepare-development-codex-seccomp.ts", state.directory, runtimeImage, strconv.Itoa(timeoutSeconds))
-	command.Stderr = r.opts.Err
-	output, err := command.Output()
+	result, err := r.prepareDevelopmentCodexSeccomp(ctx, state.directory, runtimeImage, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
+		// Do not print CRI output: even a probe inspection can include mount details.
+		writeBestEffortNoSigpipe(r.opts.Err, fmt.Appendf(nil, "Development Codex sandbox preparation failed: %s\n", err.Error()))
 		return "", fmt.Errorf("dedicated Codex sandbox preparation failed: %w", err)
-	}
-	var result struct {
-		Mode        string `json:"mode"`
-		ProfileName string `json:"profileName"`
-	}
-	if err := json.Unmarshal(output, &result, json.RejectUnknownMembers(true)); err != nil {
-		return "", fmt.Errorf("invalid dedicated Codex sandbox preparation result: %w", err)
 	}
 	if !validDevelopmentCodexSeccompResult(result.Mode, result.ProfileName) {
 		return "", fmt.Errorf("invalid dedicated Codex sandbox preparation result")

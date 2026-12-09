@@ -1,8 +1,8 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { tenant, digest, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-driver-installation-fixture.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
@@ -41,7 +41,7 @@ export function captureOpenShellHarness({ clients, core, read }, sandbox, egress
   };
   const base = openShellWorkspaceHarnessConfiguration();
   const configuration = egress === undefined ? base : { ...base, egress };
-  const openshell = new OpenShellSandboxDriver(configuration, {
+  const openshell = new ManagedOpenShellSandbox(configuration, {
     id: sandbox.id,
     implementation: "openshell",
     backend: {
@@ -103,6 +103,7 @@ export function tlsPinnedWorkspaceSetupCode(url, expiresAtMs) {
  *   revisionOverrides?: Partial<import("../../packages/contracts/src/index.ts").AgentRevision>,
  *   servicePrincipalCredentials?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesComputeDriverOptions["servicePrincipalCredentials"],
  *   gatewayRouting?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesGatewayRoutingOptions,
+ *   credentialDeliveryRegistration?: import("../../packages/occ/src/index.ts").InstalledDriver,
  *   sandboxDriver?: import("../../packages/contracts/src/index.ts").SandboxDriver,
  * }} [options]
  */
@@ -115,6 +116,7 @@ export function providerEndpointFixture({
   revisionOverrides,
   servicePrincipalCredentials,
   gatewayRouting,
+  credentialDeliveryRegistration,
   sandboxDriver,
 } = {}) {
   const hooks = [];
@@ -128,6 +130,7 @@ export function providerEndpointFixture({
     revisionOverrides,
     servicePrincipalCredentials,
     gatewayRouting,
+    credentialDeliveryRegistration,
     sandboxDriver,
     // The Sandbox, and so its relay Pod's labels, exists only once provisioned.
     async workspaceNodePeerLabels({ revision: target }) {
@@ -146,9 +149,6 @@ export function providerEndpointFixture({
         resourceName: "provider-sandbox",
         agentId: context.revision.agentId,
         revisionId: context.revision.id,
-        ...(context.requirements.proxyWiring === undefined
-          ? {}
-          : { proxyWiring: context.requirements.proxyWiring }),
       };
     },
     async harnessEndpoint(context) {
@@ -253,10 +253,27 @@ export function providerEndpointFixture({
       async read(object) {
         return readRequired(object.kind, object.metadata.name, object.metadata.namespace);
       },
+      async create(object) {
+        if (read(object.kind, object.metadata.name, object.metadata.namespace)) {
+          throw Object.assign(new Error("already exists"), { statusCode: 409 });
+        }
+        return this.patch(object);
+      },
       async patch(object) {
         writes.push(structuredClone(object));
-        save(object);
-        return object;
+        const stored = {
+          ...object,
+          metadata: {
+            ...object.metadata,
+            uid: `${object.kind}-${object.metadata.name}-uid`,
+            resourceVersion: "1",
+          },
+        };
+        save(stored);
+        return stored;
+      },
+      async delete(object) {
+        objects.delete(key(object.kind, object.metadata.name, object.metadata.namespace));
       },
     },
     discovery: {
@@ -323,7 +340,16 @@ export function providerEndpointFixture({
         assert.equal(requestedNamespace, body.metadata.namespace);
         writes.push(structuredClone(body));
         const previous = read(kind, body.metadata.name, body.metadata.namespace);
-        save({ ...previous, ...body, metadata: { ...previous?.metadata, ...body.metadata } });
+        save({
+          ...previous,
+          ...body,
+          metadata: {
+            uid: `${body.metadata.name}-uid`,
+            resourceVersion: "1",
+            ...previous?.metadata,
+            ...body.metadata,
+          },
+        });
       };
     }
   }

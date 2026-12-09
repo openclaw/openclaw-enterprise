@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { waitUntil } from "./wait-for.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import {
   clientAddressConfiguration,
@@ -399,6 +400,7 @@ export async function assertExternalSignInRefused(
     `${message}: no session cookie`,
   );
   assert.deepEqual(await authRowCounts(pool), before, `${message}: no user, method or session`);
+  await waitUntil("external sign-in denial", async () => (await denials(reason)) > deniedBefore);
   assert.equal(await denials(reason), deniedBefore + 1, `${message}: the denial is audited`);
   return attemptId;
 }
@@ -422,7 +424,8 @@ export function fakeOidc(t, { issuer = fixtureOidcIssuer, ...options } = {}) {
   const originalFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (url.origin === new URL(fixture.issuer.issuer).origin) {
+    const { issuer, tokenUrl, jwksUrl } = fixture.issuer;
+    if ([issuer, tokenUrl, jwksUrl].some((endpoint) => new URL(endpoint).origin === url.origin)) {
       return fixture.answer(new Request(input, init));
     }
     return originalFetch(input, init);

@@ -23,7 +23,6 @@
     "tests/integration/skipper-private-git-origin.test.mjs",
     "tests/integration/skipper-private-git-model-adapter.test.ts",
     "tests/integration/skipper-private-git-network-origin.test.ts",
-    "tests/integration/repository-credentials-github-token.test.ts",
     "tests/integration/repository-credentials-client-config.test.ts",
     "tests/browser/console-agent-overview.test.ts",
     "tests/browser/console-deployment-activity.test.ts",
@@ -31,7 +30,7 @@
     "tests/browser/console-agent-plugin-refusals.test.ts",
     "tests/browser/docs-compute-matrix.test.ts",
     "tests/browser/console-namespace-not-ready.test.ts",
-    "tests/browser/console-secrets.test.ts",
+    "tests/browser/console-credential-clients.test.ts",
     "tests/browser/console-namespace-delete.test.ts",
     "tests/browser/console-lifecycle-refusals.test.ts"
   ],
@@ -114,7 +113,7 @@
       "path": "tests/integration/github-installation-access-policy.test.ts",
       "expectedTests": [
         "only explicit Namespace and Agent selections allow GitHub installation scope",
-        "installation access needs positive sender capability and a profile-bound signed recipient"
+        "installation access evidence requires a profile-bound signed recipient"
       ]
     },
     {
@@ -146,9 +145,6 @@
       ]
     },
     {
-      "path": "tests/integration/repository-credentials-github-token.test.ts"
-    },
-    {
       "path": "tests/integration/repository-credentials-client-config.test.ts"
     },
     {
@@ -160,7 +156,7 @@
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
-      "path": "tests/browser/console-secrets.test.ts",
+      "path": "tests/browser/console-credential-clients.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

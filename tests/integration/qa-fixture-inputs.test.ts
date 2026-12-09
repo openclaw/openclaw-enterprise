@@ -40,7 +40,7 @@ import { registerQaHttpChatRoutingCases } from "./qa-http-chat-routing-cases.ts"
 import { registerQaHttpChatStreamCases } from "./qa-http-chat-stream-cases.ts";
 
 test("QA Agent reads the selected Preset in its Namespace", async (t) => {
-  const { createQaAgent } = await import("../helpers/qa-installation.mjs");
+  const { createQaAgent, loadQaPresets } = await import("../helpers/qa-installation.mjs");
   function fixture(namespaceId: string, presetNamespaceId = namespaceId) {
     const calls: { method: string; path: string }[] = [];
     const stopped = new Error("stop after Preset lookup");
@@ -49,11 +49,25 @@ test("QA Agent reads the selected Preset in its Namespace", async (t) => {
       stopped,
       installation: {
         retained: false,
+        controlPlane: namespaceId === "ns-default" ? "kubernetes" : "compose",
+        sandbox: "none",
         defaultNamespace: { id: "ns-default" },
         namespace: { id: namespaceId },
         presets: [{ id: "pre-codex", namespaceId: presetNamespaceId, name: "Standard Codex" }],
         async api(method: string, path: string) {
           calls.push({ method, path });
+          // Both Namespaces offer the same names. Only their IDs distinguish the Presets.
+          for (const id of ["ns-default", "ns-compose"]) {
+            if (method === "GET" && path === `/namespaces/${id}/presets`) {
+              return ["Standard Codex", "Standard OpenClaw", "default-codex"].map(
+                (name, index) => ({
+                  id: `pre-${id}-${index}`,
+                  namespaceId: id,
+                  name,
+                }),
+              );
+            }
+          }
           throw stopped;
         },
       },
@@ -63,10 +77,12 @@ test("QA Agent reads the selected Preset in its Namespace", async (t) => {
   for (const namespaceId of ["ns-default", "ns-compose"]) {
     await t.test(`fetches the selected Preset in ${namespaceId}`, async () => {
       const { calls, stopped, installation } = fixture(namespaceId);
-      // Stop after the lookup, before credential reads or Agent creation.
+      await loadQaPresets(installation);
+      // Stop after the detail lookup, before credential reads or Agent creation.
       await assert.rejects(createQaAgent(installation, "Codex"), (error) => error === stopped);
       assert.deepEqual(calls, [
-        { method: "GET", path: `/namespaces/${namespaceId}/presets/pre-codex` },
+        { method: "GET", path: `/namespaces/${namespaceId}/presets` },
+        { method: "GET", path: `/namespaces/${namespaceId}/presets/pre-${namespaceId}-0` },
       ]);
     });
   }
@@ -96,6 +112,11 @@ test("QA credentials require a private regular file and reject symlink substitut
   const credential = join(directory, "credential");
   await writeFile(credential, " test-only-credential\n", { mode: 0o600 });
   assert.equal(await protectedText(credential, "test credential"), "test-only-credential");
+  // Compose preserves the administrator's password exactly, including surrounding whitespace.
+  assert.equal(
+    await protectedText(credential, "bootstrap password", { trim: false }),
+    " test-only-credential\n",
+  );
 
   await runQaPrivateFileCase(directory, credential, { chmod, symlink });
 });
@@ -392,6 +413,16 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   );
   assert.throws(() => validateQaInputs(scratch, {}), /OPENAI_KEY_FILE is required/);
 
+  // Excluding Git for a missing Codex permission profile must keep independent QA work.
+  const withoutProfile = selectQaMatrix({
+    ...scratchInput,
+    OCC_TEST_QA_SCENARIOS: "git-write,scratch-volume",
+    OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
+  });
+  assert.ok(withoutProfile.scratchVolume);
+  assert.equal(withoutProfile.repository, false);
+  assert.equal(withoutProfile.exclusions.length, 1);
+
   const oidcSelection = {
     OCC_TEST_QA_SCENARIOS: "oidc-agent-chat",
     OCC_TEST_QA_PRESET: "OpenClaw",
@@ -402,7 +433,6 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.ok(oidc.cells.every((cell) => cell.scenarios.length === 0));
   assert.ok(oidc.requiredEnv.includes("OCC_TEST_KEYCLOAK_ISSUER"));
   assert.ok(oidc.requiredEnv.includes("OPENAI_API_KEY"));
-  assert.ok(oidc.requiredEnv.includes("OCC_TEST_NATIVE_BASELINE_SOURCE"));
   assert.throws(() => validateQaInputs(oidc, {}), /OPENCLAW_ENTERPRISE_CI_STATE is required/);
   assert.throws(
     () => selectQaMatrix({ ...oidcSelection, OCC_TEST_QA_INSTALLATION: "compose" }),
@@ -452,26 +482,29 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
       }),
     /OPENAI_KEY_FILE is required/,
   );
+  const resources = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "openshell-template-resources",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  });
+  assert.ok(resources.templateResources);
+  assert.ok(resources.cells.every((cell) => cell.scenarios.length === 0));
+  assert.throws(() => validateQaInputs(resources, {}), /RESOURCES_INPUT_FILE/);
+  // A prepared two-Driver proof must not create unrelated QA installations or
+  // quietly fall back to default scenarios when its private fixture is absent.
+  const actions = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "sandbox-github-actions",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  });
+  assert.ok(actions.sandboxGithubActions);
+  assert.ok(actions.cells.every((cell) => cell.scenarios.length === 0));
+  assert.throws(() => validateQaInputs(actions, {}), /SANDBOX_ACTIONS_INPUT_FILE/);
+  assert.throws(
+    () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "sandbox-github-actions,http-chat" }),
+    /exclusive selection/,
+  );
   const full = selectQaMatrix({});
-  for (const scenario of ["openshell-provider-replacement", "openshell-git-replacement"]) {
-    const replacement = selectQaMatrix({
-      OCC_TEST_QA_SCENARIOS: scenario,
-      OCC_TEST_QA_INSTALLATION: "kubernetes",
-      OCC_TEST_QA_PRESET: "Codex",
-    });
-    assert.equal(replacement.providerReplacement || replacement.gitReplacement, true);
-    assert.ok(replacement.cells.every((cell) => cell.scenarios.length === 0));
-    assert.throws(() => validateQaInputs(replacement, {}), /REPLACEMENT_INPUT_FILE/);
-    const withoutProfile = selectQaMatrix({
-      OCC_TEST_QA_SCENARIOS: `git-write,${scenario}`,
-      OCC_TEST_QA_INSTALLATION: "kubernetes",
-      OCC_TEST_QA_PRESET: "Codex",
-      OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
-    });
-    assert.equal(withoutProfile.providerReplacement, scenario === "openshell-provider-replacement");
-    assert.equal(withoutProfile.gitReplacement, scenario === "openshell-git-replacement");
-    assert.equal(withoutProfile.exclusions.length, 1);
-  }
   assert.equal(full.scope, "full");
   // An equally sized selection still omits default coverage if it substitutes a manual scenario.
   assert.equal(

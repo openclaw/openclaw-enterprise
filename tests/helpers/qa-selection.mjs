@@ -5,13 +5,12 @@ const scenarioPresets = {
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
+  "sandbox-github-actions": ["Codex"],
   "namespace-lifecycle": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
   "scratch-volume": ["Codex"],
   "openshell-linear-read": ["Codex"],
   "openshell-template-resources": ["Codex"],
-  "openshell-provider-replacement": ["Codex"],
-  "openshell-git-replacement": ["Codex"],
   "openshell-optional-plugin-withdrawal": ["OpenClaw"],
   "openshell-token-service-agent": ["OpenClaw"],
   "model-ui": ["OpenClaw"],
@@ -47,10 +46,9 @@ export function selectQaMatrix(env = process.env) {
         "scratch-volume",
         "openshell-linear-read",
         "openshell-template-resources",
-        "openshell-provider-replacement",
-        "openshell-git-replacement",
         "openshell-optional-plugin-withdrawal",
         "openshell-token-service-agent",
+        "sandbox-github-actions",
         "codex-search-config",
         "harness-overrides",
       ].includes(name),
@@ -79,6 +77,12 @@ export function selectQaMatrix(env = process.env) {
     assert.equal(scenarios.length, 1, "oidc-agent-chat requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "oidc-agent-chat requires Kubernetes");
     assert.equal(preset, "OpenClaw", "oidc-agent-chat requires the OpenClaw preset");
+  }
+  const sandboxGithubActions = scenarios.includes("sandbox-github-actions");
+  if (sandboxGithubActions) {
+    assert.equal(scenarios.length, 1, "sandbox-github-actions requires an exclusive selection");
+    assert.equal(installation, "kubernetes", "sandbox-github-actions requires Kubernetes");
+    assert.equal(preset, "Codex", "sandbox-github-actions requires dedicated Codex");
   }
   const tokenServiceAgent = scenarios.includes("openshell-token-service-agent");
   if (tokenServiceAgent) {
@@ -125,10 +129,9 @@ export function selectQaMatrix(env = process.env) {
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && applies(scenario, value, name),
       ),
       unselected: allScenarios.filter(
@@ -142,10 +145,9 @@ export function selectQaMatrix(env = process.env) {
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) &&
           applies(scenario, value, name) &&
           !scenarios.includes(scenario),
@@ -161,10 +163,9 @@ export function selectQaMatrix(env = process.env) {
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
+            "sandbox-github-actions",
           ].includes(scenario) && !applies(scenario, value, name),
       ),
     })),
@@ -190,6 +191,9 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (sandboxGithubActions) {
+    requiredEnv.push("OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE");
+  }
   if (tokenServiceAgent) {
     requiredEnv.push(...tokenServiceAgentLane.requiredEnv);
   }
@@ -250,9 +254,6 @@ export function selectQaMatrix(env = process.env) {
   if (oidcAgentChat) {
     requiredEnv.push(
       "OPENCLAW_ENTERPRISE_CI_STATE",
-      "OCC_TEST_NATIVE_BASELINE_CONTROLLER_IMAGE",
-      "OCC_TEST_NATIVE_BASELINE_RUNTIME_IMAGE",
-      "OCC_TEST_NATIVE_BASELINE_SOURCE",
       "OCC_TEST_KUBERNETES_KUBECONFIG",
       "OCC_TEST_KUBERNETES_CONTEXT",
       "OCC_TEST_PRODUCTION_CONTROLLER_IMAGE",
@@ -291,8 +292,6 @@ export function selectQaMatrix(env = process.env) {
   const namespaceLifecycle = scenarios.includes("namespace-lifecycle");
   const scratchVolume = scenarios.includes("scratch-volume");
   const linearRead = scenarios.includes("openshell-linear-read");
-  const gitReplacement = scenarios.includes("openshell-git-replacement");
-  const providerReplacement = scenarios.includes("openshell-provider-replacement");
   const optionalPluginWithdrawal = scenarios.includes("openshell-optional-plugin-withdrawal");
   if (optionalPluginWithdrawal) {
     assert.equal(
@@ -322,17 +321,8 @@ export function selectQaMatrix(env = process.env) {
       "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
       "OCC_TEST_OPENSHELL_HELM",
       "OCC_TEST_OPENSHELL_HELM_CHART",
-      "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
       "OCC_TEST_GATEWAY_CA_CERT_PATH",
       "OCC_TEST_GATEWAY_CA_KEY_PATH",
-    );
-  }
-  if (providerReplacement || gitReplacement) {
-    assert.notEqual(installation, "compose", "Provider replacement requires Kubernetes setup");
-    requiredEnv.push(
-      "OCC_TEST_OPENSHELL_REPLACEMENT_INPUT_FILE",
-      "OCC_TEST_KUBERNETES_KUBECONFIG",
-      "OCC_TEST_KUBERNETES_CONTEXT",
     );
   }
   const harnessOverrides = scenarios.includes("harness-overrides");
@@ -359,8 +349,6 @@ export function selectQaMatrix(env = process.env) {
       scratchVolume ||
       linearRead ||
       harnessOverrides ||
-      providerReplacement ||
-      gitReplacement ||
       optionalPluginWithdrawal,
     "All selected QA scenarios require a custom Codex permission profile",
   );
@@ -430,10 +418,9 @@ export function selectQaMatrix(env = process.env) {
     nativeRestart,
     channelUpgrade,
     presets,
-    providerReplacement,
-    gitReplacement,
     optionalPluginWithdrawal,
     tokenServiceAgent,
+    sandboxGithubActions,
     templateResources,
     cells,
     scenarios,

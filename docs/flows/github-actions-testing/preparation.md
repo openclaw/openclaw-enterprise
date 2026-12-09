@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-19 23:19"
-last_updated_session: "authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60"
+updated: "2026-12-08 15:51"
+last_updated_session: "authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1"
 ---
 
 # CI resource preparation
@@ -34,12 +34,11 @@ Pagefind succeeds; Baseline and browser part 1 only restore it. Keys include OS,
 architecture, Node.js, pnpm and lockfile hash; prefix matches can cross lockfiles.
 Frozen installation fetches missing packages.
 
-First Agent Smoke and `run-ci-lane` restore yq, k3d and kubectl outside `PATH`.
-`scripts/ci/setup-tools.sh` selects platform checksums;
-`scripts/ci/download-pinned.sh` verifies bytes in private staging before atomic
-0755 publication. Missing or corrupt entries trigger pinned downloads; cache
-outages do not fail setup. PostgreSQL, image and Kubernetes profiles share
-platform- and installer-keyed caches. Direct callers can reuse verified bytes.
+First Agent Smoke and `run-ci-lane` cache yq, k3d and kubectl outside `PATH`.
+`images`, `k3d` and `full` use separate cache keys and share a restore prefix.
+`scripts/ci/setup-tools.sh` selects checksums. `scripts/ci/download-pinned.sh`
+verifies a private copy before installing each tool atomically with mode 0755.
+Setup can reuse a verified local tool or download it if the cache fails.
 
 For packaging and shared-runtime artifact consumers using `run-ci-lane`,
 `scripts/ci/setup-registry-transport.sh:verify_skopeo` reuses working `PATH` tools;
@@ -69,38 +68,36 @@ creating state. The CLI validates environment names and rejects CR/LF values
 before appending any assignment. It excludes `NODE_OPTIONS`.
 
 `scripts/ci/image-build-cache.ts:imageBuildArgs` restores read-only caches, including
-`k3d-otel`. `prepareLane` primes selected `sourceBuildFiles`;
-each OpenShell lane builds its stack. Tests inherit builder and epoch,
-not cache credentials; installers still build source.
+`k3d-otel`. With caching, `prepareLane` primes `sourceBuildFiles`; OpenShell lanes and
+installers build source. Tests inherit builder and epoch, not cache credentials.
+The `podman` profile in `.github/actions/run-ci-lane/action.yml` skips Buildx and cache credentials.
+
 `openshell-build-inputs` resolves the `integration-main` controller base.
-`scripts/ci/warm-image-cache.ts` validates the base before Buildx setup, then
-builds the controller and runtime concurrently. Required export errors propagate
-after both builds settle. Standalone exports are best effort.
-The workflow requires a retained runtime tag and successful cleanup before
-OpenShell admission for the same source SHA. Queued writers can run out of
-commit order. `imageCacheObservation` counts distinct steps and cache imports;
-import lines alone cannot establish cache hits. Loads may reuse probes.
+`scripts/ci/warm-image-cache.ts` validates it before Buildx setup and builds
+both images concurrently. Required export errors propagate after both builds settle.
+Standalone exports are best effort. OpenShell admission requires a retained runtime
+tag and successful cleanup at the same SHA. Queued writes can run out of order.
+`imageCacheObservation` counts distinct steps and imports. Imports alone cannot
+prove hits. Loads may reuse probes.
 
-Images, First Agent Smoke, Docker Model Runtime, Gateway Routing and
-Production TUI fetch artifacts by repository/run/artifact ID with `actions: read`.
-
-Docker Model Runtime requires an artifact ID on producer success. Failure or
-skip selects standalone builds. Local import cancels three minutes before the
-lane deadline. Gateway Routing and default
-Production TUI share that deadline. Full and focused runs wait for the producer
-before controller preparation and runtime import. `integration-main` snapshots
-the Gateway/Agent pair; consumers reject incomplete mode, pair or artifact ID
-before setup. Focused explicit pairs skip the producer. Artifacts cannot accompany
-Gateway inputs or TUI upgrade candidates; conflicts fail before allocation.
+Images, First Agent Smoke, Docker Model Runtime, Gateway Routing and Production TUI
+fetch artifacts by repository/run/artifact ID with `actions: read`. Docker Model
+Runtime requires an ID on producer success. Otherwise it builds locally. Local
+import, Gateway Routing and default Production TUI reserve three minutes before
+the lane deadline. Full and focused runs wait for the producer before controller
+preparation and runtime import. `integration-main` snapshots the Gateway/Agent
+pair. Consumers reject incomplete modes, pairs or artifact IDs before setup.
+Focused explicit pairs skip the producer. Artifacts conflict with Gateway inputs
+and TUI upgrade candidates before allocation.
 
 `loadRuntimeArtifact` verifies archive, source/run/attempt, platform, OCI
 index/manifest/config digests and loaded image. Docker image IDs can equal config digests. `buildRuntimeImages` records ownership before import, rejects
 alternate sources and import fallback, and sets aliases. Startup skips Buildx;
-packaging/source builds retain it. Envoy and seccomp stay separate.
+Docker packaging and source builds retain it. Envoy and seccomp stay separate.
 
-First Agent Smoke's `prepareRuntimeArtifactLayout` verifies compressed and
-uncompressed layer digests; Buildx builds its trust layer from the verified
-platform manifest digest.
+`prepareRuntimeArtifactLayout` verifies compressed/uncompressed layer digests.
+Buildx builds [First Agent Smoke's](../../testing/ci/first-agent-smoke.md#execution)
+trust layer from the verified platform manifest digest.
 
 `scripts/ci/prepare-command.ts:execFile` drains both output streams. Cluster
 creation uses the cleanup supervisor to hold the process group for signal forwarding.
@@ -125,8 +122,7 @@ builds source. Failures enter cleanup, which checks k3d inventory before and aft
 deletion, then matching Docker containers, networks and volumes. Invalid inventory
 or possible survivors retain state.
 
-The retired CLI-only installed repository lane is absent from the manifest:
-`assertLane` rejects it before allocation; its preparation below is unreachable.
+`assertLane` rejects the retired CLI-only repository lane before allocation.
 
 `scripts/ci/prepare.ts:retainRuntimeProvenance` compares platform-selected host
 and CRI config digests. `scripts/ci/runtime-provenance.ts:readImageCodexProvenance`
@@ -134,26 +130,25 @@ reads bounded metadata; results and diagnostics retain only their preparation's 
 Missing metadata records `unavailable`; image policy is unchanged.
 Extraction journals IDs before removal. Cleanup removes containers and anonymous volumes. Journal and cleanup errors fail preparation; unresolved resources retain receipts.
 
-`scripts/ci/prepare-postgres.ts:ensurePostgresServer` journals exclusive bootstrap-directory
-and SQL-copy ownership. It refuses existing paths and retires failed directory
-records. Its container-readable `migrations/init-local.sql` copy is selected by
-`OPENCLAW_CI_POSTGRES_INIT_SQL`.
+`ensurePostgresServer` journals bootstrap ownership, rejects existing paths,
+and retires failed records. `OPENCLAW_CI_POSTGRES_INIT_SQL` selects staged SQL.
 
-Docker assigns the loopback port. Preparation rejects missing, non-loopback and
-`55432` mappings before connecting. Failed discovery retains pending `0` and
-prevents database preparation. Mixed fixture lanes start PostgreSQL before k3d.
-Model lanes start k3d first and attach PostgreSQL before port discovery: Docker
-can reassign automatic ports on attachment. Tests retain that attachment;
-reverse-order cleanup removes PostgreSQL first.
+`compose.postgres.ci.yaml` ignores developer ports. `OPENCLAW_CI_POSTGRES_PORT`
+requests `0` (Docker) or empty (Podman). Missing, non-loopback or `55432` mappings
+leave port `0` and block setup. Mixed lanes start PostgreSQL first. Model lanes
+attach it before discovery because k3d can reassign ports. PostgreSQL cleanup runs first.
 
-`scripts/ci/cleanup.ts:cleanupComposePostgres` validates the directory against state.
-Unconfirmed ownership preserves contents/state. Directory confirmation alone permits
-empty-directory removal; confirmed SQL is removed after Compose teardown. Unexpected
-contents or teardown failure retain state. Subnet exhaustion preserves the original
-error and planned resource and prints [owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
+`cleanupComposePostgres` uses the journaled port (automatic if pending), including
+for retained journals. It removes owned empty directories or, after Compose teardown,
+owned SQL. Unconfirmed ownership, unexpected contents or teardown failure retain state.
+See [subnet exhaustion and owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
 
-`scripts/ci/prepare.ts:readState` rejects malformed lane, selected-file, env, and defaults fields; owners validate resources.
-`prepareLane` atomically publishes without replacement; `prepareFile` registers fresh children. Cleanup verifies files, identity, lane, and path. Worker death remains recoverable; mismatches, symlinks, and failures preserve journals and parent references.
+Keycloak OIDC gets the browser executable; QA Matrix gets the Keycloak host port.
+
+`scripts/ci/prepare.ts:readState` validates metadata; owners validate resources.
+`prepareLane` publishes without replacement; `prepareFile` registers children.
+Cleanup checks files, identity, lane and path. Worker death remains recoverable;
+mismatches, symlinks and failures retain journals and parent references.
 
 For hosted QA, `scripts/ci/qa-matrix-credentials.mjs` reads the selected
 reviewed registry file only when a repository scenario is selected. It copies
@@ -284,6 +279,14 @@ See [lane verification](../../testing/ci/run-lanes.md).
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-08 15:51: Reconcile CI PostgreSQL and Keycloak inputs. (authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1 - 00cd0208a70f)
+
+- 2026-12-04 00:50: Document Podman cache exclusion and engine-neutral PostgreSQL port checks.
+
+- 2026-12-03 18:27: Link selection. (authoring-run/10bb176f-6233-426b-b957-bf2ac24232fd - d15276cbe49c96cec687f9f02068a5ec947c3ebb)
+
+- 2026-11-24 23:36: Document CI ports and Keycloak inputs. (authoring-run/2e4d0492-b360-4c65-9f72-ebb69a66d7c6 - 479aefcd311f5f2e7c53691e6f1a19c6d370e424)
 
 - 2026-11-19 23:19: Stop queued logging pulls after failure. (authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60 - d271eef41c4169a072750dca326fd4a00d19da00)
 

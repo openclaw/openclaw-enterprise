@@ -108,6 +108,23 @@ test("stock Git destinations match real smart HTTP and the remote decides which 
   const readConfig = await destinations(cwd, remote.repository, "read");
   assert.deepEqual(readConfig, read);
 
+  // Fetch into an empty repository so the v2 client must transfer the seed.
+  // A requested v2 header alone cannot distinguish a silent fallback to v0.
+  const v2 = await temporaryDirectory(t, "box-git-v2-");
+  await git(["init", "--initial-branch=main", v2]);
+  const traceStart = remote.trace.length;
+  await run("git", ["-c", "protocol.version=2", "fetch", url, "main"], { cwd: v2, env });
+  assert.equal(remote.trace[traceStart]?.gitProtocol, "version=2");
+  const fetched = await git(["-C", v2, "rev-parse", "--verify", "FETCH_HEAD^{commit}"]);
+  assert.equal(fetched.stdout.trim(), seed);
+  const v2Wire = arrivals.splice(0);
+  assert.ok(v2Wire.length >= 3, "expected discovery and at least two upload-pack requests");
+  assert.equal(v2Wire[0], fetchWire[0]);
+  for (const request of v2Wire.slice(1)) {
+    assert.equal(request, fetchWire[1]);
+  }
+  assert.deepEqual([...new Set(observedDestinations(v2Wire))], readConfig);
+
   await git(["reset", "--hard", "FETCH_HEAD"]);
   const commit = async (message: string) => {
     await git([

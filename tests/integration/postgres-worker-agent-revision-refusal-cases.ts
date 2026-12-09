@@ -11,6 +11,7 @@ import {
   assertFailedDeployment,
   runPreparationFailureCase,
 } from "../helpers/postgres-worker-revision-scenarios.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 type RefusalFixture = Pick<
   RevisionFixture,
@@ -111,15 +112,18 @@ export async function assertFailedReplacementStaysActive(
   rejectCredential = true;
   const rejected = await fixture.revision(owner, 2);
   await fixture.work(rejected, "failed_permanent");
-  const codes = await fixture.observerPool.query<{ reason: string | null }, [string]>(
-    `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'reconcile' ORDER BY occurred_at`,
-    [rejected.id],
-  );
-  assert.deepEqual(
-    [...new Set(codes.rows.map(({ reason }) => reason))],
-    ["REVISION_FINALIZATION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"],
-  );
+  // Audit delivery can lag the failed claim. Repeated attempts can share a reason.
+  const expected = ["REVISION_FINALIZATION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"];
+  const codes = await waitFor("both replacement audit reasons", async () => {
+    const { rows } = await fixture.observerPool.query<{ reason: string | null }, [string]>(
+      `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+       WHERE resource_id = $1 AND action = 'reconcile' ORDER BY occurred_at`,
+      [rejected.id],
+    );
+    const reasons = [...new Set(rows.map(({ reason }) => reason))];
+    return reasons.length >= expected.length ? reasons : undefined;
+  });
+  assert.deepEqual(codes, expected);
   const status = await refusalScenario(fixture).deploymentStatus(owner, rejected);
   assert.equal(status.status, "failed");
   assert.ok(status.error, "the failed deployment has an error");
@@ -172,6 +176,32 @@ export async function assertGatewayLabelRefusal(fixture: RefusalFixture): Promis
         code: "SANDBOX_POD_LABELS_NOT_PERMITTED",
         message:
           "The Sandbox gateway refuses this revision's Harness Pod labels. Ask an admin to allow them in the gateway configuration, then deploy again.",
+      },
+    },
+  });
+  assert.equal(preparations, 1);
+}
+
+export async function assertGatewayPolicyRefusal(fixture: RefusalFixture): Promise<void> {
+  // OpenShell rejects invalid or unsafe sandbox policies with gRPC INVALID_ARGUMENT on every
+  // CreateSandbox, so retrying burns attempts without helping until the policy is fixed.
+  const preparations = await runPreparationFailureCase(refusalScenario(fixture), {
+    label: "sandbox-policy-rejected",
+    failure: () =>
+      new SandboxRevisionUnsupportedError(
+        "SANDBOX_POLICY_REJECTED",
+        "OpenShell CreateSandbox rejected the sandbox policy with gRPC status 3 (POLICY_SAFETY).",
+        {
+          method: "CreateSandbox",
+          grpcStatus: 3,
+          validationCategory: "POLICY_SAFETY",
+        },
+      ),
+    expected: {
+      error: {
+        code: "SANDBOX_POLICY_REJECTED",
+        message:
+          "The Sandbox gateway rejected this revision's Sandbox policy, so the controller did not retry. Ask an administrator to correct the Sandbox policy, then deploy again.",
       },
     },
   });

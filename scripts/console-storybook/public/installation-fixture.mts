@@ -13,14 +13,16 @@ type DriverConfigurationsScenario = {
 };
 
 type InstallationScenario = {
+  group?: string;
   nativeAdminSetup?: boolean;
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
   openclawExecutionModes?: NonNullable<InstallationCapabilities["openclaw"]>["executionModes"];
+  embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
-  credentialSourceTypes?: NonNullable<InstallationCapabilities["credentialSources"]>["types"];
   deviceAuthorization?: true;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
@@ -117,33 +119,6 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ] satisfies DriverConfigurationDescriptor[])
         : []),
       {
-        capability: "credential_gateway",
-        driverId: "credential-gateway-openshell",
-        implementation: "openshell",
-        scope: "installation",
-        key: "startup",
-        binding: "installation-startup",
-        configurationSchema: {
-          type: "object",
-          ...(scenario.installationValuesUnavailable ? { writeOnly: true } : {}),
-          required: ["binaries"],
-          additionalProperties: false,
-          properties: {
-            binaries: { type: "array", items: { type: "string" }, minItems: 1 },
-            toolBinaries: { type: "array", items: { type: "string" }, minItems: 1 },
-          },
-        },
-        ...(scenario.installationValuesUnavailable
-          ? {}
-          : {
-              startupConfiguration: {
-                binaries: ["/usr/bin/git", "/usr/bin/curl"],
-                toolBinaries: ["/usr/bin/python3"],
-              },
-            }),
-        actions: {},
-      },
-      {
         capability: "sandbox",
         driverId: "sandbox-openshell",
         implementation: "openshell",
@@ -155,11 +130,23 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ...(scenario.installationValuesUnavailable ? { writeOnly: true } : {}),
           additionalProperties: false,
           properties: {
-            integrationMode: { type: "string", enum: ["service", "legacy"], default: "legacy" },
             gateway: {
               type: "object",
               properties: {
-                operatorWorkspaceResources: { type: "array", writeOnly: true },
+                managedPluginMiddleware: { type: "string", pattern: "^https://" },
+              },
+            },
+            kubernetes: {
+              type: "object",
+              properties: {
+                sandboxDataMount: {
+                  type: "object",
+                  properties: {
+                    mountPath: { type: "string" },
+                    subPath: { type: "string" },
+                    readOnly: { type: "boolean" },
+                  },
+                },
               },
             },
           },
@@ -168,12 +155,31 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ? {}
           : {
               startupConfiguration: {
-                integrationMode: "legacy",
-                gateway: {
-                  operatorWorkspaceResources: "[redacted]",
+                gateway: {},
+                kubernetes: {
+                  sandboxDataMount: {
+                    mountPath: "/sandbox/oce/workspace",
+                    subPath: "workspace",
+                    readOnly: false,
+                  },
                 },
               },
             }),
+        actions: {},
+      },
+      {
+        capability: "credential_proxy",
+        driverId: "openshell-proxy",
+        implementation: "openshell",
+        scope: "installation",
+        key: "startup",
+        binding: "installation-startup",
+        configurationSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {},
+        },
+        startupConfiguration: {},
         actions: {},
       },
       {
@@ -207,6 +213,16 @@ export function installationFixture(
   scenario: InstallationScenario,
   createdAt: Installation["createdAt"],
 ): Installation {
+  const {
+    dedicatedModelDelivery = scenario.group === "Pages/Create Agent" ||
+    scenario.group === "Components/Credentials" ||
+    scenario.group === "Pages/Agent detail"
+      ? "proxy"
+      : undefined,
+  } = scenario;
+  const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
+    scenario.modelCredentialSourcePresets ??
+    (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);
   return {
     id: "ins_00000000-0000-4000-8000-000000000001",
     name: "Demo installation",
@@ -224,6 +240,7 @@ export function installationFixture(
         : {
             openclaw: {
               executionModes: scenario.openclawExecutionModes,
+              ...(scenario.embeddedModelSources ? { embeddedModelSources: true } : {}),
               ...(scenario.openclawSettingRefusal
                 ? { settingRefusals: { dedicated: scenario.openclawSettingRefusal } }
                 : {}),
@@ -231,12 +248,8 @@ export function installationFixture(
             },
           }),
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
-      ...(scenario.modelCredentialSourcePresets === undefined
-        ? {}
-        : { modelCredentialSourcePresets: scenario.modelCredentialSourcePresets }),
-      ...(scenario.credentialSourceTypes !== undefined
-        ? { credentialSources: { types: scenario.credentialSourceTypes } }
-        : {}),
+      ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
+      ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
       pluginCatalogs:
         scenario.pluginCatalogs ??
         (scenario.pluginCapabilities

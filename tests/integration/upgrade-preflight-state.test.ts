@@ -625,6 +625,14 @@ test("CI setup action starts without caller shell startup and reuses pinned yq",
   const runner = join(directory, "runner");
   mkdirSync(runner, { mode: 0o700 });
   writeFileSync(join(bin, "docker"), '#!/bin/sh\n[ "$1" = version ]\n', { mode: 0o700 });
+  // Satisfy the images profile's Helm check locally so the test reaches the real yq installer.
+  writeFileSync(
+    join(bin, "helm"),
+    '#!/bin/sh\n[ "$*" = "version --short" ] || exit 1\necho v3.19.2\n',
+    {
+      mode: 0o700,
+    },
+  );
 
   const proxy = syntheticCredentialUrl({
     protocol: "offline-fixture",
@@ -644,7 +652,7 @@ test("CI setup action starts without caller shell startup and reuses pinned yq",
       env: {
         PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
         RUNNER_TEMP: runner,
-        CI_TOOL_PROFILE: "postgres",
+        CI_TOOL_PROFILE: "images",
         HTTPS_PROXY: proxy,
         https_proxy: proxy,
         ALL_PROXY: proxy,

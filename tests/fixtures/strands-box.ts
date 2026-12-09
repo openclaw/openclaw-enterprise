@@ -1,31 +1,54 @@
 import assert from "node:assert/strict";
-import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import { addAbortSignal } from "node:stream";
+import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import {
   StrandsBoxSandboxDriver,
   type StrandsBoxOptions,
-} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
-import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
-import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { containerProgram } from "../conformance/kubernetes-workload-program-cases.ts";
+import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
+import { socketDirectory } from "../helpers/socket-directory.ts";
+import { apiKeyAuth, gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
-export async function preparedHarness(): Promise<Context> {
-  return (await preparedHarnessFixture()).context;
+export function boxWorkspaceProgram(command: readonly string[]) {
+  return containerProgram({ args: command.slice(command.indexOf("-e") + 1) });
+}
+
+export async function preparedHarness(
+  delivery: "direct" | "interceptor" = "interceptor",
+): Promise<Context> {
+  return (await preparedHarnessFixture(undefined, undefined, { delivery })).context;
 }
 
 /** Prepares a Strands revision, optionally admitting a custom Configuration through `configureWith`. */
 export async function preparedHarnessFixture(
   configuration?: OpenClawConfigurationDocument,
   configureWith?: StrandsBoxSandboxDriver,
+  {
+    delivery = "interceptor",
+    identity,
+  }: {
+    delivery?: "direct" | "interceptor";
+    identity?: Pick<Context["revision"], "id" | "agentId" | "revision" | "servicePrincipalId">;
+  } = {},
 ) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const fixture = providerEndpointFixture({
     servicePrincipalCredentials: { mode: "disabled" },
-    ...(configuration !== undefined && { revisionOverrides: { configuration } }),
+    revisionOverrides: {
+      ...identity,
+      ...(configuration !== undefined && { configuration }),
+      harnessAuth: { ...apiKeyAuth, startup: { delivery, loginMode: "api_key" } },
+    },
   });
   if (configuration !== undefined && configureWith !== undefined) {
     // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.
@@ -181,5 +204,41 @@ export async function stagedStockFixture(issuer?: {
     proxy,
     fixture,
     prepare,
+  };
+}
+
+export async function credsdSocketPath(t: CleanupRegistrar) {
+  const longest = "credsd.sock";
+  return join(await socketDirectory(t, "box-", { longest }), longest);
+}
+
+/** The expires_at stock-credsd answers for a rotating token: its real expiry or a 30 s lease. */
+export function credsdLease(expiresAt: string, nowMs: number) {
+  const lease = nowMs + 30_000;
+  return Date.parse(expiresAt) <= lease ? expiresAt : new Date(lease).toISOString();
+}
+
+export function credsdClient(socketPath: string) {
+  return async (payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const client = addAbortSignal(AbortSignal.timeout(5_000), createConnection(socketPath));
+    try {
+      client.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, ...payload })}\n`);
+      let body = "";
+      for await (const chunk of client.setEncoding("utf8")) {
+        body += chunk;
+        const newline = body.indexOf("\n");
+        if (newline !== -1) {
+          try {
+            return JSON.parse(body.slice(0, newline));
+          } catch {
+            // A parse error can quote part of the credential-bearing reply.
+            throw new Error("Invalid credsd reply");
+          }
+        }
+      }
+      throw new Error("Incomplete credsd reply");
+    } finally {
+      client.destroy();
+    }
   };
 }

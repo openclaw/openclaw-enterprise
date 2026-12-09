@@ -4,9 +4,21 @@ import { createServer } from "node:net";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const MAX_REFRESH_BYTES = 64 * 1024;
 const PROTOCOL_VERSION = 1;
+// Box v0.3.3 keeps a credsd token until its expires_at (refreshing in the last fifth of the
+// remaining time), so a rotating token is leased for at most this long. Box's next request after
+// its refresh point asks the socket again and picks up a renewal already projected into the
+// refresh file instead of holding a token the issuer may have revoked. This caps the reuse of one
+// answer; it is not a deadline from renewal. The real expiry still decides REAUTH_REQUIRED.
+const ROTATING_LEASE_MS = 30_000;
 
 function validString(value, maxLen = 4096) {
   return typeof value === "string" && value.length > 0 && value.length <= maxLen;
+}
+
+function validSecretValue(value) {
+  return (
+    typeof value === "string" && /^[!-~]{1,4096}$/u.test(value) && !value.startsWith("strands_box_")
+  );
 }
 
 function validExpiry(value) {
@@ -28,37 +40,52 @@ function loadRefreshTokens(refreshPath) {
   return tokens && typeof tokens === "object" && !Array.isArray(tokens) ? tokens : {};
 }
 
-function resolveCurrentToken(entry, refreshPath, nowMs) {
-  let current = entry.initial;
-  if (refreshPath) {
-    const refreshed = loadRefreshTokens(refreshPath)[entry.sourceId];
-    if (
-      refreshed &&
-      typeof refreshed === "object" &&
-      !Array.isArray(refreshed) &&
-      validString(refreshed.version, 256) &&
-      validString(refreshed.value, 4096) &&
-      validExpiry(refreshed.expiresAt)
-    ) {
-      const refreshedExp = Date.parse(refreshed.expiresAt);
-      const initialExp = Date.parse(current.expiresAt);
-      if (
-        refreshedExp > initialExp ||
-        (refreshed.version !== current.version && refreshedExp > nowMs)
-      ) {
-        current = {
-          version: refreshed.version,
-          value: refreshed.value,
-          expiresAt: refreshed.expiresAt,
-        };
-      }
-    }
+function resolveCurrentToken(entry, refreshPath, nowMs, rotations) {
+  if (entry.rotating === false) {
+    return entry.initial;
   }
-  const expMs = Date.parse(current.expiresAt);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) {
+  const { initial, sourceId } = entry;
+  const rotation = rotations.get(sourceId);
+  const initialExpiry = Date.parse(initial.expiresAt);
+  const refreshTokens = refreshPath ? loadRefreshTokens(refreshPath) : undefined;
+  const refreshed =
+    refreshTokens && Object.hasOwn(refreshTokens, sourceId) ? refreshTokens[sourceId] : undefined;
+  if (
+    !refreshed ||
+    typeof refreshed !== "object" ||
+    Array.isArray(refreshed) ||
+    !validString(refreshed.version, 256) ||
+    !validSecretValue(refreshed.value) ||
+    !validExpiry(refreshed.expiresAt)
+  ) {
+    return !rotation && initialExpiry > nowMs ? initial : undefined;
+  }
+
+  const expires = Date.parse(refreshed.expiresAt);
+  if (!rotation && refreshed.version === initial.version && expires <= initialExpiry) {
+    return initialExpiry > nowMs ? initial : undefined;
+  }
+
+  // Git and the draft API share a Source. Retire its previous version before
+  // testing expiry, even if the first lookup of the replacement is already late.
+  const previous = rotation?.version ?? initial.version;
+  const retired = rotation?.retired ?? new Set();
+  if (
+    retired.has(refreshed.version) ||
+    (rotation?.version === refreshed.version && expires < rotation.expires)
+  ) {
     return undefined;
   }
-  return current;
+  if (previous !== refreshed.version) {
+    retired.add(previous);
+  }
+  rotations.set(sourceId, { version: refreshed.version, expires, retired });
+  return expires > nowMs ? refreshed : undefined;
+}
+
+function leaseExpiry(expiresAt, nowMs) {
+  const lease = nowMs + ROTATING_LEASE_MS;
+  return Date.parse(expiresAt) <= lease ? expiresAt : new Date(lease).toISOString();
 }
 
 function rpcResult(id, result) {
@@ -81,8 +108,9 @@ function rpcError(id, code, message, domainCode) {
 
 /**
  * In-Pod credsd JSON-RPC 2.0 Unix domain socket server for unmodified Box v0.3.3.
- * Serves rotating access tokens (GitHub App installation and OAuth2) and picks up
- * renewed tokens from the Pod-owned refresh Secret without restarting Box.
+ * Serves fixed static direct API tokens (without expires_at so Box binds BoundSecret::Fixed)
+ * and rotating access tokens (GitHub App installation and OAuth2), picking up renewed
+ * rotating tokens from the Pod-owned refresh Secret without restarting Box.
  */
 export async function startStockCredsd({
   socketPath = "/run/strands-box/credsd.sock",
@@ -94,21 +122,24 @@ export async function startStockCredsd({
     throw new Error("stock-credsd requires at least one credential");
   }
   const byName = new Map();
+  const rotations = new Map();
   for (const entry of credentials) {
+    const rotating = entry?.rotating !== false;
     if (
       !entry ||
       !validString(entry.credential, 128) ||
       !validString(entry.sourceId, 256) ||
       (entry.format !== "github_basic" && entry.format !== "bearer") ||
+      (entry.rotating !== undefined && typeof entry.rotating !== "boolean") ||
       !entry.initial ||
       !validString(entry.initial.version, 256) ||
-      !validString(entry.initial.value, 4096) ||
-      !validExpiry(entry.initial.expiresAt) ||
+      !validSecretValue(entry.initial.value) ||
+      (rotating ? !validExpiry(entry.initial.expiresAt) : entry.initial.expiresAt !== undefined) ||
       byName.has(entry.credential)
     ) {
       throw new Error("Invalid stock-credsd credential entry");
     }
-    byName.set(entry.credential, entry);
+    byName.set(entry.credential, { ...entry, rotating });
   }
   try {
     unlinkSync(socketPath);
@@ -146,7 +177,8 @@ export async function startStockCredsd({
       if (!entry) {
         return rpcError(id, -32000, "Credential not found", "CREDENTIAL_NOT_FOUND");
       }
-      const current = resolveCurrentToken(entry, refreshPath, now());
+      const nowMs = now();
+      const current = resolveCurrentToken(entry, refreshPath, nowMs, rotations);
       if (!current) {
         return rpcError(id, -32000, "Credential expired", "REAUTH_REQUIRED");
       }
@@ -154,7 +186,7 @@ export async function startStockCredsd({
         entry.format === "github_basic" ? `x-access-token:${current.value}` : current.value;
       return rpcResult(id, {
         material: { type: "access_token", token, token_type: "Bearer" },
-        expires_at: current.expiresAt,
+        ...(entry.rotating ? { expires_at: leaseExpiry(current.expiresAt, nowMs) } : {}),
       });
     }
     return rpcError(id, -32601, "Method not found");
@@ -164,23 +196,23 @@ export async function startStockCredsd({
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    let buffer = "";
-    socket.setEncoding("utf8");
+    let buffer = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       if (buffer.length + chunk.length > MAX_REQUEST_BYTES) {
         socket.destroy();
         return;
       }
-      buffer += chunk;
+      buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
       let newline;
-      while ((newline = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
+      while ((newline = buffer.indexOf(0x0a)) !== -1) {
+        const line = buffer.subarray(0, newline).toString("utf8").trim();
+        buffer = buffer.subarray(newline + 1);
         if (!line) {
           continue;
         }
         socket.write(handleLine(line));
       }
+      buffer = buffer.length === 0 ? Buffer.alloc(0) : Buffer.from(buffer);
     });
     socket.on("error", () => socket.destroy());
   });

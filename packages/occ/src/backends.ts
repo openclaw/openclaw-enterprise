@@ -1,4 +1,3 @@
-import type { InstalledDriver } from "./installed-driver.ts";
 import { isAbsolute } from "node:path";
 import { isIP } from "node:net";
 import type {
@@ -96,7 +95,8 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
   }
   if (Object.hasOwn(drivers, "conduit")) {
     throw new ScopeViolationError(
-      path(id, "drivers.conduit") + " is retired; use drivers.credential_proxy instead.",
+      path(id, "drivers.conduit") +
+        " is retired. Configure TokenService with the bundled OpenShell Sandbox for credential delivery.",
     );
   }
   if (candidate.type === "openshell") {
@@ -109,7 +109,10 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
       }
     }
     const registryPath = configuration.registryPath;
-    if (!isNonEmptyString(registryPath) || !isAbsolute(registryPath)) {
+    if (
+      registryPath !== undefined &&
+      (!isNonEmptyString(registryPath) || !isAbsolute(registryPath))
+    ) {
       throw new ScopeViolationError(
         path(id, "configuration.registryPath") + " must be an absolute mounted file path.",
       );
@@ -126,7 +129,7 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
     return deepFreeze({
       id,
       type: "github",
-      configuration: { registryPath },
+      configuration: registryPath === undefined ? {} : { registryPath },
       drivers: { repo },
     });
   }
@@ -399,29 +402,17 @@ function validateOpenShellBackend(
     );
   }
   for (const key of Object.keys(drivers)) {
-    if (
-      key !== "sandbox" &&
-      key !== "credential_gateway" &&
-      key !== "credential_refresh" &&
-      key !== "credential_proxy" &&
-      key !== "token_service"
-    ) {
+    if (key !== "sandbox" && key !== "token_service") {
       throw new ScopeViolationError(path(id, `drivers.${key}`) + " is unsupported.");
     }
   }
-  if (!isNonEmptyString(drivers.sandbox)) {
-    throw new ScopeViolationError(path(id, "drivers") + " requires a sandbox member.");
-  }
-  if (drivers.credential_gateway !== undefined && !isNonEmptyString(drivers.credential_gateway)) {
-    throw new ScopeViolationError(path(id, "drivers.credential_gateway") + " must be a Driver ID.");
-  }
-  if (drivers.credential_refresh !== undefined && !isNonEmptyString(drivers.credential_refresh)) {
-    throw new ScopeViolationError(path(id, "drivers.credential_refresh") + " must be a Driver ID.");
-  }
-  if (drivers.credential_refresh !== undefined && drivers.credential_gateway === undefined) {
+  if (drivers.sandbox === undefined && drivers.token_service === undefined) {
     throw new ScopeViolationError(
-      path(id, "drivers.credential_refresh") + " requires a credential_gateway member.",
+      path(id, "drivers") + " requires a sandbox or token_service member.",
     );
+  }
+  if (drivers.sandbox !== undefined && !isNonEmptyString(drivers.sandbox)) {
+    throw new ScopeViolationError(path(id, "drivers.sandbox") + " must be a Driver ID.");
   }
   return deepFreeze({
     id,
@@ -440,16 +431,7 @@ function validateOpenShellBackend(
       ...(insecureTransport === undefined ? {} : { insecureTransport }),
     },
     drivers: {
-      sandbox: drivers.sandbox,
-      ...(drivers.credential_gateway === undefined
-        ? {}
-        : { credential_gateway: drivers.credential_gateway as string }),
-      ...(drivers.credential_proxy === undefined
-        ? {}
-        : { credential_proxy: backendId(drivers.credential_proxy, "Egress Driver ID") }),
-      ...(drivers.credential_refresh === undefined
-        ? {}
-        : { credential_refresh: drivers.credential_refresh as string }),
+      ...(drivers.sandbox === undefined ? {} : { sandbox: drivers.sandbox }),
       ...(drivers.token_service === undefined
         ? {}
         : { token_service: backendId(drivers.token_service, "TokenService Driver ID") }),
@@ -458,27 +440,7 @@ function validateOpenShellBackend(
 }
 
 function backendMembers(backend: BackendDefinition): readonly string[] {
-  if (backend.type === "chatgpt") {
-    return [`service_account:${backend.drivers.service_account}`];
-  }
-  if (backend.type === "github") {
-    return [`repo:${backend.drivers.repo}`];
-  }
-  return [
-    `sandbox:${backend.drivers.sandbox}`,
-    ...(backend.drivers.credential_gateway === undefined
-      ? []
-      : [`credential_gateway:${backend.drivers.credential_gateway}`]),
-    ...(backend.drivers.credential_refresh === undefined
-      ? []
-      : [`credential_refresh:${backend.drivers.credential_refresh}`]),
-    ...(backend.drivers.credential_proxy === undefined
-      ? []
-      : [`credential_proxy:${backend.drivers.credential_proxy}`]),
-    ...(backend.drivers.token_service === undefined
-      ? []
-      : [`token_service:${backend.drivers.token_service}`]),
-  ];
+  return Object.entries(backend.drivers).map(([capability, id]) => `${capability}:${id}`);
 }
 
 export function validateBackendDefinitions(value: unknown = []): readonly BackendDefinition[] {
@@ -548,7 +510,6 @@ export function resolveAgentBackendId(
 export function validateSelectedBackendDrivers(
   backends: readonly BackendDefinition[],
   selected: Readonly<Partial<Record<DriverCapability, Driver>>>,
-  proxyOwner?: InstalledDriver,
 ): void {
   const requires = (capability: DriverCapability, id: string, label: string): void => {
     const driver = selected[capability];
@@ -562,66 +523,13 @@ export function validateSelectedBackendDrivers(
     } else if (backend.type === "chatgpt") {
       requires("service_account", backend.drivers.service_account, "ServiceAccount Driver");
     } else {
-      requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
-      if (backend.drivers.credential_gateway !== undefined) {
-        requires(
-          "credential_gateway",
-          backend.drivers.credential_gateway,
-          "Credential Gateway Driver",
-        );
-      }
-      if (backend.drivers.credential_refresh !== undefined) {
-        requires(
-          "credential_refresh",
-          backend.drivers.credential_refresh,
-          "Credential Refresh Driver",
-        );
+      if (backend.drivers.sandbox !== undefined) {
+        requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
       }
       if (backend.drivers.token_service !== undefined) {
         requires("token_service", backend.drivers.token_service, "TokenService Driver");
       }
-      if (backend.drivers.credential_proxy !== undefined) {
-        requires("credential_proxy", backend.drivers.credential_proxy, "Credential Proxy Driver");
-      } else if (selected.credential_proxy !== undefined) {
-        throw new DriverSelectionError(
-          "The selected Credential Proxy Driver must belong to the Sandbox's Backend.",
-        );
-      }
     }
-  }
-  // Refresh state lives with the gateway's source record, so the two roles share one Backend.
-  const refresh = selected.credential_refresh;
-  if (
-    refresh !== undefined &&
-    !backends.some((backend) =>
-      backendMembers(backend).includes(`credential_refresh:${refresh.id}`),
-    )
-  ) {
-    throw new DriverSelectionError(
-      "The selected Credential Refresh Driver must belong to the Credential Gateway's Backend.",
-    );
-  }
-  const proxy = selected.credential_proxy;
-  if (
-    proxy !== undefined &&
-    (!proxyOwner ||
-      proxyOwner.require("credential_proxy") !== proxy ||
-      proxyOwner.require("sandbox") !== selected.sandbox)
-  ) {
-    throw new DriverSelectionError(
-      "The selected Credential Proxy Driver and Sandbox must come from the same registered Driver.",
-    );
-  }
-  const gateway = selected.credential_gateway;
-  if (
-    gateway !== undefined &&
-    !backends.some((backend) =>
-      backendMembers(backend).includes(`credential_gateway:${gateway.id}`),
-    )
-  ) {
-    throw new DriverSelectionError(
-      "The selected Credential Gateway Driver must belong to a configured Backend.",
-    );
   }
 }
 

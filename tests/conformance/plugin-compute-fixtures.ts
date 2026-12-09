@@ -1,11 +1,10 @@
+import { nativeModelAdmission } from "./kubernetes-managed-release-cases.ts";
+import { apiKeyAuth, embeddedAuth, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { createRequire } from "node:module";
 import vm from "node:vm";
-import {
-  type KubernetesComputeDriverOptions,
-  kubernetesNamespaceName,
-} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { type KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
   admitLoggingConfiguration,
   type Agent,
@@ -92,12 +91,14 @@ type RevisionOverrides = Partial<
   pluginApprovers?: AgentRevision["pluginApprovers"];
 };
 
+export const nativeModel = nativeModelAdmission(tenant.id);
+
 export function revision({
   harness,
   pluginApprovers,
   ...overrides
 }: RevisionOverrides = {}): AgentRevision & {
-  harnessAuth: Extract<HarnessAuthSnapshot, { method: "api_key" }>;
+  harnessAuth: Extract<HarnessAuthSnapshot, { method: "credential_source" }>;
   configuration: Record<string, OpenClawConfigurationValue>;
 } {
   const native = createHarnessConfiguration(harness?.id ?? "codex", "gpt-4.1");
@@ -108,6 +109,7 @@ export function revision({
     executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId: tenant.id,
     agentId: agent.id,
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: agent.configurationId,
@@ -115,15 +117,12 @@ export function revision({
     configurationGeneration: 1,
     gatewayManagedMode: true,
     configuration,
-    harnessAuth: {
-      method: "api_key",
-      source: {
-        kind: "secret",
-        namespaceId: tenant.id,
-        id: "sec_00000000-0000-4000-8000-000000000016",
-      },
-      secretDriverId: "secret-kubernetes",
-    },
+    harnessAuth: harness?.mode === "embedded" ? embeddedAuth : apiKeyAuth,
+    ...(harness?.id === "openclaw" &&
+      harness.mode === "dedicated" && {
+        sandboxDriverId: nativeModel.sandboxDriver.id,
+        ...nativeModel.revision,
+      }),
     harness: {
       ...(harness ?? { id: "codex", version: "1.0.0", mode: "dedicated" }),
       overrides: {},
@@ -132,25 +131,13 @@ export function revision({
     ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
     compute: { id: "compute-kubernetes", implementation: "kubernetes" },
     servicePrincipalId: agent.servicePrincipalId,
-    secretDriverId: "secret-kubernetes",
     createdAt: tenant.createdAt,
     ...overrides,
   };
 }
 
 export function harnessAuthContext(candidate: ReturnType<typeof revision>): ComputeRevisionContext {
-  return {
-    secretEnvironment: [],
-    harnessAuth: {
-      ...candidate.harnessAuth,
-      backendRef: {
-        namespaceName: kubernetesNamespaceName(tenant.id),
-        name: "plugin-model-key",
-        key: "value",
-        uid: "plugin-model-key-uid",
-      },
-    },
-  };
+  return authContext(candidate);
 }
 
 export function occSelection(): PluginDesiredState {

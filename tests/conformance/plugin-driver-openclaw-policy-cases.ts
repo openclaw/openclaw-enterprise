@@ -39,14 +39,13 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   const { default: plugin } = await import(
     new URL("../../deploy/runtime/managed-mcp-policy/index.mjs", import.meta.url).href
   );
-  let policy:
-    | {
-        allowLocalMcpTool: (ctx: Record<string, unknown>) => boolean;
-        handle: (ctx: Record<string, unknown>) => Promise<{ ok: boolean; code?: string }>;
-      }
-    | undefined;
+  type ManagedMcpPolicy = {
+    allowLocalMcpTool: (ctx: Record<string, unknown>) => boolean;
+    handle: (ctx: Record<string, unknown>) => Promise<{ ok: boolean; code?: string }>;
+  };
+  let policy: ManagedMcpPolicy | undefined;
   plugin.register({
-    registerNodeInvokePolicy(value: typeof policy) {
+    registerNodeInvokePolicy(value: ManagedMcpPolicy) {
       policy = value;
     },
   });
@@ -62,8 +61,9 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   assert.equal(local("disabled"), false);
   let upstreamCalls = 0;
   const prompts: Record<string, unknown>[] = [];
-  const run = (tool: string, decision: string) =>
-    policy!.handle({
+  const run = (tool: string, decision: string, handler = policy!, config?: typeof auditedConfig) =>
+    handler.handle({
+      ...(config === undefined ? {} : { config }),
       nodeId: "node-one",
       params: { server: "oce_mcp_slack", tool, arguments: { text: "example" } },
       pluginConfig,
@@ -86,6 +86,60 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
   assert.equal(upstreamCalls, 1);
   assert.match(String(prompts.at(-1)?.description), /oce_mcp_slack\/slack_send_message/);
   assert.deepEqual(prompts.at(-1)?.allowedDecisions, ["allow-once", "deny"]);
+
+  // When runtime audit is enabled, allowLocalMcpTool must fail closed so calls cannot bypass handle().
+  let auditedPolicy: ManagedMcpPolicy | undefined;
+  const auditedConfig = {
+    plugins: { entries: { "oce-runtime-audit": { enabled: true } } },
+  };
+  plugin.register({
+    config: auditedConfig,
+    registerNodeInvokePolicy(value: ManagedMcpPolicy) {
+      auditedPolicy = value;
+    },
+  });
+  assert.ok(auditedPolicy);
+  assert.equal(
+    auditedPolicy.allowLocalMcpTool({
+      nodeId: "node-one",
+      server: "oce_mcp_slack",
+      tool: "slack_search_public",
+      pluginConfig,
+    }),
+    false,
+  );
+  assert.equal(
+    policy.allowLocalMcpTool({
+      nodeId: "node-one",
+      server: "oce_mcp_slack",
+      tool: "slack_search_public",
+      pluginConfig,
+      config: auditedConfig,
+    }),
+    false,
+  );
+  // No audit writer is available. Approval and tool selection still govern dispatch.
+  assert.equal(
+    (await run("slack_send_message", "deny", auditedPolicy, auditedConfig)).code,
+    "APPROVAL_DENIED",
+  );
+  assert.equal(
+    (await run("disabled", "allow-once", auditedPolicy, auditedConfig)).code,
+    "MCP_TOOL_DISABLED",
+  );
+  assert.equal(upstreamCalls, 1);
+  assert.equal(
+    (await run("slack_search_public", "allow-once", auditedPolicy, auditedConfig)).ok,
+    true,
+  );
+  assert.equal(upstreamCalls, 2);
+  const before = prompts.length;
+  assert.equal(
+    (await run("slack_send_message", "allow-once", auditedPolicy, auditedConfig)).ok,
+    true,
+  );
+  assert.equal(prompts.length, before + 1);
+  assert.equal(upstreamCalls, 3);
 });
 
 test("OpenClaw Plugin Driver lists the vetted Diffs catalog entry", async () => {

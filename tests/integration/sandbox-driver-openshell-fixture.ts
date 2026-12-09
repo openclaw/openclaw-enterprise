@@ -1,10 +1,11 @@
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
   type OpenShellSandboxDriverSelection,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
 import { completeOpenShellGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
@@ -13,7 +14,7 @@ export function backendFor(
 ): OpenShellSandboxDriverSelection["backend"] {
   return {
     id: "openshell",
-    drivers: { sandbox: "openshell-sandbox", credential_gateway: "openshell-credentials" },
+    drivers: { sandbox: "openshell-sandbox" },
     client: new OpenShellGateway(
       { serviceName: "openshell-gateway" },
       { gatewayClient: completeOpenShellGatewayClient(gatewayClient) },
@@ -25,8 +26,12 @@ export function openShellDriver(
   gatewayClient: Partial<OpenShellGatewayClient>,
   configuration?: OpenShellSandboxDriverOptions | null,
 ): OpenShellSandboxDriver {
-  return new OpenShellSandboxDriver(
+  return new ManagedOpenShellSandbox(
     configuration ?? buildSandboxInstallation().drivers.sandbox.configuration,
-    { id: "openshell-sandbox", implementation: "openshell", backend: backendFor(gatewayClient) },
+    {
+      id: "openshell-sandbox",
+      implementation: "openshell",
+      backend: backendFor(gatewayClient),
+    },
   );
 }

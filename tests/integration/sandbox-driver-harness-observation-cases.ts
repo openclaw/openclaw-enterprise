@@ -3,9 +3,9 @@ import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
   type OpenShellServiceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellServiceTransportError } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellServiceTransportError } from "../../apps/controller/src/backends/openshell/service-transport.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   DependencyUnavailableError,
   type TransientDependencyError,
@@ -40,17 +40,11 @@ type FixtureDependencies = {
     revision: SandboxFixtureRevision;
     requirements: StatusContext["requirements"];
   };
-  sandboxInstallation: () => {
-    drivers: {
-      sandbox: { configuration: SandboxConfiguration & { integrationMode: "legacy" | "service" } };
-    };
-  };
 };
 
 export async function verifySandboxDriverHarnessObservation({
   openShellDriver,
   runtimeSandboxFixture,
-  sandboxInstallation,
   TransientDependencyError,
 }: FixtureDependencies): Promise<void> {
   const bearerPassthroughService: ServiceResponse = {
@@ -322,13 +316,6 @@ export async function verifySandboxDriverHarnessObservation({
       revision: { ...revision, sandboxDriverId: "other" },
     }),
     /another Sandbox Driver/,
-  );
-  const managedConfiguration = sandboxInstallation().drivers.sandbox.configuration;
-  managedConfiguration.integrationMode = "service";
-  const managed = openShellDriver(gatewayClient, managedConfiguration);
-  await assert.rejects(
-    managed.harnessStatus(statusContext),
-    /service integration requires the service Sandbox implementation; cannot observe a Harness/,
   );
   assert.deepEqual(observed, []);
 
