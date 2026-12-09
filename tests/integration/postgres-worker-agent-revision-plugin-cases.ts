@@ -3,6 +3,7 @@ import type { TestContext } from "node:test";
 import type { Pool } from "pg";
 
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
+import { inspectPluginPackage } from "../../apps/controller/src/drivers/plugin/import-package.ts";
 import type {
   Agent,
   AgentRevision,
@@ -17,6 +18,7 @@ import type {
   ControllerWorkState,
 } from "../../packages/occ/src/controller-work.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { importedPluginPackage } from "../helpers/imported-plugin-package.ts";
 import type { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 
 type RevisionFixture = Awaited<
@@ -148,6 +150,48 @@ export function createPluginRevisionCases({
     const active = await fixture.currentAgent(owner);
     assert.ok(active, "the existing Agent must remain present");
     assert.equal(active.activeRevisionId, previous.id);
+  }
+
+  async function codexGatewaySkills(fixture: RevisionFixture, context: TestContext) {
+    const archive = await importedPluginPackage(context, "worker-skill", { executable: false });
+    const release = await inspectPluginPackage(Buffer.from(archive, "base64"));
+    await fixture.state.transact((unit) =>
+      unit.pluginReleases.publish(fixture.namespace.id, fixture.actor.id, release),
+    );
+    const { name, digest, mcpServers } = release;
+    const id = "occ-import:" + digest;
+    const pin: PluginRevisionState = {
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      plugins: { [id]: { enabled: true } },
+      importedReleases: { [id]: { name, digest, mcpServers } },
+    };
+    const { owner, candidate } = await admitDedicatedPlugin(fixture, "codex-gateway-skills", pin);
+    assert.equal(candidate.harness.id, "codex");
+    const prepared: string[] = [];
+    await fixture.start(
+      {
+        ...fixture.compute,
+        async prepareRevision(revision, inputs) {
+          const releases = await inputs?.loadImportedPluginReleases?.();
+          if (releases?.[id]?.skills.length) {
+            prepared.push(revision.id);
+          }
+          return fixture.compute.prepareRevision(revision, inputs);
+        },
+      },
+      { transformDrivers: (drivers) => ({ ...drivers, pluginDrivers: [createOccPluginDriver()] }) },
+    );
+    await fixture.work(candidate, "succeeded");
+    assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, candidate.id);
+
+    // The same pin cannot authorize a native OpenClaw plugin on this Harness.
+    const mixed = await fixture.revision(owner, 2, {
+      plugins: { ...pin, plugins: { ...pin.plugins, "occ-plugin:diffs": { enabled: true } } },
+    });
+    await fixture.work(mixed, "failed_permanent");
+    assert.equal((await fixture.workResult(mixed)).rows[0]?.reason_code, "PLUGIN_DRIVER_MISMATCH");
+    assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, candidate.id);
+    assert.deepEqual(prepared, [candidate.id]);
   }
 
   async function pluginStartupWarnings(fixture: StartupFixture) {
@@ -291,6 +335,7 @@ export function createPluginRevisionCases({
 
   return {
     missingPinnedPluginDriver,
+    codexGatewaySkills,
     pluginStartupWarnings,
     pluginWarningsAfterPointer,
     foreignPluginWarnings,

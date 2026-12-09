@@ -22356,6 +22356,20 @@
                     },
                     "required": ["harnessId"],
                     "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "catalog": {
+                        "const": "namespace",
+                        "description": "List only imported skills available to Codex in this Namespace without using a hosted account.",
+                        "type": "string"
+                      },
+                      "harnessId": { "const": "codex", "type": "string" },
+                      "q": { "maxLength": 1024, "type": "string" }
+                    },
+                    "required": ["harnessId", "catalog"],
+                    "type": "object"
                   }
                 ]
               }
@@ -37633,29 +37647,46 @@
             "application/json": {
               "examples": { "example": { "summary": "Example request", "value": {} } },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "credentialSource": {
+                "anyOf": [
+                  {
                     "additionalProperties": false,
-                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
                     "properties": {
-                      "id": {
-                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
+                      "credentialSource": {
+                        "additionalProperties": false,
+                        "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                        "properties": {
+                          "id": {
+                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                            "type": "string"
+                          },
+                          "kind": { "const": "credential_source", "type": "string" },
+                          "namespaceId": {
+                            "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "namespaceId", "id"],
+                        "type": "object"
                       },
-                      "kind": { "const": "credential_source", "type": "string" },
-                      "namespaceId": {
-                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "type": "string"
-                      }
+                      "cursor": { "maxLength": 8192, "minLength": 1, "type": "string" },
+                      "q": { "maxLength": 1024, "type": "string" }
                     },
-                    "required": ["kind", "namespaceId", "id"],
                     "type": "object"
                   },
-                  "cursor": { "maxLength": 8192, "minLength": 1, "type": "string" },
-                  "q": { "maxLength": 1024, "type": "string" }
-                },
-                "type": "object"
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "catalog": {
+                        "const": "namespace",
+                        "description": "List only imported skills available to Codex in this Namespace without using a hosted account.",
+                        "type": "string"
+                      },
+                      "q": { "maxLength": 1024, "type": "string" }
+                    },
+                    "required": ["catalog"],
+                    "type": "object"
+                  }
+                ]
               }
             }
           },

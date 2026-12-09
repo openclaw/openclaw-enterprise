@@ -36,8 +36,6 @@ export interface PluginDriver extends Driver {
   /** Harness family authorized to use this catalog. */
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
-  /** Imported releases provide only text skills. Never offer their MCP connections. */
-  readonly importedSkillsOnly?: boolean;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
   inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
   /** Exact native requests that need the dedicated Harness account for an enabled selection.

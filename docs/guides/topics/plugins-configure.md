@@ -58,7 +58,7 @@ and [runtime proof limits](../../reference/drivers/plugin-bundled.md#native-mapp
 
 ## Import a plugin for a dedicated Agent
 
-Use Kubernetes Compute and the Plugin Driver for the Agent’s Harness.
+Use Kubernetes Compute and enable `occ-plugin` for Namespace imports.
 Review the package before publication. On OpenClaw, its scripts can run with the Agent’s permissions. The
 Gateway can select a same-name workspace skill over the imported skill.
 
@@ -73,7 +73,7 @@ Gateway can select a same-name workspace skill over the imported skill.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
    Agent's **Plugins** tab. In **Configure plugins**, select the release.
    On Codex, choose a release with text skills and leave server bindings off.
-   Imported skills need no hosted account. On OpenClaw, for each server you enable,
+   An API key works for imported skills. Clear any native Codex selections first. On OpenClaw, for each server you enable,
    select an approved Source, then [load and select tools](#configure-a-hosted-mcp-plugin).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.

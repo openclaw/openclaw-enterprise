@@ -47,6 +47,40 @@ export function registerHarnessRendering(): void {
     );
   });
 
+  test("Gateway skills retain plugin-free Codex model, broker and approval settings", () => {
+    const base = revision({
+      compute: { id: "cluster", implementation: "occ/kubernetes" },
+      pluginApprovers: [],
+    });
+    const broker = { host: "git.oce.svc", domains: { "github.com": "allow" } } as const;
+    const render = (candidate: typeof base) =>
+      pluginRuntimeConfigMapData(
+        required(pluginRuntimeSpecForRevision(candidate, broker, "https://models.example.test/v1")),
+      );
+    const baseline = render(base);
+    const digest = "a".repeat(64);
+    const id = "occ-import:" + digest;
+    const driver = openClawPluginState().driver;
+    const enabled = { driver, plugins: { [id]: { enabled: true } } };
+    const importedReleases = { [id]: { digest, name: "inventory", mcpServers: [] } };
+    const candidate = { ...base, plugins: { ...enabled, importedReleases } };
+    const data = render(candidate);
+    assert.equal(data[PLUGIN_RUNTIME_CODEX_CONFIG], baseline[PLUGIN_RUNTIME_CODEX_CONFIG]);
+    assert.deepEqual(parseJson(data[PLUGIN_RUNTIME_MANIFEST]), {
+      ...record(parseJson(baseline[PLUGIN_RUNTIME_MANIFEST])),
+      importedPluginIds: [id],
+    });
+    assert.deepEqual(
+      render({ ...base, plugins: { driver, plugins: { [id]: { enabled: false } } } }),
+      baseline,
+    );
+    assert.throws(() => render({ ...base, plugins: enabled }), /plugin selections are invalid/);
+    assert.throws(
+      () => render({ ...candidate, compute: { id: "local", implementation: "docker" } }),
+      /require Kubernetes Compute/,
+    );
+  });
+
   test("standalone search declarations cannot enable protected provider tools", () => {
     const runtime: PluginRuntimeSpec = {
       kind: "codex",

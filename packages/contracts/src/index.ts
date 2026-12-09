@@ -1047,16 +1047,31 @@ export function importedPluginDigest(id: string): string | undefined {
   return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
 }
 
-/** The Gateway owns imported skills. Only native selections reach Codex account and install APIs. */
-export function codexHostedSelections(selections: PluginDesiredState): PluginDesiredState {
-  return Object.fromEntries(Object.entries(selections).filter(([id]) => !importedPluginDigest(id)));
+/** A Gateway skill selection has no native tools, MCP bindings or per-plugin policies. */
+export function isImportedSkillSelectionSet(plugins: PluginDesiredState): boolean {
+  const entries = Object.entries(plugins);
+  return (
+    entries.length > 0 &&
+    entries.every(
+      ([id, selection]) =>
+        importedPluginDigest(id) !== undefined &&
+        typeof selection.enabled === "boolean" &&
+        Object.keys(selection).every((key) => key === "enabled"),
+    )
+  );
 }
 
-/** An imported skill has no native tool overrides, approval policy or MCP credentials. */
-export function isSkillOnlyPluginSelection(selection: PluginDesiredSelection): boolean {
+export function isCodexGatewaySkillSelection(
+  driver: PluginDriverIdentity,
+  harness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
+  plugins: PluginDesiredState,
+): boolean {
   return (
-    typeof selection.enabled === "boolean" &&
-    Object.keys(selection).every((key) => key === "enabled")
+    driver.id === "occ-plugin" &&
+    driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION &&
+    harness.id === "codex" &&
+    harness.mode === "dedicated" &&
+    isImportedSkillSelectionSet(plugins)
   );
 }
 
@@ -1138,9 +1153,7 @@ export function validPluginRevisionState(value: unknown): value is PluginRevisio
     });
     if (
       record.driver.implementation === CODEX_PLUGIN_DRIVER_IMPLEMENTATION &&
-      Object.entries(selections ?? {}).some(
-        ([id, selection]) => importedPluginDigest(id) && !isSkillOnlyPluginSelection(selection),
-      )
+      Object.keys(selections ?? {}).some((id) => importedPluginDigest(id))
     ) {
       return false;
     }
