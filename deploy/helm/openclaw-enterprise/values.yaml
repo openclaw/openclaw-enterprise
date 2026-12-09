@@ -135,6 +135,10 @@ agentRuntimeLogs:
 # configures a private receiver for audit events from managed Agent runtimes.
 controlPlaneAudit:
   enabled: false
+  # "cert-manager" (default) auto-provisions and renews certificates; "existingSecret" reuses
+  # pre-created openclaw-enterprise-runtime-audit-tls (tls.crt, tls.key) and openclaw-enterprise-runtime-audit-root (tls.crt),
+  # delegating certificate provisioning, trust distribution, and rotation to the operator or local launcher.
+  tlsMode: cert-manager
   # Require a committed access record before returning an Agent audit page,
   # linked message or protected content. Set the same value on every API replica.
   # Defaults to false. Leave this key absent so Helm preserves an explicit null
@@ -162,6 +166,20 @@ backend:
     # Mount a dedicated administrator mTLS Secret only in API and worker.
     # Keys: ca.crt, tls.crt, tls.key. Configure the Backend paths separately.
     clientSecretName: ""
+    # Mounts the OIDC client secret for an external OpenShell gateway connection
+    # into the API and worker Deployments. The Installation's Backend references
+    # the exact file at oidcFilePath; empty disables the mount, and the openshell
+    # Backend owns the connection settings.
+    oidcSecretName: ""
+    oidcSecretKey: client-secret
+    oidcFilePath: /run/openclaw-development/openshell-client-secret
+    # Mounts a PEM CA bundle for an external OpenShell gateway connection into
+    # the API and worker Deployments. The Installation's Backend references it
+    # at rootCertificatePath for gRPC, and both Deployments trust it for the
+    # OIDC token request through NODE_EXTRA_CA_CERTS. Empty uses system trust.
+    caSecretName: ""
+    caSecretKey: ca.crt
+    caFilePath: /etc/openclaw/openshell/ca.crt
     # This optional operator mTLS Secret grants access across Workspaces.
     # Set the Backend's operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
     operatorSecretName: ""
@@ -238,6 +256,10 @@ gatewayRouting:
     # Empty derives occ-gateway-<route-hash>.<envoyNamespace>.svc.
     hostname: ""
     apiKeySecretName: ""
+    # "cert-manager" (default) auto-provisions and renews certificates; "existingSecret" reuses
+    # pre-created tlsSecretName (and optional caSecretName/caSecretKey),
+    # delegating certificate provisioning, trust distribution, and rotation to the operator or local launcher.
+    tlsMode: cert-manager
     tlsSecretName: ""
     # Helm derives the Envoy Pod port. Envoy adds 10000 to listener ports below 1024.
     listenerPort: 443
@@ -249,7 +271,7 @@ gatewayRouting:
       name: ""
       kind: ClusterIssuer
       group: cert-manager.io
-    # Only with an external issuer. Mount public CA trust into the API and worker.
+    # With an external issuer or tlsMode existingSecret. Mount public CA trust into the API and worker.
     caSecretName: ""
     caSecretKey: ""
   public:

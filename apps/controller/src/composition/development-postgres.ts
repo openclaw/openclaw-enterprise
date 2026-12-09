@@ -31,6 +31,7 @@ import {
   createPostgresAuthAccountProvisioner,
   createPostgresControllerAuth,
   scimGroupBindingOptions,
+  type ConfiguredOidcProvider,
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
 } from "../auth/index.ts";
@@ -75,6 +76,7 @@ export interface PostgresDevelopmentConfig {
   readonly authBaseURL: string;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
   readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
@@ -278,6 +280,7 @@ export async function composePostgresDevelopment(
       bindScimGroup: (unit, groupId) => controller.bindScimGroup(unit, groupId),
       ...(config.google === undefined ? {} : { google: config.google }),
       ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
+      ...(config.oidcProviders === undefined ? {} : { oidcProviders: config.oidcProviders }),
       ...(config.scimSource === undefined ? {} : { scimSource: config.scimSource }),
       ...(config.scimBaseURL === undefined ? {} : { scimBaseURL: config.scimBaseURL }),
       ...(config.scimGroupAllowlist === undefined

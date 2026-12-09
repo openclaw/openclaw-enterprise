@@ -283,6 +283,35 @@ describe("CI preparation", { concurrency }, () => {
     }
   });
 
+  test("hosted Podman can rebuild a missing intermediate once without accepting a missing base", async (t) => {
+    for (const [scenario, attempts, succeeds] of [
+      ["podman-intermediate-once", 2, true],
+      ["podman-intermediate-always", 2, false],
+      ["podman-base-missing", 1, false],
+    ] as const) {
+      const commands = await fixtureImageCommands(t, scenario, "qa-matrix", {
+        GITHUB_ACTIONS: "true",
+        OCC_TEST_QA_CONTAINER_ENGINE: "podman",
+        OCC_TEST_QA_INSTALLATION: "compose",
+      });
+      const prepared = await commands.prepare();
+      assert.equal(prepared.status === 0, succeeds, prepared.stderr);
+      assert.match(prepared.stderr, /image not known/);
+      const builds = (await commands.commands()).filter(({ args }) => args[0] === "build");
+      assert.equal(builds.length, attempts, scenario);
+      if (attempts === 2) {
+        assert.deepEqual(builds[1]!.args, builds[0]!.args);
+      }
+      const tags = (await commands.readState()).resources.filter(
+        ({ kind }) => kind === "image-tag",
+      );
+      assert.equal(tags.length, 1);
+      assert.equal(tags[0]!.status === "ready", succeeds);
+      await commands.cleanupSuccessfully();
+      assert.deepEqual(await removedTags(commands), [tags[0]!.name]);
+    }
+  });
+
   test("installer preparation populates its builder even when the engine holds the images", async (t) => {
     for (const file of [undefined, "tests/integration/qa-matrix-real.test.mjs"]) {
       const commands = await fixtureImageCommands(t, "engine-holds-images", "qa-matrix", {

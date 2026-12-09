@@ -341,8 +341,24 @@ export type OpenShellTlsFiles = {
 };
 
 type OpenShellMutualTls = OpenShellTlsFiles & { readonly mode: "mtls" };
+type OpenShellOidcClientCredentials = {
+  readonly mode: "oidcClientCredentials";
+  /** Absolute https token URL; http only to a numeric loopback address. */
+  readonly tokenUrl: string;
+  readonly clientId: string;
+  /** Absolute path to the client secret, mirroring bearerTokenFile. */
+  readonly clientSecretPath: string;
+  readonly tokenAuth?: "client_secret_post" | "client_secret_basic";
+  /** The gateway's expected audience, not the client ID. */
+  readonly audience?: string;
+  readonly scope?: string;
+};
+
 type OpenShellBackendAuth =
-  OpenShellUnauthenticated | OpenShellBearerTokenFile | OpenShellMutualTls;
+  | OpenShellUnauthenticated
+  | OpenShellBearerTokenFile
+  | OpenShellMutualTls
+  | OpenShellOidcClientCredentials;
 
 /** Connection settings for one OpenShell gateway deployment; no workspace policy. */
 export interface OpenShellBackendConfiguration {

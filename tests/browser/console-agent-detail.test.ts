@@ -53,6 +53,7 @@ import {
   waitForChosenVersion,
   waitForEnabled,
   waitForInputValue,
+  waitForShownInputValue,
 } from "./console-agents-browser-helpers.ts";
 
 import {
@@ -266,6 +267,8 @@ test("an update-only Agent editor replaces a direct model Source without Create 
   assert.equal(advice.update, true);
   assert.equal(object(advice.modelDelivery).dedicatedModelDelivery, "direct");
   const picker = page.getByLabel("Model credential", { exact: true });
+  // Permissions can arrive before the editor mounts. Refocus needs a visible view to hold.
+  await waitForShownInputValue(picker, current.id);
   // Returning to the tab revalidates the permission summary, including the placement hint.
   const reread = responseTo(page, "GET", fixture.origin + path + "/permissions");
   await refocusHeld(t, page);

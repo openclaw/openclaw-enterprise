@@ -4,6 +4,7 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
+import { currentRepositoryRequest } from "../../credential-proxy/openshell/repository-requests.ts";
 import { runtimeAuditReplayVerifier } from "@openclaw-enterprise/audit";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelCallbacks, type ChannelCallback } from "./channel-callbacks.ts";
@@ -25,7 +26,7 @@ import {
   recordWorkspaceNodeObservation,
 } from "../../../gateway/workspace-node-observation.ts";
 
-import { ConfigurationFailure, OwnershipFailure } from "./failures.ts";
+import { ConfigurationFailure, OwnershipFailure, RevisionSnapshotConflict } from "./failures.ts";
 import {
   createHarnessRuntime,
   type HarnessNamespace as KubernetesNamespaceAddress,
@@ -1023,6 +1024,17 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
         cause instanceof ConfigurationHarnessError
           ? "ConfigurationHarnessError"
           : "ConfigurationFailure",
+      message: cause.message,
+    };
+  }
+  if (cause instanceof RevisionSnapshotConflict) {
+    // The log Collector exports only the code. A changed snapshot keeps the deployment's
+    // code, so an exported event does not read as a foreign object to remove.
+    return {
+      code: cause.code,
+      stage: failure.stage,
+      // The same class the worker's completion logs as its cause.
+      errorClass: "RevisionSnapshotConflict",
       message: cause.message,
     };
   }
@@ -3108,6 +3120,9 @@ function verifiedKubernetesNamespace(
   }
   return { name, external };
 }
+
+// Keeps the route diagnostic apart from the browser credential failure in operator logs.
+class BrowserRouteUnavailableError extends DependencyUnavailableError {}
 
 class InactiveKubernetesNamespace extends OwnershipFailure {
   readonly namespaceName: string;
@@ -5753,6 +5768,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           gatewayNamespace,
           false,
         );
+        await this.requireBrowserRulesPublished(revision, gatewayNamespace);
         const identity = createHash("sha256")
           .update(
             JSON.stringify([
@@ -5772,10 +5788,36 @@ export class KubernetesComputeDriver implements ComputeDriver {
               input.mode === "admin" ? "operator.admin" : "operator.sessions.write",
           },
         };
-      } catch {
+      } catch (error) {
+        if (error instanceof BrowserRouteUnavailableError) {
+          throw error;
+        }
         throw new DependencyUnavailableError("The Agent browser credential is unavailable.");
       }
     });
+  }
+
+  // The active pointer precedes activation, and an activation that never completes leaves the
+  // route without the browser rules. The endpoint would answer 404 until then.
+  private async requireBrowserRulesPublished(
+    revision: AgentRevision,
+    gatewayNamespace: KubernetesNamespaceAddress,
+  ): Promise<void> {
+    let route: ManagedKubernetesObject<"HTTPRoute"> | undefined;
+    try {
+      route = await this.getOwned(
+        "HTTPRoute",
+        this.gatewayRouteName(revision.agentId),
+        gatewayNamespace,
+        { namespaceId: revision.namespaceId, agentId: revision.agentId },
+      );
+    } catch {
+      // Kubernetes failures can carry private API details. Keep the diagnostic fixed.
+      throw new BrowserRouteUnavailableError("The Agent browser route is unreadable.");
+    }
+    if (!this.browserRulesPublished(route, revision)) {
+      throw new BrowserRouteUnavailableError("The Agent browser route is unpublished.");
+    }
   }
 
   private getGatewayBrowserEndpoint(revision: AgentRevision): string | undefined {
@@ -7731,27 +7773,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));
-      }
-    }
-    // Before managed Box Agents defaulted skills.allowBundled to an empty list, Compute
-    // rendered them without injecting allowBundled: []. A revision retained across the
-    // upgrade keeps that immutable document.
-    if (revision.credentialDeployment?.driver.implementation === "strands-box") {
-      const withoutBundledDefault = this.projectGatewayRevision(
-        revision,
-        repositoryConsumer?.role,
-        !this.preparedRepositoryIngress,
-        false,
-      ).admittedRevision;
-      const rendering = previousDocument(
-        gatewayConfigurationDocument(withoutBundledDefault, nativeRuntime, pluginRuntime?.runtime),
-      );
-      if (!isDeepStrictEqual(rendering, nativeDocument)) {
-        earlierDocuments.push(JSON.stringify(rendering));
-        const beforeLanBind = gatewayDocumentBeforeLanBind(nativeConfiguration, rendering);
-        if (beforeLanBind !== undefined) {
-          earlierDocuments.push(beforeLanBind);
-        }
       }
     }
     const lanBindDocument = gatewayDocumentBeforeLanBind(nativeConfiguration, nativeDocument);
@@ -15246,7 +15267,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     revision: AgentRevision,
     repositoryRole: "gateway" | "agent" | undefined,
     includeRestSkill = !this.preparedRepositoryIngress,
-    hideBoxBundledSkills = true,
   ): { nativeConfiguration: OpenClawConfigurationDocument; admittedRevision: AgentRevision } {
     let nativeConfiguration =
       repositoryRole !== "gateway"
@@ -15257,7 +15277,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.credentialDeployment?.driver.implementation === "strands-box"
         ? BOX_SKILLS_DIRECTORY
         : undefined;
-    if (skillsDirectory !== undefined && hideBoxBundledSkills) {
+    if (skillsDirectory !== undefined) {
       nativeConfiguration = withoutBundledSkills(nativeConfiguration);
     }
     if (isNativeStagedRepositoryRevision(revision)) {
@@ -15266,17 +15286,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       );
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [];
       const publicationAllowed = grants.some(({ repository }) => {
-        const publication = githubPullRequestCreationRequest(repository);
-        const agentPublication = {
-          subject: "agent" as const,
-          host: publication.host,
-          ports: publication.ports,
-          requestPolicy: publication.requestPolicy,
-        };
+        const publication = githubPullRequestCreationRequest(repository, { binary: "/**" });
+        const agentPublication = githubPullRequestCreationRequest(repository, { subject: "agent" });
         return injection?.allowedRequests.some((rule) => {
           const request = injectionRequestMatch(rule);
           return (
-            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication)
+            isDeepStrictEqual(currentRepositoryRequest(request), publication) ||
+            isDeepStrictEqual(request, agentPublication)
           );
         });
       });
@@ -16335,12 +16351,29 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const currentRoute = publishUserRoutes
       ? undefined
       : await this.getOwned("HTTPRoute", name, namespace, ownership);
-    // Activation may already have published the delegated browser rules for this exact
-    // revision. API-server defaults can change the observed spec, so identify those rules
-    // by their canonical matches instead of comparing the complete observed manifest.
+    const route = this.gatewayRoute(
+      revision,
+      ownership,
+      namespace,
+      service,
+      "operator",
+      publishUserRoutes || this.browserRulesPublished(currentRoute, revision),
+    );
+    if (route !== undefined) {
+      await this.reconcile(route, ownership, namespace);
+    }
+  }
+
+  // Compute publishes the delegated browser rules for one exact revision.
+  // API-server defaults can change the observed spec, so identify those rules
+  // by their canonical matches instead of comparing the complete observed manifest.
+  private browserRulesPublished(
+    route: ManagedKubernetesObject<"HTTPRoute"> | undefined,
+    revision: AgentRevision,
+  ): boolean {
     const browserPath = `/native-browser${this.gatewayRoutePath(revision)}`;
     const hasBrowserRule = (type: "Exact" | "PathPrefix", value: string): boolean => {
-      const rules = currentRoute?.spec?.rules;
+      const rules = route?.spec?.rules;
       return (
         Array.isArray(rules) &&
         rules.some((rule) => {
@@ -16355,22 +16388,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         })
       );
     };
-    const alreadyPublished =
-      currentRoute?.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === revision.id &&
+    return (
+      route?.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === revision.id &&
       this.getGatewayBrowserEndpoint(revision) !== undefined &&
       hasBrowserRule("Exact", browserPath) &&
-      hasBrowserRule("PathPrefix", `${browserPath}/`);
-    const route = this.gatewayRoute(
-      revision,
-      ownership,
-      namespace,
-      service,
-      "operator",
-      publishUserRoutes || alreadyPublished,
+      hasBrowserRule("PathPrefix", `${browserPath}/`)
     );
-    if (route !== undefined) {
-      await this.reconcile(route, ownership, namespace);
-    }
   }
 
   private async recoverGatewayEnrollment(
@@ -20145,15 +20168,23 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           Object.entries(annotations).some(
             ([name, value]) => existing.metadata.annotations?.[name] !== value,
           ) ||
-          ![desired.data ?? {}, ...earlierConfigMapData].some(
-            (data) =>
-              Object.keys(existingData).length === Object.keys(data).length &&
-              Object.entries(data).every(([name, value]) => existingData[name] === value),
-          ) ||
           Object.keys(existing.binaryData ?? {}).length !== 0
         ) {
           throw new OwnershipFailure(
             `Refusing invalid immutable Kubernetes ConfigMap ${desired.metadata.name}.`,
+          );
+        }
+        if (
+          ![desired.data ?? {}, ...earlierConfigMapData].some(
+            (data) =>
+              Object.keys(existingData).length === Object.keys(data).length &&
+              Object.entries(data).every(([name, value]) => existingData[name] === value),
+          )
+        ) {
+          // Every immutable ConfigMap is named for one revision. Its data renders from that
+          // revision and from inputs outside it (Installation settings, provider endpoints).
+          throw new RevisionSnapshotConflict(
+            `Refusing invalid immutable Kubernetes ConfigMap ${desired.metadata.name}: its data differs from this revision's current rendering.`,
           );
         }
         return;

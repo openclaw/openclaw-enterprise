@@ -88,7 +88,7 @@ the paths.
 
 | Resource | Operations |
 | --- | --- |
-| [Authentication](#authentication) | 31 operations |
+| [Authentication](#authentication) | 35 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 15 operations |
@@ -117,7 +117,8 @@ the paths.
 | [`POST /api/auth/accounts/{userId}/enrol`](#post-apiauthaccountsuseridenrol) | Enrol an existing account that activation skipped |
 | [`POST /api/auth/accounts/{userId}/methods/{methodId}/detach`](#post-apiauthaccountsuseridmethodsmethodiddetach) | Detach an external sign-in identity from an account |
 | [`POST /api/auth/accounts/{userId}/providers/google`](#post-apiauthaccountsuseridprovidersgoogle) | Attach an exact Google identity to an existing account |
-| [`POST /api/auth/accounts/{userId}/providers/oidc`](#post-apiauthaccountsuseridprovidersoidc) | Attach an exact OIDC identity to an existing account |
+| [`POST /api/auth/accounts/{userId}/providers/oidc`](#post-apiauthaccountsuseridprovidersoidc) | Attach an OIDC identity in single-provider flat mode |
+| [`POST /api/auth/accounts/{userId}/providers/oidc/{providerKey}`](#post-apiauthaccountsuseridprovidersoidcproviderkey) | Attach an OIDC identity by provider key, issuer and client ID |
 | [`POST /api/auth/accounts/{userId}/revoke`](#post-apiauthaccountsuseridrevoke) | Revoke all sessions for a human account |
 | [`GET /api/auth/providers`](#get-apiauthproviders) | List configured browser sign-in methods |
 | [`GET /api/auth/providers/google/callback`](#get-apiauthprovidersgooglecallback) | Complete an enrolled Google sign-in |
@@ -126,6 +127,9 @@ the paths.
 | [`GET /api/auth/providers/oidc/callback`](#get-apiauthprovidersoidccallback) | Complete an enrolled OIDC sign-in |
 | [`POST /api/auth/providers/oidc/result`](#post-apiauthprovidersoidcresult) | Confirm which session an OIDC sign-in created |
 | [`POST /api/auth/providers/oidc/start`](#post-apiauthprovidersoidcstart) | Start OIDC sign-in for an enrolled account |
+| [`GET /api/auth/providers/oidc/{providerKey}/callback`](#get-apiauthprovidersoidcproviderkeycallback) | Complete an enrolled named OIDC sign-in |
+| [`POST /api/auth/providers/oidc/{providerKey}/result`](#post-apiauthprovidersoidcproviderkeyresult) | Confirm which session a named OIDC sign-in created |
+| [`POST /api/auth/providers/oidc/{providerKey}/start`](#post-apiauthprovidersoidcproviderkeystart) | Start named OIDC sign-in for an enrolled account |
 | [`GET /api/auth/recovery`](#get-apiauthrecovery) | Inspect the recovery account designation |
 | [`POST /api/auth/recovery`](#post-apiauthrecovery) | Move the recovery designation to another Installation administrator |
 | [`GET /api/auth/scim`](#get-apiauthscim) | Inspect SCIM configuration and prerequisites |
@@ -643,11 +647,11 @@ Example response
 
 <span id="post-apiauthaccountsuseridprovidersoidc"></span>
 
-Attach an exact OIDC identity to an existing account
+Attach an OIDC identity in single-provider flat mode
 
 **Operation ID:** `attachOidcIdentity`
 
-**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.
+**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request. In named mode this request returns 409 after authorization. Use `attachNamedOidcIdentity` with the expected issuer and client ID, even when the browser callback is unchanged.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -673,6 +677,85 @@ Attach an exact OIDC identity to an existing account
 Example request
 ```json
 {
+  "expectedVersion": 1,
+  "subject": "provider-subject-docs-admin"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `404` | Not Found |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.userId` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "userId": "user-docs-admin"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/accounts/{userId}/providers/oidc/{providerKey}`
+
+<span id="post-apiauthaccountsuseridprovidersoidcproviderkey"></span>
+
+Attach an OIDC identity by provider key, issuer and client ID
+
+**Operation ID:** `attachNamedOidcIdentity`
+
+**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `userId` | path | `string` | Yes | min length: 1; max length: 200 | "user-docs-admin" |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedClientId` | `string` | Yes | min length: 1; Exact client ID for this subject. Never send the client secret. |
+| `expectedIssuer` | `string` | Yes | min length: 1; Exact issuer for this subject. A provider mismatch returns 409. |
+| `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
+| `subject` | `string` | Yes | pattern: `^[\x21-\x7E]{1,255}$` |
+
+Example request
+```json
+{
+  "expectedClientId": "console",
+  "expectedIssuer": "https://idp.example.test/",
   "expectedVersion": 1,
   "subject": "provider-subject-docs-admin"
 }
@@ -809,8 +892,13 @@ List configured browser sign-in methods
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.google` | `boolean` | Yes | — |
-| `data.oidc` | `boolean` | Yes | — |
-| `data.oidcSignIn` | `object` | No | Present only when OIDC sign-in is configured: the Console's button label and the configured authorization endpoint that the start URL must use. |
+| `data.oidc` | `boolean` | Yes | True when a provider uses `/api/auth/providers/oidc/start`. Check `oidcProviders` for named providers even when `oidc` is false. |
+| `data.oidcProviders` | `array<object>` | No | min items: 1; max items: 8; Present when named OIDC providers are configured. Use this list for all OIDC buttons and each `route` under `/api/auth/providers/` for sign-in. An entry with `route` set to `oidc` describes the same provider as `oidcSignIn`. |
+| `data.oidcProviders[].authorizationUrl` | `string (uri)` | Yes | — |
+| `data.oidcProviders[].key` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` |
+| `data.oidcProviders[].label` | `string` | Yes | min length: 1; max length: 40 |
+| `data.oidcProviders[].route` | `string` | Yes | pattern: `^oidc(?:/[a-z][a-z0-9-]{0,31})?$` |
+| `data.oidcSignIn` | `object` | No | Present when `oidc` is true. This object gives the button label and the authorization endpoint that the unkeyed start URL must use. |
 | `data.oidcSignIn.authorizationUrl` | `string (uri)` | Yes | — |
 | `data.oidcSignIn.label` | `string` | Yes | min length: 1; max length: 40 |
 | `data.password` | `boolean` | Yes | False when password sign-in is recovery-only: ordinary accounts sign in with an external provider, and only the recovery account uses a password. |
@@ -824,8 +912,16 @@ Example response
   "data": {
     "google": false,
     "oidc": false,
-    "password": true,
-    "sessionBinding": false
+    "oidcProviders": [
+      {
+        "authorizationUrl": "https://idp.example.test/authorize",
+        "key": "okta",
+        "label": "Company SSO",
+        "route": "oidc/okta"
+      }
+    ],
+    "password": false,
+    "sessionBinding": true
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -886,6 +982,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -926,6 +1023,7 @@ Start Google sign-in for an enrolled account
 | `200` | OK |
 | `401` | Unauthorized |
 | `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1004,6 +1102,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1044,6 +1143,7 @@ Start OIDC sign-in for an enrolled account
 | `200` | OK |
 | `401` | Unauthorized |
 | `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1062,6 +1162,146 @@ Example response
   "data": {
     "attemptId": "example000000000000000000000000000000000000",
     "url": "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /api/auth/providers/oidc/{providerKey}/callback`
+
+<span id="get-apiauthprovidersoidcproviderkeycallback"></span>
+
+Complete an enrolled named OIDC sign-in
+
+**Operation ID:** `completeNamedOidcSignIn`
+
+**Permissions:** Consumes the browser-bound attempt for the named OIDC provider before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `302` | Redirect to Console |
+| `400` | Bad Request |
+
+#### `POST /api/auth/providers/oidc/{providerKey}/result`
+
+<span id="post-apiauthprovidersoidcproviderkeyresult"></span>
+
+Confirm which session a named OIDC sign-in created
+
+**Operation ID:** `confirmNamedOidcSignIn`
+
+**Permissions:** Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `attemptId` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+
+Example request
+```json
+{
+  "attemptId": "example000000000000000000000000000000000000"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.sessionKey` | `string` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "sessionKey": "example-session-binding-not-a-credential"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/providers/oidc/{providerKey}/start`
+
+<span id="post-apiauthprovidersoidcproviderkeystart"></span>
+
+Start named OIDC sign-in for an enrolled account
+
+**Operation ID:** `startNamedOidcSignIn`
+
+**Permissions:** Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt for the named OIDC provider and returns its public attemptId for the result exchange; does not create an account or grant access.
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `providerKey` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` | "okta" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.attemptId` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+| `data.url` | `string (uri)` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "attemptId": "example000000000000000000000000000000000000",
+    "url": "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -6361,7 +6601,7 @@ Example request
 | `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.description` | `string` | No | — |
 | `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude"` | Yes | — |
+| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
 | `data.mcpServers` | `array<object>` | Yes | — |
 | `data.mcpServers[].bearerEnv` | `string` | No | — |
 | `data.mcpServers[].name` | `string` | Yes | — |
@@ -6459,7 +6699,7 @@ Example request
 | `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.description` | `string` | No | — |
 | `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
-| `data.format` | `"agent-plugins" or "claude"` | Yes | — |
+| `data.format` | `"agent-plugins" or "claude" or "codex"` | Yes | — |
 | `data.mcpServers` | `array<object>` | Yes | — |
 | `data.mcpServers[].bearerEnv` | `string` | No | — |
 | `data.mcpServers[].name` | `string` | Yes | — |
@@ -11539,7 +11779,7 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.policy.applied.revisionId` | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.policy.id` | `string` | Yes | pattern: `^sbp_[0-9a-f-]{36}$` |
 | `data.policy.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.policy.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Saved repository grants. An empty array denies all repositories. |
+| `data.policy.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads. |
 | `data.policy.repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
 | `data.policy.repositoryNetworkPolicy[].apiLimits` | `object` | No | min properties: 1; Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply. |
 | `data.policy.repositoryNetworkPolicy[].apiLimits.default` | `"none"` | No | — |
@@ -11625,14 +11865,14 @@ Replace one Agent network policy additions
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `additions[].ports[].to` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
-| `repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Omit to preserve the saved legacy grants. Send empty arrays for both fields to withdraw all saved grants. Withdrawal requires SandboxPolicy read permission and records deny-all. |
+| `repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Omit this field to keep the saved legacy grants. To withdraw them, send empty arrays for additions and repositoryNetworkPolicy. Withdrawal requires SandboxPolicy read permission and saves an empty list. |
 | `repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
 | `repositoryNetworkPolicy[].apiLimits` | `object` | No | min properties: 1; Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply. |
 | `repositoryNetworkPolicy[].apiLimits.default` | `"none"` | No | — |
 | `repositoryNetworkPolicy[].apiLimits.issues` | `"none" or "read" or "write"` | No | — |
 | `repositoryNetworkPolicy[].apiLimits.pull_requests` | `"none" or "read" or "write"` | No | — |
 | `repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
-| `resetLegacyRepositoryPolicy` | `true` | No | With an empty repositoryNetworkPolicy list and unchanged network additions, remove a saved deny-all record. The Agent must be stopped, with no unfinished deployment or Stop and no saved Repository selections. |
+| `resetLegacyRepositoryPolicy` | `true` | No | Remove the saved empty legacy list. Send an empty repositoryNetworkPolicy and keep additions unchanged. Reset requires SandboxPolicy read permission. The Agent must be stopped with no selected revision, unfinished deployment, pending Stop or saved repository selections. If a Stop was requested, the latest one must have succeeded. |
 
 Example request
 ```json
@@ -11686,7 +11926,7 @@ Example request
 | `data.applied.revisionId` | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.id` | `string` | Yes | pattern: `^sbp_[0-9a-f-]{36}$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Saved repository grants. An empty array denies all repositories. |
+| `data.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads. |
 | `data.repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
 | `data.repositoryNetworkPolicy[].apiLimits` | `object` | No | min properties: 1; Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply. |
 | `data.repositoryNetworkPolicy[].apiLimits.default` | `"none"` | No | — |
@@ -11807,7 +12047,7 @@ Example request
 | `data.applied.revisionId` | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.id` | `string` | Yes | pattern: `^sbp_[0-9a-f-]{36}$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Saved repository grants. An empty array denies all repositories. |
+| `data.repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads. |
 | `data.repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
 | `data.repositoryNetworkPolicy[].apiLimits` | `object` | No | min properties: 1; Limit eligible native API routes for this Agent. Write permits read and creation. Unspecified resources inherit unless default is none. Redeploy to apply. |
 | `data.repositoryNetworkPolicy[].apiLimits.default` | `"none"` | No | — |

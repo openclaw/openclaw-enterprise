@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import type { PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { AuditCaptureObserver } from "../../packages/occ/src/audit-capture-observer.ts";
 import { ProtectedChatOutput } from "../../apps/controller/src/http/protected-chat-output.ts";
 import type { AuditEvent, AgentRevision } from "../../packages/contracts/src/index.ts";
@@ -293,7 +294,7 @@ test("HTTP chat conceals and audits an Agent outside a service key's Namespace",
 
 async function streamingChatFixture(
   t: TestContext,
-  streamBody: () => string,
+  streamBody: () => string | Promise<string>,
   auditSink?: InMemoryAuditSink,
 ) {
   const f = await createConsoleAppFixture(t, auditSink === undefined ? {} : { auditSink });
@@ -314,10 +315,10 @@ async function streamingChatFixture(
   const path = `/agents/${agent.id}/chat`;
   const port = await listen(
     t,
-    createServer((request, response) => {
+    createServer(async (request, response) => {
       request.resume();
       response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end(streamBody());
+      response.end(await streamBody());
     }),
   );
   // Keep the real revision selection and authorization. Redirect only the Gateway transport.
@@ -489,6 +490,43 @@ test("HTTP chat records the reason for interruption during the final permission 
       );
     });
   }
+});
+
+test("HTTP chat interrupts a retiring Gateway before its replacement becomes active", async (t) => {
+  const forwarded = Promise.withResolvers<void>();
+  const shutdown = Promise.withResolvers<string>();
+  t.after(() => shutdown.resolve(""));
+  const completed =
+    'data: {"id":"completion-2","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n';
+  let servingReplacement = false;
+  const { f, agent, revision, post } = await streamingChatFixture(t, () => {
+    if (servingReplacement) {
+      return completed;
+    }
+    forwarded.resolve();
+    return shutdown.promise;
+  });
+  const candidate = await f.deployAgent(agent.namespaceId, agent.id);
+  const record = (phase: "pre-stop" | "stopping") =>
+    f.controller.transact((state: PlatformUnitOfWork) =>
+      state.agents.recordPredecessorReplacement(agent.namespaceId, agent.id, {
+        predecessorRevisionId: revision.id,
+        candidateRevisionId: candidate.id,
+        phase,
+      }),
+    );
+  await record("pre-stop");
+  const response = post().then((result) => result.text());
+  await within(forwarded.promise, "waiting for the chat request at the Gateway");
+  await record("stopping");
+  shutdown.resolve('data: {"error":{"message":"Gateway is shutting down."}}\n\ndata: [DONE]\n\n');
+  await assert.rejects(response, { code: "ECONNRESET" });
+  assert.equal((await post()).status, 503);
+  await f.activateRevision(agent.namespaceId, agent.id, candidate.id, revision.id);
+  servingReplacement = true;
+  const resumed = await post();
+  assert.equal(resumed.status, 200);
+  assert.equal(await resumed.text(), completed);
 });
 
 test("HTTP chat streaming distinguishes SSE error frames from truncated streams", async (t) => {

@@ -93,7 +93,7 @@ type ResourceByKind = {
   secret: ListedObject & { data: Record<string, string> };
   deployment: Deployment;
   serviceaccount: ListedObject;
-  configmap: ListedObject;
+  configmap: ListedObject & { data: Record<string, string> };
   persistentvolumeclaim: ListedObject;
   networkpolicy: ListedObject & InstanceType<KubernetesSdk["V1NetworkPolicy"]>;
 };
@@ -279,15 +279,33 @@ test(
     };
     const installationSecretNamespace = `oce-api-secrets-${hash(randomUUID())}`;
     // Each API and worker process installs its own token issuers, including after a failed start.
-    async function loadDrivers(includeTokenService = true) {
-      const { token_service: _tokenService, ...withoutTokenService } = configuration.drivers;
+    // A process started with other trusted proxy CIDRs stands for a controller restarted
+    // after an administrator changed that Installation setting.
+    async function loadDrivers(includeTokenService = true, gatewayTrustedProxyCidrs?: string[]) {
+      const { token_service: tokenService, compute, ...otherDrivers } = configuration.drivers;
+      const network = compute.configuration.network;
       const drivers = await loadInstallationConfiguration({
         mode: "development",
         environment: { OCC_INSTALLATION_SECRET_NAMESPACE: installationSecretNamespace },
         startupConfiguration: {
-          configuration: includeTokenService
-            ? configuration
-            : { ...configuration, drivers: withoutTokenService },
+          configuration: {
+            ...configuration,
+            drivers: {
+              ...otherDrivers,
+              ...(includeTokenService ? { token_service: tokenService } : {}),
+              compute: {
+                ...compute,
+                configuration: {
+                  ...compute.configuration,
+                  network: {
+                    ...network,
+                    gatewayTrustedProxyCidrs:
+                      gatewayTrustedProxyCidrs ?? network.gatewayTrustedProxyCidrs,
+                  },
+                },
+              },
+            },
+          },
           logging: { level: "info" },
         },
       });
@@ -435,12 +453,15 @@ test(
       return { status: response.statusCode, ...envelope };
     }
 
-    async function startWorker({ convergenceTimeoutMs }: { convergenceTimeoutMs?: number } = {}) {
+    async function startWorker({
+      convergenceTimeoutMs,
+      gatewayTrustedProxyCidrs,
+    }: { convergenceTimeoutMs?: number; gatewayTrustedProxyCidrs?: string[] } = {}) {
       const workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
       lifecycle.workerPool = workerPool;
       const worker = createControllerWorker({
         pool: workerPool,
-        drivers: await loadDrivers(),
+        drivers: await loadDrivers(true, gatewayTrustedProxyCidrs),
         pollIntervalMs: 25,
         leaseDurationMs: 30_000,
         maxAttempts: 20,
@@ -2145,6 +2166,128 @@ test(
         ),
         "retain across replacement:preserved",
       );
+
+      // Issue 8494: an administrator changes an Installation setting while a deployment is in
+      // flight. The fixture's unready marker, as above, holds only the candidate's Pods, so
+      // its first pass writes the version's immutable Gateway ConfigMap and then waits.
+      // A version whose own deployment is unfinished would meet a changed setting as well,
+      // so each restart below waits for the serving version's deployment to settle first.
+      const settled = (revision: Revision) =>
+        waitFor(`deployment of ${revision.id} to settle`, async () =>
+          (
+            await request<AgentDeploymentStatusResponse>(
+              "GET",
+              `/namespaces/${primaryNamespaceId}/agents/${first.id}/deployments/${revision.id}`,
+            )
+          ).data?.status === "succeeded"
+            ? true
+            : undefined,
+        );
+      await settled(recovered);
+      await lifecycle.worker!.stop();
+      delete lifecycle.worker;
+      delete lifecycle.workerPool;
+      const conflicted = await deploy(primaryNamespaceId, first.id);
+      await kubectl(
+        "exec",
+        `deployment/${revisionName(recovered)}`,
+        "-n",
+        placement,
+        "-c",
+        "agent",
+        "--",
+        "node",
+        "-e",
+        `require('node:fs').writeFileSync('/home/node/workspace/.fixture-unready', ${JSON.stringify(revisionName(conflicted))})`,
+      );
+      const snapshotName = (revision: Revision) =>
+        `gateway-${hash(first.id)}-rev-${hash(revision.id)}`;
+      const reconcileWork = async (revision: Revision) =>
+        (
+          await observerPool.query<{ state: string; reason_code: string | null }>(
+            "SELECT state, reason_code FROM occ.controller_work WHERE idempotency_key = $1",
+            [`agent_revision:${revision.id}:reconcile`],
+          )
+        ).rows[0];
+      const trustedProxies = (snapshot: ResourceByKind["configmap"]) =>
+        (
+          JSON.parse(snapshot.data["openclaw.json"]!) as {
+            gateway: { trustedProxies: string[] };
+          }
+        ).gateway.trustedProxies;
+      // Both Workers keep the default convergence deadline. It counts from the work's
+      // creation, and the fixture's 20 seconds would end during the lease wait below.
+      const firstPassWorker = await startWorker();
+      const written = await waitFor("the held candidate's immutable Gateway ConfigMap", async () =>
+        (await missing("configmap", snapshotName(conflicted), placement))
+          ? undefined
+          : resource("configmap", snapshotName(conflicted), placement),
+      );
+      await firstPassWorker.stop();
+      delete lifecycle.worker;
+      delete lifecycle.workerPool;
+      assert.deepEqual(
+        trustedProxies(written),
+        computeConfiguration.network.gatewayTrustedProxyCidrs,
+      );
+      // A stopped Worker keeps its claim until the lease ends; neither state is terminal.
+      assert.match(
+        (await reconcileWork(conflicted))?.state ?? "",
+        /^(queued|claimed)$/,
+        "the deployment must still be in flight when the setting changes",
+      );
+
+      // The restarted Worker renders other data for the same version. Compute refuses the
+      // ConfigMap, and the deployment fails at once with the code that names the recovery
+      // instead of retrying to DEPENDENCY_UNAVAILABLE.
+      const changedCidrs = ["127.0.0.1/32", "127.0.0.2/32"];
+      await startWorker({ gatewayTrustedProxyCidrs: changedCidrs });
+      const conflict = await waitFor(
+        "the deployment to fail on its changed immutable ConfigMap",
+        async () => {
+          const work = await reconcileWork(conflicted);
+          return work?.state === "failed_permanent" ? work : undefined;
+        },
+      );
+      assert.equal(conflict.reason_code, "REVISION_SNAPSHOT_CONFLICT");
+      const failedStatus = await request<AgentDeploymentStatusResponse>(
+        "GET",
+        `/namespaces/${primaryNamespaceId}/agents/${first.id}/deployments/${conflicted.id}`,
+      );
+      assert.equal(failedStatus.status, 200, JSON.stringify(failedStatus.error));
+      assert.equal(failedStatus.data?.status, "failed");
+      assert.equal(failedStatus.data?.error?.code, "REVISION_SNAPSHOT_CONFLICT");
+      assert.match(failedStatus.data?.error?.message ?? "", /Deploy a new version\.$/);
+      // The failed version is retired with its refused ConfigMap, and the earlier version
+      // stays selected.
+      assert.equal(await missing("configmap", snapshotName(conflicted), placement), true);
+      assert.equal(await missing("deployment", revisionName(conflicted), placement), true);
+      assert.equal(
+        (
+          await request<AgentResponse>(
+            "GET",
+            `/namespaces/${primaryNamespaceId}/agents/${first.id}`,
+          )
+        ).data?.activeRevisionId,
+        recovered.id,
+      );
+
+      // The recovery the status names: a new version gets its own ConfigMap, rendered from
+      // the changed setting, although the selected version was rendered from the earlier one.
+      const afterChange = await deploy(primaryNamespaceId, first.id);
+      await waitForActive(primaryNamespaceId, first.id, afterChange.id);
+      assert.deepEqual(
+        trustedProxies(await resource("configmap", snapshotName(afterChange), placement)),
+        changedCidrs,
+      );
+      // Restore the fixture's setting for the cases that follow. This Agent's serving version
+      // keeps the ConfigMap rendered from the changed setting, so only its deletion may follow:
+      // another pass for it would meet the same conflict.
+      await settled(afterChange);
+      await lifecycle.worker!.stop();
+      delete lifecycle.worker;
+      delete lifecycle.workerPool;
+      await startWorker({ convergenceTimeoutMs: 20_000 });
     }
 
     const adoptedOwned = await ownedComputeResources(existingName, adoptedTenant.id);

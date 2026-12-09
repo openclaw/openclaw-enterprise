@@ -239,7 +239,13 @@ async function createAuthenticatedControllerUrlRequest(origin, credentials, requ
   };
 }
 
-async function createScopedController(context, identifier, platformNamespace, kubeconfig) {
+async function createScopedController(
+  context,
+  identifier,
+  platformNamespace,
+  kubeconfig,
+  nativeAdminEnabled,
+) {
   const suffix = hash(identifier);
   const account = "openclaw-production-controller";
   const namespaceRole = `oce-production-namespaces-${suffix}`;
@@ -369,21 +375,22 @@ async function createScopedController(context, identifier, platformNamespace, ku
     "--verb=get,create,update,patch,delete",
     "--resource=secrets",
   );
-  // Match Helm's tenant-api role: credential creation verifies that this exact
-  // Agent has no existing Deployment before creating its runtime Secrets.
+  // Match Helm's tenant-api role. Only native browser access needs to read the Agent's route.
+  const apiRules = [{ apiGroups: ["apps"], resources: ["deployments"], verbs: ["list"] }];
+  if (nativeAdminEnabled) {
+    apiRules.push({
+      apiGroups: ["gateway.networking.k8s.io"],
+      resources: ["httproutes"],
+      verbs: ["get"],
+    });
+  }
   await kubectl(
     "patch",
     "clusterrole",
     apiSecretRole,
     "--type=json",
     "--patch",
-    JSON.stringify([
-      {
-        op: "add",
-        path: "/rules/-",
-        value: { apiGroups: ["apps"], resources: ["deployments"], verbs: ["list"] },
-      },
-    ]),
+    JSON.stringify(apiRules.map((value) => ({ op: "add", path: "/rules/-", value }))),
   );
   await kubectl(
     "create",
@@ -409,6 +416,43 @@ async function createScopedController(context, identifier, platformNamespace, ku
     apiAccount: apiIdentity.account,
     apiAuthentication: apiIdentity.authentication,
   };
+}
+
+async function assertTenantApiRouteAccess(topology, { canReadRoutes }) {
+  const routes = "httproutes.gateway.networking.k8s.io";
+  for (const resourceName of [routes, "securitypolicies.gateway.envoyproxy.io"]) {
+    for (const verb of [
+      "get",
+      "list",
+      "watch",
+      "create",
+      "update",
+      "patch",
+      "delete",
+      "deletecollection",
+    ]) {
+      const allowed = canReadRoutes && resourceName === routes && verb === "get";
+      const answer = await kubectl(
+        "auth",
+        "can-i",
+        verb,
+        resourceName,
+        "--namespace",
+        topology.gatewayPlacement,
+        `--as=system:serviceaccount:${topology.platformNamespace}:${topology.apiAccount}`,
+      ).catch((error) => {
+        if (error.code === 1 && error.stdout?.trim() === "no") {
+          return error.stdout;
+        }
+        throw error;
+      });
+      assert.equal(
+        answer.trim(),
+        allowed ? "yes" : "no",
+        `OCC API permission to ${verb} ${resourceName}`,
+      );
+    }
+  }
 }
 
 // Keep the provider's public issuer unchanged. A namespace-local Service maps
@@ -1270,6 +1314,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     identifier,
     platformNamespace,
     kubeconfig,
+    nativeAdmin.enabled,
   );
   // Shared infrastructure and API credentials exist before any Agent is created.
   // The production Compute Driver alone supplies each Agent's route and endpoint.
@@ -6833,6 +6878,7 @@ export {
   assertSecretApiNegativeRows,
   assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
+  assertTenantApiRouteAccess,
   assertUnauthorizedCodexSocket,
   hash,
   inspectProjectedIdentity,

@@ -3,6 +3,7 @@ package occdev
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,7 +246,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 }
 
 func TestKubernetesOnlyOpenShellGatewayAdmitsOnlyItsClients(t *testing.T) {
-	policies := developmentOpenShellNetworkPolicies("oce-system", map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"})
+	policies := developmentOpenShellNetworkPolicies(&developmentState{}, "oce-system", map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"})
 	items := jsonValue(t, policies).(map[string]any)["items"].([]any)
 	var ingress map[string]any
 	for _, item := range items {
@@ -1077,18 +1078,21 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		sandboxDriver string
+		signIn        string
 		browserPort   int
 		routing       bool
 		origin        string
 	}{
-		{"HTTPS with OpenShell", "openshell", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
-		{"HTTPS without Sandbox", "none", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
-		{"HTTPS without native routing", "none", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS with OpenShell", "openshell", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS without Sandbox", "none", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS without Sandbox and Keycloak", "none", "keycloak", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS without native routing", "none", "", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "")
 			state := kubernetesOnlyOpenShellState(t)
 			state.SandboxDriver = test.sandboxDriver
+			state.SignIn = test.signIn
 			state.APIPort = 3100
 			state.BrowserPort = test.browserPort
 			if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\ndrivers:\n  compute:\n    id: compute-kubernetes\n    configuration:\n      runtime: {}\n"), 0o600); err != nil {
@@ -1124,11 +1128,19 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				t.Fatal("default OpenShell must project its administrative client identity")
 			}
 			if test.routing {
-				private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+				private := map[string]any{
+					"apiKeySecretName": "occ-private-gateway-key",
+					"tlsMode":          "existingSecret",
+					"tlsSecretName":    "occ-private-gateway-tls",
+					"caSecretName":     "occ-private-gateway-ca",
+					"caSecretKey":      "ca.crt",
+				}
 				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
+				wantHost := developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc"
 				if test.sandboxDriver == "openshell" {
 					// OpenShell resolves policy hosts without search domains.
-					private["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
+					wantHost = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
+					private["hostname"] = wantHost
 				}
 				if !reflect.DeepEqual(values["gatewayRouting"], gatewayRouting) {
 					t.Fatalf("private Agent routing must remain enabled: %#v", values["gatewayRouting"])
@@ -1138,6 +1150,37 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				if gatewayKey["metadata"].(map[string]any)["name"] != "occ-private-gateway-key" ||
 					!keyPresent || key == "" {
 					t.Fatal("private Agent routing must retain its key")
+				}
+				gatewayTLS := readJSONFile(t, filepath.Join(state.directory, "gateway-tls.json"))
+				if gatewayTLS["type"] != "kubernetes.io/tls" || gatewayTLS["metadata"].(map[string]any)["name"] != "occ-private-gateway-tls" {
+					t.Fatalf("unexpected gateway TLS Secret: %#v", gatewayTLS["metadata"])
+				}
+				gatewayCA := readJSONFile(t, filepath.Join(state.directory, "gateway-ca.json"))
+				caPEM, _ := gatewayCA["stringData"].(map[string]any)["ca.crt"].(string)
+				if gatewayCA["type"] != "Opaque" || gatewayCA["metadata"].(map[string]any)["name"] != "occ-private-gateway-ca" ||
+					strings.Contains(caPEM, "PRIVATE KEY") {
+					t.Fatalf("gateway CA Secret must contain only public CA certificate data")
+				}
+				roots := x509.NewCertPool()
+				if !roots.AppendCertsFromPEM([]byte(caPEM)) {
+					t.Fatal("gateway CA Secret has invalid PEM")
+				}
+				gatewayLeafPEM, err := os.ReadFile(filepath.Join(state.directory, "gateway-tls.crt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := parseDevelopmentCertificate(t, gatewayLeafPEM).Verify(x509.VerifyOptions{Roots: roots, DNSName: wantHost}); err != nil {
+					t.Fatalf("gateway leaf did not verify for %q: %v", wantHost, err)
+				}
+				if test.signIn == "keycloak" {
+					kcLeafPEM, err := os.ReadFile(filepath.Join(state.directory, "keycloak-tls.crt"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					kcHost := developmentKeycloakHost(state.Cluster)
+					if _, err := parseDevelopmentCertificate(t, kcLeafPEM).Verify(x509.VerifyOptions{Roots: roots, DNSName: kcHost}); err != nil {
+						t.Fatalf("keycloak leaf did not verify under shared gateway CA for %q: %v", kcHost, err)
+					}
 				}
 			} else if !reflect.DeepEqual(values["gatewayRouting"], map[string]any{"enabled": false}) {
 				t.Fatalf("unexpected gateway routing: %#v", values["gatewayRouting"])
@@ -1161,6 +1204,9 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 			output, err := render.CombinedOutput()
 			if err != nil {
 				t.Fatalf("the chart rejected the generated values: %v\n%s", err, output)
+			}
+			if bytes.Contains(output, []byte("cert-manager.io/v1")) {
+				t.Fatalf("local development values must not render cert-manager.io/v1 resources:\n%s", output)
 			}
 			decoder := yaml.NewDecoder(bytes.NewReader(output))
 			for {

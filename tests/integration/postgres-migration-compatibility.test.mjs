@@ -1922,6 +1922,7 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3887,6 +3888,7 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6796,6 +6798,7 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6975,6 +6978,7 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7713,6 +7717,7 @@ test(
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
+      [134, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7757,6 +7762,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [134, "CREATE FUNCTION"],
                 [133, "CREATE TRIGGER"],
                 [132, "CREATE TRIGGER"],
                 [131, "CREATE FUNCTION"],
@@ -7854,7 +7860,11 @@ test(
         } else if (history === "preAgentRevisionDevelopment") {
           // Fail after the only ALTER so rollback must remove the new column.
           rollbackEvent = "ddl_command_end";
-        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+        } else if (
+          history === "preStrandsBoxGitHubRepositoryReads" ||
+          history === "prePullRequestCreationAnyExecutable"
+        ) {
+          // Abort after replacing the validator so rollback must restore its definition.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
