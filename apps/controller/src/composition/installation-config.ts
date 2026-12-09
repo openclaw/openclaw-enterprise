@@ -118,7 +118,12 @@ import {
   KubernetesConfigurationDriver,
   type KubernetesConfigurationDriverOptions,
 } from "../drivers/configuration/kubernetes/index.ts";
-import { bundledSecretDriver } from "../drivers/secret/bundled.ts";
+import {
+  KubernetesSecretDriver,
+  type KubernetesSecretDriverOptions,
+} from "../drivers/secret/kubernetes/index.ts";
+import { VaultSecretDriver } from "../drivers/secret/vault.ts";
+import type { VaultSecretDriverConfiguration } from "../drivers/secret/vault-configuration.ts";
 import { type LoggingConfiguration, operationalLoggingConfiguration } from "../logging.ts";
 import {
   closed,
@@ -945,8 +950,7 @@ function loadRepositoryNetworkPolicyCeiling(
 function resolveStockKubernetesNamespace(input: {
   readonly compute: Readonly<Record<string, unknown>>;
   readonly configured: Readonly<Record<string, unknown>>;
-  readonly secret: Readonly<Record<string, unknown>> | undefined;
-  readonly usesKubernetesSecretStore: boolean;
+  readonly secret: SelectedDriverConfiguration | undefined;
   readonly kubernetesCompute: boolean;
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
@@ -967,8 +971,8 @@ function resolveStockKubernetesNamespace(input: {
   const sameAuth =
     isDeepStrictEqual(compute.authentication, configured.authentication) &&
     secret !== undefined &&
-    (!input.usesKubernetesSecretStore ||
-      isDeepStrictEqual(compute.authentication, secret.authentication));
+    (secret.definition !== KubernetesSecretDriver ||
+      isDeepStrictEqual(compute.authentication, secret.configuration.authentication));
   if (
     !stockNamespace ||
     input.hasExternalConfiguration ||
@@ -983,7 +987,7 @@ function resolveStockKubernetesNamespace(input: {
     );
   }
   if (
-    input.usesKubernetesSecretStore &&
+    secret?.definition === KubernetesSecretDriver &&
     (environment.OCC_INSTALLATION_SECRET_NAMESPACE ?? "oce-installation-secrets") ===
       stockNamespace.namespaceName
   ) {
@@ -1395,25 +1399,29 @@ async function composeInstallationConfiguration(
   const selectsOpenShellTokenService =
     tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
   let secret: SelectedDriverConfiguration | undefined;
-  let secretBundle: ReturnType<typeof bundledSecretDriver> | undefined;
   if (drivers.secret !== undefined) {
     const selection = object(drivers.secret, "drivers.secret");
     closed(selection, ["id", "configuration"], "drivers.secret");
-    secretBundle = bundledSecretDriver(nonempty(selection.id, "drivers.secret.id"));
-    if (secretBundle.usesKubernetesSecretStore && environment.OCC_CHART_SECRET_STORE === "false") {
+    const bundledSecret =
+      selection.id === "vault-kv-v2"
+        ? { implementation: VaultSecretDriver.implementation, module: VaultSecretDriver }
+        : { implementation: "occ/kubernetes-secret", module: KubernetesSecretDriver };
+    secret = selected(selection, "secret", bundledSecret.implementation, bundledSecret.module);
+    if (
+      secret.definition === KubernetesSecretDriver &&
+      environment.OCC_CHART_SECRET_STORE === "false"
+    ) {
       throw new Error(
         "The Kubernetes Secret Driver requires installation.provisionSecretStore in the Helm chart.",
       );
     }
-    secret = selected(selection, "secret", secretBundle.implementation, secretBundle.definition);
   } else if (!selectsOpenShellTokenService) {
     throw new Error("drivers.secret is required unless OpenShell TokenService is selected.");
   }
   const stockNamespace = resolveStockKubernetesNamespace({
     compute: compute.configuration,
     configured: configured.configuration,
-    secret: secret?.configuration,
-    usesKubernetesSecretStore: secretBundle?.usesKubernetesSecretStore ?? false,
+    secret,
     kubernetesCompute,
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
@@ -1541,13 +1549,22 @@ async function composeInstallationConfiguration(
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
         createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
-  const secretDriver =
-    secret &&
-    secretBundle?.create(secret.configuration, {
-      id: secret.id,
-      installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
-      role: options.processRole,
-    });
+  let secretDriver: SecretDriver | undefined;
+  if (secret?.definition === VaultSecretDriver) {
+    secretDriver = new VaultSecretDriver(
+      secret.configuration as unknown as VaultSecretDriverConfiguration,
+      { id: secret.id },
+    );
+  } else if (secret) {
+    secretDriver = new KubernetesSecretDriver(
+      secret.configuration as unknown as KubernetesSecretDriverOptions,
+      {
+        id: secret.id,
+        installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
+        role: options.processRole,
+      },
+    );
+  }
   let sandboxRegistration: InstalledDriver | undefined;
   let credentialDeliveryRegistration: InstalledDriver | undefined;
   let nativeCredentialDelivery: InstallationRuntimeDrivers["nativeCredentialDelivery"];
