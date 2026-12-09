@@ -1026,13 +1026,22 @@ function preparationFailureDiagnostic(error: unknown): ComputePrepareRevisionFai
       message: cause.message,
     };
   }
+  if (cause instanceof RevisionSnapshotConflict) {
+    // The log Collector exports only the code. A changed snapshot keeps the deployment's
+    // code, so an exported event does not read as a foreign object to remove.
+    return {
+      code: cause.code,
+      stage: failure.stage,
+      // The same class the worker's completion logs as its cause.
+      errorClass: "RevisionSnapshotConflict",
+      message: cause.message,
+    };
+  }
   if (cause instanceof OwnershipFailure) {
     return {
       code: "KUBERNETES_OWNERSHIP_CONFLICT",
       stage: failure.stage,
-      // The same class the worker's completion logs as its cause.
-      errorClass:
-        cause instanceof RevisionSnapshotConflict ? "RevisionSnapshotConflict" : "OwnershipFailure",
+      errorClass: "OwnershipFailure",
       message: cause.message,
     };
   }

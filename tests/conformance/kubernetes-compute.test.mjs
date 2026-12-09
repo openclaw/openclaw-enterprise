@@ -768,8 +768,9 @@ test("a prepared revision's Gateway document refuses a changed Installation sett
     // The fixed code lets the worker fail the deployment at once; the log keeps the name.
     assert.ok(error instanceof RevisionSnapshotConflict);
     assert.equal(error.code, "REVISION_SNAPSHOT_CONFLICT");
+    // The Collector exports only the code, so it must differ from a foreign object's.
     assert.deepEqual(fixture.driver.describePrepareRevisionFailure(error), {
-      code: "KUBERNETES_OWNERSHIP_CONFLICT",
+      code: "REVISION_SNAPSHOT_CONFLICT",
       stage: "gateway_config_map",
       errorClass: "RevisionSnapshotConflict",
       message: `Refusing invalid immutable Kubernetes ConfigMap ${name}: its data differs from this revision's current rendering.`,
