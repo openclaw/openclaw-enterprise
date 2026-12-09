@@ -22,6 +22,7 @@ import {
   PostgresScimGroups,
   CallerStateDeniedError,
   ScopeViolationError,
+  type ControllerOptions,
   type HumanAuthenticationActivation,
   type HumanAuthenticationActivationHooks,
   type HumanAuthenticationActor,
@@ -301,6 +302,7 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
   readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
+  readonly bindScimGroup?: (unit: PlatformUnitOfWork, groupId: string) => Promise<void>;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;
   readonly defaultUserGroupIds?: readonly string[];
@@ -312,6 +314,29 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly onWarning?: (event: { readonly event: string; readonly message: string }) => void;
   /** Counts an external sign-in callback that matched no pending attempt (not audited). */
   readonly onUnmatchedCallback?: (provider: ExternalProviderName) => void;
+}
+
+export function scimGroupBindingOptions(
+  state: PostgresPlatformState,
+  installationId: string,
+  {
+    scimSource,
+    scimGroupAllowlist,
+    oidc,
+  }: Pick<PostgresControllerAuthOptions, "scimSource" | "scimGroupAllowlist" | "oidc">,
+): Pick<ControllerOptions, "resolveScimGroups"> {
+  if (!scimSource || !scimGroupAllowlist || !oidc) {
+    return {};
+  }
+  return {
+    resolveScimGroups: PostgresScimGroups.resolveBindings(
+      state,
+      installationId,
+      scimSource,
+      oidcProviderId(oidc),
+      scimGroupAllowlist,
+    ),
+  };
 }
 
 export interface AuthenticatedAccount {
@@ -2094,6 +2119,7 @@ export async function createPostgresControllerAuth(
     scimSource,
     scimBaseURL,
     scimGroupAllowlist,
+    bindScimGroup,
     defaultUserGroupIds = [],
     passwordSignIn,
     onWarning,
@@ -2204,7 +2230,7 @@ export async function createPostgresControllerAuth(
         oidc?.directoryAnchor === "oid" ? directoryObjectId : undefined,
         defaultUserGroupIds,
       ),
-      groups: new PostgresScimGroups(state, scimGroupAllowlist),
+      groups: new PostgresScimGroups(state, scimGroupAllowlist, bindScimGroup),
       baseUrl,
       memberBaseUrls: [baseUrl, consoleBase],
     };

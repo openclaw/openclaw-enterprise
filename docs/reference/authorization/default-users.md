@@ -25,7 +25,7 @@ has four fields:
 | `ownerRole`         | The ID of a configured Role. OCC binds each creator to it on what it creates.                                                           |
 | `roleBindings`      | Entries of `group`, `role`, and `scope`. The scope is `installation`, or `{ namespace: <name> }` for each Namespace that has that name. |
 
-Role IDs and Group names are 1–63 lowercase letters, digits, `_`, or `-`. A
+Role IDs and local Group names are 1–63 lowercase letters, digits, `_`, or `-`. A
 permission must be one that some operation checks, as the
 [permissions cheat sheet](../cheatsheets/permissions.md) lists, and cannot be an
 `installation` permission. A binding names a configured Role. Only Groups in
@@ -105,18 +105,29 @@ its bindings and the Role, and update `ownerRole` if it named that Role.
 Grant only the [Source access](#grant-an-agent-its-credentials-at-deployment)
 each caller needs. Save the configuration before retrying startup.
 
+For a [Group created under the SCIM allowlist](../../guides/deploy/scim-users.md#grant-a-role-to-an-approved-group),
+set `group` to `{ scim: <original displayName> }`. The selector accepts up to
+200 characters and matches the first name exactly after trimming. Only
+`roleBindings` accepts this selector. The binding waits for first sync and
+follows the same Group across renames. A new grant requires a live link to
+the configured directory, a listed current name and a matching `externalId`
+if pinned. Changing the list preserves existing grants. Removing the binding preserves the
+Group and its membership. After SCIM deletes the Group, existing bindings
+remain until you remove them. New bindings cannot grant access to its
+retained members.
+
 At startup, and right after Installation bootstrap, OCC writes the configuration
 to IAM policy in one transaction:
 
-| Configuration item | IAM policy row                                            |
-| ------------------ | --------------------------------------------------------- |
-| Role `<id>`        | Installation Role `role_config_<id>`, named `<id>`.       |
-| Group `<name>`     | Installation Group `group_config_<name>`, named `<name>`. |
-| Binding in a scope | Group binding `binding_config_<digest>` with no resource. |
+| Configuration item   | IAM policy row                                            |
+| -------------------- | --------------------------------------------------------- |
+| Role `<id>`          | Installation Role `role_config_<id>`, named `<id>`.       |
+| Local Group `<name>` | Installation Group `group_config_<name>`, named `<name>`. |
+| Binding in a scope   | Group binding `binding_config_<digest>` with no resource. |
 
 OCC adds the rows that are missing and updates a Role's permissions when they
 changed. It deletes each `binding_config_` binding that the configuration no
-longer lists, then each configured Role or Group that the configuration no
+longer lists, then each configured Role or local Group that the configuration no
 longer lists. If a binding that OCC did not configure, such as an Owner
 binding, still uses a removed Role or Group, startup fails and lists up to
 three binding IDs. Restore the Role or Group in the configuration and restart the
@@ -283,8 +294,8 @@ missing grants described above. See [Agent browser access](../agent-native-admin
 
 These parts of the Default users design are not implemented:
 
-- Identity provider group mappings, automatic removal of Group memberships at
-  sign-in, and an API to add or remove Group members.
+- Group mappings from sign-in claims, automatic removal of Group memberships at
+  sign-in, and a local API to add or remove Group members.
 - Namespace-wide and Group bindings through the Namespace policy API.
 - Shared team Namespaces.
 - Removal of deploy-time grants when an Agent stops using a source.

@@ -102,11 +102,15 @@ export function validHttpBaseURL(value: string): boolean {
   }
 }
 
-function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
-  function validText(value: unknown): value is string {
-    return isNonEmptyString(value) && !/[\p{Cc}\p{Cs}]/u.test(value);
-  }
+function validDirectoryText(value: unknown): value is string {
+  return isNonEmptyString(value) && !/[\p{Cc}\p{Cs}]/u.test(value);
+}
 
+export function isScimGroupName(value: unknown): value is string {
+  return validDirectoryText(value) && [...value].length <= 200;
+}
+
+function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
   const invalid = new Error(
     "OCC_SCIM_GROUP_ALLOWLIST requires a JSON array of unique Group names or displayName and externalId pairs.",
   );
@@ -123,7 +127,7 @@ function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
   for (const entry of entries) {
     const pin = asRecord(entry);
     const name = pin ? pin.displayName : entry;
-    if (!validText(name) || [...name].length > 200 || allowed.has(name.trim())) {
+    if (!isScimGroupName(name) || allowed.has(name.trim())) {
       throw invalid;
     }
     if (!pin) {
@@ -131,7 +135,7 @@ function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
     } else {
       if (
         Object.keys(pin).length !== 2 ||
-        !validText(pin.externalId) ||
+        !validDirectoryText(pin.externalId) ||
         pin.externalId.length > 255
       ) {
         throw invalid;

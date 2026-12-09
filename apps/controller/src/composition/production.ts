@@ -29,6 +29,7 @@ import {
 import {
   createPostgresAuthAccountProvisioner,
   createPostgresControllerAuth,
+  scimGroupBindingOptions,
   type ClientAddressConfiguration,
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
@@ -242,6 +243,7 @@ export async function composeProduction(
         oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(config.drivers),
+        ...scimGroupBindingOptions(state, persistedInstallation.id, config),
         credentialSourceDelivery: credentialSourceDeliveryBinding(config.drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
@@ -297,6 +299,7 @@ export async function composeProduction(
       state,
       iamDriver,
       defaultUserGroupIds: controller.defaultUserGroupIds,
+      bindScimGroup: (unit, groupId) => controller.bindScimGroup(unit, groupId),
       ...(config.google === undefined ? {} : { google: config.google }),
       ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
       ...(config.scimSource === undefined ? {} : { scimSource: config.scimSource }),

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-09 06:09"
-last_updated_session: "authoring-run/b2472576-9afd-4c07-82fb-0647d6e17c6a"
+updated: "2026-12-09 22:21"
+last_updated_session: "authoring-run/ad551bbc-d2c2-4510-b1b1-72e21394ad95"
 ---
 
 # SCIM provisioning flow
@@ -41,7 +41,9 @@ graph TD
   W -->|No| D2["Roll back and return 409"]
   W -->|Yes or unchanged| G["Check members"]
   U --> M["Commit account or memberships with audit"]
-  G --> M
+  G -->|First approved sync| Y["Apply pending Group grants"]
+  G -->|Other writes| M
+  Y --> M
   M --> N["Return SCIM response"]
   O["Verify OIDC identity and admission"] --> E{"SCIM enabled or identity reserved?"}
   E -->|Yes| I{"Identity bound to active account?"}
@@ -159,7 +161,18 @@ Group in the same transaction and verifies the saved link before writing
 members. An exact name collision fails the native uniqueness check.
 `migrations/0135_scim_directory.sql:link_scim_group` rejects ambiguous
 matches that differ only in case or surrounding whitespace. Without a list,
-the trigger can adopt an existing Group or create a new one.
+the trigger can adopt an existing Group or create a new one. OCC rolls
+back adoption of a Group previously created under an allowlist.
+
+`packages/occ/src/iam-policy-operations.ts:configuredScimGroupId` derives
+a separate IAM ID from the first approved name. Local Group names cannot
+produce that ID. A rename keeps it. `bindScimGroup` applies pending
+`group.scim` bindings through the IAM Driver in the first sync transaction.
+`applyIAMConfiguration` applies later grants under the same lock and
+preserves directory Groups when it removes a grant.
+`PostgresScimGroups.resolveBindings` checks the live directory link,
+current name and any pinned `externalId` before applying a new grant.
+Detached or unlisted Groups keep existing grants only.
 
 `PostgresScimGroups.change` checks the locked Group against the current
 list before changing members or deleting the Group. With a list, the
@@ -215,6 +228,7 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
+- 2026-12-09 22:21: Trace directory Role bindings before and after first sync. (authoring-run/ad551bbc-d2c2-4510-b1b1-72e21394ad95 - 11aaffe0d4d7517c5414b56c64b1a5d687478559)
 - 2026-12-09 06:09: Trace name approvals, collision protection and permission-preserving renames. (authoring-run/b2472576-9afd-4c07-82fb-0647d6e17c6a - 98ad7965e8f3690b2b63ea9e9e1b492e05091fe8)
 - 2026-12-09 05:17: Trace Group allowlist checks on first sync and subsequent writes. (authoring-run/414bd92e-e12a-4aef-86db-87019ef35d8a - 0a3d017914f7c1681534cd35e583f7adf655998d)
 - 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)

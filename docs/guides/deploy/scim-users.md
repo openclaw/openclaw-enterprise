@@ -186,6 +186,30 @@ returns `403` and leaves membership unchanged. The bearer can manage every
 member of an approved Group. OCE cannot distinguish upstream Groups that
 the connector maps to the same SCIM ID.
 
+### Grant a Role to an approved Group
+
+Use the Group's exact name at first sync in the
+[Installation IAM configuration](../../reference/authorization/default-users.md#installation-iam-configuration).
+For example, let **Editors** read the `default` Namespace.
+
+```yaml
+iam:
+  roles:
+    - id: reader
+      permissions: ["namespace:read"]
+  roleBindings:
+    - group: { scim: Editors }
+      role: reader
+      scope: { namespace: default }
+```
+
+You can add the binding before or after first sync. For a new grant, the
+Group's current name and any pinned `externalId` must still match the list.
+Verify access with a member account.
+Use `group: { scim: Editors }` only for a Group that SCIM creates under
+the allowlist. A string such as `group: editors` creates a local Group
+and reserves its name.
+
 ### Rename or remove an approved Group
 
 To keep a Group's permissions across a rename, leave the old name listed
@@ -203,21 +227,25 @@ auth:
 ```
 
 Rename the existing Group in the directory. Verify the SCIM ID and members,
-then remove the old name. If the directory omitted `externalId` at creation,
+then remove the old name from the allowlist. Keep `Editors` in the Role
+binding. The original name stays reserved. If the directory omitted `externalId` at creation,
 provision a new Group under the new name and review access separately.
 A name alone cannot authorize moving permissions between Groups.
 
 **Removing a name preserves existing access.** To withdraw access, remove
-members and verify the result before removing the name. During a change,
-pause the connector and select **Disable group provisioning** in OCE.
-Resume after all API replicas use the same list.
+members or the Role binding and verify the result before removing the name.
+Before changing the list or bindings, pause the connector and select
+**Disable group provisioning** in OCE. Resume after all API replicas use
+the same configuration.
 
 ## Groups and memberships
 
 `/Groups` supports the same operations and pagination. Without an allowlist,
 OCE compares Installation Group names ignoring case and surrounding whitespace
 on first sync. It takes over the matching Group or creates one if none match.
-Multiple matches return `409`. Renaming keeps both IDs and the Group's role bindings.
+Multiple matches return `409`. A Group created under an allowlist stays
+protected from adoption even if you later omit the list.
+Renaming keeps both IDs and the Group's role bindings.
 
 First sync returns `409` if it would remove the
 recovery administrator's last Installation admin grant. Give that account

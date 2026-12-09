@@ -901,16 +901,39 @@ test(
 
     await t.test(
       "the allowlist limits Group creation, renames and membership changes",
-      async () => {
+      async (scenario) => {
+        const authorsGrant = {
+          group: { scim: "Authors" },
+          role: "reader",
+          scope: { namespace: "default" },
+        };
+        const editorsGrant = {
+          group: { scim: "Editors" },
+          role: "reader",
+          scope: "installation",
+        } as const;
         async function restart(
-          allowlist: (string | { displayName: string; externalId: string })[],
+          allowlist: (string | { displayName: string; externalId: string })[] | undefined,
+          roleBindings: (typeof authorsGrant | typeof editorsGrant)[] = [editorsGrant],
         ) {
           await app?.close();
           app = await fixture.composeApp(
-            { ...settings, OCC_SCIM_GROUP_ALLOWLIST: JSON.stringify(allowlist) },
-            { iamConfiguration },
+            {
+              ...settings,
+              ...(allowlist === undefined
+                ? {}
+                : { OCC_SCIM_GROUP_ALLOWLIST: JSON.stringify(allowlist) }),
+            },
+            {
+              iamConfiguration: {
+                ...iamConfiguration,
+                roles: [{ id: "reader", permissions: ["namespace:read"] }],
+                roleBindings,
+              },
+            },
           );
           base = (await app.listen({ host: "127.0.0.1", port: 0 })) + "/scim/v2";
+          return app;
         }
 
         const externalId = "directory-editors";
@@ -923,7 +946,28 @@ test(
             { op: "replace", path: "members", value: [] },
           ]);
         const taken = { displayName: "Final Team", externalId };
-        await restart(["Editors", "Authors", "New Name", "Finance", taken, renamed]);
+        const allowed = ["Editors", "Authors", "New Name", "Finance", taken, renamed];
+        const running = await restart(allowed, [authorsGrant]);
+        const login = await oidcSignIn(
+          running,
+          consoleOrigin,
+          fixture.oidc,
+          { subject: "group-small-first-external" },
+          address(),
+        );
+        const cookie = await assertConsoleSignIn(running, login.callback, first);
+        const session = await currentSession(running, cookie);
+        const headers = { cookie, origin: consoleOrigin, "x-occ-session-key": session.sessionKey };
+        const namespace = (
+          await fixture.pool.query<{ id: string }>(
+            "SELECT id FROM occ.namespaces WHERE name='default'",
+          )
+        ).rows[0]!;
+        async function readNamespace() {
+          assert.ok(app);
+          return (await app.inject({ url: "/namespaces/" + namespace.id, headers })).statusCode;
+        }
+        assert.equal(await readNamespace(), 403);
         // A configured Group with a binding and a detached directory Group both retain access.
         const before = await nativeIAM();
         const count = object((await request("/Groups")).body).totalResults;
@@ -983,9 +1027,15 @@ test(
         const schema = object((await request("/Schemas/" + groupSchema)).body);
         assert.ok(Array.isArray(schema.attributes));
         assert.equal(schema.attributes.find((a) => a.name === "displayName").caseExact, true);
-        group(await request(authorsPath, "PUT", groupInput("Authors")));
-        const add = patch([{ op: "add", path: "members", value: [{ value: first }] }]);
-        const linked = group(await request(authorsPath, "PATCH", add));
+        await scenario.test("a configured SCIM grant takes effect on first sync", async () => {
+          assert.equal(await readNamespace(), 200);
+          group(await request(authorsPath, "PUT", groupInput("Authors")));
+          assert.equal(await readNamespace(), 403);
+          const add = patch([{ op: "add", path: "members", value: [{ value: first }] }]);
+          group(await request(authorsPath, "PATCH", add));
+          assert.equal(await readNamespace(), 200);
+        });
+        const linked = await readGroup(authors.id);
         assert.deepEqual(memberIds(linked), [first]);
         const synced = await nativeIAM();
         assert.equal((await request(authorsPath, "PATCH", rename("Editors"))).status, 403);
@@ -998,14 +1048,29 @@ test(
         assert.equal((await create("Authors", "other")).status, 409);
         assert.deepEqual(await nativeIAM(), synced);
 
+        // Removing the grant leaves the detached Group intact and unavailable for adoption.
+        await restart(allowed, []);
+        assert.equal(await readNamespace(), 403);
+        await restart(undefined, [authorsGrant]);
+        assert.equal(await readNamespace(), 403);
+        assert.equal((await create("Authors", "other")).status, 409);
+        await restart(allowed, []);
         const editors = group(await create("Editors", externalId), 201);
         const path = "/Groups/" + editors.id;
         const native = (await nativeIAM()).groups.find((row) => row.name === "Editors");
         assert.ok(native);
-        await fixture.pool.query(
-          `INSERT INTO occ.iam_access_bindings(id,group_subject_id,role_id,resource_kind,resource_id)
-           VALUES ('binding_editors',$1,$2,'installation',$3)`,
-          [native.id, roles.reader.id, installation.id],
+        await scenario.test(
+          "a grant added after SCIM provisioning reaches existing members",
+          async () => {
+            assert.equal(await readNamespace(), 403);
+            await restart(undefined);
+            assert.equal(await readNamespace(), 403);
+            // A new binding must not reach a Group that no longer matches the approved directory ID.
+            await restart([{ displayName: "Editors", externalId: "different" }]);
+            assert.equal(await readNamespace(), 403);
+            await restart(allowed);
+            assert.equal(await readNamespace(), 200);
+          },
         );
         const original = await nativeIAM();
         assert.equal((await request(path, "PUT", groupInput("Editors"))).status, 403);
@@ -1029,9 +1094,28 @@ test(
         );
         assert.deepEqual(after.memberships, original.memberships);
         assert.deepEqual(after.bindings, original.bindings);
+        await restart(allowed);
+        assert.equal(await readNamespace(), 200);
+        assert.equal((await create("Editors", "replacement")).status, 409);
+        assert.deepEqual(await nativeIAM(), after);
+
+        await scenario.test("another Group cannot rename into a reserved grant name", async () => {
+          const replacement = { displayName: "Editors", externalId: "replacement" };
+          await restart(["Writers", replacement, renamed]);
+          const writers = group(await create("Writers", replacement.externalId), 201);
+          assert.equal(
+            (await request("/Groups/" + writers.id, "PATCH", rename("Editors"))).status,
+            409,
+          );
+          assert.deepEqual(await readGroup(writers.id), writers);
+          await restart(undefined);
+          assert.equal((await create("Editors", "another")).status, 409);
+          assert.deepEqual(await readGroup(editors.id), moved);
+        });
 
         const clear = patch([{ op: "replace", path: "members", value: [] }]);
         await restart([{ ...renamed, externalId: "another-directory-group" }]);
+        assert.equal(await readNamespace(), 200);
         assert.equal((await request(path, "PATCH", clear)).status, 403);
         // A removed name cannot be renamed back into scope, even with an approved destination.
         await restart([{ displayName: "Editors", externalId }]);
@@ -1039,6 +1123,9 @@ test(
         await restart([]);
         assert.equal((await request(path, "PATCH", clear)).status, 403);
         assert.equal((await request(path, "DELETE")).status, 403);
+        assert.deepEqual(await readGroup(editors.id), moved);
+        await restart([], []);
+        assert.equal(await readNamespace(), 403);
         assert.deepEqual(await readGroup(editors.id), moved);
         await createUser("users-remain-enabled");
       },

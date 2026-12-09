@@ -107,7 +107,11 @@ import {
   type StrandsBoxOptions,
 } from "../drivers/sandbox/strands-box/driver.ts";
 import { ManagedOpenShellSandbox } from "../drivers/sandbox/openshell/managed.ts";
-import { refuseRewrittenIpv4Host, refuseWrittenUserinfo } from "../auth/configuration.ts";
+import {
+  isScimGroupName,
+  refuseRewrittenIpv4Host,
+  refuseWrittenUserinfo,
+} from "../auth/configuration.ts";
 import {
   createExternalDriver,
   createExternalSandboxDriver,
@@ -526,6 +530,18 @@ function iamName(value: unknown, path: string): string {
   return value;
 }
 
+function bindingGroup(value: unknown, path: string) {
+  if (typeof value === "string") {
+    return iamName(value, path);
+  }
+  const selector = object(value, path);
+  closed(selector, ["scim"], path);
+  if (!isScimGroupName(selector.scim)) {
+    throw new Error(`${path}.scim must be a directory Group name of at most 200 characters.`);
+  }
+  return Object.freeze({ scim: selector.scim.trim() });
+}
+
 function iamPermission(value: unknown, path: string): Permission {
   const [resourceKind, action, extra] = typeof value === "string" ? value.split(":") : [];
   const permission = { action, resourceKind } as Permission;
@@ -610,7 +626,7 @@ function iamConfiguration(value: unknown): InstallationIAMConfiguration | undefi
       });
     }
     return Object.freeze({
-      group: iamName(binding.group, `${path}.group`),
+      group: bindingGroup(binding.group, `${path}.group`),
       role: configuredRole(binding.role, `${path}.role`),
       scope,
     });
