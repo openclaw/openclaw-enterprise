@@ -50,10 +50,10 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_OIDC_TOKEN_AUTH` — `client_secret_post` (default) or `client_secret_basic`.
 - `OCC_AUTH_OIDC_DISPLAY_NAME` — Optional Console button label, 1–40 printable characters; default `single sign-on`.
 - `OCC_AUTH_OIDC_SCOPES` — Optional space-delimited OAuth scopes including `openid`. The Entra `oid` anchor also requires `profile`. See [OIDC settings](../settings/oidc.md).
-- `OCC_SCIM_SOURCE` — Named directory source. Helm renders it when `auth.scim.enabled` selects the integration. See [SCIM setup](../../guides/deploy/scim-users.md).
-- `OCC_SCIM_ANCHOR` — Signed identity claim, `sub` (default) or Entra `oid`.
-- `OCC_SCIM_GROUP_ALLOWLIST` — Optional JSON array of [approved directory Group names](../../guides/deploy/scim-users.md#limit-group-provisioning). A name can require a matching `externalId`. An empty array blocks all SCIM Group writes.
-- `OCC_SCIM_BASE_URL` — Optional [SCIM endpoint](../../guides/deploy/scim-users.md) for status and response links. Defaults to `/scim/v2` on the Console origin.
+- `OCC_SCIM_SOURCE` — [Directory source](../../guides/deploy/scim-users.md) name. Helm sets it when `auth.scim.enabled` is true.
+- `OCC_SCIM_ANCHOR` — Signed claim `sub` (default) or Entra `oid`.
+- `OCC_SCIM_GROUP_ALLOWLIST` — JSON array of [approved Group names](../../guides/deploy/scim-users.md#limit-group-provisioning). `[]` blocks Group writes.
+- `OCC_SCIM_BASE_URL` — Status and response links default to `/scim/v2` on the Console origin.
 - `OCC_AUTH_TRUSTED_PROXY_CIDRS` — Production-only, off by default: comma-separated ingress or load balancer CIDRs. IPv4-mapped IPv6 counts as IPv4 (prefix 1–32); entries covering every IPv4 or every IPv6 address are refused. Trusted peers may report client addresses for sign-in limits; see [trusted proxies](../settings/production.md#external-sign-in-and-trusted-proxies).
 - `OCC_AUTH_TRUSTED_PROXY_PRESET` — `ingress-nginx` (default) or `aws` (Application Load Balancer), both reading `X-Forwarded-For`, or `generic`. A Network Load Balancer that preserves client addresses needs no trusted proxy.
 - `OCC_AUTH_CLIENT_IP_HEADER` — Lowercase header carrying the client address, such as `x-real-ip`; required by `generic` only.
