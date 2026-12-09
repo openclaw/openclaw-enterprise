@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   ConfigurationValidationError as SharedConfigurationValidationError,
   presetTemplateDefaultsWithPlaceholders,
-  type HarnessAuthSnapshot,
   type OpenClawConfigurationDocument,
   type OpenClawConfigurationValue,
   type RevisionHarnessDescriptor,
@@ -21,18 +20,13 @@ import { createOccLogger, emitOccLogEvent } from "../../apps/controller/src/logg
 import { codexApiKeyRefusal } from "../helpers/refusal-text.mjs";
 import {
   tenant,
-  apiKeyAuth as routedApiKeyAuth,
+  apiKeyAuth,
+  embeddedAuth,
+  patAuth,
   preparedAuth,
   options,
   routedRevision,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
-
-// Keep the shared fixture's identity while recovering its JavaScript literal types.
-const apiKeyAuth = {
-  ...routedApiKeyAuth,
-  method: "api_key",
-  source: { ...routedApiKeyAuth.source, kind: "secret" },
-} satisfies HarnessAuthSnapshot;
 
 export function rejectRemovedModelProviderOptions() {
   const runtime = { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" };
@@ -398,7 +392,7 @@ export function rejectRetiredOAuthHarnessAuthentication() {
     {
       name: "ConfigurationHarnessError",
       message:
-        "Agent setting harnessAuth.method must be api_key, codex_pat or credential_source for Dedicated Codex on Kubernetes Compute: change harnessAuth.",
+        "Agent setting harnessAuth.method must be codex_pat or credential_source for Dedicated Codex on Kubernetes Compute: change harnessAuth.",
     },
   );
 }
@@ -430,19 +424,19 @@ export function validateHarnessAuthenticationMethod() {
     [
       embedded,
       openclawConfiguration,
-      "api_key or credential_source for embedded OpenClaw",
+      "credential_source for embedded OpenClaw",
       ["runtime", "codex_pat", "oauth"],
     ],
     [
       native,
       openclawConfiguration,
-      "api_key or credential_source for Dedicated OpenClaw",
+      "credential_source for Dedicated OpenClaw",
       ["runtime", "codex_pat", "oauth"],
     ],
     [
       codex,
       codexConfiguration,
-      "api_key, codex_pat or credential_source for Dedicated Codex",
+      "codex_pat or credential_source for Dedicated Codex",
       ["runtime", "oauth"],
     ],
   ] as const) {
@@ -464,16 +458,16 @@ export function validateHarnessAuthenticationMethod() {
       }
     }
   }
-  // The accepted methods pass this rule; api_key passes admission on every topology.
-  driver.validateHarnessAuth(embedded, apiKeyAuth, openclawConfiguration, null);
-  driver.validateHarnessAuth(native, apiKeyAuth, openclawConfiguration, null);
+  // A planned Source can be checked before it has an ID.
+  driver.validateHarnessAuth(embedded, embeddedAuth, openclawConfiguration, null);
+  driver.validateHarnessAuth(native, { method: "planned" }, openclawConfiguration, null);
   driver.validateHarnessAuth(codex, apiKeyAuth, codexConfiguration, null);
 }
 
 export function rejectUnrenderableCodexSettings() {
   // The Gateway entrypoint refuses to start on these shapes; admitting them let
   // a deployment replace a working Gateway with one that crash-looped (D201).
-  const auth = { ...apiKeyAuth, method: "codex_pat" } satisfies HarnessAuthSnapshot;
+  const auth = patAuth;
   const codex = {
     id: "codex",
     version: "1.0.0",
@@ -633,7 +627,7 @@ export function bindAnthropicModelCredentials() {
     { source: "env", provider: "default", id: "ANTHROPIC_API_KEY" },
   ]) {
     assert.doesNotThrow(() =>
-      driver.validateHarnessAuth(embedded, apiKeyAuth, {
+      driver.validateHarnessAuth(embedded, embeddedAuth, {
         ...configuration,
         // @ts-expect-error The existing admission case also supplies an explicit undefined key.
         models: { providers: { anthropic: { apiKey } } },
@@ -643,7 +637,7 @@ export function bindAnthropicModelCredentials() {
   // With secrets.defaults.env naming another alias, "default" is an unconfigured provider.
   assert.throws(
     () =>
-      driver.validateHarnessAuth(embedded, apiKeyAuth, {
+      driver.validateHarnessAuth(embedded, embeddedAuth, {
         ...configuration,
         secrets: { ...configuration.secrets, defaults: { env: "model" } },
         models: {
@@ -667,7 +661,7 @@ export function bindAnthropicModelCredentials() {
     // The caller owns the Configuration, so admission names the setting (finding 1116).
     assert.throws(
       () =>
-        driver.validateHarnessAuth(embedded, apiKeyAuth, {
+        driver.validateHarnessAuth(embedded, embeddedAuth, {
           ...configuration,
           models: { providers: { anthropic: { apiKey } } },
         }),
@@ -713,7 +707,8 @@ export function bindAnthropicModelCredentials() {
   ] as const) {
     // Every topology refuses these, so Configuration save runs the same rule.
     for (const check of [
-      () => driver.validateHarnessAuth(embedded, apiKeyAuth, { ...configuration, ...conflicting }),
+      () =>
+        driver.validateHarnessAuth(embedded, embeddedAuth, { ...configuration, ...conflicting }),
       () => driver.validateConfiguration({ ...configuration, ...conflicting }),
     ]) {
       assert.throws(check, { name: "ConfigurationHarnessError", message });
@@ -734,7 +729,7 @@ export function bindAnthropicModelCredentials() {
   ] as const) {
     assert.throws(
       () =>
-        driver.validateHarnessAuth(embedded, apiKeyAuth, {
+        driver.validateHarnessAuth(embedded, embeddedAuth, {
           agents: { defaults: { model: selection } },
         }),
       typeof refusal === "string"

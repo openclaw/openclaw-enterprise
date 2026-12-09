@@ -13,7 +13,7 @@ export function observeGatewayInstallation(
 ) {
   let invocationCount = 0;
   return async function install<Values, T>(
-    workspaceHelm: Operation<unknown>,
+    workspaceStorage: Operation<unknown>,
     gatewayValues: Operation<Values>,
     gatewayHelm: (values: Values) => Promise<unknown>,
     gatewayPodReady: Operation<T>,
@@ -25,7 +25,7 @@ export function observeGatewayInstallation(
         write &&
         (invocation <= maxInstallationInvocations ||
           (invocation === maxInstallationInvocations + 1 &&
-            stage === "workspace-helm" &&
+            stage === "workspace-storage" &&
             outcome === "entered"))
       ) {
         try {
@@ -52,7 +52,7 @@ export function observeGatewayInstallation(
         throw error;
       }
     };
-    await measure("workspace-helm", workspaceHelm);
+    await measure("workspace-storage", workspaceStorage);
     const values = await gatewayValues();
     await measure("gateway-helm", () => gatewayHelm(values));
     return measure("gateway-pod-ready", gatewayPodReady);

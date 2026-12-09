@@ -87,7 +87,7 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 	}
 	state := &developmentState{}
 	state.setSandboxNetworkPolicy(policy)
-	configuration := openShellInstallationConfiguration(state, nil, nil)["configuration"]
+	configuration := openShellInstallationConfiguration(state, nil)["configuration"]
 	installation := map[string]any{"configuration": configuration}
 	state.addSandboxNetworkPolicyDefaults(installation)
 	input, err := json.Marshal(installation)

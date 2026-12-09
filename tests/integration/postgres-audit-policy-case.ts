@@ -1,0 +1,387 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { auditContentCipher } from "../../packages/audit/src/index.ts";
+import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
+
+type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
+
+export async function checkAuditCapturePolicy(
+  fixture: Fixture,
+  target: Awaited<ReturnType<Fixture["deployAgent"]>>,
+  secret: string,
+  migrationUrl: string,
+) {
+  const { app, inject, pool, principal, state, controller } = fixture;
+  const namespaceId = target.namespace.id;
+  const installation = "/installation/audit-capture-policy";
+  const healthPath = "/installation/audit-delivery-health";
+  const retentionPath = "/installation/audit-retention-policy";
+  const storagePath = "/installation/audit-storage-status";
+  const initialRetention = await inject("GET", retentionPath);
+  assert.equal(initialRetention.statusCode, 200, initialRetention.body);
+  assert.deepEqual(initialRetention.json().data, {
+    metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  });
+  assert.equal((await app.inject({ method: "GET", url: healthPath })).statusCode, 401);
+  const initialHealth = await inject("GET", healthPath);
+  assert.equal(initialHealth.statusCode, 200, initialHealth.body);
+  assert.equal(initialHealth.json().data.scope, "controller_process");
+  assert.equal(typeof initialHealth.json().data.writer.unconfirmedContentItems, "number");
+  assert.equal((await app.inject({ method: "GET", url: storagePath })).statusCode, 401);
+  const initialStorage = await inject("GET", storagePath);
+  assert.equal(initialStorage.statusCode, 200, initialStorage.body);
+  assert.equal(initialStorage.json().data.scope, "installation_database");
+  assert.equal(initialStorage.json().data.protectedContent.capacityState, "disabled");
+  assert.equal(initialStorage.json().data.protectedContent.policyCapacityBytes, null);
+  const namespace = `/namespaces/${namespaceId}/audit-capture-policy`;
+  assert.equal((await app.inject({ method: "GET", url: installation })).statusCode, 401);
+  const initial = await inject("GET", installation);
+  assert.equal(initial.statusCode, 200, initial.body);
+  assert.deepEqual(initial.json().data, {
+    version: "off",
+    policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
+  });
+  assert.equal((await inject("PUT", namespace, { enabled: false })).statusCode, 409);
+  const enabled = {
+    enabled: true,
+    allowNamespaceOverride: true,
+    allowAuditDeletion: false,
+    contentRetentionDays: 7,
+    maxItemBytes: 1024,
+    capacityBytes: 4096,
+  };
+  assert.equal(
+    (await inject("PUT", installation, { ...enabled, capacityBytes: 1024 })).statusCode,
+    400,
+  );
+  assert.equal(
+    (await inject("PUT", installation, { ...enabled, contentRetentionDays: 3652424 })).statusCode,
+    400,
+  );
+  const saved = await inject("PUT", installation, enabled);
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal(saved.json().data.updatedBy, principal.id);
+  assert.deepEqual(saved.json().data.policy, enabled);
+  const version = saved.json().data.version;
+  const activeStorage = await inject("GET", storagePath);
+  assert.equal(activeStorage.statusCode, 200, activeStorage.body);
+  assert.equal(
+    activeStorage.json().data.protectedContent.policyCapacityBytes,
+    enabled.capacityBytes,
+  );
+  assert.equal(activeStorage.json().data.protectedContent.capturePolicyVersion, version);
+  const activeRetention = await inject("GET", retentionPath);
+  assert.equal(activeRetention.statusCode, 200, activeRetention.body);
+  assert.deepEqual(activeRetention.json().data.protectedContent, {
+    newContentRetentionDays: 7,
+    capturePolicyVersion: version,
+  });
+  const identical = await inject("PUT", installation, enabled);
+  assert.equal(identical.statusCode, 200, identical.body);
+  assert.deepEqual(
+    identical.json().data,
+    saved.json().data,
+    "an unchanged PUT preserves version, actor and timestamp",
+  );
+  const scoped = await inject("PUT", namespace, { enabled: false });
+  assert.equal(scoped.statusCode, 200, scoped.body);
+  assert.equal(scoped.json().data.effective.enabled, false);
+  const identicalNamespace = await inject("PUT", namespace, { enabled: false });
+  assert.equal(identicalNamespace.statusCode, 200, identicalNamespace.body);
+  assert.deepEqual(identicalNamespace.json().data, scoped.json().data);
+  assert.equal(
+    scoped.json().data.effective.version,
+    `${version}.${scoped.json().data.override.version}`,
+  );
+  const restored = await inject("PUT", namespace, { enabled: true });
+  assert.equal(restored.statusCode, 200, restored.body);
+  assert.equal(restored.json().data.effective.enabled, true);
+  assert.notEqual(restored.json().data.override.version, scoped.json().data.override.version);
+
+  const holder = new pg.Client({ connectionString: migrationUrl });
+  await holder.connect();
+  const retentionVersion = randomUUID();
+  await holder.query(
+    "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,30,$3)",
+    [controller.installation.id, retentionVersion, principal.id],
+  );
+  try {
+    const configuredRetention = await inject("GET", retentionPath);
+    assert.equal(configuredRetention.statusCode, 200, configuredRetention.body);
+    assert.equal(configuredRetention.json().data.metadata.retentionDays, 30);
+    assert.equal(configuredRetention.json().data.metadata.version, retentionVersion);
+    assert.equal(configuredRetention.json().data.metadata.updatedBy, principal.id);
+  } finally {
+    await holder.query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
+      controller.installation.id,
+    ]);
+  }
+  const restriction = `rst_${randomUUID()}`;
+  let requestId: string;
+  try {
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+    const updated = await inject("PUT", namespace, { enabled: false });
+    assert.equal(updated.statusCode, 200, updated.body);
+    requestId = updated.json().meta.requestId;
+    await waitUntil(
+      "the policy observation writer is blocked",
+      async () =>
+        (
+          await pool.query(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%INSERT INTO occ.audit_events%') AS waiting",
+          )
+        ).rows[0].waiting,
+    );
+    const blockedHealth = await inject("GET", healthPath);
+    assert.equal(blockedHealth.statusCode, 200, blockedHealth.body);
+    assert.ok(blockedHealth.json().data.writer.queuedEvents >= 1);
+    const blockedStorage = await inject("GET", storagePath);
+    assert.equal(blockedStorage.statusCode, 200, blockedStorage.body);
+    const measured = (
+      await pool.query(
+        "SELECT pg_total_relation_size('occ.audit_events'::regclass)::text AS events,pg_total_relation_size('occ.audit_content_descriptors'::regclass)::text AS descriptors,occ.control_plane_audit_max_bytes()::text AS cap,coalesce((SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1),0)::text AS encrypted",
+        [controller.installation.id],
+      )
+    ).rows[0];
+    assert.equal(
+      blockedStorage.json().data.metadata.auditEventsRelationBytes,
+      Number(measured.events),
+    );
+    assert.equal(
+      blockedStorage.json().data.metadata.descriptorsRelationBytes,
+      Number(measured.descriptors),
+    );
+    assert.equal(
+      blockedStorage.json().data.metadata.totalRelationBytes,
+      Number(measured.events) + Number(measured.descriptors),
+    );
+    assert.equal(blockedStorage.json().data.metadata.maxBytes, Number(measured.cap));
+    assert.equal(blockedStorage.json().data.protectedContent.usedBytes, Number(measured.encrypted));
+    const adminDeny = `rst_${randomUUID()}`;
+    const cleanupAuthority = new pg.Client({ connectionString: migrationUrl });
+    await cleanupAuthority.connect();
+    const installationId = (await pool.query("SELECT id FROM occ.installation")).rows[0].id;
+    try {
+      await pool.query(
+        "INSERT INTO occ.iam_restrictions(id,action,resource_kind,resource_id,effect) VALUES($1,'administer','installation',$2,'deny')",
+        [adminDeny, installationId],
+      );
+      assert.equal((await inject("GET", healthPath)).statusCode, 403);
+      assert.equal((await inject("GET", retentionPath)).statusCode, 403);
+      assert.equal((await inject("GET", storagePath)).statusCode, 403);
+    } finally {
+      try {
+        await cleanupAuthority.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [adminDeny]);
+      } finally {
+        await cleanupAuthority.end();
+      }
+    }
+    await pool.query(
+      "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id,effect) VALUES($1,$2,'read','namespace',$2,'deny')",
+      [restriction, namespaceId],
+    );
+    assert.equal((await inject("PUT", namespace, { enabled: true })).statusCode, 403);
+    await holder.query("COMMIT");
+    await holder.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [restriction]);
+  } finally {
+    await holder.query("ROLLBACK").catch(() => {});
+    await holder.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [restriction]);
+    await holder.end();
+  }
+  await waitUntil(
+    "the policy observation arrives after recovery",
+    async () =>
+      (
+        await pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE action='audit.policy.updated' AND details->'__occAuditMetadata'->>'requestId'=$1",
+          [requestId],
+        )
+      ).rowCount === 1,
+  );
+  const history = (
+    await pool.query(
+      "SELECT details FROM occ.audit_events WHERE action='audit.policy.updated' AND details->'__occAuditMetadata'->>'requestId'=$1",
+      [saved.json().meta.requestId],
+    )
+  ).rows[0].details;
+  assert.equal(history.capturePolicyVersion, version);
+  assert.equal(history.captureEnabled, true);
+  assert.equal(history.retentionDays, 7);
+  assert.equal(history.maxItemBytes, 1024);
+  assert.equal(history.capacityBytes, 4096);
+  assert.equal(history.allowNamespaceOverride, true);
+  assert.equal(history.allowAuditDeletion, false);
+
+  const live = await inject("PUT", namespace, { enabled: true });
+  assert.equal(live.statusCode, 200, live.body);
+  const queuedId = `aud_${randomUUID()}`;
+  const queued = auditContentCipher(secret).protect(
+    {
+      installationId: controller.installation.id,
+      namespaceId,
+      agentId: target.agent.id,
+      eventId: queuedId,
+    },
+    "message_input",
+    "queued-across-unchanged-put",
+    live.json().data.effective,
+  );
+  assert.ok(queued.payload);
+  assert.ok("ref" in queued.descriptor && queued.descriptor.ref);
+  const queuedRef = queued.descriptor.ref;
+  const replay = new pg.Client({ connectionString: migrationUrl });
+  await replay.connect();
+  const losses = state.auditDelivery.health().lostContentItems;
+  try {
+    await replay.query("BEGIN");
+    await replay.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+    state.observeProtectedAudit(
+      {
+        id: queuedId,
+        schemaVersion: 2,
+        source: "occ",
+        installationId: controller.installation.id,
+        namespaceId,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        actorId: principal.id,
+        action: "agent.message.received",
+        resource: { kind: "agent", id: target.agent.id, namespaceId },
+        outcome: "success",
+        content: [queued.descriptor],
+      },
+      [queued.payload],
+    );
+    const retry = await inject("PUT", installation, enabled);
+    assert.equal(retry.statusCode, 200, retry.body);
+    assert.equal(retry.json().data.version, version);
+    await replay.query("COMMIT");
+  } finally {
+    await replay.query("ROLLBACK").catch(() => {});
+    await replay.end();
+  }
+  await waitUntil(
+    "the queued payload survives an identical policy PUT",
+    async () =>
+      (await pool.query("SELECT 1 FROM occ.audit_content_payloads WHERE ref=$1", [queuedRef]))
+        .rowCount === 1,
+  );
+  assert.equal(state.auditDelivery.health().lostContentItems, losses);
+  const id = `aud_${randomUUID()}`;
+  const item = auditContentCipher(secret).protect(
+    {
+      installationId: controller.installation.id,
+      namespaceId,
+      agentId: target.agent.id,
+      eventId: id,
+    },
+    "message_input",
+    "quota-wait-content",
+    live.json().data.effective,
+  );
+  assert.ok(item.payload);
+  const quota = new pg.Client({ connectionString: migrationUrl });
+  await quota.connect();
+  try {
+    await quota.query(
+      "INSERT INTO occ.audit_content_usage(installation_id,used_bytes) VALUES($1,0) ON CONFLICT DO NOTHING",
+      [controller.installation.id],
+    );
+    await quota.query("BEGIN");
+    await quota.query("LOCK TABLE occ.audit_content_usage IN SHARE MODE");
+    state.observeProtectedAudit(
+      {
+        id,
+        schemaVersion: 2,
+        source: "occ",
+        installationId: controller.installation.id,
+        namespaceId,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        actorId: principal.id,
+        action: "agent.message.received",
+        resource: { kind: "agent", id: target.agent.id, namespaceId },
+        outcome: "success",
+        content: [item.descriptor],
+      },
+      [item.payload],
+    );
+    await waitUntil(
+      "the content writer is blocked at quota reservation",
+      async () =>
+        (
+          await pool.query(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%INSERT INTO occ.audit_content_payloads%') AS waiting",
+          )
+        ).rows[0].waiting,
+    );
+    const disabled = await inject("PUT", installation, {
+      enabled: false,
+      allowNamespaceOverride: true,
+      allowAuditDeletion: false,
+    });
+    assert.equal(disabled.statusCode, 200, disabled.body);
+    assert.equal(
+      disabled.json().data.policy.enabled,
+      false,
+      "disable completes while quota remains locked",
+    );
+    await quota.query("COMMIT");
+  } finally {
+    await quota.query("ROLLBACK").catch(() => {});
+    await quota.end();
+  }
+  await waitUntil(
+    "stale content is represented as unavailable after disable",
+    async () =>
+      (
+        await pool.query(
+          "SELECT original_status FROM occ.audit_content_descriptors WHERE event_id=$1",
+          [id],
+        )
+      ).rows[0]?.original_status === "unavailable",
+  );
+  await state.captureObserver.start(controller.installation.id);
+  try {
+    const before = state.auditDelivery.health().lostContentItems;
+    const disabledId = `aud_${randomUUID()}`;
+    state.captureObserver.observe(
+      {
+        id: disabledId,
+        schemaVersion: 2,
+        source: "occ",
+        installationId: controller.installation.id,
+        namespaceId,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        actorId: principal.id,
+        action: "agent.message.received",
+        resource: { kind: "agent", id: target.agent.id, namespaceId },
+        outcome: "success",
+      },
+      [{ kind: "message_input", value: "not captured" }],
+      secret,
+    );
+    await waitUntil(
+      "disabled capture with a retained Namespace override",
+      async () =>
+        (
+          await pool.query(
+            "SELECT original_status FROM occ.audit_content_descriptors WHERE event_id=$1",
+            [disabledId],
+          )
+        ).rows[0]?.original_status === "disabled",
+    );
+    assert.equal(
+      state.auditDelivery.health().lostContentItems,
+      before,
+      "disabled capture must not manufacture a gap",
+    );
+  } finally {
+    state.captureObserver.stop();
+  }
+}

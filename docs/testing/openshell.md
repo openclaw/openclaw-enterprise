@@ -41,9 +41,8 @@ Compute Driver (Kubernetes here).
 
 ## Model and Git on the same Agent
 
-The [TokenService Git Agent lane](manual-tests.md) tests a Dedicated Codex Agent
-with a model Source and scoped GitHub access. It checks the active revision,
-native policy, a model turn and stock Git.
+The [Git Agent lane](manual-tests.md) checks a Dedicated Codex Agent's
+revision, native policy, model turn and scoped GitHub access with stock Git.
 
 1. Use a disposable Installation with OpenShell, OCC TokenService, native
    Credential Proxy, a managed Workspace route and the selected runtime and
@@ -69,13 +68,12 @@ Contributor pushes, the Reader attempts a fast-forward push. The test checks
 the OpenShell denial and remote ref. It withdraws managed Git from the Reader
 and checks a fresh model turn on that revision. Run the [manual test](manual-tests.md).
 
-The test first deploys an Agent with only its model Source. By default,
-this Agent clones `octocat/Hello-World` and deepens its history using URLs
-with and without `.git`. The test deletes that Agent before assigning Git
-access. The Reader and Contributor repeat the public reads alongside their
-private repository. The Contributor checks that OpenShell denies a dry-run
-push to the public dependency. The Reader loses private access on withdrawal
-and can still fetch public commits. Use a controlled origin to verify headers.
+By default, a model-only Agent clones `octocat/Hello-World` and deepens
+its history with and without `.git`. The test deletes it before assigning Git
+access. Both Agents repeat the public reads alongside private Git. OpenShell
+must deny the Contributor's dry-run push to the dependency. After withdrawal,
+the Reader must lose private access and still fetch public commits. Use a
+controlled origin to verify headers.
 
 To choose another public repository, set
 `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY` to a small
@@ -95,6 +93,51 @@ cleanup after an installation error. For remote account access and a real tool
 call, use [Linear tool-use qualification](#linear-tool-use-qualification).
 The [archived OpenShell scenario](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/tests/integration/openshell-plugin-install-real.test.ts)
 used the retired Credential Gateway fixture.
+
+## Create draft pull requests
+
+Run the [pull request test](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json)
+once per Dedicated Harness on an approved disposable Installation. Reserve
+the test repository for this run through cleanup. Another writer could change
+a draft after the final check.
+
+Use the selected Harness image. The following inputs have the
+`OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_` prefix.
+
+- Set `PR_HARNESS` to `codex` with a ready Codex OAuth Source or `openclaw`
+  with a ready static OpenAI Source. For Codex, also set `MODEL_BINARY` and
+  `MODEL_HOST` as for the native Git test.
+- Enroll a shared Git Source for two approved private repositories with
+  `contents: write` and `pull_requests: write`. Wait for the Source to be
+  ready. Set `SHARED_GIT_SOURCE_ID` to its ID.
+  Set `DISPOSABLE_WRITE_REPOSITORY` to the target `owner/name` and
+  `ALLOWED_REPOSITORY_REF` to its reference. Set `DENIED_REPOSITORY_REF`
+  to the sibling reference. The Agent gets Read access to that repository.
+- Point `PR_OBSERVER_APP_INPUT_DIR` at the GitHub observer directory.
+  Its private `registry.json` must identify only the disposable repository.
+  Keep `private-key.pem` on the test host.
+
+```sh
+node scripts/ci/run-tests.ts run openshell-token-service-pull-request-agent --lifecycle complete \
+  --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
+```
+
+The observer prepares a branch and file change for each turn. The same Agent
+opens the first draft with `curl`. The second turn specifies only the goal,
+title, body, head and base. For each turn the test checks a fresh OpenShell
+allow decision and the exact draft on GitHub. The second reply must link to
+its draft.
+
+A lost reply can leave the Agent running. Before cleanup, confirm the Agent
+has stopped with no active revision, its original Sandbox has stopped and
+the GitHub Provider has detached. If uncertain, keep both branches and drafts.
+
+Check each branch separately. Require confirmed creation and the exact
+prepared commit. If the Agent never tried to publish, require no pull requests.
+Otherwise, even with a lost reply, require one matching draft. Keep the
+branch if that draft is missing, ambiguous or changed. The test
+checks the draft again before closing it and deletes the branch only if
+the commit still matches.
 
 ## Linear tool-use qualification
 
@@ -164,8 +207,8 @@ separately requires screenshots and video.
 ## OpenShell Sandbox
 
 Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
-Gateway tool policy, model Source withdrawal, or Namespace bootstrap. The
-upstream outage case still requires the pre-cutover Credential Gateway.
+Gateway tool policy, model Source withdrawal, upstream outages, or Namespace
+bootstrap. The upstream outage case uses TokenService and the OpenShell Credential Proxy.
 
 <a id="external-chatgpt-authentication-boundary"></a>
 
@@ -218,7 +261,9 @@ with preparation `--selected-file` and execution `--file`. Both require
 `OCC_TEST_OPENSHELL_HARNESS=codex`,
 `OCC_TEST_OPENSHELL_MODEL_BASE_URL=https://api.openai.com/v1`,
 `OPENAI_API_KEY`, and `OCC_TEST_OPENAI_MODEL`.
-The case checks writes, frozen selection, and claim refusals. NVMe and node loss are separate.
+The case checks that managed OpenShell rejects an operator scratch claim before
+saving a revision. After removal of the binding, the same Agent deploys with its
+OpenShell-owned workspace. This is not scratch access, NVMe, or node-loss proof.
 
 The [prepared TokenService Git Agent lane](manual-tests.md) checks a model turn and scoped Git on the same Agent.
 
@@ -257,8 +302,9 @@ bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_T
 Full OpenShell lane preparation still requires a token for its dedicated PAT cases.
 The local helper retains its destination through resource preparation and reset.
 The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
-built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The historical
-upstream outage test accepts custom endpoints on a matching pre-cutover release.
+built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The upstream
+outage test also supports an approved custom HTTPS endpoint through a
+Namespace-scoped Static Template. Use a DNS host and a base path ending in `/v1`.
 Whole-lane CI preparation rejects endpoint overrides before setup.
 
 Both commands disable ServiceAccount token projection for the OpenShell Harness.

@@ -1,24 +1,7 @@
-import {
-  ANY_EXECUTABLE,
-  type DeploymentRequestMatch,
-  type RepositoryNetworkGrant,
-} from "@openclaw-enterprise/contracts";
+import { ANY_EXECUTABLE, type RepositoryNetworkGrant } from "@openclaw-enterprise/contracts";
 import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
 
 import { openShellNetworkRouteMayOverlap, sameOpenShellPolicy } from "./policy.ts";
-
-/**
- * Credential-free metadata request. It keeps its executable because admission adds it only
- * when the Installation's Sandbox network ceiling allows that executable.
- */
-export function openShellRepositoryMetadataRequest(repository: string) {
-  return {
-    binary: "/usr/bin/curl",
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}` },
-  } satisfies DeploymentRequestMatch;
-}
 
 function gitServiceRules(root: string, service: "git-upload-pack" | "git-receive-pack") {
   return [

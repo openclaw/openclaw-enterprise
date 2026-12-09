@@ -72,8 +72,9 @@ Within an Installation, the list changes only optional built-ins. Custom
 rules, required runtime traffic, delegation ceilings and
 [managed GitHub grants](../repository-credentials.md#register-the-app) still
 apply. Check other rules that permit GitHub traffic. The built-in supplies no
-OCE credential to unselected repositories. GitHub decides what it serves,
-and a caller can supply its own credentials.
+OCE credential to unselected repositories. With public reads enabled, Git
+can reach GitHub for a private repository and receive an authentication
+challenge. GitHub decides what it serves if the caller supplies credentials.
 
 ## Delegate per-Agent additions
 

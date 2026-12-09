@@ -152,7 +152,9 @@ export async function createQaBrowser(f, { themed }) {
         f.api("PATCH", configurationPath, { values: configuration.values, secretBindings });
       let configurationChanged = false;
       try {
-        await credentials.goto(`${f.consoleUrl}/console/secrets?namespace=${agent.namespaceId}`);
+        await credentials.goto(
+          `${f.consoleUrl}/console/credentials?namespace=${agent.namespaceId}`,
+        );
         await credentials.getByRole("button", { name: "Create Credential Source" }).click();
         const create = credentials.getByRole("dialog", { name: "Create Credential Source" });
         await create.getByLabel("Preset or Connection Template").selectOption("plain");

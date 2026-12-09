@@ -5,14 +5,14 @@ Run PostgreSQL, the OpenClaw Control Plane (OCC), and Agents in OpenClaw Enterpr
 
 ## Start the profile
 
-[Install the tools](local-kubernetes-tools.md) for Node.js, pnpm, Go, k3d,
-kubectl, Helm, yq v4 and Docker or Podman. Kubernetes-only mode uses the engine
-for k3d and images.
+[Install](local-kubernetes-tools.md) Node.js, pnpm, Go, Git, k3d, kubectl, Helm,
+and Docker or Podman for k3d and images. The Linux bundle includes `yq` v4 for
+[local image upgrades](local-k3d-image-upgrade.md). Startup works without it.
 
 K3s needs the [cpuset controller](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
-If you use Podman, run it rootful. Rootless uses separate storage and is unsupported.
-For native Podman on Linux, [install the tools](local-kubernetes-tools.md#prepare-native-rootful-podman)
-and run `sudo systemctl start podman.socket`.
+Use rootful Podman. Rootless storage is separate and unsupported.
+For [native Linux Podman](local-kubernetes-tools.md#prepare-native-rootful-podman),
+run `sudo systemctl start podman.socket`.
 
 `./scripts/dev-up` selects its own endpoint. For `./scripts/k3d` tests and demos,
 see [the system Podman socket](local-kubernetes-podman.md).
@@ -31,17 +31,16 @@ podman machine start
 To convert an existing default machine, stop its workloads and run
 `podman machine stop`, `podman machine set --rootful` and `podman machine start`.
 
-Select the rootful connection shown by `podman system connection list`, including
-on Linux with the default machine. Substitute your connection name and keep
-these settings through cleanup.
+Choose your rootful connection from `podman system connection list`.
+Keep these settings through cleanup.
 
 ```bash
 export CONTAINER_CONNECTION=podman-machine-default-root
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$HOME/openclaw-development"
 ```
 
-If Docker is also installed, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
-Startup resolves the host socket. Leave `DOCKER_HOST` and `CONTAINER_HOST` unset.
+If Docker is installed too, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
+Leave `DOCKER_HOST` and `CONTAINER_HOST` unset for socket discovery.
 
 Build the CLI as your user:
 
@@ -49,10 +48,14 @@ Build the CLI as your user:
 go build -trimpath -o bin/occ ./cmd/occ
 ```
 
-For **native Linux Podman**, start the trusted checkout with the system engine:
+For [Slack channel egress](#configure-slack-channel-egress), run
+`export OCC_DEVELOPMENT_CHANNEL_EGRESS=1` before starting a fresh stack.
+
+Start a trusted checkout with **native Linux Podman** as follows.
 
 ```bash
 sudo env PATH=/usr/local/bin:/usr/bin:/bin OCC_DEVELOPMENT_CONTAINER_ENGINE=podman \
+  OCC_DEVELOPMENT_CHANNEL_EGRESS="${OCC_DEVELOPMENT_CHANNEL_EGRESS:-0}" \
   OCC_DEVELOPMENT_STATE_DIRECTORY=/var/lib/openclaw-development ./scripts/dev-up
 ```
 
@@ -140,10 +143,9 @@ If the K3s channel lookup fails or times out, follow
 
 ### Start the OpenShell fail-closed profile
 
-Agents can [read public GitHub repositories](local-sandbox-network-policy.md#turn-off-public-git-reads)
-by default. For [managed access](../repository-credentials.md#register-the-app),
-use the [Kubernetes-only quickstart](local-setup.md).
-The Compose Gateway lacks authentication.
+[Public GitHub reads](local-sandbox-network-policy.md#turn-off-public-git-reads)
+are on by default. [Managed access](../repository-credentials.md#register-the-app)
+requires [Kubernetes-only setup](local-setup.md). Compose lacks Gateway authentication.
 
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ
@@ -195,15 +197,15 @@ and `worker-kubernetes`, and records the node hostname and Envoy NodePort in the
 OCC enables native administration and serves Console and Agent hosts over loopback HTTPS.
 `OCC_DEVELOPMENT_BROWSER_PORT` must differ from Compose and k3d API ports.
 [Enable each Agent's browser origin](native-admin.md) to use its UI.
+Compose uses the disposable k3d cluster’s administrator kubeconfig. Do not use
+this profile with existing clusters or configure hybrid routing manually.
 
 Runtime changes need [explicit source verification](../../../deploy/runtime/README.md#verify-runtime-source).
 
 Image preparation requires [host registry access](../operate/troubleshooting.md#local-agent-sandbox-controller-image-pull-fails).
-Select reviewed local assets through absolute paths in
-`OCC_DEVELOPMENT_OPENSHELL_HELM_CHART`,
-`OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART`, and
-`OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST`.
-For candidate releases, [select OpenShell images by digest](local-openshell-images.md).
+Set absolute paths in `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` and
+`OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST`. For candidates,
+[select images by digest](local-openshell-images.md).
 
 See [startup network policy](local-sandbox-network-policy.md) for binary/endpoint rules.
 
@@ -236,8 +238,9 @@ Let the helper manage each stack through cleanup.
 
 ## Configure Slack channel egress
 
-Fresh Kubernetes-only startup checks dependencies and configures
-[channel egress](channel-egress.md#local-development) for either sandbox before Helm installation.
+[Channel egress](channel-egress.md#local-development) defaults to off.
+When enabled, startup checks Envoy controller readiness. Deployment checks
+that Envoy applied the channel policy before granting access.
 
 Existing releases need [current inputs](local-k3d-image-upgrade.md#apply-installation-changes),
 the original backup and installed images. Before retrying or deploying Agents,

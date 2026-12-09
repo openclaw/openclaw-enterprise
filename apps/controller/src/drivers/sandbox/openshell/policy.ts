@@ -1,3 +1,4 @@
+import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { asRecord, immutableCopy, numericLastLabel, sha256Hex } from "@openclaw-enterprise/utils";
 import { validateSandboxNetworkGrants } from "@openclaw-enterprise/contracts";
@@ -13,13 +14,7 @@ export const MANAGED_POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1"
 export function openShellHostMayOverlap(candidate: string, host: string): boolean {
   const selector = candidate.toLowerCase().replace(/\.$/, "");
   const target = host.toLowerCase().replace(/\.$/, "");
-  const wildcard = /^\*{1,2}\.[a-z0-9.-]+$/.test(selector);
-  return (
-    (!wildcard && !/^[a-z0-9.-]+$/.test(selector)) ||
-    numericLastLabel(selector) ||
-    selector === target ||
-    (wildcard && target.endsWith(selector.slice(selector.indexOf("."))))
-  );
+  return numericLastLabel(selector) || hostPatternsMayOverlap(selector, target);
 }
 
 /** OpenShell allowances compose, so another route must be provably disjoint. */
@@ -70,6 +65,11 @@ export function openShellAgentNetworkRules(additions: readonly SandboxNetworkGra
   validateSandboxNetworkGrants(additions);
   return Object.fromEntries(
     additions.map((grant) => {
+      if (!isLabelGlob(grant.host)) {
+        throw new Error(
+          "OpenShell grants support a single * within each DNS label; recursive and ambiguous globs are unsupported.",
+        );
+      }
       const ports = [
         ...new Set(
           grant.ports.flatMap(({ from, to }) => {

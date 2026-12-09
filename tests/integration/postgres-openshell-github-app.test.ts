@@ -630,6 +630,25 @@ test(
   },
 );
 
+async function expectRotationFailure(
+  fixture: Fixture,
+  sourceId: string,
+  requestId: unknown,
+  reason: string,
+) {
+  assert.equal(typeof requestId, "string");
+  const events = await waitFor("request-scoped native rotation audit", async () => {
+    const result = await fixture.pool.query(
+      `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
+       FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.credential_sources.rotate'
+         AND details->'__occAuditMetadata'->>'requestId'=$2`,
+      [sourceId, requestId],
+    );
+    return result.rows.length ? result.rows : undefined;
+  });
+  assert.deepEqual(events, [{ outcome: "failure", reason }]);
+}
+
 test(
   "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
   options,
@@ -714,12 +733,32 @@ test(
     assert.equal(replacement.statusCode, 200, "Replace the verified signing key in place");
     assert.equal((await client.getSecret(workspace, secretName, t.signal))?.id, secret.id);
     assert.equal(await proveIssuedToken(), before);
+    // The issuer can independently prove one mint, but the Gateway response
+    // does not bind the resulting credential to this operator request.
+    const count = github.issuesOfTokens.length;
+    const unavailable = t.mock.method(client, "listSandboxes", async () => {
+      throw new Error("recipient inventory unavailable");
+    });
+    const unconfirmed = await inject("POST", `${sourcePath}/rotate`).finally(() =>
+      unavailable.mock.restore(),
+    );
+    assert.equal(unconfirmed.statusCode, 503, unconfirmed.body);
+    const afterUnconfirmedDelivery = await proveIssuedToken();
+    assert.ok(afterUnconfirmedDelivery > before);
+    assert.equal(github.issuesOfTokens.length, count + 1);
+    await expectRotationFailure(
+      fixture,
+      sourceId,
+      unconfirmed.headers["x-request-id"],
+      "CREDENTIAL_DELIVERY_FAILED",
+    );
+
     issuer.returnShortLivedToken(true);
     const rotated = await inject("POST", `${sourcePath}/rotate`);
     issuer.returnShortLivedToken(false);
     assert.equal(rotated.statusCode, 200, rotated.body);
     const manual = await proveIssuedToken();
-    assert.ok(manual > before);
+    assert.ok(manual > afterUnconfirmedDelivery);
     await waitFor(
       "Gateway renewal without OCC maintenance",
       async () => {
@@ -903,6 +942,12 @@ test(
       issuer.github.setIssueStatus(status, body);
       const result = await inject("POST", path + "/rotate");
       assert.equal(result.statusCode, 503, result.body);
+      await expectRotationFailure(
+        fixture,
+        id,
+        result.headers["x-request-id"],
+        "CREDENTIAL_REFRESH_ROTATION_FAILED",
+      );
       const refresh = await client.getProviderRefreshStatus(
         workspace,
         provider.name,

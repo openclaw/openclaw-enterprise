@@ -31,7 +31,7 @@ import {
   PluginDriverIdentitySchema,
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
-  SecretResponse,
+  CredentialSourceResponse,
   ServiceAccountResponse,
   type HarnessAuthBinding,
   type HarnessExecutionMode,
@@ -47,7 +47,6 @@ import type { PostgresQueryClient } from "../../packages/occ/src/state/postgres-
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
   ensureEnvoyGatewayControllers,
@@ -1070,7 +1069,9 @@ export async function createPluginDriverRealFixture(
       gatewayPasswords.set(agent.id, gatewayPassword);
     }
     const revision = responseData(
-      await request("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`),
+      await request("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`, {
+        development: true,
+      }),
       202,
       AgentRevisionResponse,
     );
@@ -1386,20 +1387,22 @@ export async function createPluginDriverRealFixture(
 
   async function bindOpenAIModelSecret(agentId: string) {
     const key = requiredPluginProofEnv("OPENAI_API_KEY", "OpenClaw embedded model credential");
-    const secret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
+    const enrolled = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
       name: `Plugin model key ${agentId}`,
-      value: key,
+      type: "static",
+      secret: key,
+      config: { provider_preset: "openai" },
     });
-    const selectedSecret = responseData(secret, 201, SecretResponse);
+    const sourceId = responseData(enrolled, 201, CredentialSourceResponse).id;
     const agent = await agentApi.getAgent(agentId);
     const bound = await request("PATCH", `/namespaces/${namespaceId}/agents/${agentId}`, {
       configurationId: agent.configurationId,
-      harnessAuth: { method: "api_key", source: selectedSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId },
+      credentialSources: [{ sourceId }],
     });
-    const boundAgent = responseData(bound, 200, AgentResponse);
-    await grantAgentSecretOperate(proofPool, boundAgent, selectedSecret.id);
+    responseData(bound, 200, AgentResponse);
     assertNoSecretMaterial(
-      [secret, bound],
+      [enrolled, bound],
       [key],
       "Harness binding responses must not expose the API key.",
     );

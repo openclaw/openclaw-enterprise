@@ -99,15 +99,195 @@ diff -qr "$ctx/bridge" "$work/installed-bridge"
 
 Check the two archive listings before publishing. The three executables must be root-owned (`0/0`) with mode `0555` (`-r-xr-xr-x`). The bridge directory must be root-owned with mode `0555` and its modules root-owned with mode `0444` (`-r--r--r--`).
 
-Publish `$image` to your registry. In the protected Installation YAML, set
-`drivers.compute.configuration.images.gateway` to the verified base digest and
-`drivers.compute.configuration.images.agent` to the companion digest. Pin that
-same companion reference in the admission policy. You can now remove the
-temporary directory printed at the start.
+Publish `$image` to your registry. For EKS, pin the Gateway digest in
+`runtime.image` and the companion digest in `stockBox.companionImage`.
+In the protected Installation YAML, verify those references in
+`drivers.compute.configuration.images.gateway` and
+`drivers.compute.configuration.images.agent` respectively. For manual
+configuration, set those fields directly. Pin that companion in each
+applicable admission policy. You can now remove the temporary directory.
 
-Before deploying an Agent, follow the [stock launcher setup](../../reference/drivers/strands-box.md#stock-launcher-preview) and [node profile checks](../../../deploy/runtime/strands-box/profiles/README.md). They cover admission, procfs masks and the checks inside a running Agent.
+Before deploying an Agent, complete the
+[node profile checks](../../../deploy/runtime/strands-box/profiles/README.md)
+and follow the guide for your cluster.
+
+- [Amazon EKS 1.36 with an OCE-managed tenant](../deploy/strands-box-installation.md)
+- [Self-managed Kubernetes 1.35](../../reference/drivers/strands-box.md#stock-launcher-preview)
 
 ## Upgrade or roll back the image pair
+
+### Verify EKS admission through maintenance
+
+Follow the [installation procedure](../deploy/strands-box-installation.md)
+for the fence, both guard sets, server inventory and audit checks. Repeat
+qualification after policy, identity or API server changes. Stop on uncertainty.
+Keep the fence and surviving protections while you reconcile.
+
+**Check writers on the target and in rehearsal.** Before cutover and credential
+delivery, record who can act through Kubernetes, controllers, admission,
+cluster grants and EKS access. Include inherited groups, credential holders,
+proxy access and indirect escalation. Before any switch, verify that the
+release operator, OCE and delegated writers cannot weaken or remove the last
+effective policy or binding. Include patch, update, delete, collection deletion
+and routes through grants, role binding, escalation and impersonation. Require
+independent enforcement outside these policies. Maintain these restrictions
+through operation, maintenance and recovery. Recheck after permission changes.
+
+- Only trusted operators and OCE components may write workloads, templates,
+  mounted inputs or Secrets, mutate admission, or exec, attach or debug.
+  A template writer can mount a Secret without permission to read it directly.
+  The ReplicaSet creator check cannot identify that writer.
+- Count the probe caller and anyone who controls its credentials or proxy
+  as operators. Impersonation also works outside dry-run. Close the proxy
+  and revoke temporary access after checks. Verify revocation before delivery.
+  Record custody of any permanent grants.
+- Test as a separate untrusted caller without impersonation. Include chat users.
+  Use server dry-run where supported and effective authorization checks. Require
+  authorization denial for creating or changing an ordinary Pod referencing
+  an inert Secret and a Deployment with that template. Verify trusted dry-run
+  approval of both. Require denial for class use, direct Secret access,
+  mounted input changes, admission mutation, exec, attach, debug and impersonation
+  of both the creator and operator. Missing resources and admission failures
+  cannot establish authorization denial.
+
+**Exercise failures only in an authorized isolated rehearsal.** Never inject faults on the
+target. Use synthetic inputs and an empty fenced tenant. Rehearse both maintenance and teardown.
+Allow only the designated tester to inject each planned primary fault.
+Keep the independent reserve and workload fence effective throughout.
+Never remove the last protection under Baseline.
+
+1. After the primary-only check, reset the isolated rehearsal under
+   Restricted for the two rounds. Verify the reserve alone, then both complete
+   sets under independent control. Switch to Baseline under both guards.
+   Require authorization denials for weakening or deleting the last effective
+   pair during each loss. Use server dry-run and verify collection rights separately.
+   Never submit a live change to that pair.
+2. With the reserve intact, separately cause a primary evaluation error,
+   weaken a rule, remove the primary policy, remove its binding and remove
+   the primary pair together.
+   Repeat for the Pod, scheduling and tenant pairs.
+   Check inventory before and after each probe. Confirm the intended fault
+   took effect and the reserve stayed unchanged. Restore and verify both
+   sets on every server between cases. Record new identities after recreation.
+3. During each fault, use otherwise authorized server dry-runs on **every**
+   serving API server. Reuse the [Restricted probe's requests](../../../tests/fixtures/verify-stock-box-restricted.ts)
+   individually. Its inventory check requires intact sets. Require approval
+   of the compliant ordinary Pod. Change only `allowPrivilegeEscalation` to true. Baseline
+   permits this change. Require denial by the surviving Pod guard. Check
+   both Binding routes and a nonoperator change back to Restricted against
+   the surviving scheduling and tenant guards.
+4. Use the installation audit procedure to attribute each result. Require
+   the exact reserve policy, binding and rule for the affected pair on every
+   server. Either verified set can deny on unaffected pairs. Trigger the
+   evaluation error on a distinct request and verify denial for that error.
+   If another denial hides the reserve decision, use a probe that only
+   the reserve rejects during the fault. Stop if attribution fails.
+   Reverify both sets and complete the guarded return to Restricted.
+
+#### Verify restored enforcement
+
+On the target and in rehearsal, keep both sets and the fence active. Verify
+the restored labels and both inventories. Use the installation audit procedure
+for both dry-runs on every serving path.
+
+Restart the private proxy. Verify its owner, private socket directory and original caller.
+Impersonate only the Pod creator. Leave temporary Namespace update and
+operator impersonation rights revoked. Use the pinned tenant, image, creator
+and `CREATOR_UID`. Change to a fresh private (`0700`) directory (`PROBE_DIR`) and
+choose a fresh `POD_NAME` per pair. Disable shell tracing.
+
+```bash
+set -euo pipefail
+umask 077
+cd "${PROBE_DIR:?}"
+jq -n --arg name "${POD_NAME:?}" --arg ns "${TENANT_NAMESPACE:?}" --arg image "${COMPANION_IMAGE:?}" '
+  {apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:$ns},
+   spec:{hostUsers:false,automountServiceAccountToken:false,
+     securityContext:{runAsNonRoot:true,runAsUser:1000,seccompProfile:{type:"RuntimeDefault"}},
+     containers:[{name:"ordinary",image:$image,command:["/bin/true"],
+       securityContext:{allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]}}}]}}
+' > ordinary.json
+jq '.spec.containers[0].securityContext.allowPrivilegeEscalation = true' \
+  ordinary.json > escalation.json
+probe() {
+  curl -q --silent --show-error --noproxy '*' --unix-socket "${OCE_STOCK_CHECK_SOCKET:?}" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json' \
+    -H "Impersonate-User: ${CREATOR_SA:?}" -H "Impersonate-Uid: ${CREATOR_UID:?}" \
+    --data-binary "@$1.json" --dump-header "$1.headers" --output "$1.response" \
+    "http://localhost/api/v1/namespaces/${TENANT_NAMESPACE:?}/pods?dryRun=All&fieldValidation=Strict"
+}
+probe ordinary
+```
+
+Require HTTP 201 and the expected Pod. Then run `probe escalation`.
+Require HTTP 403 from native Pod Security for
+`allowPrivilegeEscalation != false` under `restricted:v1.36`. Match the
+exact denial in the Restricted probe.
+Check both replies and match each `Audit-Id` to its `ResponseComplete` event. A guard
+denial, warning or authorization failure cannot establish restoration.
+Close the proxy and retire temporary access again. Stay fenced on missing
+evidence, drift or unresolved submissions.
+
+### Plan EKS maintenance
+
+Use these steps only for releases installed with the [stock Box EKS
+profile](../deploy/strands-box-installation.md). They cannot convert an
+existing tenant from another admission policy. Keep that policy and its
+placement controls until you have verified a migration and recovery plan.
+
+**Stop if the Gateway or Box companion image must change.** This EKS installation
+has no documented procedure for replacing or restoring the pair. Retain both images, Secrets
+and recovery records. Rehearse retirement, change and recovery under the
+fence. Both administrators must verify their guard's companion digest.
+Never exempt the RuntimeClass.
+
+**After each verified bind or unbind**, preserve originals and hook receipts. With tracing
+off, save two files (mode `0600`) outside the checkout in a fresh
+operator-owned directory (mode `0700`).
+
+- Copy the verified final `worker-values.json` to `values.yaml`.
+- Read `installation.secretName` and `installation.key` there. Verify the
+  mounted successor UID and Installation ID. Base64-decode that entry to
+  `installation.yaml`. Match the mounted bytes exactly. Check their SHA-256 against
+  `controlPlane.installationChecksum`.
+
+[Compare both files with the release](../deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
+now and before maintenance. Use the pinned kubeconfig, context, release and
+namespace. Compare the saved values with `helm get values` without `--all`.
+Stop on drift, failure or uncertainty.
+
+**Refresh networking** before maintenance. Repeat the [EKS inventory](../deploy/prerequisite-diagnosis.md#collect-eks-addresses),
+policy updates and webhook checks. If `cluster.cidrs` differs from
+`apiCidrs`, reconcile separately under the fence.
+
+1. Preserve deployed and protected values and the previous hook receipt.
+   Confirm the pre-upgrade hook can run under the previous chart policies.
+2. Change only `cluster.cidrs` in a protected copy of the deployed values.
+   From the installed checkout, run just the **last** `helm upgrade` command in
+   [step 5](../deploy/strands-box-installation.md#5-create-the-successor-and-upgrade-twice).
+   Use the same release, kubeconfig, context and namespace. **Replace the
+   `--values` path with the edited copy.** Keep the images, Secret, checksum
+   and replica counts unchanged. Skip successor creation and the API-only upgrade.
+3. Record the new Job UID and release revision. The hook reuses the attempt
+   ID. Verify completion, rollout and live policies. Save the applied copy
+   as the protected `values.yaml` (mode `0600`) and compare again.
+
+**To preview a controller change**, check [bridge compatibility](../../flows/strands-box-companion.md#kubernetes-startup-convergence)
+and [production prerequisites](../deploy/production-upgrade.md#prepare-the-release).
+In the [profile](../deploy/production-upgrade-command.md#run-the-image-upgrade),
+set `installationDirectory` to the baseline and select only `images.controller`
+by digest. Omit `imagePublication` and `images.runtime`. Both select a single
+runtime and fail for this pair.
+
+Run `occ installation upgrade plan --profile /secure/occ/upgrade.json` from
+the reviewed checkout with your profile path. This checks local inputs only.
+Stop here. Rehearse rollout and recovery separately, preserving the guards,
+fence and hook evidence. For a bound tenant, verify the target renderer
+can still prepare unbind. For bind and unbind, follow the
+[EKS transition steps](../deploy/strands-box-installation.md). The generic
+upgrade uses Helm `--install`, which those steps forbid.
+
+### Self-managed Kubernetes 1.35
 
 Use the chart-owned Installation settings procedure to change the Gateway and
 Box companion separately. The image upgrade helper accepts one runtime for
@@ -159,7 +339,7 @@ does not require this handoff. For dedicated keys, use the image-pair steps belo
    status and companion pin. If a controller upgrade is also required, keep
    Agents stopped until the compatible companion and controller are in place.
 6. Before resuming general deployment, use a controlled new Agent revision to
-   repeat the [stock launcher qualification](../../flows/strands-box-companion.md#stock-launcher).
+   repeat the [stock launcher qualification](../../flows/strands-box-companion.md#self-managed-admission).
    Check admission against the actual Deployment, exact Gateway and Harness
    images, readiness, enforced node profiles, restored procfs masks, Agent and
    child isolation with a disposable value, and an approved request. Deploy the
