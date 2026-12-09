@@ -7,16 +7,12 @@ import {
   STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
   STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
-import {
-  KubernetesObjectApi,
-  PatchStrategy,
-  type KubernetesObject,
-} from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
-import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import type { KubernetesObject } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
   providerEndpointFixture,
   tlsPinnedWorkspaceSetupCode,
 } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import { createStrandsBoxKubernetesStore } from "../fixtures/strands-box-kubernetes-store.ts";
 import { selection } from "../fixtures/strands-box.ts";
 import {
   apiKeyAuth,
@@ -68,20 +64,19 @@ function harness(
   const namespace =
     prepared?.namespace ?? ({ ...tenant, name: "execution", status: "ready" } as const);
   const ref = driver.harnessResource({ namespace, revision });
-  const resources = new Map<string, Resource>();
-  const reads = new Map<string, number>();
-  const creates: string[] = [];
-  const patches: Resource[] = [];
-  const effects: {
-    beforeRead?: (key: string, count: number) => void;
-    beforeCreate?: (resource: Resource) => void;
-    afterCreate?: (resource: Resource) => void;
-    changeCreateResponse?: (resource: Resource) => void;
-    beforePatch?: (current: Resource) => void;
-    afterPatch?: (current: Resource) => void;
-  } = {};
-  const key = ({ kind, metadata }: Resource) => `${kind}/${metadata.name}`;
-  const transport = {
+  const {
+    client,
+    resources,
+    creates,
+    patches,
+    hooks: effects,
+    key,
+  } = createStrandsBoxKubernetesStore<Resource>({
+    uid: "key",
+    onDuplicateCreate: "assert",
+    patchMode: "merge-in-place",
+  });
+  const transport: Resource = {
     apiVersion: "v1",
     kind: "Secret",
     metadata: {
@@ -95,76 +90,6 @@ function harness(
     data: { token: Buffer.from("synthetic transport").toString("base64") },
   };
   resources.set(key(transport), transport);
-  const notFound = () => Object.assign(new Error("not found"), { statusCode: 404 });
-  const conflict = () => Object.assign(new Error("resource version conflict"), { statusCode: 409 });
-  const response = (resource: Resource) => {
-    const copy = structuredClone(resource);
-    if (resource.kind === "NetworkPolicy" || resource.kind === "ConfigMap") {
-      return ObjectSerializer.deserialize(copy, `V1${resource.kind}`);
-    }
-    return copy;
-  };
-  const client = {
-    async read(reference: Resource) {
-      const id = key(reference);
-      const count = (reads.get(id) ?? 0) + 1;
-      reads.set(id, count);
-      effects.beforeRead?.(id, count);
-      const resource = resources.get(id);
-      if (!resource) {
-        throw notFound();
-      }
-      return response(resource);
-    },
-    async create(resource: Resource) {
-      const id = key(resource);
-      creates.push(id);
-      effects.beforeCreate?.(resource);
-      assert.ok(!resources.has(id), "create must not overwrite an existing object");
-      const stored: Resource =
-        resource.kind === "NetworkPolicy"
-          ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(resource, "V1NetworkPolicy")))
-          : structuredClone(resource);
-      stored.metadata.uid = `uid-${id}`;
-      stored.metadata.resourceVersion = "1";
-      effects.afterCreate?.(stored);
-      resources.set(id, stored);
-      const returned = structuredClone(stored);
-      effects.changeCreateResponse?.(returned);
-      return response(returned);
-    },
-    async patch(
-      patch: Resource,
-      _pretty: string | undefined,
-      _dryRun: string | undefined,
-      _manager: string | undefined,
-      _force: boolean | undefined,
-      strategy: PatchStrategy,
-    ) {
-      patches.push(structuredClone(patch));
-      assert.equal(strategy, PatchStrategy.MergePatch);
-      const current = resources.get(key(patch));
-      assert.ok(current);
-      effects.beforePatch?.(current);
-      if (
-        patch.metadata.uid !== current.metadata.uid ||
-        patch.metadata.resourceVersion !== current.metadata.resourceVersion
-      ) {
-        throw conflict();
-      }
-      if (patch.metadata.annotations) {
-        current.metadata.annotations = {
-          ...current.metadata.annotations,
-          ...patch.metadata.annotations,
-        };
-      }
-      current.spec = { ...current.spec, ...patch.spec };
-      current.metadata.resourceVersion = "2";
-      effects.afterPatch?.(current);
-      return ObjectSerializer.deserialize(structuredClone(current), "V1NetworkPolicy");
-    },
-  };
-  Object.setPrototypeOf(client, KubernetesObjectApi.prototype);
   const context: Context = {
     namespace,
     revision,
@@ -902,64 +827,12 @@ test("Strands Box updates retained and interrupted stock deployments from pinned
       namespace: prepared.namespace,
       revision: prepared.revision,
     });
-    const resources = new Map<string, Resource>(
-      [...stockSecrets.entries()].map(([k, v]) => [k, structuredClone(v)]),
-    );
-    const creates: string[] = [];
-    const patches: Resource[] = [];
-    const key = ({ kind, metadata }: Resource) => `${kind}/${metadata.name}`;
-    const notFound = () => Object.assign(new Error("not found"), { statusCode: 404 });
-    const response = (resource: Resource) => {
-      const copy = structuredClone(resource);
-      if (resource.kind === "NetworkPolicy" || resource.kind === "ConfigMap") {
-        return ObjectSerializer.deserialize(copy, `V1${resource.kind}`);
-      }
-      return copy;
-    };
-    const client = {
-      async read(reference: Resource) {
-        const resource = resources.get(key(reference));
-        if (!resource) {
-          throw notFound();
-        }
-        return response(resource);
-      },
-      async create(resource: Resource) {
-        const id = key(resource);
-        creates.push(id);
-        const stored: Resource =
-          resource.kind === "NetworkPolicy"
-            ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(resource, "V1NetworkPolicy")))
-            : structuredClone(resource);
-        stored.metadata.uid = `uid-${id}`;
-        stored.metadata.resourceVersion = "1";
-        resources.set(id, stored);
-        return response(stored);
-      },
-      async patch(
-        patch: Resource,
-        _pretty: string | undefined,
-        _dryRun: string | undefined,
-        _manager: string | undefined,
-        _force: boolean | undefined,
-        strategy: PatchStrategy,
-      ) {
-        patches.push(structuredClone(patch));
-        assert.equal(strategy, PatchStrategy.MergePatch);
-        const current = resources.get(key(patch));
-        assert.ok(current);
-        if (patch.metadata.annotations) {
-          current.metadata.annotations = {
-            ...current.metadata.annotations,
-            ...patch.metadata.annotations,
-          };
-        }
-        current.spec = { ...current.spec, ...patch.spec };
-        current.metadata.resourceVersion = "2";
-        return ObjectSerializer.deserialize(structuredClone(current), "V1NetworkPolicy");
-      },
-    };
-    Object.setPrototypeOf(client, KubernetesObjectApi.prototype);
+    const { client, resources, creates, patches } = createStrandsBoxKubernetesStore<Resource>({
+      initial: stockSecrets.values(),
+      uid: "key",
+      onDuplicateCreate: "assert",
+      patchMode: "merge-in-place",
+    });
     const context: Context = {
       ...prepared,
       kubernetes: client,

@@ -2634,7 +2634,9 @@ revisionTest(
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
     await fixture.work(deleteNamespaceWork(namespace), "failed_permanent");
     assert.equal(deleteCalls, 0, "a refused participant cleanup blocks Compute teardown");
-    const completed = events.find(
+    const completed = await completion(
+      events,
+      "the blocked Namespace delete pass",
       (event) =>
         event.event === "worker.completed" &&
         event.namespaceId === namespace.id &&
@@ -2692,21 +2694,25 @@ revisionTest(
     };
     await fixture.state.transact((unit) => unit.namespaces.createNamespace(namespace));
     let deleteAttempts = 0;
-    await fixture.start({
-      ...fixture.compute,
-      async deleteNamespace(target) {
-        assert.equal(target.id, namespace.id);
-        deleteAttempts += 1;
-        return { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 4 };
+    const events: WorkerEvent[] = [];
+    await fixture.start(
+      {
+        ...fixture.compute,
+        async deleteNamespace(target) {
+          assert.equal(target.id, namespace.id);
+          deleteAttempts += 1;
+          return { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 4 };
+        },
       },
-    });
-    const deletion = {
-      id: namespace.id,
-      idempotencyKey: `namespace:${namespace.id}:reconcile:deleted`,
-    };
+      { emit: (event) => events.push(checkedWorkerEvent(event)) },
+    );
+    const deletion = deleteNamespaceWork(namespace);
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
     await fixture.work(deletion, "succeeded");
     assert.equal(deleteAttempts, 4);
+    // The Work commit is visible before the worker queues its audit events.
+    // Wait for the terminal pass before checking that delivery has drained.
+    await completedPasses(events, deletion);
     await fixture.waitForAudit();
     const { rows } = await fixture.observerPool.query<Pick<AuditRow, "outcome" | "details">>(
       `SELECT outcome, details FROM occ.audit_events
@@ -2913,22 +2919,25 @@ revisionTest(
     };
     await fixture.state.transact((unit) => unit.namespaces.createNamespace(namespace));
     let deleteAttempts = 0;
-    await fixture.start({
-      ...fixture.compute,
-      async deleteNamespace(target) {
-        deleteAttempts += 1;
-        // waiting, waiting, retryable failure, waiting, waiting, deleted
-        return deleteAttempts === 3
-          ? { namespaceId: target.id, namespaceDeleted: false, failure: "retryable" }
-          : { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 6 };
+    const events: WorkerEvent[] = [];
+    await fixture.start(
+      {
+        ...fixture.compute,
+        async deleteNamespace(target) {
+          deleteAttempts += 1;
+          // waiting, waiting, retryable failure, waiting, waiting, deleted
+          return deleteAttempts === 3
+            ? { namespaceId: target.id, namespaceDeleted: false, failure: "retryable" }
+            : { namespaceId: target.id, namespaceDeleted: deleteAttempts >= 6 };
+        },
       },
-    });
-    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
-    await fixture.work(
-      { id: namespace.id, idempotencyKey: `namespace:${namespace.id}:reconcile:deleted` },
-      "succeeded",
+      { emit: (event) => events.push(checkedWorkerEvent(event)) },
     );
+    await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+    const deletion = deleteNamespaceWork(namespace);
+    await fixture.work(deletion, "succeeded");
     assert.equal(deleteAttempts, 6);
+    await completedPasses(events, deletion);
     await fixture.waitForAudit();
     const { rows } = await fixture.observerPool.query<{ outcome: string; code: string | null }>(
       `SELECT outcome, details->>'reasonCode' AS code FROM occ.audit_events
@@ -2961,6 +2970,7 @@ revisionTest(
     // A stuck finalizer keeps the Namespace terminating past the deadline.
     let terminating = true;
     let deleteAttempts = 0;
+    const events: WorkerEvent[] = [];
     await fixture.start(
       {
         ...fixture.compute,
@@ -2970,12 +2980,9 @@ revisionTest(
           return { namespaceId: target.id, namespaceDeleted: !terminating };
         },
       },
-      { convergenceTimeoutMs: 1 },
+      { convergenceTimeoutMs: 1, emit: (event) => events.push(checkedWorkerEvent(event)) },
     );
-    const deletion = {
-      id: namespace.id,
-      idempotencyKey: `namespace:${namespace.id}:reconcile:deleted`,
-    };
+    const deletion = deleteNamespaceWork(namespace);
     const observe = () =>
       fixture.state.read((view) => view.operations.findWork(deletion.idempotencyKey));
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
@@ -3007,19 +3014,8 @@ revisionTest(
     );
     assert.deepEqual(await observe(), exhausted);
 
-    terminating = false;
-    const repeated = await fixture.controller.deleteNamespace(otherActor, namespace.id);
-    assert.equal(repeated.status, "deleting");
-    const retried = await observe();
-    assert.ok(
-      retried === undefined || ["queued", "claimed", "succeeded"].includes(retried.state),
-      "an authorized takeover must requeue the exhausted teardown",
-    );
-    if (retried !== undefined) {
-      assert.equal(retried.actorId, otherActor);
-      assert.equal(retried.idempotencyKey, exhausted.idempotencyKey);
-    }
-    // Namespace policy left at teardown is removed with the tombstone and audited.
+    // Seed both policy rows while teardown is exhausted. Once requeued, the worker
+    // can remove the role before the binding is inserted.
     const policyRole = `role-${randomUUID()}`;
     const policyBinding = `binding-${randomUUID()}`;
     await fixture.observerPool.query(
@@ -3033,6 +3029,19 @@ revisionTest(
        VALUES ($1, $2, $3, $4, 'namespace', $2)`,
       [policyBinding, namespace.id, otherActor, policyRole],
     );
+
+    terminating = false;
+    const repeated = await fixture.controller.deleteNamespace(otherActor, namespace.id);
+    assert.equal(repeated.status, "deleting");
+    const retried = await observe();
+    assert.ok(
+      retried === undefined || ["queued", "claimed", "succeeded"].includes(retried.state),
+      "an authorized takeover must requeue the exhausted teardown",
+    );
+    if (retried !== undefined) {
+      assert.equal(retried.actorId, otherActor);
+      assert.equal(retried.idempotencyKey, exhausted.idempotencyKey);
+    }
     await fixture.work(deletion, "succeeded");
     assert.equal(deleteAttempts, 2);
     assert.equal(
@@ -3045,6 +3054,7 @@ revisionTest(
       [namespace.id],
     );
     assert.deepEqual(leftover, [{ roles: 0, bindings: 0 }]);
+    await completedPasses(events, deletion);
     await fixture.waitForAudit();
     const { rows: teardownAudit } = await fixture.observerPool.query<{ details: unknown }>(
       `SELECT details FROM occ.audit_events

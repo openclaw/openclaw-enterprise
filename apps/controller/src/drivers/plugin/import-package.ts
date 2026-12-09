@@ -153,11 +153,17 @@ function schemaRoot(files: Files): string {
 }
 
 function selectedEntry(files: Files, root: string, selected?: string) {
-  const indexes = [codexMarketplace, ".claude-plugin/marketplace.json", "marketplace.json"].filter(
-    (path) => files.has(root + path),
-  );
+  const applicable: string[] = [];
+  if (files.has(root + codexMarketplace)) {
+    applicable.push(codexMarketplace);
+  }
+  if (files.has(root + ".claude-plugin/marketplace.json")) {
+    applicable.push(".claude-plugin/marketplace.json");
+  } else if (files.has(root + "marketplace.json")) {
+    applicable.push("marketplace.json");
+  }
   if (!selected) {
-    if (indexes.length && !manifests.some(({ path }) => files.has(root + path))) {
+    if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
     }
     return { root, entry: undefined };
@@ -165,18 +171,23 @@ function selectedEntry(files: Files, root: string, selected?: string) {
   if (!packageName.test(selected)) {
     invalid("Invalid marketplace entry name.");
   }
-  if (indexes.length !== 1) {
-    invalid("Supply one marketplace index for the selected entry.");
+  if (!applicable.length) {
+    invalid("Supply a marketplace index for the selected entry.");
   }
-  const index = json(files, root + indexes[0]);
-  const matches = Array.isArray(index.plugins)
-    ? index.plugins.map(asRecord).filter((entry) => entry?.name === selected)
-    : [];
+  const matches = applicable.flatMap((indexPath) => {
+    const index = json(files, root + indexPath);
+    const codex = indexPath === codexMarketplace;
+    return Array.isArray(index.plugins)
+      ? index.plugins
+          .map(asRecord)
+          .filter((entry): entry is Fields => entry?.name === selected)
+          .map((entry) => ({ codex, entry }))
+      : [];
+  });
   if (matches.length !== 1) {
     invalid("The selected marketplace entry is missing or ambiguous.");
   }
-  const entry = matches[0]!;
-  const codex = indexes[0] === codexMarketplace;
+  const { codex, entry } = matches[0]!;
   const descriptor = asRecord(entry.source);
   const source = codex && descriptor?.source === "local" ? descriptor.path : entry.source;
   if (typeof source !== "string" || (source !== "." && !source.startsWith("./"))) {
@@ -272,7 +283,7 @@ function readSkillFiles(
 function readSkillName(
   bytes: Buffer,
   basename: string,
-  portable: boolean,
+  format: InspectedPluginPackage["format"],
   fallbackName = basename,
 ): string | undefined {
   let fields: Fields = {};
@@ -292,18 +303,39 @@ function readSkillName(
     return undefined;
   }
   const name = fields.name ?? fallbackName;
+  const hasDescription = typeof fields.description === "string" && fields.description.trim() !== "";
   if (
     typeof name !== "string" ||
     !skillName.test(name) ||
     name.includes("--") ||
-    (portable &&
-      (fields.name !== basename ||
-        typeof fields.description !== "string" ||
-        !fields.description.trim()))
+    (format === "agent-plugins" && (fields.name !== basename || !hasDescription)) ||
+    (format === "codex" && !hasDescription)
   ) {
     return undefined;
   }
   return name;
+}
+
+function unwrapMcpServers(source: unknown): unknown {
+  const record = asRecord(source);
+  if (
+    !record ||
+    !Object.hasOwn(record, "mcpServers") ||
+    Object.keys(record).some((key) => key !== "mcpServers" && key !== "$schema")
+  ) {
+    return source;
+  }
+  const inner = asRecord(record.mcpServers);
+  if (
+    inner &&
+    (typeof inner.url === "string" ||
+      typeof inner.command === "string" ||
+      typeof inner.type === "string" ||
+      Array.isArray(inner.args))
+  ) {
+    return source;
+  }
+  return record.mcpServers;
 }
 
 const httpTransports = {
@@ -490,7 +522,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
         readSkillName(
           skillFiles.get(root + "SKILL.md")!.bytes,
           posix.basename(root),
-          false,
+          format,
           name,
         ) ?? invalid("The skill needs valid metadata and a portable name."),
       files: readSkillFiles(skillFiles, root, format),
@@ -500,7 +532,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
     // Check every file's materialization bounds before omitting invalid optional metadata.
     const material = readSkillFiles(files, dir, format);
     const basename = posix.basename(dir);
-    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, portable);
+    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, format);
     if (!name) {
       if (!portable) {
         invalid("The skill needs valid metadata and a portable name.");
@@ -552,10 +584,10 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
         : [];
     for (const source of [...defaults, ...list(manifest.mcpServers)]) {
       if (typeof source !== "string") {
-        addDescriptor(codex ? (asRecord(source)?.mcpServers ?? source) : source);
+        addDescriptor(codex ? unwrapMcpServers(source) : source);
       } else if (source.startsWith("./") && source.endsWith(".json")) {
         const descriptor = json(files, root + safePath(source));
-        addDescriptor(descriptor.mcpServers ?? descriptor);
+        addDescriptor(unwrapMcpServers(descriptor));
       } else {
         omit(
           "mcpServers",
