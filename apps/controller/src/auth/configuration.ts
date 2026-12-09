@@ -102,13 +102,13 @@ export function validHttpBaseURL(value: string): boolean {
   }
 }
 
-function parseGroupAllowlist(raw: string): ReadonlyMap<string, string> {
-  function validId(value: unknown): value is string {
+function parseGroupAllowlist(raw: string): ReadonlyMap<string, string | null> {
+  function validText(value: unknown): value is string {
     return isNonEmptyString(value) && !/[\p{Cc}\p{Cs}]/u.test(value);
   }
 
   const invalid = new Error(
-    "OCC_SCIM_GROUP_ALLOWLIST requires a JSON array of unique externalId and iamGroupId pairs.",
+    "OCC_SCIM_GROUP_ALLOWLIST requires a JSON array of unique Group names or displayName and externalId pairs.",
   );
   let entries: unknown;
   try {
@@ -119,23 +119,25 @@ function parseGroupAllowlist(raw: string): ReadonlyMap<string, string> {
   if (!Array.isArray(entries)) {
     throw invalid;
   }
-  const allowed = new Map<string, string>();
-  const targets = new Set<string>();
+  const allowed = new Map<string, string | null>();
   for (const entry of entries) {
-    const pair = asRecord(entry);
-    if (
-      !pair ||
-      Object.keys(pair).length !== 2 ||
-      !validId(pair.externalId) ||
-      !validId(pair.iamGroupId) ||
-      pair.externalId.length > 255 ||
-      allowed.has(pair.externalId) ||
-      targets.has(pair.iamGroupId)
-    ) {
+    const pin = asRecord(entry);
+    const name = pin ? pin.displayName : entry;
+    if (!validText(name) || [...name].length > 200 || allowed.has(name.trim())) {
       throw invalid;
     }
-    allowed.set(pair.externalId, pair.iamGroupId);
-    targets.add(pair.iamGroupId);
+    if (!pin) {
+      allowed.set(name.trim(), null);
+    } else {
+      if (
+        Object.keys(pin).length !== 2 ||
+        !validText(pin.externalId) ||
+        pin.externalId.length > 255
+      ) {
+        throw invalid;
+      }
+      allowed.set(name.trim(), pin.externalId);
+    }
   }
   return allowed;
 }

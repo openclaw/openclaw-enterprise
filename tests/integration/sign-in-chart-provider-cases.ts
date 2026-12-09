@@ -64,16 +64,19 @@ export function registerProviderCases() {
       assert.equal(reserved.OCC_SCIM_GROUP_ALLOWLIST, undefined);
       assert.equal(reserved.OCC_AUTH_OIDC_SCOPES, undefined);
 
-      const pair = { externalId: "directory-editors", iamGroupId: "group_config_editors" };
       const closed = await select({ ...values, "auth.scim.groupAllowlist": [] });
       assert.equal(closed.OCC_SCIM_GROUP_ALLOWLIST, "[]");
       // Kubernetes expands $(NAME) in environment values unless the dollar is escaped.
-      const literal = { externalId: "dir-$(OCC_SCIM_SOURCE)", iamGroupId: "group_config_more" };
-      const restricted = await render({ ...values, "auth.scim.groupAllowlist": [pair, literal] });
+      const pinned = { displayName: "Senior Editors", externalId: "directory-editors" };
+      const restricted = await render({
+        ...values,
+        "auth.scim.groupAllowlist": ["Editors", "dir-$(OCC_SCIM_SOURCE)", pinned],
+      });
       const api = resolveSecrets(signInSettings(deploymentEnv(restricted, "api")));
       assert.deepEqual(JSON.parse(api.OCC_SCIM_GROUP_ALLOWLIST!), [
-        pair,
-        { ...literal, externalId: "dir-$$(OCC_SCIM_SOURCE)" },
+        "Editors",
+        "dir-$$(OCC_SCIM_SOURCE)",
+        pinned,
       ]);
       assert.equal(
         signInSettings(deploymentEnv(restricted, "worker")).OCC_SCIM_GROUP_ALLOWLIST,
@@ -87,10 +90,13 @@ export function registerProviderCases() {
       for (const setting of [
         "invalid",
         "null",
-        JSON.stringify([{ externalId: "directory-editors" }]),
-        JSON.stringify([{ externalId: "bad\ud800", iamGroupId: "\udc00id" }]),
-        JSON.stringify([pair, { ...pair, externalId: "other" }]),
-        JSON.stringify([pair, { ...pair, iamGroupId: "other" }]),
+        JSON.stringify([" "]),
+        JSON.stringify(["x".repeat(201)]),
+        JSON.stringify(["bad\ud800"]),
+        JSON.stringify([{ displayName: "Editors" }]),
+        JSON.stringify([{ ...pinned, externalId: "" }]),
+        JSON.stringify([{ ...pinned, unknown: "extra" }]),
+        JSON.stringify([pinned, " Senior Editors "]),
       ]) {
         assert.equal(
           await startupCode({ ...api, OCC_SCIM_GROUP_ALLOWLIST: setting }),

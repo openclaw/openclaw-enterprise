@@ -899,84 +899,149 @@ test(
 
     assert.deepEqual((await nativeIAM()).bindings, nativeBefore.bindings);
 
-    await t.test("the operator limits directory writes to approved Group pairs", async () => {
-      const approved = { externalId: "directory-editors", iamGroupId: "team_editors" };
-      await fixture.pool.query(
-        "INSERT INTO occ.iam_groups(id,name) VALUES ($1,'Editors'),('team_other','Other')",
-        [approved.iamGroupId],
-      );
-      // First sync would remove this local membership if the wrong target committed.
-      await fixture.pool.query(
-        "INSERT INTO occ.iam_group_memberships(group_id,principal_id) VALUES ('team_other',$1)",
-        [await accountPrincipalId(fixture.pool, accounts.native.id)],
-      );
+    await t.test(
+      "the allowlist limits Group creation, renames and membership changes",
+      async () => {
+        async function restart(
+          allowlist: (string | { displayName: string; externalId: string })[],
+        ) {
+          await app?.close();
+          app = await fixture.composeApp(
+            { ...settings, OCC_SCIM_GROUP_ALLOWLIST: JSON.stringify(allowlist) },
+            { iamConfiguration },
+          );
+          base = (await app.listen({ host: "127.0.0.1", port: 0 })) + "/scim/v2";
+        }
 
-      async function restart(allowlist: (typeof approved)[]) {
-        await app?.close();
-        app = await fixture.composeApp(
-          { ...settings, OCC_SCIM_GROUP_ALLOWLIST: JSON.stringify(allowlist) },
-          { iamConfiguration },
-        );
-        base = (await app.listen({ host: "127.0.0.1", port: 0 })) + "/scim/v2";
-      }
-
-      await restart([approved]);
-      const before = await nativeIAM();
-      const count = object((await request("/Groups")).body).totalResults;
-      // Neither a matching name nor a listed directory ID alone authorizes takeover.
-      for (const input of [
-        groupInput("Editors", [first]),
-        groupInput("Editors", [first], "directory-other"),
-        groupInput("Other", [first], approved.externalId),
-        groupInput("Unlisted", [first], approved.externalId),
-      ]) {
-        const denied = await request("/Groups", "POST", input);
-        assert.equal(denied.status, 403);
-        assert.match(String(object(denied.body).detail), /allowlist/);
-      }
-      assert.equal(object((await request("/Groups")).body).totalResults, count);
-      assert.deepEqual(await nativeIAM(), before);
-      await waitFor("refused Group creation survives rollback in the audit log", async () => {
-        const result = await fixture.pool.query(
-          `SELECT id FROM occ.audit_events WHERE actor_id=$1 AND kind='authorization_denial'
+        const externalId = "directory-editors";
+        const renamed = { displayName: "Senior Editors", externalId };
+        const create = (name: string, id?: string) =>
+          request("/Groups", "POST", groupInput(name, [first], id));
+        const rename = (value: string) =>
+          patch([
+            { op: "replace", path: "displayName", value },
+            { op: "replace", path: "members", value: [] },
+          ]);
+        const taken = { displayName: "Final Team", externalId };
+        await restart(["Editors", "Authors", "New Name", "Finance", taken, renamed]);
+        // A configured Group with a binding and a detached directory Group both retain access.
+        const before = await nativeIAM();
+        const count = object((await request("/Groups")).body).totalResults;
+        assert.equal((await create("New Name")).status, 409);
+        assert.equal((await create(taken.displayName, externalId)).status, 409);
+        for (const input of [
+          groupInput("Unlisted", [first], externalId),
+          groupInput("editors"),
+          groupInput(renamed.displayName),
+          groupInput(renamed.displayName, [first], "other"),
+        ]) {
+          const denied = await request("/Groups", "POST", input);
+          assert.equal(denied.status, 403);
+          assert.match(String(object(denied.body).detail), /allowlist/);
+        }
+        assert.equal(object((await request("/Groups")).body).totalResults, count);
+        assert.deepEqual(await nativeIAM(), before);
+        await waitFor("a refused Group creation survives rollback in the audit log", async () => {
+          const result = await fixture.pool.query(
+            `SELECT id FROM occ.audit_events WHERE actor_id=$1 AND kind='authorization_denial'
            AND action='authentication.scim.group.create' AND outcome='denied' LIMIT 1`,
-          ["scim:" + sourceId],
+            ["scim:" + sourceId],
+          );
+          return result.rows[0];
+        });
+
+        // A concurrent local insert can win even when its spelling differs from the push.
+        const local = await fixture.pool.connect();
+        try {
+          await local.query("BEGIN");
+          const inserted = await local.query<{ pid: number }>(
+            "INSERT INTO occ.iam_groups(id,name) VALUES ('local-finance',$1) RETURNING pg_backend_pid() AS pid",
+            ["\u00a0FINANCE\u00a0"],
+          );
+          const [push] = await settled([
+            create("Finance"),
+            waitForLockWaiter(
+              fixture.pool,
+              inserted.rows[0]!.pid,
+              "Group name reservation",
+            ).finally(() => local.query("COMMIT")),
+          ]);
+          assert.equal(push.status, 409);
+        } finally {
+          await local.query("ROLLBACK");
+          local.release();
+        }
+
+        // Some directories send only a display name on first push and full replacement.
+        const authors = group(await create(" Authors "), 201);
+        const authorsPath = "/Groups/" + authors.id;
+        const lookup = await request('/Groups?filter=displayName eq "Authors"');
+        assert.deepEqual(object(lookup.body).Resources, [authors]);
+        // A directory can use this lookup to choose the recipient of a members-only PATCH.
+        const other = await request('/Groups?filter=displayName eq "authors"');
+        assert.deepEqual(object(other.body).Resources, []);
+        const schema = object((await request("/Schemas/" + groupSchema)).body);
+        assert.ok(Array.isArray(schema.attributes));
+        assert.equal(schema.attributes.find((a) => a.name === "displayName").caseExact, true);
+        group(await request(authorsPath, "PUT", groupInput("Authors")));
+        const add = patch([{ op: "add", path: "members", value: [{ value: first }] }]);
+        const linked = group(await request(authorsPath, "PATCH", add));
+        assert.deepEqual(memberIds(linked), [first]);
+        const synced = await nativeIAM();
+        assert.equal((await request(authorsPath, "PATCH", rename("Editors"))).status, 403);
+        assert.equal(
+          (await request(authorsPath, "PUT", groupInput("Authors", [], "other"))).status,
+          403,
         );
-        return result.rows[0];
-      });
+        assert.deepEqual(await readGroup(authors.id), linked);
+        assert.equal((await request(authorsPath, "DELETE")).status, 204);
+        assert.equal((await create("Authors", "other")).status, 409);
+        assert.deepEqual(await nativeIAM(), synced);
 
-      const created = group(
-        await request("/Groups", "POST", groupInput(" EDITORS ", [], approved.externalId)),
-        201,
-      );
-      const path = "/Groups/" + created.id;
-      const add = patch([{ op: "add", path: "members", value: [{ value: first }] }]);
-      const linked = group(await request(path, "PATCH", add));
-      assert.deepEqual(memberIds(linked), [first]);
-      const synced = await nativeIAM();
-      const principal = await accountPrincipalId(fixture.pool, first);
-      assert.ok(
-        synced.memberships.some(
-          (row) => row.group_id === approved.iamGroupId && row.principal_id === principal,
-        ),
-      );
-      assert.equal((await request(path, "PUT", groupInput("Editors"))).status, 403);
-      const reassign = patch([
-        { op: "replace", path: "members", value: [] },
-        { op: "replace", path: "externalId", value: "directory-other" },
-      ]);
-      assert.equal((await request(path, "PATCH", reassign)).status, 403);
+        const editors = group(await create("Editors", externalId), 201);
+        const path = "/Groups/" + editors.id;
+        const native = (await nativeIAM()).groups.find((row) => row.name === "Editors");
+        assert.ok(native);
+        await fixture.pool.query(
+          `INSERT INTO occ.iam_access_bindings(id,group_subject_id,role_id,resource_kind,resource_id)
+           VALUES ('binding_editors',$1,$2,'installation',$3)`,
+          [native.id, roles.reader.id, installation.id],
+        );
+        const original = await nativeIAM();
+        assert.equal((await request(path, "PUT", groupInput("Editors"))).status, 403);
+        assert.equal((await request(path, "PUT", groupInput("Editors", [], "other"))).status, 403);
+        assert.equal((await request(path, "PATCH", rename("Outside"))).status, 403);
+        assert.equal((await request(path, "PATCH", rename("Authors"))).status, 403);
+        assert.equal((await request(path, "PATCH", rename(taken.displayName))).status, 409);
+        assert.deepEqual(await readGroup(editors.id), editors);
+        assert.deepEqual(await nativeIAM(), original);
+        const approved = patch([
+          { op: "replace", path: "displayName", value: renamed.displayName },
+        ]);
+        const moved = group(await request(path, "PATCH", approved));
+        assert.equal(moved.id, editors.id);
+        assert.equal(moved.displayName, renamed.displayName);
+        assert.deepEqual(memberIds(moved), [first]);
+        const after = await nativeIAM();
+        assert.deepEqual(
+          after.groups.find((row) => row.id === native.id),
+          { ...native, name: renamed.displayName },
+        );
+        assert.deepEqual(after.memberships, original.memberships);
+        assert.deepEqual(after.bindings, original.bindings);
 
-      // A changed allowlist must protect existing links, including membership-only writes.
-      const clear = patch([{ op: "replace", path: "members", value: [] }]);
-      await restart([{ ...approved, iamGroupId: "team_other" }]);
-      assert.equal((await request(path, "PATCH", clear)).status, 403);
-      await restart([]);
-      assert.equal((await request(path, "PATCH", clear)).status, 403);
-      assert.equal((await request(path, "DELETE")).status, 403);
-      assert.deepEqual(await readGroup(created.id), linked);
-      assert.deepEqual(await nativeIAM(), synced);
-      await createUser("users-remain-enabled");
-    });
+        const clear = patch([{ op: "replace", path: "members", value: [] }]);
+        await restart([{ ...renamed, externalId: "another-directory-group" }]);
+        assert.equal((await request(path, "PATCH", clear)).status, 403);
+        // A removed name cannot be renamed back into scope, even with an approved destination.
+        await restart([{ displayName: "Editors", externalId }]);
+        assert.equal((await request(path, "PATCH", rename("Editors"))).status, 403);
+        await restart([]);
+        assert.equal((await request(path, "PATCH", clear)).status, 403);
+        assert.equal((await request(path, "DELETE")).status, 403);
+        assert.deepEqual(await readGroup(editors.id), moved);
+        await createUser("users-remain-enabled");
+      },
+    );
   },
 );

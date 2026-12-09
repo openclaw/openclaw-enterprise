@@ -66,7 +66,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly authBaseURL: string;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
-  readonly scimGroupAllowlist?: ReadonlyMap<string, string>;
+  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;

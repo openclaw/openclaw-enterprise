@@ -71,7 +71,7 @@ export interface ProductionConfig {
   readonly oidc?: OidcSignInConfiguration;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
-  readonly scimGroupAllowlist?: ReadonlyMap<string, string>;
+  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
   /** OCC_AUTH_PASSWORD_SIGN_IN=recovery-only; requires GitHub, Google or OIDC sign-in. */
   readonly passwordSignIn?: "recovery-only";
   readonly clientAddress?: ClientAddressConfiguration;

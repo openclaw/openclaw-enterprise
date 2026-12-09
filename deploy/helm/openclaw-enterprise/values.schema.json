@@ -17,13 +17,18 @@
               "type": "array",
               "uniqueItems": true,
               "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["externalId", "iamGroupId"],
-                "properties": {
-                  "externalId": { "type": "string", "pattern": "\\S", "maxLength": 255 },
-                  "iamGroupId": { "type": "string", "pattern": "\\S" }
-                }
+                "oneOf": [
+                  { "type": "string", "pattern": "\\S", "maxLength": 200 },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["displayName", "externalId"],
+                    "properties": {
+                      "displayName": { "type": "string", "pattern": "\\S", "maxLength": 200 },
+                      "externalId": { "type": "string", "pattern": "\\S", "maxLength": 255 }
+                    }
+                  }
+                ]
               }
             }
           }

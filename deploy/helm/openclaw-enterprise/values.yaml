@@ -68,10 +68,10 @@ auth:
     enabled: false
     source: ""
     anchor: sub
-    # Omit to allow all Groups. An empty list refuses all SCIM Group writes.
+    # List exact directory Group names. Omit to allow all or use [] to block all Group writes.
     # groupAllowlist:
-    #   - externalId: directory-editors
-    #     iamGroupId: group_config_editors
+    #   - Editors
+    #   - Reviewers
   # Optional Google sign-in for existing accounts (API Pod only).
   # Requires HTTPS, a recovery account and a dedicated operator-created Secret.
   google:

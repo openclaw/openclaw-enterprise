@@ -300,7 +300,7 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly pool: SchemaAuthPoolV1;
   readonly scimSource?: string;
   readonly scimBaseURL?: string;
-  readonly scimGroupAllowlist?: ReadonlyMap<string, string>;
+  readonly scimGroupAllowlist?: ReadonlyMap<string, string | null>;
   readonly state?: PostgresPlatformState;
   readonly iamDriver?: IAMDriver;
   readonly defaultUserGroupIds?: readonly string[];
