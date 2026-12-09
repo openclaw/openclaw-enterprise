@@ -50,7 +50,7 @@ export interface AgentAuditDeletionJob {
   readonly policyVersion: string;
   readonly requestedAt: string;
   readonly completedAt: string | null;
-  readonly blockedReason: "LEGACY_HISTORY_INCOMPLETE" | null;
+  readonly blockedReason: "LEGACY_HISTORY_INCOMPLETE" | "AUDIT_ARCHIVE_NOT_SETTLED" | null;
   readonly previouslyReportedCompletedAt: string | null;
 }
 

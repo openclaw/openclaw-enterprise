@@ -1310,7 +1310,7 @@ async function assertCompletedHistory(
     [
       ["occ.admit_scim_source(text,text,text,bytea)", true, "search_path=pg_catalog, pg_temp"],
       ["occ.apply_scim_group_membership_delta()", false, "search_path=pg_catalog, pg_temp"],
-      ["occ.audit_archive_settled()", false],
+      ["occ.audit_archive_settled()", true],
       ["occ.audit_content_release_capacity()", false],
       ["occ.audit_content_reserve_capacity()", false],
       [

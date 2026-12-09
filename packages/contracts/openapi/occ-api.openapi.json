@@ -28205,6 +28205,7 @@
                         "blockedReason": {
                           "anyOf": [
                             { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "const": "AUDIT_ARCHIVE_NOT_SETTLED", "type": "string" },
                             { "type": "null" }
                           ]
                         },
@@ -28421,6 +28422,7 @@
                         "blockedReason": {
                           "anyOf": [
                             { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "const": "AUDIT_ARCHIVE_NOT_SETTLED", "type": "string" },
                             { "type": "null" }
                           ]
                         },

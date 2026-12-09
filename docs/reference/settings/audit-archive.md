@@ -199,9 +199,11 @@ several segments until no work remains or 15 seconds have passed. Each pass also
 up to 50,000 events behind its cursor for events that were committed late.
 
 When expiry or a purge deletes an archived event, the writer rewrites its segment without
-that event and removes the old file. A purge completes only after that removal, so it waits
-for a running writer; with publication enabled and the writer stopped or its volume missing,
-purges stay pending. The volume records the Installation it belongs to; restoring from it or
+that event and removes the old file. A purge completes only after the writer has replaced
+every segment that held deleted events, so with publication enabled and the writer stopped or its
+volume missing, purges stay pending. While a purge waits, its deletion status shows
+`blockedReason: AUDIT_ARCHIVE_NOT_SETTLED`, which means a writer must be running to finish it.
+The volume records the Installation it belongs to; restoring from it or
 moving to a replaced volume is not supported in this release. See the
 [publication flow](../../flows/audit-archive.md).
 

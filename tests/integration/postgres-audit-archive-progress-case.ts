@@ -11,6 +11,7 @@ import {
   type ArchiveProgress,
   type AuditArchiveWorkerOptions,
 } from "../../packages/occ/src/index.ts";
+import { agentAuditDeletionStatus } from "../../packages/occ/src/state/postgres-audit-lifecycle.ts";
 import { readAuditArchive } from "../fixtures/audit-archive-disk.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
@@ -226,6 +227,11 @@ export async function checkAuditArchive(
       ]) {
         await assert.rejects(o.appPool.query(statement), /permission denied/);
       }
+      // The purge status read runs as the app: it may ask whether the archive is settled, nothing more.
+      assert.equal(
+        (await o.appPool.query("SELECT occ.audit_archive_settled() AS ok")).rows[0].ok,
+        true,
+      );
       await assert.rejects(
         writerPool.query("SELECT 1 FROM occ.audit_content_payloads"),
         /permission denied/,
@@ -376,9 +382,21 @@ export async function checkAuditArchive(
           );
           return { n, completed: job.rowCount === 1 };
         };
+        // The status the API reads, as the app role.
+        const blocked = async () =>
+          (
+            await agentAuditDeletionStatus(
+              (text, values) => o.appPool.query(text, values as unknown[]),
+              o.namespaceId,
+              deleted,
+            )
+          )?.blockedReason;
+        assert.equal(await blocked(), null, `${name}: events still to delete`);
         assert.deepEqual(await purge(), { n: 2, completed: false });
         assert.equal((await segmentRow(segment))?.state, "dirty");
+        assert.equal(await blocked(), "AUDIT_ARCHIVE_NOT_SETTLED", name);
         assert.deepEqual(await purge(), { n: -1, completed: false }, name);
+        assert.equal(await blocked(), "AUDIT_ARCHIVE_NOT_SETTLED", name);
         const progress = await pass(removing);
         assert.equal(progress.reasonCode, reason, name);
         assert.equal(progress.pendingEvents, 1, `${name}: the waiting event is reported`);
@@ -386,7 +404,10 @@ export async function checkAuditArchive(
         assert.equal(await segmentRow(segment), undefined, name);
         assert.equal(await exists(join(directory, archiveSegmentKey(segment))), false, name);
         assert.equal(await segmentOf(pending!), undefined, `${name}: nothing new is published`);
+        assert.equal(await settled(), true, name);
+        assert.equal(await blocked(), null, `${name}: settled, the next batch completes`);
         assert.deepEqual(await purge(), { n: 0, completed: true }, name);
+        assert.equal(await blocked(), null, `${name}: completed`);
         const ids = await filed();
         assert.ok(!purged.some((id) => ids.has(id)), name);
         assert.ok(ids.has(neighbors[0]!), name);

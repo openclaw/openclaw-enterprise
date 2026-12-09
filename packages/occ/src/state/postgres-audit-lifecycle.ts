@@ -275,7 +275,9 @@ function deletionJob(row: PostgresRow): AgentAuditDeletionJob {
     blockedReason:
       row.blocked_reason === "LEGACY_HISTORY_INCOMPLETE"
         ? ("LEGACY_HISTORY_INCOMPLETE" as const)
-        : null,
+        : row.archive_waiting === true
+          ? ("AUDIT_ARCHIVE_NOT_SETTLED" as const)
+          : null,
     previouslyReportedCompletedAt:
       row.previously_reported_completed_at == null
         ? null
@@ -306,8 +308,15 @@ export async function agentAuditDeletionStatus(
   namespaceId: string,
   agentId: string,
 ): Promise<AgentAuditDeletionJob | undefined> {
+  // The event predicate is occ.purge_agent_audit_batch's own (0138): with the Agent's events gone, the purge completes
+  // only once the archive is settled, so the read derives that wait instead of storing it.
   const result = await query(
-    "SELECT * FROM occ.agent_audit_deletion_jobs WHERE namespace_id=$1 AND agent_id=$2",
+    `SELECT j.*, (j.completed_at IS NULL AND j.blocked_reason IS NULL
+       AND NOT EXISTS(SELECT 1 FROM occ.audit_events e WHERE e.namespace_id=j.namespace_id AND
+         ((e.resource_kind='agent' AND e.resource_id=j.agent_id) OR (e.resource_kind='agent_revision' AND
+           coalesce((SELECT r.agent_id FROM occ.deleted_agent_revisions r WHERE r.namespace_id=j.namespace_id AND r.revision_id=e.resource_id),e.details->>'agentId')=j.agent_id)))
+       AND NOT occ.audit_archive_settled()) AS archive_waiting
+     FROM occ.agent_audit_deletion_jobs j WHERE j.namespace_id=$1 AND j.agent_id=$2`,
     [namespaceId, agentId],
   );
   const row = decodeQueryRows(result)[0];

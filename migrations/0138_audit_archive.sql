@@ -60,6 +60,8 @@ $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION occ.audit_archive_settled() FROM PUBLIC,occ_app;
 --> statement-breakpoint
+GRANT EXECUTE ON FUNCTION occ.audit_archive_settled() TO occ_app;
+--> statement-breakpoint
 CREATE FUNCTION occ.provision_audit_archive_writer() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
 BEGIN

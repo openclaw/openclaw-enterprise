@@ -470,7 +470,18 @@ export async function checkDeletedAgentAudit(
         .rowCount,
       1,
     );
-    assert.equal((await inject("GET", deletion)).statusCode, 200);
+    // No archive publication has run on this Installation: the status read, as the app, never waits on it.
+    assert.equal(
+      (
+        await migrator.query(
+          "SELECT (SELECT count(*) FROM occ.audit_archive_segments)+(SELECT count(*) FROM occ.audit_archive_state) AS n",
+        )
+      ).rows[0].n,
+      "0",
+    );
+    const waiting = await inject("GET", deletion);
+    assert.equal(waiting.statusCode, 200, waiting.body);
+    assert.equal(waiting.json().data.blockedReason, null);
     assert.equal((await inject("GET", contentPath)).statusCode, 404);
     assert.equal((await inject("GET", base + "/audit-events?projectionVersion=6")).statusCode, 404);
     assert.equal(requested.json().data.policyVersion, policy.json().data.version);
@@ -506,6 +517,7 @@ export async function checkDeletedAgentAudit(
     const status = await inject("GET", deletion);
     assert.equal(status.statusCode, 200, status.body);
     assert.ok(status.json().data.completedAt);
+    assert.equal(status.json().data.blockedReason, null);
     assert.equal(
       (await pool.query("SELECT 1 FROM occ.audit_content_payloads WHERE ref=$1", [itemRef]))
         .rowCount,
