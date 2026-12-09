@@ -1005,7 +1005,7 @@ test(
         );
         assert.match(
           out,
-          /\[occ-dev-startup\] primary_stage=startup cleanup_failed=false/,
+          /\[occ-dev-startup\] primary_stage=unknown cleanup_failed=false parent_context_done=false/,
           `Expected clean automatic rollback record in stdout:\n${out}`,
         );
         return true;
