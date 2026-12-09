@@ -120,8 +120,8 @@ client compiles only its own sources without typechecking. The service builds
 and typechecks the workspace.
 
 Building requires registry access. A disposable stage installs plugin build
-dependencies. The production stage selects required upstream plugins plus Codex
-and Slack, installs dependencies for the target architecture with lifecycle
+dependencies. The production stage selects required upstream plugins plus Codex,
+Slack and Teams, installs dependencies for the target architecture with lifecycle
 scripts enabled, and runs upstream postinstall, pruning, import-closure, and
 native filesystem-addon checks. Pruning removes tests, QA source, documentation
 media, and unreachable pnpm entries. It keeps help, skills, templates,
@@ -185,9 +185,9 @@ retain local file access.
 `/app/openclaw.mjs` and `/app/dist` link into `/app/node_modules/openclaw`.
 Keep `/app/dist` intact for package-root dependency resolution. Each Kubernetes
 runtime initializes its own copied `/app/skills` directory. Gateway and Harness
-do not share a runtime-assets volume. Codex and Slack load from `/app/dist/extensions/`
-in a fresh runtime home without startup downloads or installations. Keep Slack
-credentials in operator-owned runtime Secrets.
+do not share a runtime-assets volume. Codex, Slack, and Teams load from
+`/app/dist/extensions/` in a fresh runtime home without startup downloads or
+installations. Keep channel credentials in operator-owned runtime Secrets.
 
 The `matrix-sdk-crypto` stage fetches the Matrix crypto library with the retrying,
 checksum-verifying download helper, and both installs read it from a loopback server
@@ -351,7 +351,7 @@ tmpfs-backed runtime directories. The private broker endpoint smoke requires the
 reviewed Codex 0.164.0 seccomp profile above so the nested bubblewrap sandbox can
 start without broadening to an unconfined Docker seccomp profile.
 Passing means an embedded OpenClaw gateway reaches `/readyz` from a fresh home,
-the bundled Codex and Slack plugins load without missing package dependencies,
+the bundled Codex, Slack, and Teams plugins load without missing package dependencies,
 the installed Codex plugin successfully initializes the image's real Codex
 app-server, and the Kubernetes dedicated-gateway startup path publishes the
 bundled skills directory into `/home/node/openclaw-runtime-assets`. These checks
@@ -360,7 +360,7 @@ enrolls a real restricted workspace node under the production supervisor with an
 inert Codex sibling. It requires exactly seven commands, retained identity across
 redeemed/expired-code restarts and file/envelope setup replacement, and one
 completion per setup. These checks do not exercise
-all workspace command payloads, make a model call, or establish a Slack connection.
+all workspace command payloads, make a model call, or establish a Slack or Teams connection.
 When running this suite from inside another container that talks to a host Docker
 daemon, mount the repository and any temporary fixture directory at the same
 absolute host path and set `TMPDIR` inside that shared path; otherwise nested
@@ -386,3 +386,8 @@ The `org.openclaw.image.revision` label records the same upstream commit for
 Docker inspection; the build checks that it matches packaged provenance. Local builds
 can pass `--build-arg OCC_BUILD_REVISION=<full-lowercase-git-sha>`; omitted metadata
 remains unknown. Rebuild the runtime image to include this metadata.
+
+## Microsoft Teams plugin
+
+See [Teams verification](../../docs/testing/teams.md) for the bundled `msteams`
+checks.

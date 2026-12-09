@@ -194,7 +194,7 @@ only **Open draft** permits editing. The
 [console reference](../../reference/console/versions-and-channel-drafts.md)
 owns Slack requirements and rejected native shapes; Teams remains native JSON.
 
-The Slack drawer and Agent Credentials panel use `credential-source-picker.mts` to discover same-Namespace ready static Sources. The drawer selects app and bot tokens. The panel also selects Sources for signing, user, relay, and named-account credential references. The persisted Configuration binding is `{source:{kind:"credential_source",namespaceId,id},delivery:{type:"env"}}`. Ordinary edits preserve admitted Source references; a previous Namespace Secret binding requires a newly created Source. `agents/slack-directory.mts` sends `sourceId` to Channel directory lookup for channel, user, and approver search and name hydration. The API authorizes the target and exact Source `operate`, and rejects an unsupported owner before resolving custody. Console never exports a Source value.
+The Slack drawer and Agent Credentials panel use `credential-source-picker.mts` to discover same-Namespace ready static Sources. The drawer selects app and bot tokens. The panel also selects Sources for signing, user, relay, and named-account credential references. The persisted Configuration binding is `{source:{kind:"credential_source",namespaceId,id},delivery:{type:"env"}}`. Ordinary edits preserve admitted Source references; a previous Namespace Secret binding requires a newly created Source. `agents/channel-directory.mts` sends `sourceId` to Channel directory lookup for search and name hydration. The API authorizes the target and exact Source `operate`, and rejects an unsupported owner before resolving custody. Console never exports a Source value.
 
 With the drawer closed, `console.mts` rechecks draft
 **Channels** access on tab return. Header **Refresh** uses `confirmForAgent` to require a valid
@@ -318,5 +318,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 - 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
+- 2026-12-03 23:35: Refresh records after a failure on the same Agent revision. (authoring-run/6fedb47a-5ebf-4066-bfe6-67cd61395ce8 - 762b10ba1f48ac148a2da36b0c9ecafe8b6d858f)
+- 2026-12-01 13:56: Shared directory field. (authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17 - ea03f80785e471a47439ff284a452432a88a4fae)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

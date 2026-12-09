@@ -268,6 +268,7 @@ import {
   enabledChannelProviders,
   OPENCLAW_GATEWAY_PASSWORD,
   requireChannelTopology,
+  requireChannelProxyEnvironment,
   requireCodexPlugin,
   refuseInvalidTrustedProxyIdentities,
   refuseKubernetesPluginEntryKeyVariants,
@@ -5700,6 +5701,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.channelDrivers.map(({ provider }) => provider),
       callerSettingError,
     );
+    requireChannelProxyEnvironment(configuration, callerSettingError);
     requireHarnessCredentialBinding(configuration, callerSettingError, options);
     // Every OpenClaw topology applies the tool policy, embedded too (findings 2688, 2689), and the
     // plugin entry key rule (finding 3077). Preparation and activation skip them: an active
@@ -19866,6 +19868,30 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           });
         }
       }
+    }
+    if (role === "gateway" && enabledChannels !== undefined) {
+      // A provider client that ignores HTTPS_PROXY, such as the Teams SDK, honors only Node's
+      // process-wide proxy, and OPENCLAW_PROXY_ACTIVE sends OpenClaw's guarded fetch the same
+      // way. Envoy then admits only declared CONNECT targets, including redirects, and checks
+      // their final address unless the Agent selects an upstream proxy, which owns that check.
+      // The Compute-assigned Harness and peer status routes bypass it: NO_PROXY only selects a
+      // direct connection, and default-deny NetworkPolicy still admits just those routes.
+      // HTTP_PROXY must stay unset: with it, OpenClaw installs its managed proxy and resets
+      // NO_PROXY to loopback, which cuts the Gateway off from its Harness.
+      const peers = variables.flatMap(({ name, value }) =>
+        (name === "APP_SERVER_URL" || name === "OPENCLAW_PEER_PLUGIN_STATUS_URL") &&
+        value !== undefined
+          ? [new URL(value).hostname]
+          : [],
+      );
+      variables.push(
+        { name: "NODE_USE_ENV_PROXY", value: "1" },
+        {
+          name: "NO_PROXY",
+          value: [...new Set(["localhost", "127.0.0.1", "::1", ...peers])].join(","),
+        },
+        { name: "OPENCLAW_PROXY_ACTIVE", value: "1" },
+      );
     }
     if (harness !== undefined) {
       variables.push(...harness.environment);

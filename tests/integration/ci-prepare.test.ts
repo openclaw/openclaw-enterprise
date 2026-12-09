@@ -2537,6 +2537,9 @@ if (args[0] === "pull") {
                     OCC_TEST_SLACK_SENDER_BOT_TOKEN: "xoxb-sender",
                     SLACK_APP_TOKEN: "xapp-test",
                     SLACK_BOT_TOKEN: "xoxb-test",
+                    OCC_TEST_TEAMS_APP_ID: "11111111-1111-4111-8111-111111111111",
+                    OCC_TEST_TEAMS_TENANT_ID: "22222222-2222-4222-8222-222222222222",
+                    OCC_TEST_TEAMS_APP_PASSWORD_FILE: "synthetic-teams-password-file",
                   }
                 : {}),
               OCC_DOCKER_BIN: join(root, "docker-must-not-run"),
@@ -2738,6 +2741,9 @@ if (args[0] === "pull") {
           OCC_TEST_SLACK_SENDER_BOT_TOKEN: "xoxb-sender",
           SLACK_APP_TOKEN: "xapp-test",
           SLACK_BOT_TOKEN: "xoxb-test",
+          OCC_TEST_TEAMS_APP_ID: "11111111-1111-4111-8111-111111111111",
+          OCC_TEST_TEAMS_TENANT_ID: "22222222-2222-4222-8222-222222222222",
+          OCC_TEST_TEAMS_APP_PASSWORD_FILE: "synthetic-teams-password-file",
         },
       },
       {

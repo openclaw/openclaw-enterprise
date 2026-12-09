@@ -61,8 +61,8 @@ import {
   expectReachableReason,
   holdRequests,
   login,
-  setSlackSelection,
-  slackSelectionValue,
+  setDirectorySelection,
+  directorySelectionValue,
   nativeValues,
   newPage,
   nonAuthWriteRequests,
@@ -1507,7 +1507,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
     false,
   );
   await everyone.selectOption("selected");
-  await setSlackSelection(
+  await setDirectorySelection(
     savedDialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
     "USENDER123",
   );
@@ -1522,7 +1522,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
   await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
   savedDialog = page.getByRole("dialog", { name: "Edit Slack" });
   assert.equal(
-    await slackSelectionValue(
+    await directorySelectionValue(
       savedDialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
     ),
     "USENDER123",
@@ -1550,7 +1550,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
   // An empty or wildcard allowlist must not produce a write or broaden channel access.
   await savedDialog.getByLabel("Direct-message policy").selectOption("allowlist");
   for (const invalid of ["", "*"]) {
-    await setSlackSelection(
+    await setDirectorySelection(
       savedDialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
       invalid,
     );
@@ -1571,7 +1571,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
     if (policy === "allowlist" || policy === "pairing") {
       if (policy === "pairing") {
         assert.equal(
-          await slackSelectionValue(
+          await directorySelectionValue(
             savedDialog.getByRole("combobox", {
               name: "Allowed people in direct messages",
               exact: true,
@@ -1580,7 +1580,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
           "",
         );
       }
-      await setSlackSelection(
+      await setDirectorySelection(
         savedDialog.getByRole("combobox", {
           name: "Allowed people in direct messages",
           exact: true,
@@ -1944,11 +1944,15 @@ test("Agent creation withholds Dedicated OpenClaw unless the Installation report
     await page.locator(".launch-runtime > summary").textContent(),
     "Runtime details · Embedded",
   );
-  // Slack is simply unavailable for Embedded Agents, not an error.
-  const embeddedChannelNote = page.getByText(CHANNELS_NEED_DEDICATED);
+  // Channels are simply unavailable for Embedded Agents, not an error: the Slack and Microsoft
+  // Teams cards each say so as a hint.
+  const embeddedChannelNotes = page.getByText(CHANNELS_NEED_DEDICATED);
   await openCreateTab(page, "channels");
-  await embeddedChannelNote.waitFor();
-  assert.equal(await embeddedChannelNote.getAttribute("class"), "hint");
+  await embeddedChannelNotes.first().waitFor();
+  assert.deepEqual(
+    await embeddedChannelNotes.evaluateAll((nodes) => nodes.map((node) => node.className)),
+    ["hint", "hint"],
+  );
   // Codex keeps Dedicated execution; only native OpenClaw depends on the runtime.
   await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");

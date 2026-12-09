@@ -214,7 +214,7 @@ async function smoke() {
         images.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE || images.OCC_KUBERNETES_RUNTIME_IMAGE,
         {
           credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
-          slackStandIn: true,
+          channelStandIn: true,
         },
       ),
     );

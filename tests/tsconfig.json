@@ -29,6 +29,9 @@
     "resolveJsonModule": true
   },
   "include": [
+    "helpers/teams-directory.ts",
+    "integration/teams-directory.test.ts",
+    "fixtures/teams-attachment-download.ts",
     "integration/metrics-monitoring-readiness.test.ts",
     "integration/occ-metrics-monitoring.test.ts",
     "integration/ci-prepare-advisory-cases.ts",

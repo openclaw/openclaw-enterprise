@@ -93,7 +93,7 @@ alter existing dependencies. Continue installation only after the check passes.
 
 For an existing installation, prepare the matching settings through the
 [installation change procedure](production-installation-changes.md). Saving an
-Agent's Slack settings cannot enable installation-level egress.
+Agent's channel settings cannot enable installation-level egress.
 
 ## Configure upstream proxy endpoints
 
@@ -130,8 +130,8 @@ do not widen global egress to make deployment pass.
    again.
 
 Proxy outage, certificate failure, or authentication refusal has no direct
-fallback. OCC uses a separate route for Slack validation and directory lookup.
-Check the Agent's channel connection to diagnose its proxy.
+fallback. OCC uses a separate route for channel credential validation and
+directory lookup. Check the Agent's channel connection to diagnose its proxy.
 An Agent without enabled channels creates no proxy binding or egress grant.
 
 ## Local development

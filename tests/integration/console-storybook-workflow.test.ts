@@ -319,6 +319,16 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { id: "GDEMO124", name: "incident-private" },
   ]);
   assert.deepEqual((await lookup({ query: "😀".repeat(200) })).candidates, []);
+  // Teams lookups carry the app, tenant and Team the editor searches.
+  const teamsContext = {
+    appId: "11111111-1111-4111-8111-111111111111",
+    tenantId: "22222222-2222-4222-8222-222222222222",
+    teamId: "33333333-3333-4333-8333-333333333333",
+  };
+  assert.deepEqual(
+    (await lookup({ provider: "msteams", context: teamsContext, query: "sam" })).candidates,
+    [{ id: "55555555-5555-4555-8555-555555555555", name: "Sam Rivers" }],
+  );
 
   const count = evidence.directoryResponses.length;
   async function rejected(body: unknown, message: string) {
@@ -341,6 +351,7 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { ...base, query: "😀".repeat(201) },
     { ...base, agentId, configurationId },
     { ...base, unexpected: true },
+    { ...base, provider: "discord" },
   ]) {
     await rejected(body, "Malformed channel directory preview request.");
   }

@@ -2276,6 +2276,22 @@ test(
     assert.equal(new Set(gateway.spec.listeners.map(({ port }) => port)).size, 64);
     const service = findResource(objects, "Service", "openclaw-channel-egress");
     assert.ok(service.spec.ports.every(({ port, targetPort }) => port === targetPort));
+    // The API's shared listener can reach OAuth and Graph, but has no bot
+    // connector or storage grant. Those targets belong to installed Agent bindings.
+    const occPatch = findResource(objects, "EnvoyPatchPolicy", "openclaw-channel-egress-base");
+    const listener = occPatch.spec.jsonPatches.find(({ name }) => name.endsWith("/occ"));
+    const [rbac] = listener.operation.value.filters[0].typed_config.http_filters;
+    const [permission] = rbac.typed_config.rules.policies.destinations.permissions;
+    const authorities = permission.and_rules.rules[0].or_rules.rules.map(
+      (rule) => rule.and_rules.rules[1].header.string_match.safe_regex.regex,
+    );
+    assert.deepEqual(
+      authorities.filter((regex) => /microsoft|botframework|trafficmanager|sharepoint/.test(regex)),
+      [
+        String.raw`(?i:login\.microsoftonline\.com):(?:443)`,
+        String.raw`(?i:graph\.microsoft\.com):(?:443)`,
+      ],
+    );
     const fleet = findResource(objects, "NetworkPolicy", "openclaw-channel-egress-fleet");
     assert.deepEqual(
       fleet.spec.ingress.map(({ ports }) => ports[0].port).sort((a, b) => a - b),

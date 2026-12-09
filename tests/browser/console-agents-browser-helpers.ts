@@ -114,6 +114,8 @@ export async function createSlackSourceConsoleFixture(
     defaultPresets?: unknown[];
     filesystemConfiguration?: boolean;
     computeImplementation?: string;
+    // The provider-to-Driver set for OCC and Compute; the default installs only Slack.
+    channelDrivers?: readonly { provider: string; driver: unknown }[];
     dedicatedModelDelivery?: () => "direct" | "proxy";
   } = {},
 ) {
@@ -809,9 +811,9 @@ export function nativeValues(
 }
 
 // Exercise the visible chip control rather than writing its hidden serialized value.
-export async function setSlackSelection(input: Locator, value: string) {
+export async function setDirectorySelection(input: Locator, value: string) {
   const field = input.locator("..").locator("..");
-  const remove = field.locator(".slack-directory-chip button");
+  const remove = field.locator(".channel-directory-chip button");
   while (await remove.count()) {
     await remove.first().click();
   }
@@ -824,11 +826,11 @@ export async function setSlackSelection(input: Locator, value: string) {
   }
 }
 
-export async function slackSelectionValue(input: Locator) {
+export async function directorySelectionValue(input: Locator) {
   return input
     .locator("..")
     .locator("..")
-    .locator(".slack-directory-chip")
+    .locator(".channel-directory-chip")
     .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("title")).join(", "));
 }
 

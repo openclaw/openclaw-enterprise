@@ -73,3 +73,23 @@ export const ChannelSaveUnknown = {
 };
 
 export const SlackNavigation = story("slackNavigation");
+
+export const Teams = story("teams");
+export const TeamsEditor = story("teamsEditor");
+export const TeamsInheritedChannelAccess = story("teamsInheritedChannelAccess");
+export const TeamsMissingSource = story("teamsMissingSource");
+export const TeamsUnsupported = story("teamsUnsupported");
+export const TeamsReadOnly = story("teamsReadOnly");
+export const TeamsSourcesLoading = story("teamsSourcesLoading");
+export const TeamsSaveDenied = story("teamsSaveDenied");
+export const TeamsSavePending = story("teamsSavePending");
+
+export const TeamsDirectoryChannels = story("teamsDirectoryChannels");
+export const TeamsDirectoryMembers = story("teamsDirectoryMembers");
+export const TeamsDirectoryDenied = story("teamsDirectoryDenied");
+export const TeamsDirectoryRefused = story("teamsDirectoryRefused");
+export const TeamsDirectoryNotEnabled = story("teamsDirectoryNotEnabled");
+export const TeamsDirectoryRequestRejected = story("teamsDirectoryRequestRejected");
+export const TeamsDirectoryLoading = story("teamsDirectoryLoading");
+export const TeamsDirectoryEmpty = story("teamsDirectoryEmpty");
+export const TeamsDirectoryMissingSource = story("teamsDirectoryMissingSource");
