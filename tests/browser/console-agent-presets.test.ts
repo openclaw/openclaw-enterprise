@@ -22,6 +22,7 @@ import {
   WORKSPACE_DEFAULTS_ID,
   type HarnessAuthBinding,
   type Namespace,
+  type PluginDriver,
   type Preset,
   type PresetTemplate,
   type PresetVariable,
@@ -1121,6 +1122,127 @@ test("Create Agent selects a published skill on Codex with only the OCC Plugin D
     [{ harnessId: "codex", catalog: "namespace" }],
   );
   assert.deepEqual(pathRequests(requests, "POST", catalogPath + "/details"), []);
+});
+
+test("Create Agent Preset bound to a ready API-key Source selects published Namespace skills and hides hosted apps", async (t) => {
+  const archiveBase64 = await importedPluginPackage(t, "fixed preset marker", {
+    executable: false,
+  });
+
+  async function setupFixedApiKeyPreset(
+    st: TestContext,
+    pluginDrivers: readonly PluginDriver[],
+    publishSkill: boolean,
+  ) {
+    const fixture = await createConsoleAppFixture(st);
+    await fixture.bootstrap();
+    fixture.controller.installPluginDrivers(pluginDrivers);
+    const namespace = await fixture.createNamespace("Fixed API-key Preset skills", { ready: true });
+    const compute = createTestKubernetesComputeDriver("compute-fixed-api-key-preset");
+    fixture.controller.registerDriver(compute);
+    fixture.controller.selectDriver("compute", compute.id);
+    const apiKeySource = await fixture.createStaticSource(
+      namespace.id,
+      "Fixed OpenAI API key",
+      "sk-fixed-preset-key",
+      "openai",
+    );
+    const preset = await createPreset(fixture, namespace.id, {
+      name: "Dedicated Codex API-key Preset",
+      template: {
+        agent: {
+          name: "Fixed API-key Codex Agent",
+          executionMode: "dedicated",
+          harnessAuth: { method: "credential_source", sourceId: apiKeySource.id },
+        },
+        configuration: { values: nativeValues("fixed-api-key-preset", { harnessId: "codex" }) },
+      },
+    });
+    let digest = "";
+    if (publishSkill) {
+      const releases = `/namespaces/${namespace.id}/plugin-releases`;
+      const preview = await fixture.request("POST", releases + "/preview", {
+        body: { archiveBase64 },
+      });
+      const inspected = fixture.fixtureResponse(
+        preview,
+        200,
+        PluginPackagePreviewResponse,
+        "preview skill for fixed API-key Preset",
+      ).data;
+      digest = inspected.digest;
+      const publish = await fixture.request("POST", releases, {
+        body: { archiveBase64, digest, archiveSha256: inspected.archiveSha256 },
+      });
+      assert.equal(publish.status, 200, JSON.stringify(publish.body));
+    }
+    return { fixture, namespace, preset, digest };
+  }
+
+  for (const [label, codexDriver] of [
+    ["hosted Codex catalog", () => new CodexPluginDriver()],
+    ["curated Codex catalog", () => new CodexPluginDriver({ catalogSource: "openai-curated" })],
+  ] as const) {
+    await t.test(label, async (st) => {
+      const { fixture, namespace, preset, digest } = await setupFixedApiKeyPreset(
+        st,
+        [new OCCPluginDriver(), codexDriver()],
+        true,
+      );
+      const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+      const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
+      const { page } = await newPage(st, fixture);
+      const requests = apiRequests(page, fixture.origin);
+      await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+      await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+      await page.getByRole("button", { name: "Use Preset" }).click();
+      await openCreateTab(page, "plugins");
+      await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+      await dialog.getByRole("button", { name: title, exact: true }).click();
+      assert.equal(await dialog.getByRole("button", { name: "Linear", exact: true }).count(), 0);
+      await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+      assert.equal(await dialog.getByLabel(`Enable ${title}`, { exact: true }).isChecked(), true);
+      const policies = dialog.getByRole("group", { name: "Plugin policies" });
+      assert.equal(
+        await policies.getByRole("combobox", { name: /require approval for/i }).isDisabled(),
+        true,
+      );
+      await dialog.getByRole("button", { name: "Done", exact: true }).click();
+      assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+        ["occ-import:" + digest]: { enabled: true },
+      });
+      assert.deepEqual(
+        pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
+        [{ harnessId: "codex", catalog: "namespace" }],
+      );
+      assert.deepEqual(pathRequests(requests, "POST", catalogPath + "/details"), []);
+    });
+  }
+
+  await t.test(
+    "native Codex driver only disables browsing for fixed API-key Preset",
+    async (st) => {
+      const { fixture, namespace, preset } = await setupFixedApiKeyPreset(
+        st,
+        [new CodexPluginDriver({ catalogSource: "openai-curated" })],
+        false,
+      );
+      const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
+      const { page } = await newPage(st, fixture);
+      const requests = apiRequests(page, fixture.origin);
+      await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+      await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+      await page.getByRole("button", { name: "Use Preset" }).click();
+      await openCreateTab(page, "plugins");
+      await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+      await dialog.getByText(/Codex plugins need a ChatGPT login/).waitFor();
+      assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
+      assert.equal(await dialog.getByRole("button", { name: "Linear", exact: true }).count(), 0);
+      assert.deepEqual(pathRequests(requests, "POST", catalogPath), []);
+    },
+  );
 });
 
 test("Create Agent browses the Codex catalog and discards its selections when switching to OpenClaw", async (t) => {

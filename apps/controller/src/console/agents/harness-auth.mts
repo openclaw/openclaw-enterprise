@@ -79,6 +79,33 @@ export type ModelSourcePurpose =
   | "interceptor-api-key";
 
 type ModelCredentialMethod = "api_key" | "codex_pat" | "oauth";
+export type CodexHostedCredential = "api_key" | "codex_account";
+
+/** Mirror OCC's Codex login classification from authoritative Credential Source metadata. */
+export function classifyCodexModelSource(
+  source: CredentialSourceSummary,
+  delivery: ModelDeliveryCapabilities["dedicatedModelDelivery"],
+): CodexHostedCredential | undefined {
+  if (source.state !== "ready") {
+    return undefined;
+  }
+  if (
+    (source.type === "oauth2-refresh-token" && source.oauthConsentKind === "builtin_codex") ||
+    (source.type === "static" && source.modelPreset === "codex-pat")
+  ) {
+    return "codex_account";
+  }
+  if (source.type !== "static" || source.connectionTemplateId !== undefined) {
+    return undefined;
+  }
+  if (delivery === "proxy") {
+    return source.modelPreset === "openai" ? "api_key" : undefined;
+  }
+  if (delivery === "interceptor") {
+    return source.modelPreset === undefined ? "api_key" : undefined;
+  }
+  return "api_key";
+}
 
 /** Console selection and enrollment follow the Installation-selected model delivery profile. */
 export function modelCredentialPolicy(

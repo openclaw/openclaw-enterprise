@@ -71,6 +71,7 @@ export function createCredentialSourcePicker<Criteria>(
     listFailure(cause: unknown): string;
     addNew?: { label: string; initial?: boolean };
     onChange(source: CredentialSourceReference | null): void;
+    onLoaded?(): void;
   },
 ) {
   const addNewValue = "new";
@@ -197,6 +198,7 @@ export function createCredentialSourcePicker<Criteria>(
       showListStatus();
       retry.textContent = `Refresh ${listLabel}`;
       retry.hidden = false;
+      options.onLoaded?.();
     } catch (error) {
       if (!context.isCurrent()) {
         return;

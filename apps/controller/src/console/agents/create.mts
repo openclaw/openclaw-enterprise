@@ -50,6 +50,7 @@ import {
   CODEX_SOURCE_DESTINATION_HINT,
   STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
+  classifyCodexModelSource,
   configuredHarnessId,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
@@ -58,6 +59,10 @@ import {
   modelSourceProvider,
   type ModelDeliveryCapabilities,
 } from "./harness-auth.mjs";
+import {
+  readCredentialSourceMetadata,
+  type CredentialSourceSummary,
+} from "../credential-source-metadata.mjs";
 import {
   createCredentialSourcePicker,
   staticCredentialSourceSelection,
@@ -1323,6 +1328,9 @@ function renderAgentForm(
       feedback.textContent = "";
       updateControls();
     },
+    onLoaded() {
+      syncPluginCatalog();
+    },
   });
   const modelSourceHint = element("p", { className: "hint", hidden: true });
   const oauthLogin = createDeviceLogin({
@@ -1879,9 +1887,49 @@ function renderAgentForm(
     { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
   let pluginHarness = harness.value;
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
+  let capabilitiesPending = true;
+  let presetModelSourceState: "idle" | "loading" | "loaded" | "failed" = "idle";
+  let presetModelSourceSummary: CredentialSourceSummary | undefined;
+  let savedCredentialSourceSummary: CredentialSourceSummary | undefined;
   let pluginCatalog: NonNullable<InstallationCapabilities["pluginCatalogs"]>[number] | undefined;
-  const apiKeyCodex = () =>
-    harness.value === "codex" && (binding?.method ?? authMethod.value) === "api_key";
+  const checkingPresetModelSource = () =>
+    Boolean(presetModelSource) &&
+    harness.value === "codex" &&
+    mode.value === "dedicated" &&
+    (presetModelSourceState === "loading" ||
+      (presetModelSourceState === "idle" && capabilitiesPending));
+  function effectiveCodexLogin() {
+    if (harness.value !== "codex") {
+      return undefined;
+    }
+    const delivery = installationCapabilities?.dedicatedModelDelivery;
+    if (presetModelSource) {
+      if (checkingPresetModelSource()) {
+        return "checking" as const;
+      }
+      return presetModelSourceSummary
+        ? classifyCodexModelSource(presetModelSourceSummary, delivery)
+        : undefined;
+    }
+    if (binding?.method === "codex_pat") {
+      return "codex_account" as const;
+    }
+    const selectedSummary =
+      savedCredentialSource !== undefined
+        ? savedCredentialSourceSummary
+        : modelSourcePicker.summary;
+    if (selectedSummary) {
+      return classifyCodexModelSource(selectedSummary, delivery);
+    }
+    if (authMethod.value === "api_key") {
+      return "api_key" as const;
+    }
+    if (authMethod.value === "codex_pat" || authMethod.value === "device_login") {
+      return "codex_account" as const;
+    }
+    return undefined;
+  }
+  const apiKeyCodex = () => effectiveCodexLogin() === "api_key";
   function catalogForDraft() {
     const catalogs = installationCapabilities?.pluginCatalogs;
     const native = catalogs?.find(({ harnessId }) => harnessId === harness.value);
@@ -1910,7 +1958,11 @@ function renderAgentForm(
     harness.value === "codex" &&
     pluginCatalog?.pluginPolicies.driver.implementation === "occ/openclaw-plugin";
   function discoveryCredential() {
-    if (catalogUnavailable || (apiKeyCodex() && !namespaceSkills())) {
+    if (
+      catalogUnavailable ||
+      checkingPresetModelSource() ||
+      (apiKeyCodex() && !namespaceSkills())
+    ) {
       return null;
     }
     if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
@@ -1925,7 +1977,17 @@ function renderAgentForm(
     ) {
       return null;
     }
+    if (
+      presetModelSource &&
+      presetModelSourceState === "loaded" &&
+      effectiveCodexLogin() !== "codex_account"
+    ) {
+      return null;
+    }
     if (savedCredentialSource !== undefined) {
+      if (savedCredentialSourceSummary && effectiveCodexLogin() !== "codex_account") {
+        return null;
+      }
       return {
         credentialSource: {
           kind: "credential_source" as const,
@@ -1933,6 +1995,9 @@ function renderAgentForm(
           id: savedCredentialSource.id,
         },
       };
+    }
+    if (modelSourcePicker.summary && effectiveCodexLogin() !== "codex_account") {
+      return null;
     }
     const source = boundSource ?? modelCredentialSource;
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
@@ -2001,6 +2066,7 @@ function renderAgentForm(
     input: plugins,
     canDiscover: () => Boolean(discoveryCredential()),
     namespaceSkills,
+    isCheckingCapabilities: checkingPresetModelSource,
     canPrefetch: () =>
       !namespaceSkills() && pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
     isPending: () => pending,
@@ -2026,11 +2092,16 @@ function renderAgentForm(
     renderAccountConnection: (slot, stage) =>
       pluginConnectionControl(context, slot, draftConnection, stage),
     unavailableMessage: () => {
+      if (checkingPresetModelSource()) {
+        return "Checking plugin catalog availability…";
+      }
       if (catalogUnavailable) {
         return "This Installation has no plugin catalog for the selected Harness.";
       }
       return apiKeyCodex()
-        ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
+        ? binding?.method === "credential_source"
+          ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Start without a Preset to choose Service Accounts or ChatGPT OAuth."
+          : "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
         : pluginDiscoveryCredential === "none"
           ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
           : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
@@ -2066,7 +2137,56 @@ function renderAgentForm(
       defaultApprovers.refreshValue();
     }
   }
+  function ensurePresetModelSource() {
+    if (
+      !presetModelSource ||
+      presetModelSourceState !== "idle" ||
+      harness.value !== "codex" ||
+      mode.value !== "dedicated"
+    ) {
+      return;
+    }
+    presetModelSourceState = "loading";
+    const sourcePath = `${namespacePath(namespaceId)}/credential-sources/${encodeURIComponent(presetModelSource.id)}`;
+    void request(sourcePath).then(
+      (response) => {
+        if (!context.isCurrent()) {
+          return;
+        }
+        const summary = readCredentialSourceMetadata(response, namespaceId);
+        if (summary?.id === presetModelSource.id) {
+          presetModelSourceSummary = summary;
+          presetModelSourceState = "loaded";
+        } else {
+          presetModelSourceSummary = undefined;
+          presetModelSourceState = "failed";
+        }
+        syncPluginCatalog();
+      },
+      (cause: unknown) => {
+        if (!context.isCurrent()) {
+          return;
+        }
+        if (requestFailure(cause).status === 401) {
+          context.onExpired();
+          return;
+        }
+        presetModelSourceSummary = undefined;
+        presetModelSourceState = "failed";
+        syncPluginCatalog();
+      },
+    );
+  }
+  function syncPluginCatalog() {
+    if (pluginCatalog !== catalogForDraft()) {
+      resetPluginDiscovery();
+      return;
+    }
+    applyPluginCapabilities();
+    pluginDiscovery.update();
+  }
   function resetPluginDiscovery() {
+    ensurePresetModelSource();
     const changedHarness = pluginHarness !== harness.value;
     if (changedHarness) {
       pluginHarness = harness.value;
@@ -3896,6 +4016,7 @@ function renderAgentForm(
     });
     apiKey.value = "";
     savedCredentialSource = createdStaticSource(response, namespaceId, sourceName, preset);
+    savedCredentialSourceSummary = readCredentialSourceMetadata(response, namespaceId) ?? undefined;
     modelSourcePicker.setCurrent(savedCredentialSource);
     return savedCredentialSource;
   }
@@ -3989,6 +4110,7 @@ function renderAgentForm(
   }
   renderChannelEditor();
   async function loadInstallationCapabilities() {
+    capabilitiesPending = true;
     capabilityDiscoveryDone = false;
     capabilityDiscoveryFailed = false;
     capabilityDiscoveryDenied = false;
@@ -4030,6 +4152,7 @@ function renderAgentForm(
         await settleRefusedCapabilities();
         return;
       }
+      capabilitiesPending = false;
       capabilityStatus.textContent = `Installation capabilities unavailable. ${message(error)} Retry before creating an Agent.`;
     } finally {
       if (context.isCurrent()) {
@@ -4039,6 +4162,8 @@ function renderAgentForm(
   }
   function applyCapabilities(capabilities: InstallationCapabilities | undefined) {
     installationCapabilities = capabilities;
+    capabilitiesPending = false;
+    ensurePresetModelSource();
     applyPluginCapabilities();
     nativeAdminAvailable = capabilities?.nativeAdmin === true;
     nativeWorkersAvailable = capabilities?.nativeWorkers !== undefined;
@@ -4088,11 +4213,14 @@ function renderAgentForm(
       return;
     }
     if (permissionsUnknown) {
+      capabilitiesPending = false;
       showAccess("warning", PERMISSIONS_UNREAD);
     } else if (!savedCredentialSource && !savedConfiguration && !savedAgent) {
+      capabilitiesPending = false;
       context.permissions = namespacePermissions;
       renderCreateAgent(context);
     } else {
+      capabilitiesPending = false;
       showAccess("danger", agentCreateDenied(namespacePermissions));
       // The block above gives the reason; the held repository line no longer waits for anything.
       repositories.refuse();
@@ -4102,6 +4230,7 @@ function renderAgentForm(
   // needs. If discovery fails, the member can retry this scoped read without retrying an
   // Installation read they are not allowed to perform. Admission remains authoritative.
   async function loadNamespaceCapabilities() {
+    capabilitiesPending = true;
     namespaceCapabilityFailure = undefined;
     capabilityStatus.textContent = "";
     updateControls();
@@ -4122,6 +4251,7 @@ function renderAgentForm(
         context.onExpired();
         return;
       }
+      capabilitiesPending = false;
       namespaceCapabilityFailure = `Agent capabilities unavailable. ${message(error)} Retry the capability check before enrolling a credential.`;
     } finally {
       if (context.isCurrent()) {
