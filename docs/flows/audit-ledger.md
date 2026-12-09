@@ -230,8 +230,8 @@ respects retained denies and returns no content.
 
 Helm waits for the reader's TCP listener. `archive-storage.mjs` closes it on termination.
 `apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume` checks identity under lock.
-`createArchiveWriter` links synced files atomically. [Publication](audit-archive.md) isolates
-the read-only reader and maintains cleanup during pauses. `fetchArchiveStatus` validates
+`createArchiveWriter` links synced files atomically. [Publication](audit-archive.md) runs in
+the writer container and keeps cleanup during pauses. `fetchArchiveStatus` validates
 capacity and timestamps, preserving progress across faults. `ArchiveCapacitySamples`
 retains one sample. `handleAuditPolicyOperation` reauthorizes after I/O.
 
@@ -253,6 +253,8 @@ retains one sample. `handleAuditPolicyOperation` reauthorizes after I/O.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 20:27: Keep the publishing writer and the reader in one Pod.
 
 - 2026-12-09 10:02: Preserve reader readiness during publication. (authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d - 8328e85020494cb32cfd2e89ebe6a6aca37eb5f1)
 

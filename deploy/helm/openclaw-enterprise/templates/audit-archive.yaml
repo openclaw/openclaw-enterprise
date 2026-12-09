@@ -1,110 +1,6 @@
-{{- define "openclaw.auditArchive.podSpec" -}}
-{{- $root := .root -}}
-{{- $publication := $root.Values.auditArchive.publication.enabled -}}
-{{- $roles := list "writer" "reader" -}}
-{{- if .role -}}{{- $roles = list .role -}}{{- end -}}
-automountServiceAccountToken: false
-restartPolicy: Always
-securityContext:
-  {{- include "openclaw.podSecurity" $root | nindent 2 }}
-  fsGroupChangePolicy: OnRootMismatch
-{{- with $root.Values.controlPlane.nodeSelector }}
-nodeSelector:
-  {{- toYaml . | nindent 2 }}
-{{- end }}
-{{- if and $publication (eq .role "reader") }}
-affinity:
-  podAffinity:
-    requiredDuringSchedulingIgnoredDuringExecution:
-      - labelSelector:
-          matchLabels:
-            app.kubernetes.io/instance: {{ $root.Release.Name | quote }}
-            app.kubernetes.io/component: audit-archive
-            openclaw.dev/archive-role: writer
-        topologyKey: kubernetes.io/hostname
-{{- end }}
-containers:
-  {{- range $role := $roles }}
-  - name: {{ $role }}
-    image: {{ $root.Values.images.controller | quote }}
-    {{- if eq $role "writer" }}
-    command: ["/bin/sh"]
-    args: [apps/controller/src/archive-writer-lock.sh]
-    {{- else }}
-    args: [apps/controller/src/archive-storage.mjs, reader]
-    {{- end }}
-    securityContext:
-      {{- include "openclaw.containerSecurity" $root | nindent 6 }}
-    resources:
-      {{- toYaml $root.Values.resources | nindent 6 }}
-    env:
-      - name: OCC_AUDIT_ARCHIVE_LOCATION_ID
-        value: {{ $root.Values.auditArchive.locationId | quote }}
-      - name: OCC_AUDIT_ARCHIVE_OWNER
-        value: {{ printf "%s/%s/%s" $root.Release.Namespace $root.Release.Name (include "openclaw.auditArchive.claim" $root) | quote }}
-      - name: OCC_AUDIT_ARCHIVE_DIRECTORY
-        value: /var/lib/openclaw/audit-archive
-      {{- if and $publication (eq $role "writer") }}
-      - name: OCC_AUDIT_ARCHIVE_PUBLISH
-        value: "true"
-      - name: OCC_AUDIT_ARCHIVE_PAUSED
-        value: {{ $root.Values.auditArchive.publication.paused | quote }}
-      - name: OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS
-        value: {{ $root.Values.auditArchive.publication.minimumAgeSeconds | quote }}
-      - name: OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT
-        value: {{ $root.Values.auditArchive.publication.pressurePercent | quote }}
-      {{- include "openclaw.secretEnv" (dict "name" "OCC_AUDIT_ARCHIVE_DATABASE_URL" "secretName" $root.Values.auditArchive.publication.databaseSecretName "key" $root.Values.auditArchive.publication.databaseUrlKey) | nindent 6 }}
-      {{- else if and $publication (eq $role "reader") }}
-      - name: OCC_AUDIT_ARCHIVE_REMOTE_WRITER
-        value: "true"
-      {{- end }}
-    volumeMounts:
-      - name: archive
-        mountPath: /var/lib/openclaw/audit-archive
-        readOnly: {{ eq $role "reader" }}
-      {{- if and $publication (eq $role "writer") $root.Values.database.caSecretName }}
-      - name: database-ca
-        mountPath: {{ $root.Values.database.caMountPath | quote }}
-        readOnly: true
-      {{- end }}
-    {{- if eq $role "reader" }}
-    ports:
-      - name: status
-        containerPort: 8080
-    # The reader must serve status even when the writer or disk is unavailable.
-    readinessProbe:
-      tcpSocket:
-        port: status
-      periodSeconds: 2
-    {{- else if $publication }}
-    ports:
-      - name: writer-status
-        containerPort: 8081
-    {{- end }}
-  {{- end }}
-{{- $mountClaim := or $root.Values.auditArchive.existingClaim (eq .role "reader") }}
-{{- $useCA := and $publication (eq .role "writer") $root.Values.database.caSecretName }}
-{{- if or $mountClaim $useCA }}
-volumes:
-  {{- if $mountClaim }}
-  - name: archive
-    persistentVolumeClaim:
-      claimName: {{ include "openclaw.auditArchive.claim" $root | quote }}
-  {{- end }}
-  {{- if $useCA }}
-  - name: database-ca
-    secret:
-      secretName: {{ $root.Values.database.caSecretName | quote }}
-      items:
-        - key: {{ $root.Values.database.caKey | quote }}
-          path: {{ $root.Values.database.caKey | quote }}
-  {{- end }}
-{{- end }}
-{{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . }}
 {{- $archive := .Values.auditArchive }}
 {{- $publication := $archive.publication.enabled }}
-{{- $readerComponent := ternary "audit-archive-reader" "audit-archive" $publication }}
 {{- $labels := include "openclaw.labels" (dict "root" . "component" "audit-archive") }}
 apiVersion: apps/v1
 kind: StatefulSet
@@ -152,39 +48,85 @@ spec:
     metadata:
       labels:
         {{- $labels | nindent 8 }}
-        {{- if $publication }}
-        openclaw.dev/archive-role: writer
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Always
+      securityContext:
+        {{- include "openclaw.podSecurity" . | nindent 8 }}
+        fsGroupChangePolicy: OnRootMismatch
+      {{- with .Values.controlPlane.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        {{- range $role := list "writer" "reader" }}
+        - name: {{ $role }}
+          image: {{ $.Values.images.controller | quote }}
+          {{- if eq $role "writer" }}
+          command: ["/bin/sh"]
+          args: [apps/controller/src/archive-writer-lock.sh]
+          {{- else }}
+          args: [apps/controller/src/archive-storage.mjs, reader]
+          {{- end }}
+          securityContext:
+            {{- include "openclaw.containerSecurity" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.resources | nindent 12 }}
+          env:
+            - name: OCC_AUDIT_ARCHIVE_LOCATION_ID
+              value: {{ $.Values.auditArchive.locationId | quote }}
+            - name: OCC_AUDIT_ARCHIVE_OWNER
+              value: {{ printf "%s/%s/%s" $.Release.Namespace $.Release.Name (include "openclaw.auditArchive.claim" $) | quote }}
+            - name: OCC_AUDIT_ARCHIVE_DIRECTORY
+              value: /var/lib/openclaw/audit-archive
+            {{- if and $publication (eq $role "writer") }}
+            - name: OCC_AUDIT_ARCHIVE_PUBLISH
+              value: "true"
+            - name: OCC_AUDIT_ARCHIVE_PAUSED
+              value: {{ $archive.publication.paused | quote }}
+            - name: OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS
+              value: {{ $archive.publication.minimumAgeSeconds | quote }}
+            - name: OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT
+              value: {{ $archive.publication.pressurePercent | quote }}
+            {{- include "openclaw.secretEnv" (dict "name" "OCC_AUDIT_ARCHIVE_DATABASE_URL" "secretName" $archive.publication.databaseSecretName "key" $archive.publication.databaseUrlKey) | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: archive
+              mountPath: /var/lib/openclaw/audit-archive
+              readOnly: {{ eq $role "reader" }}
+            {{- if and $publication (eq $role "writer") $.Values.database.caSecretName }}
+            - name: database-ca
+              mountPath: {{ $.Values.database.caMountPath | quote }}
+              readOnly: true
+            {{- end }}
+          {{- if eq $role "reader" }}
+          ports:
+            - name: status
+              containerPort: 8080
+          # The reader must serve status even when the writer or disk is unavailable.
+          readinessProbe:
+            tcpSocket:
+              port: status
+            periodSeconds: 2
+          {{- end }}
         {{- end }}
-    spec:
-      {{- include "openclaw.auditArchive.podSpec" (dict "root" . "role" (ternary "writer" "" $publication)) | nindent 6 }}
-{{- if $publication }}
-{{- /* NetworkPolicy applies to Pods. Keep the reader outside the writer's database policy. */}}
-{{- $readerLabels := include "openclaw.labels" (dict "root" . "component" $readerComponent) }}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: openclaw-enterprise-audit-archive-reader
-  labels:
-    {{- $readerLabels | nindent 4 }}
-spec:
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: openclaw-enterprise
-      app.kubernetes.io/instance: {{ .Release.Name | quote }}
-      app.kubernetes.io/component: {{ $readerComponent }}
-  template:
-    metadata:
-      labels:
-        {{- $readerLabels | nindent 8 }}
-        openclaw.dev/archive-role: reader
-    spec:
-      {{- include "openclaw.auditArchive.podSpec" (dict "root" . "role" "reader") | nindent 6 }}
-{{- end }}
-{{- /* Keep the existing status Service's allocated cluster IP on upgrade. */}}
+      {{- $databaseCA := and $publication .Values.database.caSecretName }}
+      {{- if or $archive.existingClaim $databaseCA }}
+      volumes:
+        {{- if $archive.existingClaim }}
+        - name: archive
+          persistentVolumeClaim:
+            claimName: {{ $archive.existingClaim | quote }}
+        {{- end }}
+        {{- if $databaseCA }}
+        - name: database-ca
+          secret:
+            secretName: {{ .Values.database.caSecretName | quote }}
+            items:
+              - key: {{ .Values.database.caKey | quote }}
+                path: {{ .Values.database.caKey | quote }}
+        {{- end }}
+      {{- end }}
 {{- range $headless := list false true }}
 ---
 apiVersion: v1
@@ -201,20 +143,11 @@ spec:
   selector:
     app.kubernetes.io/name: openclaw-enterprise
     app.kubernetes.io/instance: {{ $.Release.Name | quote }}
-    app.kubernetes.io/component: {{ ternary "audit-archive" $readerComponent $headless }}
-    {{- if $publication }}
-    openclaw.dev/archive-role: {{ ternary "writer" "reader" $headless }}
-    {{- end }}
+    app.kubernetes.io/component: audit-archive
   ports:
-    {{- if and $publication $headless }}
-    - name: writer-status
-      port: 8081
-      targetPort: writer-status
-    {{- else }}
     - name: status
       port: 8080
       targetPort: status
-    {{- end }}
 {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -228,7 +161,7 @@ spec:
     matchLabels:
       app.kubernetes.io/name: openclaw-enterprise
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
-      app.kubernetes.io/component: {{ $readerComponent }}
+      app.kubernetes.io/component: audit-archive
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -242,73 +175,6 @@ spec:
           port: 8080
 {{- if $publication }}
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: openclaw-enterprise-audit-archive-writer
-  labels:
-    {{- $labels | nindent 4 }}
-spec:
-  type: ClusterIP
-  selector:
-    app.kubernetes.io/name: openclaw-enterprise
-    app.kubernetes.io/instance: {{ .Release.Name | quote }}
-    app.kubernetes.io/component: audit-archive
-    openclaw.dev/archive-role: writer
-  ports:
-    - name: writer-status
-      port: 8081
-      targetPort: writer-status
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: openclaw-enterprise-audit-archive-writer-ingress
-  labels:
-    {{- $labels | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name | quote }}
-      app.kubernetes.io/component: audit-archive
-      openclaw.dev/archive-role: writer
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name | quote }}
-              app.kubernetes.io/component: {{ $readerComponent }}
-              openclaw.dev/archive-role: reader
-      ports:
-        - protocol: TCP
-          port: 8081
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: openclaw-enterprise-audit-archive-reader-egress
-  labels:
-    {{- $labels | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name | quote }}
-      app.kubernetes.io/component: {{ $readerComponent }}
-      openclaw.dev/archive-role: reader
-  policyTypes: [Egress]
-  egress:
-    {{- include "openclaw.networkPolicy.dnsEgress" . | nindent 4 }}
-    - to:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name | quote }}
-              app.kubernetes.io/component: audit-archive
-              openclaw.dev/archive-role: writer
-      ports:
-        - protocol: TCP
-          port: 8081
----
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -318,9 +184,9 @@ metadata:
 spec:
   podSelector:
     matchLabels:
+      app.kubernetes.io/name: openclaw-enterprise
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
       app.kubernetes.io/component: audit-archive
-      openclaw.dev/archive-role: writer
   policyTypes: [Egress]
   egress:
     {{- include "openclaw.networkPolicy.dnsEgress" . | nindent 4 }}

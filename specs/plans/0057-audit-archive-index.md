@@ -192,5 +192,7 @@ non-superuser creator.
   the delivery record.
 - 2026-12-09 08:37 UTC: renumbered the archive migration to
   `0138_audit_archive.sql` after main gained migrations 0135 to 0137.
+- 2026-12-09 20:28 UTC: with publication enabled the writer and the reader stay
+  in the one archive Pod, and Argo CD installations may publish.
 - 2026-12-09 20:30 UTC: the app role may run `occ.audit_archive_settled()`, so a purge
   status shows `AUDIT_ARCHIVE_NOT_SETTLED` while it waits for the archive.

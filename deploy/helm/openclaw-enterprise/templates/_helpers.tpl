@@ -250,7 +250,6 @@ true
 {{- if and $archive.publication.paused (not $archive.publication.enabled) -}}{{- fail "pausing archive publication requires keeping the cleanup worker enabled" -}}{{- end -}}
 {{- if $archive.publication.enabled -}}
 {{- if not $archive.enabled -}}{{- fail "archive publication requires auditArchive.enabled=true" -}}{{- end -}}
-{{- if .Values.installation.argoCD -}}{{- fail "archive publication needs Helm upgrade checks to retain cleanup" -}}{{- end -}}
 {{- include "openclaw.validateResourceName" (dict "label" "auditArchive.publication.databaseSecretName" "value" $archive.publication.databaseSecretName) -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "auditArchive.publication.databaseUrlKey" "value" $archive.publication.databaseUrlKey) -}}
 {{- if eq $archive.publication.databaseSecretName .Values.database.secretName -}}{{- fail "archive writer database credentials require a dedicated Secret" -}}{{- end -}}
@@ -259,21 +258,10 @@ true
 {{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $archive.publication.pressurePercent))) (gt (int64 $archive.publication.pressurePercent) 100) -}}{{- fail "auditArchive.publication.pressurePercent must be between 1 and 100" -}}{{- end -}}
 {{- end -}}
 {{- if and .Release.IsUpgrade (not (and (kindIs "map" $archive) $archive.enabled $archive.publication.enabled)) -}}
-{{- /* Keep the cleanup worker if either the current or legacy installation shows publication. */ -}}
-{{- $name := "openclaw-enterprise-audit-archive" -}}
-{{- $set := lookup "apps/v1" "StatefulSet" .Release.Namespace $name | default dict -}}
-{{- $previous := dig "data" dict (lookup "v1" "ConfigMap" .Release.Namespace $name | default dict) -}}
-{{- $annotations := dig "metadata" "annotations" dict $set -}}
-{{- $labels := dig "spec" "template" "metadata" "labels" dict $set -}}
-{{- $writer := lookup "v1" "Service" .Release.Namespace (printf "%s-writer" $name) -}}
-{{- $reader := lookup "v1" "Service" .Release.Namespace $name | default dict -}}
-{{- $selector := dig "spec" "selector" dict $reader -}}
-{{- $marker := "openclaw.dev/archive-publication" -}}
-{{- if or $writer (eq (index $annotations $marker) "true") (eq $previous.publicationEnabled "true") -}}
+{{- /* An accepted purge completes only after the writer removes its events from the volume. */ -}}
+{{- $set := lookup "apps/v1" "StatefulSet" .Release.Namespace "openclaw-enterprise-audit-archive" | default dict -}}
+{{- if eq (dig "metadata" "annotations" "openclaw.dev/archive-publication" "" $set) "true" -}}
   {{- fail "archive publication cannot be disabled; keep the cleanup worker enabled and pause publication" -}}
-{{- end -}}
-{{- if or (and (hasKey $annotations $marker) (ne (index $annotations $marker) "false")) (and (hasKey $previous "publicationEnabled") (ne $previous.publicationEnabled "false")) (hasKey $labels "openclaw.dev/archive-role") (hasKey $selector "openclaw.dev/archive-role") (and (hasKey $previous "claim") (not (hasKey $previous "publicationEnabled")) (not $reader)) -}}
-  {{- fail "archive publication state is uncertain; retain the cleanup worker by enabling and pausing publication" -}}
 {{- end -}}
 {{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . -}}

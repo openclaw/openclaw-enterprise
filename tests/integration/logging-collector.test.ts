@@ -171,14 +171,6 @@ test(
   "native Collector exports only bounded archive-writer health diagnostics",
   { skip: selected ? false : "Prepare the logging-collector lane.", timeout: 180_000 },
   async (t) => {
-    const kubernetes = await readCollectorYaml("kubernetes.yaml");
-    const metadata = asRecord(asRecord(kubernetes.processors)?.k8sattributes);
-    const labels = asRecord(metadata?.extract)?.labels;
-    assert.ok(Array.isArray(labels));
-    assert.deepEqual(
-      labels.find((label) => asRecord(label)?.tag_name === "occ.archive_role"),
-      { tag_name: "occ.archive_role", key: "openclaw.dev/archive-role", from: "pod" },
-    );
     const fixture = await collectorFixture(t, "archive-health");
     const receiver = await startKubernetesProcessors(fixture);
     const canary = `private-${fixture.suffix}`;
@@ -202,17 +194,17 @@ test(
     assert.equal(safe.severity, "WARN");
     assert.equal(JSON.stringify(safe).includes(canary), false);
     assert.equal(safe.pendingEvents, undefined);
-    const resource = (component: string, role: string) => ({
+    const resource = (component: string, container: string) => ({
       attributes: Object.entries({
         "occ.application": "openclaw-enterprise",
         "occ.component": component,
-        "occ.archive_role": role,
+        "k8s.container.name": container,
         "k8s.pod.uid": `pod-${randomUUID()}`,
         "openclaw.namespace.id": `ns_${randomUUID()}`,
       }).map(([key, value]) => ({ key, value: { stringValue: value } })),
     });
-    const logs = (component: string, role: string, records: Record<string, unknown>[]) => ({
-      resource: resource(component, role),
+    const logs = (component: string, container: string, records: Record<string, unknown>[]) => ({
+      resource: resource(component, container),
       scopeLogs: [
         {
           logRecords: records.map((record) => ({

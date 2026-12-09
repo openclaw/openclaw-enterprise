@@ -1,6 +1,6 @@
 ---
 created: "2026-12-08"
-updated: "2026-12-08"
+updated: "2026-12-09"
 last_updated_session: "authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27"
 ---
 
@@ -8,7 +8,7 @@ last_updated_session: "authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27"
 
 ## Overview
 
-The opt-in archive writer copies committed audit metadata from PostgreSQL to Parquet segment files on the private archive volume. PostgreSQL records which segment holds which event and keeps every original row. The API and the Agent worker still read PostgreSQL and do not mount the volume. The StatefulSet runs the writer. A separate Deployment runs the read-only status reader on the same node without database access.
+The opt-in archive writer copies committed audit metadata from PostgreSQL to Parquet segment files on the private archive volume. PostgreSQL records which segment holds which event and keeps every original row. The API and the Agent worker still read PostgreSQL and do not mount the volume. The writer and the read-only status reader are two containers of the one archive StatefulSet Pod; only the writer container gets the database URL.
 
 When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer removes that event's bytes from the volume. A purge completes only after that removal.
 
@@ -19,7 +19,7 @@ When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer
 - Source: `packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker`
 - Source: `packages/occ/src/state/audit-archive-segment.ts:encodeArchiveSegment`
 - Source: `migrations/0138_audit_archive.sql`
-- Assumptions: the operator has provisioned the `occ_archive_writer` role and its Secret, and the migrator has run `occ.provision_audit_archive_writer()`. See [archive settings](../reference/settings/audit-archive.md).
+- Assumptions: the operator has provisioned the `occ_archive_writer` role and its Secret, and a database administrator has run `occ.provision_audit_archive_writer()` as the migration role on this database. See [archive settings](../reference/settings/audit-archive.md).
 
 ## Flow
 
@@ -98,6 +98,8 @@ On restart, `packages/occ/src/state/postgres-audit-archive.ts:discard` removes a
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 20:27: Keep the writer and the reader in the one archive Pod with publication enabled; provisioning the writer is a manual step.
 
 - 2026-12-08 20:35: Trace the writer lock and isolated reader on the retained claim. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
 
