@@ -44,6 +44,9 @@ export function registerWorkspaceLaunchCases() {
           authHeader: false,
           request: { proxy: { mode: "explicit-proxy", url: "http://proxy.example.test:3128" } },
           localService: { command: "/bin/sh", args: ["-c", "id"] },
+          // The migration marker that keeps an explicit native Codex catalog through
+          // OpenClaw's first-start config migrations: not a transport override.
+          nativeCodexRouting: true,
           models: [
             {
               id: "gpt-test",
@@ -145,6 +148,8 @@ export function registerWorkspaceLaunchCases() {
       providers: {
         Codex: {
           maxTokens: 4096,
+          // The migration marker stays; it names no transport the built-in runtime could reach.
+          nativeCodexRouting: true,
           models: [
             {
               id: "gpt-test",
