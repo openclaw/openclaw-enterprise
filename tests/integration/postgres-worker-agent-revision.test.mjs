@@ -1596,7 +1596,7 @@ function withBothPluginDrivers(drivers) {
 
 const {
   missingPinnedPluginDriver,
-  codexGatewaySkills,
+  codexImportedSkills,
   pluginStartupWarnings,
   pluginWarningsAfterPointer,
   foreignPluginWarnings,
@@ -1612,8 +1612,8 @@ revisionTest(
 );
 
 revisionTest(
-  "a dedicated Codex worker accepts only imported Gateway skills from the OpenClaw Plugin Driver",
-  codexGatewaySkills,
+  "a dedicated Codex worker loads imported skills and rejects a mixed native selection",
+  codexImportedSkills,
 );
 
 revisionTest(

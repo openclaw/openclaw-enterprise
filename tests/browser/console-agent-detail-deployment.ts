@@ -3294,6 +3294,8 @@ test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, und
     0,
   );
   assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
+  await dialog.getByRole("button", { name: "Done" }).click();
+  assert.equal(await page.getByText(/Codex plugins need a ChatGPT login/).isVisible(), false);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
     0,

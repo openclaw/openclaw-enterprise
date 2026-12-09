@@ -152,7 +152,7 @@ export function createPluginRevisionCases({
     assert.equal(active.activeRevisionId, previous.id);
   }
 
-  async function codexGatewaySkills(fixture: RevisionFixture, context: TestContext) {
+  async function codexImportedSkills(fixture: RevisionFixture, context: TestContext) {
     const archive = await importedPluginPackage(context, "worker-skill", { executable: false });
     const release = await inspectPluginPackage(Buffer.from(archive, "base64"));
     await fixture.state.transact((unit) =>
@@ -165,7 +165,7 @@ export function createPluginRevisionCases({
       plugins: { [id]: { enabled: true } },
       importedReleases: { [id]: { name, digest, mcpServers } },
     };
-    const { owner, candidate } = await admitDedicatedPlugin(fixture, "codex-gateway-skills", pin);
+    const { owner, candidate } = await admitDedicatedPlugin(fixture, "codex-imported-skills", pin);
     assert.equal(candidate.harness.id, "codex");
     const prepared: string[] = [];
     await fixture.start(
@@ -335,7 +335,7 @@ export function createPluginRevisionCases({
 
   return {
     missingPinnedPluginDriver,
-    codexGatewaySkills,
+    codexImportedSkills,
     pluginStartupWarnings,
     pluginWarningsAfterPointer,
     foreignPluginWarnings,

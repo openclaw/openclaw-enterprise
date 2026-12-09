@@ -3,9 +3,9 @@ import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
   importedPluginDigest,
-  isImportedSkillSelectionSet,
-  isCodexGatewaySkillSelection,
-  hasTextOnlyPluginSkills,
+  isImportedPluginSelectionSet,
+  isCodexImportedPluginSelection,
+  supportsCodexPluginImport,
   OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   pluginRuntimeHarnessRequirement,
   type ConnectionTemplateVersion,
@@ -69,7 +69,7 @@ export function pluginOwner(
   return identity;
 }
 
-/** Namespace skills use the OCC catalog independently of the native Codex catalog. */
+/** Namespace imports use the OCC catalog independently of the native Codex catalog. */
 export function pluginCatalogHarnessId(
   harnessId: string,
   plugins: PluginDesiredState | undefined,
@@ -81,9 +81,9 @@ export function pluginCatalogHarnessId(
   ) {
     return harnessId;
   }
-  if (!isImportedSkillSelectionSet(plugins)) {
+  if (!isImportedPluginSelectionSet(plugins)) {
     throw new ConfigurationHarnessError(
-      "Imported Codex selections support skill enablement only. Remove native plugins, MCP bindings and tool policies.",
+      "Remove native plugins and per-tool approval overrides. Select at least one tool for each connected Codex MCP server.",
     );
   }
   return "openclaw";
@@ -97,27 +97,38 @@ export function validatePluginSettings(
   source: "request" | "stored",
   releases?: Readonly<Record<string, InspectedPluginPackage>>,
 ): void {
-  if (
-    plugins &&
-    driver.harnessId === "openclaw" &&
-    resolveConfiguredHarnessId(values) === "codex"
-  ) {
+  const codexImports =
+    plugins && driver.harnessId === "openclaw" && resolveConfiguredHarnessId(values) === "codex";
+  if (codexImports) {
     if (
       driver.id !== "occ-plugin" ||
       driver.implementation !== OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION ||
-      !isImportedSkillSelectionSet(plugins) ||
+      !isImportedPluginSelectionSet(plugins) ||
       !Object.keys(plugins).every((id) => {
         const release = releases?.[id];
-        return release && hasTextOnlyPluginSkills(release);
+        return release && supportsCodexPluginImport(release);
       })
     ) {
       throw new ConfigurationHarnessError(
-        "Codex requires a published release with text-only skills and supporting files of at most 256 KiB each.",
+        "Codex requires a published release with remote MCP servers or text-only skills. Skill supporting files must be at most 256 KiB each.",
       );
     }
   }
   try {
     driver.validatePolicies(plugins ?? {}, approvers, releases);
+    if (codexImports) {
+      for (const [pluginId, selection] of Object.entries(plugins)) {
+        if (
+          selection.enabled &&
+          !releases?.[pluginId]?.skills.length &&
+          !Object.keys(driver.credentials?.selectedBindings({ pluginId, selection }) ?? {}).length
+        ) {
+          throw new ConfigurationHarnessError(
+            "Connect at least one server for an MCP-only Codex plugin.",
+          );
+        }
+      }
+    }
   } catch (error) {
     if (source === "stored" && error instanceof PluginPolicyValidationError) {
       throw error.withoutRequestPath();
@@ -245,7 +256,7 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
       gateway: undefined,
       ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
-    if (isCodexGatewaySkillSelection(driver, harness, plugins)) {
+    if (isCodexImportedPluginSelection(driver, harness, plugins)) {
       return;
     }
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);

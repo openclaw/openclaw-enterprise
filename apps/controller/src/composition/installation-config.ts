@@ -35,6 +35,7 @@ import {
   type OpenShellSandboxDriverSelection,
 } from "../drivers/sandbox/openshell/driver.ts";
 import type { OpenShellSandboxDriverOptions } from "../drivers/sandbox/openshell/driver.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell/codex-artifacts.ts";
 import { ChartListenerMismatchError, InstallationFieldError } from "./installation-fields.ts";
 import {
   requireConfiguration,
@@ -263,6 +264,7 @@ export function installationControllerOptions(
   | "resolveStagedRepositoryBinding"
   | "supportsStagedRepositoryRecipient"
   | "supportsCredentialDeployment"
+  | "codexImportedMcpBinaries"
 > {
   const installation = drivers?.installation;
   const pair = drivers?.nativeCredentialDelivery;
@@ -314,6 +316,7 @@ export function installationControllerOptions(
       }
     },
     agentModelGrant: strandsBoxAgentModelGrant,
+    ...(pair?.kind === "openshell" && { codexImportedMcpBinaries: OPEN_SHELL_CODEX_BINARIES }),
     supportsCredentialDeployment: ({ sandbox, proxy, policy, explain, deploymentGrants }) => {
       if (!pair || sandbox !== pair.sandbox || proxy !== pair.proxy) {
         return false;

@@ -76,14 +76,15 @@ Gateway can select a same-name workspace skill over the imported skill.
    Agent's **Plugins** tab. On OpenClaw, select the release in **Configure plugins**;
    for each server you enable, select an approved Source, then
    [load and select tools](#configure-a-hosted-mcp-plugin). On Codex, list
-   eligible text-skill releases with `catalog: "namespace"`, leave server
-   bindings off, and enter `occ-import:<digest>` with `{"enabled": true}` in
-   **Plugin selections JSON** or via the API. An API key works for imported
-   skills. Clear any native Codex selections first.
+   Namespace releases with `catalog: "namespace"`. Clear any hosted selections.
+   In **Plugin selections JSON** or the API, set `occ-import:<digest>` to
+   `{"enabled": true}` for skills alone. For MCP, use OpenShell and include
+   the [Source and tool names](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
+   for each server. The same release can supply both. A model API key works.
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
-   For a mixed release on OpenClaw, check both. If a skill gives an unexpected result, check
-   the workspace for a skill with the same name.
+   For a mixed release, check both. On Codex, look for the skill under its
+   native plugin name. On OpenClaw, check for a same-name workspace skill.
 
 See [Namespace plugin releases](../../reference/namespace-plugin-releases.md)
 for release identity, credential checks, and native skill precedence.

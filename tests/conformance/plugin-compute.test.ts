@@ -4,12 +4,14 @@ import { registerGatewayDiagnostics } from "./plugin-compute-gateway-diagnostics
 import { registerGatewayPeerState } from "./plugin-compute-gateway-peer-state.ts";
 import { registerGatewayReplacement } from "./plugin-compute-gateway-replacement.ts";
 import { registerHarnessRendering } from "./plugin-compute-harness-rendering.ts";
+import { registerImportedCodexPlugins } from "./plugin-compute-imported-codex.ts";
 import { registerKubernetesDeployment } from "./plugin-compute-kubernetes-deployment.ts";
 import { registerKubernetesDiagnostics } from "./plugin-compute-kubernetes-diagnostics.ts";
 import { registerKubernetesPreparation } from "./plugin-compute-kubernetes-preparation.ts";
 import { registerStartupAdmission } from "./plugin-compute-startup-admission.ts";
 
 registerHarnessRendering();
+registerImportedCodexPlugins();
 registerStartupAdmission();
 registerKubernetesPreparation();
 registerGatewayDiagnostics();

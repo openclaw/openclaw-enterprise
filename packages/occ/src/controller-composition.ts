@@ -183,6 +183,8 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
   readonly supportsCredentialDeployment?: SupportsCredentialDeployment;
+  /** Native clients qualified by the selected Sandbox and Credential Proxy for imported MCP. */
+  readonly codexImportedMcpBinaries?: readonly string[];
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;
@@ -1022,6 +1024,7 @@ export function createControllerComposition(
     agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,
     supportsCredentialDeployment: options.supportsCredentialDeployment,
+    codexImportedMcpBinaries: immutableCopy(options.codexImportedMcpBinaries ?? []),
     sandboxNetworkPolicyCeiling,
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),

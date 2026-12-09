@@ -5,7 +5,7 @@ import { describeManagedDeployment, describeImportedDeployment } from "./managed
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
-  isCodexGatewaySkillSelection,
+  isCodexImportedPluginSelection,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
   type ErrorDetail,
@@ -613,12 +613,12 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     const { managed, native, imported } = splitOpenClawSelections(selections);
     if (
       imported.length &&
-      ((harness.id !== "openclaw" && !isCodexGatewaySkillSelection(this, harness, selections)) ||
+      ((harness.id !== "openclaw" && !isCodexImportedPluginSelection(this, harness, selections)) ||
         harness.mode !== "dedicated" ||
         !["occ/kubernetes", "kubernetes-local"].includes(computeImplementation))
     ) {
       throw new ConfigurationHarnessError(
-        "Use a dedicated Agent on Kubernetes Compute. Codex accepts imported text skills only.",
+        "Use a dedicated OpenClaw or Codex Agent on Kubernetes Compute for imported plugins.",
       );
     }
     const [nativeId] = Object.keys(native);
