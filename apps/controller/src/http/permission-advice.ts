@@ -97,14 +97,6 @@ async function getAgentCallerPermissions({
     id: agent.configurationId,
     namespaceId,
   };
-  // The Agent's network policy and its suggestions authorize read on the Agent's own
-  // sandbox_policy resource, which no other answer covers; the console skips both reads
-  // for a caller without it (finding 2454).
-  const sandboxPolicy: ResourceRef = {
-    kind: "sandbox_policy",
-    id: `sbp_${agentId.slice(4)}`,
-    namespaceId,
-  };
   const [
     [
       update,
@@ -128,7 +120,8 @@ async function getAgentCallerPermissions({
       callerMay(actorId, "administer", target),
       callerMay(actorId, "update", configuration),
       callerMay(actorId, "read", configuration),
-      callerMay(actorId, "read", sandboxPolicy),
+      // The console skips both the policy and suggestions when this grant is absent.
+      controller.canReadAgentSandboxPolicy(actorId, agent),
     ]),
     callerDecision(actorId, "read_logs", target),
   ]);

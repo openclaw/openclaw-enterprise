@@ -1803,6 +1803,14 @@ export class OpenClawController {
     );
   }
 
+  /** Check only the policy grant after the caller has read the Agent. */
+  canReadAgentSandboxPolicy(
+    principalId: string,
+    agent: Pick<Agent, "id" | "namespaceId">,
+  ): Promise<boolean> {
+    return this.composition.sandboxPolicyOperations.canReadAgentSandboxPolicy(principalId, agent);
+  }
+
   async getAgentSandboxPolicy(
     principalId: string,
     namespaceId: string,
