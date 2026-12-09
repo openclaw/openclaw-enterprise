@@ -123,7 +123,7 @@ non-superuser creator.
 
 ## Implementation
 
-1. `migrations/0135_audit_archive.sql`: the three tables, the segment sequence,
+1. `migrations/0138_audit_archive.sql`: the three tables, the segment sequence,
    the member-deletion trigger, `occ.audit_archive_settled()`, the purge
    function with the settled check, and writer grants limited to what the
    worker reads and writes. Regenerate the canonical history, journal, schema
@@ -190,3 +190,5 @@ non-superuser creator.
   [#8502](https://github.com/openclaw/openclaw-enterprise/pull/8502).
 - 2026-12-09 03:51 UTC: measured costs, verification results, invariant 6 and
   the delivery record.
+- 2026-12-09 08:37 UTC: renumbered the archive migration to
+  `0138_audit_archive.sql` after main gained migrations 0135 to 0137.

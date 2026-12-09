@@ -18,7 +18,7 @@ When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer
 - Source: `apps/controller/src/archive-storage.mjs`
 - Source: `packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker`
 - Source: `packages/occ/src/state/audit-archive-segment.ts:encodeArchiveSegment`
-- Source: `migrations/0135_audit_archive.sql`
+- Source: `migrations/0138_audit_archive.sql`
 - Assumptions: the operator has provisioned the `occ_archive_writer` role and its Secret, and the migrator has run `occ.provision_audit_archive_writer()`. See [archive settings](../reference/settings/audit-archive.md).
 
 ## Flow
@@ -72,7 +72,7 @@ A pass publishes several segments until no work remains or its 15-second budget 
 
 ### 4. Deletion follows PostgreSQL
 
-Each archived event has a row in `occ.audit_archive_members` that references the event with `ON DELETE CASCADE`. Retention expiry and an Agent audit purge delete events as before. The same transaction deletes their member rows, and the trigger in `migrations/0135_audit_archive.sql:42` marks each affected segment `dirty`. The writer's next pass replaces it as described in step 2.
+Each archived event has a row in `occ.audit_archive_members` that references the event with `ON DELETE CASCADE`. Retention expiry and an Agent audit purge delete events as before. The same transaction deletes their member rows, and the trigger in `migrations/0138_audit_archive.sql:42` marks each affected segment `dirty`. The writer's next pass replaces it as described in step 2.
 
 `occ.purge_agent_audit_batch` completes a deletion job only when `occ.audit_archive_settled()` is true: no segment is `dirty` or `retired` and no file is being written. Until then it returns `-1` and retries, as it does for a busy job. A purge therefore waits for a running writer. If publication is enabled but the writer cannot run, for example because its volume is missing, purges stay pending until it can. Expiry is not held back.
 
