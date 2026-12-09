@@ -49,7 +49,7 @@ export function describeSchedule(schedule: AutomationSchedule | undefined): stri
     return new Date(schedule.at).toLocaleString();
   }
   if (schedule.kind === "cron") {
-    return schedule.tz ? `${schedule.expr} (${schedule.tz})` : schedule.expr;
+    return `${schedule.expr} (${schedule.tz ?? "Gateway time zone"})`;
   }
   for (const [label, duration] of [
     ["hour", 3_600_000],
@@ -150,8 +150,8 @@ export function automationEditor(initial?: AutomationFields) {
   const units = element(
     "select",
     {},
-    option("60000", "Minutes"),
     option("3600000", "Hours"),
+    option("60000", "Minutes"),
     option("1000", "Seconds"),
     option("1", "Milliseconds"),
   );
@@ -169,18 +169,24 @@ export function automationEditor(initial?: AutomationFields) {
     "div",
     {},
     field({ label: "Cron expression", control: expr }),
-    field({ label: "Time zone (optional)", control: tz }),
+    field({
+      label: "Time zone (optional)",
+      control: tz,
+      help: "Leave blank to use the Gateway’s time zone.",
+    }),
   );
   const atField = field({
     label: "Date and time",
     control: at,
-    help: "Uses your browser’s time zone.",
+    help: "Choose a future date and time in your browser’s time zone.",
   });
   name.value = initial?.name ?? "";
+  const initialNameField = name.value;
   prompt.value = initial?.prompt ?? "";
   enabled.checked = initial?.enabled ?? true;
   kind.value = initial?.schedule.kind ?? "every";
   interval.value = "60";
+  units.value = "60000";
   if (initial?.schedule.kind === "every") {
     const duration =
       [3_600_000, 60_000, 1000, 1].find(
@@ -216,7 +222,13 @@ export function automationEditor(initial?: AutomationFields) {
   showSchedule();
   form.append(
     field({ label: "Name", control: name }),
-    field({ label: "Prompt", control: prompt }),
+    field({
+      label: "Prompt",
+      control: prompt,
+      ...(!initial && {
+        help: "The Gateway does not send a run notification. Check Run history for status and any recorded summary.",
+      }),
+    }),
     field({ label: "Schedule", control: kind }),
     intervalFields,
     cronFields,
@@ -253,7 +265,12 @@ export function automationEditor(initial?: AutomationFields) {
     if (!name.value.trim() || !prompt.value.trim()) {
       throw new Error("Enter a name and prompt.");
     }
-    return { name: name.value.trim(), enabled: enabled.checked, prompt: prompt.value, schedule };
+    return {
+      name: initial && name.value === initialNameField ? initial.name : name.value.trim(),
+      enabled: enabled.checked,
+      prompt: prompt.value,
+      schedule,
+    };
   }
   return { form, submit, values };
 }

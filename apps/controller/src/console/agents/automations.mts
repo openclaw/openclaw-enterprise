@@ -198,6 +198,15 @@ export function renderAgentAutomations(
           " · ",
           job.enabled ? "Enabled" : "Paused",
         ),
+        job.edit
+          ? null
+          : element(
+              "p",
+              { className: "hint" },
+              job.schedule
+                ? "The Console can only edit jobs that run a prompt."
+                : "The Console can’t edit this job’s schedule type.",
+            ),
       ),
       element(
         "div",
@@ -398,10 +407,6 @@ export function renderAgentAutomations(
         }
         modal.close();
         feedback.replaceChildren(statusBlock("success", null, success));
-        await load(offset);
-        if (active() && !opener.isConnected && document.activeElement === document.body) {
-          create.focus();
-        }
       } catch (cause) {
         if (!active() || !modal.open) {
           return;
@@ -427,11 +432,17 @@ export function renderAgentAutomations(
         result.replaceChildren(
           statusBlock("danger", fallback, withRequestId(detail, failure.requestId)),
         );
+        return;
       } finally {
         writing = false;
         onWriting(false);
         cancel.disabled = false;
         submit.disabled = retired || !retryable;
+      }
+      // A read after a confirmed write must not keep the operator on this page.
+      await load(offset);
+      if (active() && !opener.isConnected && document.activeElement === document.body) {
+        create.focus();
       }
     });
     modal.append(form);

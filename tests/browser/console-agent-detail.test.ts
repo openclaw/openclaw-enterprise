@@ -539,6 +539,93 @@ test("Automation editor converts decimal intervals to exact safe whole milliseco
   assert.equal(saved.status(), 503, "the fixture does not run a Gateway");
 });
 
+test("Automation edit preserves an unchanged name and releases navigation before the list refresh", async (t) => {
+  const { page, listUrl, endpoint, open } = await automationBrowser(t);
+  const job = {
+    id: "handoff-job",
+    name: "  Shift handoff  ",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+    payload: { kind: "agentTurn", message: "Summarize the shift notes." },
+    configRevision: "before-edit",
+  };
+  const nativeJob = {
+    ...job,
+    id: "native-job",
+    name: "Native reminder",
+    payload: { kind: "systemEvent", text: "Check the shift notes." },
+  };
+  const edited = {
+    ...job,
+    payload: { kind: "agentTurn", message: "Summarize notes and list open follow-ups." },
+    configRevision: "after-edit",
+  };
+  const jobUrl = endpoint + "/" + job.id;
+  // The browser executes the actual Console and its edit flow. These replies stand in for the
+  // Gateway’s records; the assertions below check what the editor sends and when it lets us leave.
+  await page.route(listUrl, (route) =>
+    route.fulfill({ json: { data: { jobs: [job, nativeJob], nextOffset: null } } }),
+  );
+  await page.route(jobUrl, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { data: job } }) : route.fallback(),
+  );
+  await open();
+  const nativeRow = page.locator(".automation-row").filter({ hasText: "Native reminder" });
+  await nativeRow.getByText("The Console can only edit jobs that run a prompt.").waitFor();
+  assert.equal(await nativeRow.getByRole("button", { name: /^Edit/ }).count(), 0);
+  await nativeRow.getByRole("button", { name: "Pause Native reminder", exact: true }).waitFor();
+  await nativeRow.getByText("0 9 * * 1-5 (Gateway time zone)", { exact: false }).waitFor();
+
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New automation", exact: true });
+  await create.getByText(/does not send a run notification/).waitFor();
+  const unit = create.getByLabel("Interval unit", { exact: true });
+  assert.equal(await unit.inputValue(), "60000");
+  assert.deepEqual(await unit.getByRole("option").allTextContents(), [
+    "Hours",
+    "Minutes",
+    "Seconds",
+    "Milliseconds",
+  ]);
+  await create.getByLabel("Schedule", { exact: true }).selectOption("at");
+  await create.getByText("Choose a future date and time in your browser’s time zone.").waitFor();
+  await create.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await page.getByRole("button", { name: "Edit Shift handoff", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit automation", exact: true });
+  await edit.getByText("Leave blank to use the Gateway’s time zone.").waitFor();
+  assert.equal(await edit.getByLabel("Name", { exact: true }).inputValue(), job.name);
+  await edit.getByLabel("Prompt", { exact: true }).fill(edited.payload.message);
+  const saving = await holdRequests(t, page, jobUrl, {
+    method: "PATCH",
+    once: true,
+    fulfill: { json: { data: edited } },
+  });
+  const reloading = await holdRequests(t, page, listUrl, {
+    once: true,
+    fulfill: { json: { data: { jobs: [edited, nativeJob], nextOffset: null } } },
+  });
+  const patch = page.waitForRequest(
+    (request) => request.method() === "PATCH" && request.url() === jobUrl,
+  );
+  await edit.getByRole("button", { name: "Save changes", exact: true }).click();
+  await saving.requested;
+  await edit.getByText("Saving…", { exact: true }).waitFor();
+  assert.deepEqual((await patch).postDataJSON(), {
+    prompt: edited.payload.message,
+    expectedConfigRevision: job.configRevision,
+  });
+  saving.release();
+  await reloading.requested;
+  await page.getByText("Automation updated.", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click({ timeout: 5_000 });
+  await page.waitForURL((url) => url.searchParams.get("tab") === "deployment");
+  const refreshed = responseTo(page, "GET", listUrl);
+  reloading.release();
+  assert.equal((await refreshed).status(), 200);
+  await page.getByRole("tab", { name: "Deployment", selected: true, exact: true }).waitFor();
+});
+
 test("Mounted Automations retires stale reads and preserves a pending save across runtime changes", async (t) => {
   const { fixture, namespace, agent, revision, page, path, endpoint, listUrl, open, editor } =
     await automationBrowser(t);

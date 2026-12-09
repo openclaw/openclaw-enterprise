@@ -309,6 +309,7 @@ const authoredScenarios = {
     description: "Manage scheduled prompts for the running Agent.",
     steps: [
       "Choose New automation. Enter a name and prompt, and turn Enabled off before creating it.",
+      "Check that the editor says where to find run results. For a cron job, leave Time zone blank to use the Gateway’s time zone.",
       "Check that the new job is Paused. Open Run history, then close it and edit the job.",
       "Delete the sample job and verify its row disappears.",
       "Start a new automation. Set Repeat every to -1, then switch to Cron expression. Enter a valid expression and create the job. The inactive interval does not block the save.",

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
 updated: "2026-12-09"
-last_updated_session: "authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103"
+last_updated_session: "authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c"
 ---
 
 # Agent automation request flow
@@ -53,7 +53,9 @@ prevents a stale write. When the Agent stops or its serving revision changes,
 the tab discards old list responses and closes unsent dialogs. The active
 panel reloads the list when a version can serve requests. A dialog with a
 submitted write preserves its outcome, but cannot submit again after the
-runtime changes. The Console clears the list when OCC refuses access.
+runtime changes. After a confirmed write, the Console releases the navigation
+block before it reloads the list. The Console clears the list when OCC refuses
+access.
 
 ### 2. OCC dispatches the operation
 
@@ -97,6 +99,7 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-09 18:51: Release navigation after a confirmed save and clarify schedule and run-history guidance. (authoring-run/5dc94c60-93bf-43e4-b1b9-c9be3ecaad5c - 532a2f855f65f5c22578acf147361cb04e54b78b)
 - 2026-12-09 03:17: Refresh Automations on runtime changes and validate schedule times and intervals. (authoring-run/c81a2566-e2fa-4176-abeb-13014ebbc103 - 88ed1f31cbb58d2b3e31e4e17ceaf6e9170e5ea1)
 - 2026-12-08 22:58: Preserve the Automations sign-in return and validate only the selected schedule type. (authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f - d1af3a90b1a8e4b149c8f90378260081c43dab74)
 - 2026-12-08 13:59: Document the Console tab and shared Gateway job store. (authoring-run/e8abbed7-2eba-4639-9af5-2d64445b3e5d - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
