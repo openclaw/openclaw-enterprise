@@ -7,9 +7,6 @@ metadata:
   name: openclaw-enterprise-audit-archive
   labels:
     {{- $labels | nindent 4 }}
-  annotations:
-    openclaw.dev/archive-claim: {{ include "openclaw.auditArchive.claim" . | quote }}
-    openclaw.dev/archive-location-id: {{ $archive.locationId | quote }}
 spec:
   replicas: 1
   serviceName: openclaw-enterprise-audit-archive-pods
@@ -28,8 +25,6 @@ spec:
         name: archive
         labels:
           {{- $labels | nindent 10 }}
-        annotations:
-          openclaw.dev/archive-location-id: {{ $archive.locationId | quote }}
       spec:
         accessModes: [ReadWriteOnce]
         {{- if eq $archive.storageClass "-" }}
