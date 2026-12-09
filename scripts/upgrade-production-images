@@ -2841,16 +2841,8 @@ project_yaml "${candidate_installation}.requested" '.' "$evidence_dir/candidate-
 # callers when no supported upgrade or recovery starts from flat Gateway settings.
 python3 scripts/upgrade-gateway-routing.py "$evidence_dir" "$namespace" "$release" ||
   die "Gateway conversion refused before stopping any writer."
-if jq -e --slurpfile candidate "$evidence_dir/candidate-values-guard.json" '.auditArchive != $candidate[0].auditArchive' "$evidence_dir/values-guard.json" >/dev/null; then
-  python3 scripts/upgrade-helm-state.py validate-archive-transition "$evidence_dir" "$evidence_dir/before-values.yaml" "${candidate_values}.requested" ||
-    die "candidate archive settings are not an explicit supported transition."
-  for guard in values-guard candidate-values-guard; do
-    jq 'del(.auditArchive)' "$evidence_dir/$guard.json" >"$evidence_dir/$guard.archive.json"
-    mv "$evidence_dir/$guard.archive.json" "$evidence_dir/$guard.json"
-  done
-fi
 cmp -s "$evidence_dir/values-guard.json" "$evidence_dir/candidate-values-guard.json" ||
-  die "candidate values change a protected setting; only an equivalent Gateway conversion, database.upgradeMigration, an explicit archive transition or a validated immutable Installation Secret reference may change; the retired agentNativeAdmin.sharedCookieDomain may be removed."
+  die "candidate values change a protected setting; only an equivalent Gateway conversion, database.upgradeMigration or a validated immutable Installation Secret reference may change; the retired agentNativeAdmin.sharedCookieDomain may be removed."
 jq -e '.agentNativeAdmin | type == "object" and has("sharedCookieDomain") | not' \
   "$evidence_dir/candidate-values-guard.json" >/dev/null ||
   die "the chart no longer accepts agentNativeAdmin.sharedCookieDomain; it derives the session cookie scope from auth.baseUrl and agentNativeAdmin.domain. Pass --candidate-values with a private copy of the values that omits only that key. No cluster changes were made."
@@ -2880,8 +2872,6 @@ if ! cmp -s "$evidence_dir/installation-guard.json" "$evidence_dir/candidate-ins
     die "candidate Installation changes a protected setting; only an equivalent Gateway conversion, an unchanged Plugin Driver registration wrapped in an array or the curated Plugin Driver selection may change."
 fi
 fi
-python3 scripts/upgrade-helm-state.py verify-archive "$evidence_dir" "${candidate_values}.requested" "$release" "$namespace" "$execution_kubeconfig" "$context" ||
-  die "cannot verify the archive claim against the deployed predecessor."
 mv "${candidate_values}.requested" "$candidate_values"
 mv "${candidate_installation}.requested" "$candidate_installation"
 
@@ -3328,8 +3318,6 @@ if ((helm_complete == 0)); then
       --namespace "$namespace" --values "$candidate_values" --timeout-seconds "$timeout_seconds" ||
       die "Envoy dependencies changed before Agent Stop."
   fi
-  python3 scripts/upgrade-helm-state.py verify-archive "$evidence_dir" "$candidate_values" "$release" "$namespace" "$execution_kubeconfig" "$context" ||
-    die "archive identity changed before writer quiescence; no additional writer was stopped."
   progress "Checking and stopping OCC writers."
   # Stop the old database writers before the migration hook. Other writers and
   # autoscalers must already be stopped by the operator's maintenance window.
@@ -3596,8 +3584,6 @@ PYTHON
     recheck_migration_release pre-resume "$evidence_dir/before-helm-status.json"
   fi
   recheck_prepared_migration_secrets
-  python3 scripts/upgrade-helm-state.py verify-archive "$evidence_dir" "$candidate_values" "$release" "$namespace" "$execution_kubeconfig" "$context" ||
-    die "archive identity changed before Helm submission; preserve the stopped-writer evidence."
   progress "Applying reviewed settings and the Helm release."
   install_atomically "$candidate_values" "$values"
   if [[ -f "$evidence_dir/installation-changed" ]]; then
@@ -3635,9 +3621,6 @@ PYTHON
   fi
   ((helm_status == 0)) || native_command_failed "$helm_status" helm-upgrade release
 fi
-
-python3 scripts/upgrade-helm-state.py verify-deployed-archive "$evidence_dir" "$candidate_values" "$release" "$namespace" "$execution_kubeconfig" "$context" ||
-  die "cannot confirm the deployed archive claim; preserve the upgrade evidence."
 
 progress "Waiting for OCC recovery."
 for component in api worker; do

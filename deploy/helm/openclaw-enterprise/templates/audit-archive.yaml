@@ -7,9 +7,6 @@ metadata:
   name: openclaw-enterprise-audit-archive
   labels:
     {{- $labels | nindent 4 }}
-  annotations:
-    openclaw.dev/archive-claim: {{ include "openclaw.auditArchive.claim" . | quote }}
-    openclaw.dev/archive-location-id: {{ $archive.locationId | quote }}
 spec:
   replicas: 1
   serviceName: openclaw-enterprise-audit-archive-pods
@@ -20,7 +17,6 @@ spec:
       app.kubernetes.io/name: openclaw-enterprise
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
       app.kubernetes.io/component: audit-archive
-  {{- if not $archive.existingClaim }}
   persistentVolumeClaimRetentionPolicy:
     whenDeleted: Retain
     whenScaled: Retain
@@ -29,8 +25,6 @@ spec:
         name: archive
         labels:
           {{- $labels | nindent 10 }}
-        annotations:
-          openclaw.dev/archive-location-id: {{ $archive.locationId | quote }}
       spec:
         accessModes: [ReadWriteOnce]
         {{- if eq $archive.storageClass "-" }}
@@ -41,7 +35,6 @@ spec:
         resources:
           requests:
             storage: {{ $archive.size | quote }}
-  {{- end }}
   template:
     metadata:
       labels:
@@ -60,12 +53,7 @@ spec:
         {{- range $role := list "writer" "reader" }}
         - name: {{ $role }}
           image: {{ $.Values.images.controller | quote }}
-          {{- if eq $role "writer" }}
-          command: ["/bin/sh"]
-          args: [apps/controller/src/archive-writer-lock.sh]
-          {{- else }}
-          args: [apps/controller/src/archive-storage.mjs, reader]
-          {{- end }}
+          args: [apps/controller/src/archive-storage.mjs, {{ $role }}]
           securityContext:
             {{- include "openclaw.containerSecurity" $ | nindent 12 }}
           resources:
@@ -73,8 +61,6 @@ spec:
           env:
             - name: OCC_AUDIT_ARCHIVE_LOCATION_ID
               value: {{ $.Values.auditArchive.locationId | quote }}
-            - name: OCC_AUDIT_ARCHIVE_OWNER
-              value: {{ printf "%s/%s/%s" $.Release.Namespace $.Release.Name (include "openclaw.auditArchive.claim" $) | quote }}
             - name: OCC_AUDIT_ARCHIVE_DIRECTORY
               value: /var/lib/openclaw/audit-archive
           volumeMounts:
@@ -92,12 +78,6 @@ spec:
             periodSeconds: 2
           {{- end }}
         {{- end }}
-      {{- if $archive.existingClaim }}
-      volumes:
-        - name: archive
-          persistentVolumeClaim:
-            claimName: {{ $archive.existingClaim | quote }}
-      {{- end }}
 {{- range $headless := list false true }}
 ---
 apiVersion: v1

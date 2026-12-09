@@ -230,14 +230,7 @@ respects retained denies and returns no content.
 
 ### 8. Archive status does not gate Agent work
 
-Helm waits for the reader's TCP listener independently of writer health.
-`audit-archive.yaml` mounts the reader's disk read-only. `archive-storage.mjs`
-closes the listener on termination. Under lock,
-`apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume` checks identity.
-`createArchiveWriter` publishes synced files without replacement.
-`fetchArchiveStatus` validates capacity and timestamps,
-preserving progress across local faults.
-`handleAuditPolicyOperation` reauthorizes after I/O.
+`audit-archive.yaml` probes the opt-in StatefulSet's reader over TCP independently of writer health. The reader mounts storage read-only. `archive-storage.mjs` closes the listener on termination. On start, `removeArchiveScratch` reaps scratch. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `fetchArchiveStatus` validates capacity and timestamps, preserving progress across local faults. `handleAuditPolicyOperation` rechecks authority after status I/O.
 
 ## Debugging and Verification
 

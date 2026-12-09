@@ -20,14 +20,14 @@ import { promisify } from "node:util";
 import test from "node:test";
 
 import { createArchiveReader, createArchiveWriter } from "../../packages/occ/src/index.ts";
-import { prepareArchiveVolume } from "../../apps/controller/src/audit-archive/volume.ts";
+import { removeArchiveScratch } from "../../apps/controller/src/audit-archive/volume.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   fetchArchiveStatus,
   startArchiveService,
 } from "../../apps/controller/src/audit-archive/service.ts";
-import { cpuScaledImageTimeoutMs } from "../helpers/image-smoke-timeout.ts";
 import {
+  goToolEnvironment,
   parseProductionChart,
   renderProductionChart,
   productionValues,
@@ -55,6 +55,7 @@ type Container = {
   args?: string[];
   ports?: { name: string; containerPort: number }[];
   readinessProbe?: { tcpSocket?: { port: string } };
+  env?: { name: string; value?: string }[];
   volumeMounts: { readOnly: boolean }[];
 };
 type Resource = {
@@ -64,7 +65,6 @@ type Resource = {
     name: string;
     annotations?: Record<string, string>;
     labels?: Record<string, string>;
-    deletionTimestamp?: string;
   };
   spec: {
     accessModes: string[];
@@ -100,49 +100,27 @@ function named(resources: Resource[], kind: string, name: string): Resource | un
   return resources.find((resource) => resource.kind === kind && resource.metadata.name === name);
 }
 
-async function upgradeWithLookup(
-  records: Resource[],
-  overrides: Record<string, string | boolean> = {},
-  isUpgrade = true,
-): Promise<Resource[]> {
-  const directory = await mkdtemp(join(tmpdir(), "oce-helm-lookup-"));
+/** Plain `helm template` and the same render with cluster access, plus every path Helm requested. */
+async function renderWithCluster(values: Record<string, string | boolean>, isUpgrade: boolean) {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-cluster-"));
+  const requests: string[] = [];
+  // Discovery for the install-time lookup of the initialization Job; every object is absent.
   const server = createServer((request, reply) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-    const namespaced = "/api/v1/namespaces/openclaw-system";
-    const discovery: Record<string, [string, string][]> = {
-      "/api/v1": [["persistentvolumeclaims", "PersistentVolumeClaim"]],
-      "/apis/apps/v1": [["statefulsets", "StatefulSet"]],
-      "/apis/batch/v1": [["jobs", "Job"]],
-    };
-    const value: unknown =
-      path in discovery
-        ? {
-            kind: "APIResourceList",
-            groupVersion: path.replace(/^\/apis?\//u, ""),
-            resources: discovery[path]!.map(([name, kind]) => ({
-              name,
-              singularName: name.slice(0, -1),
-              namespaced: true,
-              kind,
-              verbs: ["get"],
-            })),
-          }
-        : {
-            ...Object.fromEntries(
-              records.map((record) => {
-                const prefix =
-                  record.kind === "StatefulSet"
-                    ? "/apis/apps/v1/namespaces/openclaw-system"
-                    : namespaced;
-                return [`${prefix}/${record.kind.toLowerCase()}s/${record.metadata.name}`, record];
-              }),
-            ),
-          }[path];
-    if (!value) {
+    requests.push(path);
+    if (path !== "/apis/batch/v1") {
       reply.writeHead(404).end();
       return;
     }
-    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+    reply.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        kind: "APIResourceList",
+        groupVersion: "batch/v1",
+        resources: [
+          { name: "jobs", singularName: "job", namespaced: true, kind: "Job", verbs: ["get"] },
+        ],
+      }),
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -165,18 +143,19 @@ async function upgradeWithLookup(
       "--namespace",
       "openclaw-system",
       ...(isUpgrade ? ["--is-upgrade"] : []),
-      "--dry-run=server",
-      "--kubeconfig",
-      config,
-      ...Object.entries({ ...productionValues, ...overrides }).flatMap(([key, value]) => [
+      ...Object.entries({ ...productionValues, ...values }).flatMap(([key, value]) => [
         "--set",
         `${key}=${value}`,
       ]),
     ];
-    const result = await promisify(execFile)(process.env.OCC_HELM_BIN ?? "helm", args, {
-      maxBuffer: 2_000_000,
-    });
-    return (await parseProductionChart(result.stdout)).filter(Boolean) as Resource[];
+    const run = (extra: string[]) =>
+      promisify(execFile)(process.env.OCC_HELM_BIN ?? "helm", [...args, ...extra], {
+        env: goToolEnvironment(),
+        maxBuffer: 2_000_000,
+      });
+    const plain = await run([]);
+    const live = await run(["--dry-run=server", "--kubeconfig", config]);
+    return { plain: plain.stdout, live: live.stdout, requests };
   } finally {
     await close(server);
     await rm(directory, { recursive: true, force: true });
@@ -231,7 +210,6 @@ test("archive chart isolates the retained claim and separates writer and reader 
   assert.equal(archive.spec.volumeClaimTemplates?.length, 1);
   const claim = archive.spec.volumeClaimTemplates![0]!;
   assert.equal(claim.metadata.name, "archive");
-  assert.equal(archive.metadata.annotations?.["openclaw.dev/archive-claim"], claimName);
   assert.deepEqual(claim.spec.accessModes, ["ReadWriteOnce"]);
   assert.equal(claim.spec.resources.requests.storage, "10Gi");
   assert.equal("storageClassName" in claim.spec, false);
@@ -244,13 +222,20 @@ test("archive chart isolates the retained claim and separates writer and reader 
       ["reader", true],
     ],
   );
-  assert.deepEqual(containers[0]!.command, ["/bin/sh"]);
-  assert.deepEqual(containers[0]!.args, ["apps/controller/src/archive-writer-lock.sh"]);
+  for (const container of containers) {
+    assert.equal(container.command, undefined);
+    assert.deepEqual(container.args, ["apps/controller/src/archive-storage.mjs", container.name]);
+  }
   // Wait for the reader to listen without making readiness perform a disk write.
   const reader = containers[1]!;
   const probePort = reader.readinessProbe?.tcpSocket?.port;
   assert.equal(reader.ports?.find((p) => p.name === probePort)?.containerPort, 8080);
-  assert.equal(claim.metadata.annotations?.["openclaw.dev/archive-location-id"], "primary");
+  for (const container of containers) {
+    assert.equal(
+      container.env?.find(({ name }) => name === "OCC_AUDIT_ARCHIVE_LOCATION_ID")?.value,
+      "primary",
+    );
+  }
   for (const component of ["api", "worker"]) {
     const pod = named(resources, "Deployment", `openclaw-enterprise-${component}`)!.spec.template
       .spec;
@@ -276,171 +261,33 @@ test("archive chart isolates the retained claim and separates writer and reader 
   );
 });
 
-function managedClaim(set: Resource): Resource {
-  const claim = structuredClone(set.spec.volumeClaimTemplates![0]!);
-  claim.kind = "PersistentVolumeClaim";
-  claim.apiVersion = "v1";
-  claim.metadata.name = claimName;
-  return claim;
-}
-
-test("enabled upgrades, re-enablement and reinstall keep the same disk and reject identity drift", async () => {
-  const settings = {
-    ...enabled,
-    "auditArchive.size": "1024Mi",
-    "auditArchive.locationId": "west",
-    "auditArchive.storageClass": "private",
-  };
-  const original = named(await chart(settings), "StatefulSet", archiveName)!;
-  const claim = managedClaim(original);
-  claim.spec.resources.requests.storage = "1Gi";
-  const offline = named(await chart(settings, true), "StatefulSet", archiveName);
-  assert.deepEqual(offline, original);
-  for (const [active, upgrade] of [
-    [true, true],
-    [false, true],
-    [false, false],
-  ] as const) {
-    const records = active ? [original, claim] : [claim];
-    const actual = await upgradeWithLookup(records, settings, upgrade);
-    assert.deepEqual(named(actual, "StatefulSet", archiveName), original);
-    for (const change of [
-      { "auditArchive.size": "2Gi" },
-      { "auditArchive.locationId": "primary" },
-      { "auditArchive.storageClass": "different" },
-      { "auditArchive.existingClaim": "other" },
-      { "auditArchive.existingClaim": claimName },
-    ]) {
-      await assert.rejects(
-        upgradeWithLookup(records, { ...settings, ...change }, upgrade),
-        /archive claim|archive.locationId|existingClaim|archive.storageClass/i,
-      );
-    }
-  }
-  for (const change of [
-    (pvc: Resource) => {
-      pvc.metadata.labels!["app.kubernetes.io/instance"] = "foreign";
-    },
-    (pvc: Resource) => {
-      delete pvc.metadata.annotations!["openclaw.dev/archive-location-id"];
-    },
-    (pvc: Resource) => {
-      pvc.metadata.deletionTimestamp = "2026-01-01T00:00:00Z";
-    },
-    (pvc: Resource) => {
-      pvc.spec.accessModes = ["ReadWriteMany"];
-    },
-  ]) {
-    const other = structuredClone(claim);
-    change(other);
-    await assert.rejects(upgradeWithLookup([other], settings), /retained archive claim/);
-  }
-  await assert.rejects(upgradeWithLookup([original], settings), /active archive claim is missing/);
-  const classless = { ...enabled, "auditArchive.storageClass": "-" };
-  const noClass = named(await chart(classless), "StatefulSet", archiveName)!;
-  assert.equal(managedClaim(noClass).spec.storageClassName, "");
-  await upgradeWithLookup([managedClaim(noClass)], classless);
-  const assigned = managedClaim(named(await chart(enabled), "StatefulSet", archiveName)!);
-  assigned.spec.storageClassName = "standard";
-  assert.deepEqual(
-    named(await upgradeWithLookup([assigned], enabled), "StatefulSet", archiveName),
-    named(await chart(enabled), "StatefulSet", archiveName),
-  );
-  await assert.rejects(upgradeWithLookup([assigned], classless), /storageClass/);
-});
-
-test("expanding the archive PVC leaves the original claim template usable", async () => {
-  for (const size of ["10Gi", "1e9"]) {
-    const settings = { ...enabled, "auditArchive.size": size };
-    const set = named(await chart(settings), "StatefulSet", archiveName)!;
-    const claim = managedClaim(set);
-    claim.spec.resources.requests.storage = "20Gi";
-    // The same values must work on upgrade and when reattaching the retained claim.
-    for (const records of [[set, claim], [claim]]) {
-      const resources = await upgradeWithLookup(records, settings);
-      assert.deepEqual(named(resources, "StatefulSet", archiveName), set);
-    }
-    await assert.rejects(
-      upgradeWithLookup([set, claim], { ...enabled, "auditArchive.size": "20Gi" }),
-      /immutable archive claim template/,
+test("the archive render has no hooks, reads nothing from the cluster and matches plain helm template", async () => {
+  for (const isUpgrade of [false, true]) {
+    const { plain, live, requests } = await renderWithCluster(enabled, isUpgrade);
+    assert.equal(live, plain);
+    // Only the initialization Job lookup on install reads the cluster; nothing for the archive.
+    assert.deepEqual(
+      requests.filter(
+        (path) =>
+          !/^\/apis\/batch\/v1(\/namespaces\/openclaw-system\/jobs\/oce-[a-z]+)?$/u.test(path),
+      ),
+      [],
     );
-  }
-});
-
-test("active and retained archive sizes accept equivalent quantities without rounding", async () => {
-  for (const [requested, stored] of [
-    [".5Gi", "512Mi"],
-    ["+.5Gi", "512Mi"],
-    ["1.Gi", "1Gi"],
-    ["1.5Gi", "1536Mi"],
-    // Kubernetes stores fractional bytes as a decimal quantity.
-    ["1.1Gi", "1181116006400m"],
-  ] as const) {
-    const configured = { ...enabled, "auditArchive.size": requested };
-    const set = named(
-      await chart({ ...enabled, "auditArchive.size": stored }),
+    const archive = (await parseProductionChart(plain))
+      .filter(Boolean)
+      .filter((resource) =>
+        (resource as Resource).metadata.name.startsWith(archiveName),
+      ) as Resource[];
+    assert.deepEqual(archive.map(({ kind }) => kind).sort(), [
+      "NetworkPolicy",
+      "Service",
+      "Service",
       "StatefulSet",
-      archiveName,
-    )!;
-    const claim = managedClaim(set);
-    for (const records of [[set, claim], [claim]]) {
-      const rendered = named(
-        await upgradeWithLookup(records, configured),
-        "StatefulSet",
-        archiveName,
-      )!;
-      assert.equal(managedClaim(rendered).spec.resources.requests.storage, requested);
+    ]);
+    for (const resource of archive) {
+      assert.equal(resource.metadata.annotations?.["helm.sh/hook"], undefined);
     }
   }
-  const claim = managedClaim(named(await chart(enabled), "StatefulSet", archiveName)!);
-  claim.spec.resources.requests.storage = "9007199254740992";
-  await assert.rejects(
-    upgradeWithLookup([claim], { ...enabled, "auditArchive.size": "9007199254740993" }),
-    /retained archive claim must request at least/,
-  );
-});
-
-test("active claim templates distinguish default, classless and explicit StorageClass selections", async () => {
-  for (const [configured, changed] of [
-    ["", "standard"],
-    ["standard", ""],
-    ["-", ""],
-  ] as const) {
-    const settings = { ...enabled, "auditArchive.storageClass": configured };
-    const set = named(await chart(settings), "StatefulSet", archiveName)!;
-    const claim = managedClaim(set);
-    if (!configured) {
-      claim.spec.storageClassName = "standard";
-    }
-    await upgradeWithLookup([set, claim], settings);
-    await assert.rejects(
-      upgradeWithLookup([set, claim], { ...enabled, "auditArchive.storageClass": changed }),
-      /immutable archive claim template/,
-    );
-  }
-});
-
-test("an operator claim stays mounted across upgrades and cannot be swapped", async () => {
-  const selected = {
-    ...enabled,
-    "auditArchive.existingClaim": "operator-archive",
-    "auditArchive.locationId": "west",
-  };
-  const set = named(await chart(selected), "StatefulSet", archiveName)!;
-  assert.equal(set.spec.volumeClaimTemplates, undefined);
-  assert.equal(
-    set.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName,
-    "operator-archive",
-  );
-  assert.deepEqual(
-    named(await upgradeWithLookup([set], selected), "StatefulSet", archiveName),
-    set,
-  );
-  await assert.rejects(upgradeWithLookup([set], enabled), /preserve the active archive claim/);
-  await assert.rejects(
-    upgradeWithLookup([set], { ...selected, "auditArchive.existingClaim": "other" }),
-    /preserve the active archive claim/,
-  );
 });
 
 test("archive configuration rejects ambiguous enablement and malformed storage inputs", async () => {
@@ -459,8 +306,8 @@ test("archive configuration rejects ambiguous enablement and malformed storage i
     );
   }
   await assert.rejects(
-    renderProductionChart({ ...enabled, "auditArchive.existingClaim": "bad/name" }),
-    /existingClaim/,
+    renderProductionChart({ ...enabled, "auditArchive.storageClass": "Fast_Class" }),
+    /auditArchive.storageClass/,
   );
 });
 
@@ -507,9 +354,14 @@ test("reusing values from a chart without archive settings keeps the archive opt
   assert.equal(named(defaults, "StatefulSet", archiveName), undefined);
   const rendered = await renderProductionChart({ "auditArchive.enabled": true }, options);
   const resources = (await parseProductionChart(rendered.stdout)).filter(Boolean) as Resource[];
-  const claim = managedClaim(named(resources, "StatefulSet", archiveName)!);
-  assert.equal(claim.metadata.annotations?.["openclaw.dev/archive-location-id"], "primary");
-  assert.equal(claim.spec.resources.requests.storage, "10Gi");
+  const set = named(resources, "StatefulSet", archiveName)!;
+  assert.equal(
+    set.spec.template.spec.containers[0]!.env?.find(
+      ({ name }) => name === "OCC_AUDIT_ARCHIVE_LOCATION_ID",
+    )?.value,
+    "primary",
+  );
+  assert.equal(set.spec.volumeClaimTemplates![0]!.spec.resources.requests.storage, "10Gi");
 });
 
 test("archive storage persists immutable bounded files and refuses unsafe keys and symlinks", async (t) => {
@@ -551,34 +403,21 @@ test("archive storage persists immutable bounded files and refuses unsafe keys a
   await assert.rejects(reader.read("unknown", "file", 100), /Unknown/);
 });
 
-test("a writer only initializes an empty volume and reaps its own unpublished scratch", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "oce-archive-identity-"));
+test("the writer reaps only its own unpublished scratch and leaves other files", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "oce-archive-scratch-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const owner = "system/oce/claim";
-  const unknown = join(root, "older.parquet");
   const scratch = join(root, ".oce-archive-write-12345678-1234-1234-1234-123456789abc");
-  await writeFile(scratch, "unconfirmed");
-  await writeFile(unknown, "retained");
-  await assert.rejects(prepareArchiveVolume(root, "primary", owner), /nonempty/);
-  assert.equal(await readFile(unknown, "utf8"), "retained");
-  assert.equal(await readFile(scratch, "utf8"), "unconfirmed");
-  await rm(unknown);
-  await prepareArchiveVolume(root, "primary", owner);
-  await assert.rejects(readFile(scratch), { code: "ENOENT" });
-  await writeFile(scratch, "orphan");
-  await writeFile(unknown, "retained");
+  const probe = join(root, ".oce-archive-probe-12345678-1234-1234-1234-123456789abc");
+  const retained = join(root, "older.parquet");
   const similar = join(root, ".oce-archive-write-user");
-  await writeFile(similar, "unrelated");
-  await assert.rejects(prepareArchiveVolume(root, "another", owner), /different owner/);
-  await assert.rejects(
-    prepareArchiveVolume(root, "primary", "other/release/disk"),
-    /different owner/,
-  );
-  assert.equal(await readFile(scratch, "utf8"), "orphan");
-  await prepareArchiveVolume(root, "primary", owner);
+  for (const file of [scratch, probe, retained, similar]) {
+    await writeFile(file, "contents");
+  }
+  await removeArchiveScratch(root);
   await assert.rejects(readFile(scratch), { code: "ENOENT" });
-  assert.equal(await readFile(unknown, "utf8"), "retained");
-  assert.equal(await readFile(similar, "utf8"), "unrelated");
+  await assert.rejects(readFile(probe), { code: "ENOENT" });
+  assert.equal(await readFile(retained, "utf8"), "contents");
+  assert.equal(await readFile(similar, "utf8"), "contents");
 });
 
 test(
@@ -654,37 +493,6 @@ test(
       writer.writeImmutable("primary", "batch.parquet", Buffer.from("replacement")),
       { code: "EEXIST" },
     );
-  },
-);
-
-// Docker can spend most of this budget copying the image on a small runner.
-// The fixture bounds each lock and status transition separately.
-const archiveImageTimeoutMs = cpuScaledImageTimeoutMs(40_000);
-test(
-  "the packaged archive writer retries a lock outage and holds the exclusive lock across exec",
-  { skip: !process.env.OCC_TEST_PRODUCTION_IMAGE, timeout: archiveImageTimeoutMs + 5_000 },
-  async () => {
-    const proof = await readFile("tests/fixtures/archive-writer-lock.mjs", "utf8");
-    const { stdout } = await promisify(execFile)(
-      "docker",
-      [
-        "run",
-        "--rm",
-        "--pull=never",
-        "--network=none",
-        "--read-only",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--tmpfs",
-        "/archive:rw,uid=1000,gid=1000,mode=0700,size=8m",
-        process.env.OCC_TEST_PRODUCTION_IMAGE!,
-        "--input-type=module",
-        "--eval",
-        proof,
-      ],
-      { timeout: archiveImageTimeoutMs },
-    );
-    assert.match(stdout, /exclusive writer recovered/);
   },
 );
 

@@ -1,4 +1,4 @@
-import { prepareArchiveVolume } from "./audit-archive/volume.ts";
+import { removeArchiveScratch } from "./audit-archive/volume.ts";
 import { startArchiveService } from "./audit-archive/service.ts";
 
 const role = process.argv[2];
@@ -11,7 +11,7 @@ if (!locationId || !directory) {
   throw new Error("Archive storage requires a location ID and directory.");
 }
 if (role === "writer") {
-  await prepareArchiveVolume(directory, locationId, process.env.OCC_AUDIT_ARCHIVE_OWNER);
+  await removeArchiveScratch(directory);
 }
 const server = await startArchiveService({
   role,
@@ -25,6 +25,11 @@ const server = await startArchiveService({
     : {}),
 });
 
-const shutdown = () => server.close();
+const shutdown = () => {
+  server.close();
+  // close() keeps connections that are silent or mid-request; drop them so such a
+  // client cannot hold the stop until the kubelet's SIGKILL.
+  server.closeAllConnections();
+};
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
