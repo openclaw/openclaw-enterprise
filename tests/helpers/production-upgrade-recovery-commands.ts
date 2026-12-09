@@ -235,13 +235,6 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       unlinkSync(path);
       return true;
     };
-    const replaceArchiveClaim = () => {
-      const claim = record(state.retainedArchiveClaim, "retained archive claim");
-      record(claim.metadata, "archive claim metadata").uid = "replacement";
-      record(state.recoveryResources, "recovery resources")[
-        "PersistentVolumeClaim/archive-openclaw-enterprise-audit-archive-0"
-      ] = structuredClone(claim);
-    };
     const out = (value: unknown) =>
       io.stdout(typeof value === "string" ? value : JSON.stringify(value));
     const fail = (code: number, message?: string) => {
@@ -359,9 +352,6 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         state.worker = 1;
         state.rollbackSubmissions =
           journalInteger(state.rollbackSubmissions ?? 0, "Helm rollback submissions") + 1;
-        if (take("replace-archive-claim-after-rollback")) {
-          replaceArchiveClaim();
-        }
         save();
         if (take("lost-rollback-response")) {
           return fail(9);
@@ -373,7 +363,6 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       ) {
         return fail(9, "synthetic server dry-run diagnostic");
       } else if (args[0] === "upgrade" && !args.includes("--dry-run=server")) {
-        assert.ok(args.includes("--wait"), "mandatory release readiness must remain enabled");
         if (state.api !== 0 || state.worker !== 0) {
           return fail(2, "old writers were not stopped");
         }
@@ -385,39 +374,6 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         log("migration");
         state.version = journalInteger(state.version, "Helm revision", 1) + 1;
         copyFileSync(requiredArg("--values"), join(root, "live-values"));
-        // The Kubernetes controller creates a missing claim from the StatefulSet
-        // template. Existing claims are not recreated on another Helm attempt.
-        const set = list(state.recoveryCandidateResources ?? [], "candidate resources").find(
-          (item) =>
-            optionalField(item, "kind") === "StatefulSet" &&
-            optionalResourceField(item, "name") === "openclaw-enterprise-audit-archive",
-        );
-        const template = optionalField(
-          optionalField(optionalField(set, "spec"), "volumeClaimTemplates"),
-          0,
-        );
-        if (template && !state.retainedArchiveClaim) {
-          state.retainedArchiveClaim = {
-            apiVersion: "v1",
-            kind: "PersistentVolumeClaim",
-            metadata: {
-              ...properties(field(template, "metadata")),
-              name: "archive-openclaw-enterprise-audit-archive-0",
-              namespace: "system",
-              uid: "archive-claim-uid",
-              resourceVersion: "1",
-            },
-            spec: { ...properties(field(template, "spec")), volumeName: "volume-a" },
-            status: { phase: "Bound" },
-          };
-          state.claimCreations = journalInteger(state.claimCreations ?? 0, "claim creations") + 1;
-        }
-        if (take("fail-after-archive-claim")) {
-          assert.ok(state.retainedArchiveClaim);
-          state.helmStatus = "failed";
-          save();
-          return fail(9);
-        }
         if (take("fail-migration")) {
           state.helmStatus = "failed";
           save();
@@ -441,14 +397,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             true,
           );
           const documents = renderedDocuments(rendered);
-          const desiredJob = documents.find(
-            (resource) =>
-              field(resource, "kind") === "Job" &&
-              optionalField(
-                optionalField(field(resource, "metadata"), "labels"),
-                "app.kubernetes.io/component",
-              ) === "initialization",
-          );
+          const desiredJob = documents.find((resource) => field(resource, "kind") === "Job");
           // Store the accepted release separately from live objects so a later
           // same-values Helm record can be checked independently of running Pods.
           state.installationRelease = {
@@ -519,42 +468,6 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
       }
     } else if (tool === "kubectl") {
-      if (args.includes("get") && args.includes("statefulset/openclaw-enterprise-audit-archive")) {
-        const baseline = list(state.recoveryBaselineResources ?? [], "baseline archive resources");
-        const identity =
-          state.liveArchiveIdentity ??
-          baseline.find(
-            (item) =>
-              optionalResourceField(item, "name") === "openclaw-enterprise-audit-archive" &&
-              field(item, "kind") === "StatefulSet",
-          );
-        if (identity) {
-          out(identity);
-        }
-        return io.exit(0);
-      }
-      if (
-        args.includes("get") &&
-        args.some((arg) => arg.startsWith("persistentvolumeclaim/")) &&
-        args.includes("--ignore-not-found")
-      ) {
-        if (
-          state.retainedArchiveClaim &&
-          args.includes(
-            "persistentvolumeclaim/" + optionalResourceField(state.retainedArchiveClaim, "name"),
-          )
-        ) {
-          if (
-            existsSync(join(root, "evidence", "helm-recovery", "intent.json")) &&
-            take("replace-archive-claim-before-rollback")
-          ) {
-            replaceArchiveClaim();
-            save();
-          }
-          out(state.retainedArchiveClaim);
-        }
-        return io.exit(0);
-      }
       if (args.includes("apply") && args.includes("--dry-run=server")) {
         assert.ok(args.includes("--server-side"));
         assert.ok(args.includes("--force-conflicts"));

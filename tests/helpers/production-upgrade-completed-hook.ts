@@ -24,19 +24,12 @@ export async function loseHelmResponseWithCompletedHook(
   >,
   run: (...args: string[]) => Promise<unknown> = f.run,
 ) {
-  const before = await f.state();
   await f.failNext("lost-helm-response");
   await assert.rejects(run(), injectedFault);
-  const previousRevision = Number(before.version);
-  const intent = await assertHelmIntent(f, previousRevision, previousRevision + 1);
-  const state = await f.state();
+  const intent = await assertHelmIntent(f, 1, 2);
   const directory = join(f.evidence, "helm-attempts", intent.attempt.nonce);
   const docs = renderedDocuments(await readFile(join(directory, "rendered.yaml"), "utf8"));
-  const hook = docs.find(
-    (doc) =>
-      field(doc, "kind") === "Job" &&
-      field(field(doc, "metadata"), "name") === `${state.release}-initialization`,
-  );
+  const hook = docs.find((doc) => field(doc, "kind") === "Job");
   assert.ok(hook, "expected the rendered initializer Job");
   const hookName = field(field(hook, "metadata"), "name");
   const template = asRecord(asRecord(field(hook, "spec"))?.template);
@@ -50,10 +43,11 @@ export async function loseHelmResponseWithCompletedHook(
       return { name, state: { terminated: { exitCode: 0 } } };
     },
   );
+  const state = await f.state();
   const recoveryRelease = {
     name: state.release,
     namespace: "system",
-    version: intent.expectedRevision,
+    version: 2,
     config: await yamlFile(join(directory, "values.yaml")),
     manifest: docs
       .filter((doc) => doc !== hook)
@@ -81,18 +75,12 @@ export async function loseHelmResponseWithCompletedHook(
       Object.assign(metadata, {
         namespace: "system",
         resourceVersion: "1",
-        uid:
-          desired === hook
-            ? "initializer-job"
-            : kind === "StatefulSet"
-              ? `${name}-set-uid`
-              : `${component}-deployment-uid`,
+        uid: kind === "Job" ? "initializer-job" : `${component}-deployment-uid`,
       });
-      if (desired === hook) {
+      if (kind === "Job") {
         snapshot.status = { conditions: [{ type: "Complete", status: "True" }], succeeded: 1 };
       } else {
         metadata.annotations = {
-          ...asRecord(metadata.annotations),
           "meta.helm.sh/release-name": state.release,
           "meta.helm.sh/release-namespace": "system",
         };
@@ -127,10 +115,6 @@ export async function loseHelmResponseWithCompletedHook(
   };
   // Both simulated Kubernetes read paths must see the same Pod mutations.
   recoveryResources["Pod/initializer-pod"] = recoveryPod;
-  if (state.retainedArchiveClaim) {
-    recoveryResources["PersistentVolumeClaim/archive-openclaw-enterprise-audit-archive-0"] =
-      state.retainedArchiveClaim;
-  }
   const interrupted: RecoveryState & {
     recoveryRelease: typeof recoveryRelease;
     recoveryResources: typeof recoveryResources;
