@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-07
-last_updated_session: authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253
+updated: 2026-12-08
+last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
 ---
 
 # Production image upgrade flow
@@ -193,8 +193,11 @@ Job and Pod identities around log retrieval and rejects NUL bytes.
 
 Kubernetes Compute uses the Pod service account and refuses single-cluster
 [split-layout Gateway storage](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
-When available, the image checks Installation names and recorded drafts. Older
-images or gzipped inputs over 1 MiB warn and defer draft checks to deployment.
+Automatic deployment leaves [development mode](../reference/agents/deployment.md#development-mode)
+off. The candidate checks each workload with its selected Sandbox before
+Stop. A refusal requires manual deployment after upgrade. If full drafts
+exceed the 1 MiB Secret limit, preflight omits Configuration values. If even
+the delivery inputs cannot fit, the upgrade stops.
 
 Two-cluster Jobs check API Pod, proxy and optional log/Event access, and Worker
 Pod patch and Job get, create and delete access. Missing grants require the
@@ -335,6 +338,12 @@ unknown outcomes and stale journals.
 Polls check Namespace, Agent and deployment IDs before saving status.
 Mismatches stop upgrades and preserve the last valid reply.
 
+Status polls and active revision reads share the remaining fleet deadline.
+At expiry, `fleet_read` can kill the local OCC process group with SIGKILL.
+Remote deployments can continue. Check OCC before
+[resuming](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
+Saved replies may predate this attempt.
+
 Verify authorized deployment status, revisions and Ready Pods on the candidate digest.
 [Storage migration and retries](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
 gate runtime startup.
@@ -396,6 +405,10 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
+
+- 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
+
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
 
 - 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
@@ -405,45 +418,5 @@ requires no Agents or Secrets.
 - 2026-12-06 16:29: Check managed Box retirement during application preflight. (authoring-run/b6c32ce6-af7a-47be-b915-6ae3731ebe45 - 4feba4ab96a2cf302af55fb99ad2bf0bc25f56cd)
 
 - 2026-12-06 14:21: Check revisions during Stop and deletion. (authoring-run/0ff66eac-cf41-4041-a359-39a1c0729f10 - 8846ff074881dd46977f82168fc7b8dce77bb177)
-
-- 2026-12-06 13:22: Check retained Box revisions before controller changes. (authoring-run/005e01b4-5648-4853-baf2-8a432b42f677 - d7063e636bdb98ffb390989c2a9b172f035b8f78)
-
-- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
-
-- 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
-- 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
-
-- 2026-12-03 16:46: Check routing equivalence before stopping writers. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
-
-- 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)
-
-- 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
-
-- 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
-
-- 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
-
-- 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
-
-- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
-
-- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
-
-- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
-
-- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
-
-- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
-- 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
-
-- 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-24 03:54: Preserve writer stop evidence. (authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4 - 7f069277c2659c8f2fc5f46b702e6062a852c3b0)
-
-- 2026-11-24 03:23: Guard separate apply. (authoring-run/12c5a182-c126-478a-a686-f210351f21be - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
-
-- 2026-11-24 02:21: Recheck writer generations before Helm. (authoring-run/b49fd055-c8ec-4d10-8ba1-536c248c8f66 - 1b6b18670a33c9d51b4fc4cbc0a901a08782c963)
 
 [History](coordinated-production-upgrade/history.md)

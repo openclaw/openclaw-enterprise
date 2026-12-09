@@ -122,6 +122,22 @@ export function createConnectionTemplateFixture(
         },
       ]
     : [];
+  if (mode === "slack-static") {
+    const slackTemplateId = "ctp_00000000-0000-4000-8000-000000000007";
+    templates.push({
+      id: slackTemplateId,
+      namespaceId,
+      displayName: "Slack MCP",
+      createdAt,
+      current: {
+        templateId: slackTemplateId,
+        version: 1,
+        mode: "static",
+        destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+        createdAt,
+      },
+    });
+  }
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";
   templates.unshift({
     id: googleTemplateId,

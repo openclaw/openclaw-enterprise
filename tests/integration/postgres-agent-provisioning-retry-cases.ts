@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import pg from "pg";
+import { AgentAuditResponse } from "../../packages/contracts/src/api/agent-audit.ts";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
   AgentResponse,
   ConfigurationResponse,
   NamespaceResponse,
-  SecretDetailResponse,
   ServiceAccountResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type { AgentProvisioningRecord, ControllerWorkState } from "../../packages/occ/src/index.ts";
@@ -19,7 +20,6 @@ import {
   required,
 } from "./postgres-agent-provisioning-setup.ts";
 
-import { ServiceAccountDriverNotConfiguredError } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { AGENT_NAME_CONFLICT } from "../helpers/refusal-text.mjs";
@@ -27,22 +27,19 @@ import { waitFor } from "../helpers/wait-for.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 import {
-  agentDefaults,
-  authAccountResponse,
   createFixture,
+  grantProvisioningAuditRead,
   createProvisioningConfigurationDriver,
-  createProvisioningSecrets,
+  createModelSource,
   identifier,
   provisioningBody,
   provisioningError,
   requestAcceptedProvisioning,
-  secretRef,
-  signInToControllerApp,
 } from "./postgres-agent-provisioning-setup.ts";
 
 // Provision Agents through the worker and return their settled provisioning views.
 async function provisionAgents(fixture: Fixture, namespaceId: string, count = 1) {
-  const secrets = await createProvisioningSecrets(fixture, namespaceId);
+  const sourceId = await createModelSource(fixture, namespaceId);
   const admitted: string[] = [];
   for (let index = 0; index < count; index += 1) {
     const response = await fixture.requestChecked(
@@ -50,7 +47,7 @@ async function provisionAgents(fixture: Fixture, namespaceId: string, count = 1)
       "POST",
       `/namespaces/${namespaceId}/agents/provision`,
       {
-        body: provisioningBody(namespaceId, secrets),
+        body: provisioningBody(sourceId),
       },
     );
     assert.equal(response.status, 202, JSON.stringify(response.body));
@@ -118,7 +115,7 @@ async function createAgentConfiguration(fixture: Fixture, namespaceId: string) {
     "POST",
     `/namespaces/${namespaceId}/configurations`,
     {
-      body: { kind: "agent", values: { agents: { defaults: agentDefaults() } } },
+      body: { kind: "agent", values: createHarnessConfiguration("codex", "gpt-6-astra") },
     },
   );
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -179,8 +176,8 @@ export function registerRetryCases() {
       };
       const fixture = await createFixture(context, { computeDriver, configurationDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -240,12 +237,15 @@ export function registerRetryCases() {
       assert.equal(retried.data.phase, "admitted");
 
       const workId = admitted.data.provisioning.workId;
-      const requeued = await fixture.pool.query<{ request_id: string | null }>(
-        `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
+      const requeued = await waitFor("both provisioning requests", async () => {
+        const observed = await fixture.pool.query<{ request_id: string | null }>(
+          `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
          FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
            AND details->>'workId' = $1 ORDER BY occurred_at, id`,
-        [workId],
-      );
+          [workId],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(requeued.rows, [
         { request_id: admitted.body.meta.requestId },
         { request_id: retried.body.meta.requestId },
@@ -266,19 +266,22 @@ export function registerRetryCases() {
       fixture.cancelProvisioningAtTeardown(namespace.id, succeeded.agentId);
 
       // Success names the persisted Agent and the worker claim that closed provisioning.
-      const evidence = await fixture.pool.query<{
-        resource_kind: string | null;
-        resource_id: string | null;
-        work_state: string | null;
-      }>(
-        `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
+      const evidence = await waitFor("completed provisioning linked to its claim", async () => {
+        const observed = await fixture.pool.query<{
+          resource_kind: string | null;
+          resource_id: string | null;
+          work_state: string | null;
+        }>(
+          `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
          FROM occ.audit_events AS result
          JOIN occ.audit_events AS claim ON claim.id = result.details->>'attemptId'
          WHERE result.action = 'openclaw.controller_work.completed'
            AND result.details->>'workId' = $1 AND claim.details->>'workId' = $1
            AND claim.action = 'openclaw.controller_work.claimed'`,
-        [workId],
-      );
+          [workId],
+        );
+        return observed.rows.length >= 1 ? observed : undefined;
+      });
       assert.deepEqual(evidence.rows, [
         { resource_kind: "agent", resource_id: succeeded.agentId, work_state: "succeeded" },
       ]);
@@ -307,7 +310,7 @@ export function registerRetryCases() {
   );
 }
 
-export function registerNameAndSecretCases() {
+export function registerNameAndSourceCases() {
   test(
     "provisioning refuses a taken Agent name at admission; a same-name job admitted alongside fails permanently, says the name is taken and deletes the Configuration it wrote",
     { ...requiresPostgres, timeout: 120_000 },
@@ -323,7 +326,7 @@ export function registerNameAndSecretCases() {
       };
       const fixture = await createFixture(context, { configurationDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
       const name = `Duplicate ${randomUUID().slice(0, 8)}`;
       const provisionPath = `/namespaces/${namespace.id}/agents/provision`;
       // Admission refuses a name an Agent already has (finding 2420), so only requests admitted
@@ -333,7 +336,7 @@ export function registerNameAndSecretCases() {
       const bodies: ReturnType<typeof provisioningBody>[] = [];
       const admitted: { data: AgentProvisioningResponse["data"] }[] = [];
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const body = provisioningBody(namespace.id, secrets, { name });
+        const body = provisioningBody(sourceId, { name });
         const response = await fixture.requestChecked(
           AgentProvisioningResponse,
           "POST",
@@ -398,14 +401,14 @@ export function registerNameAndSecretCases() {
 
       // Now that the Agent exists, admission answers Agent create's 409 and queues no job.
       const refused = await fixture.request("POST", provisionPath, {
-        body: provisioningBody(namespace.id, secrets, { name }),
+        body: provisioningBody(sourceId, { name }),
       });
       assert.equal(refused.status, 409, JSON.stringify(refused.body));
       assert.equal(provisioningError(refused).code, "RESOURCE_CONFLICT");
       assert.equal(provisioningError(refused).message, AGENT_NAME_CONFLICT);
       // Resolve the Harness key before checking the name so renaming does not hide a missing key.
-      const unboundBody = provisioningBody(namespace.id, secrets, { name });
-      unboundBody.harnessAuth.source = secretRef(namespace.id, `sec_${randomUUID()}`);
+      const unboundBody = provisioningBody(sourceId, { name });
+      unboundBody.harnessAuth.sourceId = `cs_${randomUUID()}`;
       const unbound = await fixture.request("POST", provisionPath, { body: unboundBody });
       assert.equal(unbound.status, 404, JSON.stringify(unbound.body));
       assert.equal(provisioningError(unbound).code, "NOT_FOUND");
@@ -527,11 +530,11 @@ export function registerNameAndSecretCases() {
   );
 
   test(
-    "pending provisioning holds the Harness Secret and a failed retry names the deleted key",
+    "retry refuses a failed provisioning request after its model Source is deleted",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const configurationDriver = createProvisioningConfigurationDriver({
-        id: "configuration-provisioning-secret-delete",
+        id: "configuration-provisioning-source-delete",
       });
       let configurationOutage = true;
       const createExact = configurationDriver.createExact;
@@ -551,27 +554,9 @@ export function registerNameAndSecretCases() {
       };
       const fixture = await createFixture(context, { configurationDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
-      const secretPath = `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`;
-
-      // The accepted plan is the only consumer until provisioning creates its Agent.
-      const { workId } = admitted.data.provisioning;
-      const refused = await fixture.request("DELETE", secretPath);
-      assert.equal(refused.status, 409, JSON.stringify(refused.body));
-      assert.equal(
-        provisioningError(refused).message,
-        `The Secret is still referenced by pending Agent provisioning request ${workId}. Remove those references, or let provisioning finish, first.`,
-      );
-      const read = await fixture.requestChecked(SecretDetailResponse, "GET", secretPath);
-      assert.equal(read.status, 200, JSON.stringify(read.body));
-      assert.deepEqual(read.data.consumers, {
-        agents: [],
-        credentialSources: [],
-        provisioningRequests: [workId],
-        unreadable: 0,
-        truncated: false,
-      });
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
+      const sourcePath = `/namespaces/${namespace.id}/credential-sources/${sourceId}`;
 
       await fixture.startWorker();
       const failed = await waitFor(
@@ -590,13 +575,13 @@ export function registerNameAndSecretCases() {
       assert.equal(failed.phase, "admitted");
 
       // A failed plan has no owner that would ever remove it, so it does not block deletion.
-      const deleted = await fixture.request("DELETE", secretPath);
-      assert.equal(deleted.status, 204, JSON.stringify(deleted.body));
+      const deleted = await fixture.request("DELETE", sourcePath);
+      assert.ok([200, 204].includes(deleted.status), JSON.stringify(deleted.body));
 
-      // The plan can never run again: reading or retrying it names the deleted Secret
+      // The plan can never run again: reading or retrying it names the deleted Source
       // instead of answering 404 for a job that exists.
       configurationOutage = false;
-      const gone = `Secret ${secrets.modelKey.id}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`;
+      const gone = `Credential source ${sourceId}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`;
       for (const [method, path] of [
         ["GET", admitted.data.provisioning.url],
         ["POST", `${admitted.data.provisioning.url}/retry`],
@@ -616,158 +601,16 @@ export function registerNameAndSecretCases() {
       );
     },
   );
-
-  test(
-    "a provisioning request its actor may no longer read is counted, never named, as a Secret consumer",
-    { ...requiresPostgres, timeout: 60_000 },
-    async (context) => {
-      const fixture = await createFixture(context);
-      const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      // No worker runs, so the request stays queued and retains the Harness Secret.
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
-      const { workId } = admitted.data.provisioning;
-      const secretPath = `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`;
-      assert.deepEqual(
-        (await fixture.requestChecked(SecretDetailResponse, "GET", secretPath)).data.consumers
-          .provisioningRequests,
-        [workId],
-      );
-
-      // A status read needs Agent create in the Namespace. Once a Restriction denies it, the
-      // actor still reads and may delete the Secret, but no longer sees the request: it is only
-      // counted, and the filtering is not itself a denied operation (no 403, no denial audit).
-      await fixture.pool.query<Record<string, unknown>>(
-        `INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id)
-         VALUES ($1, $2, 'create', 'agent', NULL)`,
-        [`restriction_${randomUUID()}`, namespace.id],
-      );
-      const denials = async () =>
-        (
-          await fixture.pool.query<{ count: number }>(
-            "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id = $1 AND outcome = 'denied'",
-            [namespace.id],
-          )
-        ).rows[0]?.count;
-      const denialsBefore = await denials();
-      const read = await fixture.requestChecked(SecretDetailResponse, "GET", secretPath);
-      assert.equal(read.status, 200, JSON.stringify(read.body));
-      assert.deepEqual(read.data.consumers, {
-        agents: [],
-        credentialSources: [],
-        provisioningRequests: [],
-        unreadable: 1,
-        truncated: false,
-      });
-      const refused = await fixture.request("DELETE", secretPath);
-      assert.equal(refused.status, 409, JSON.stringify(refused.body));
-      assert.equal(
-        provisioningError(refused).message,
-        "The Secret is still referenced by 1 resource you cannot read. Remove those references first.",
-      );
-      for (const body of [read.body, refused.body]) {
-        assert.doesNotMatch(JSON.stringify(body), new RegExp(workId));
-      }
-      const denialsAfter = await denials();
-      assert.equal(denialsAfter, denialsBefore);
-    },
-  );
-
-  test(
-    "another administrator's pending provisioning request is counted, never named, as a Secret consumer",
-    { ...requiresPostgres, timeout: 60_000 },
-    async (context) => {
-      const fixture = await createFixture(context);
-      const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      // No worker runs, so administrator A's request stays queued and retains the Harness Secret.
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
-      const { workId } = admitted.data.provisioning;
-
-      // Administrator B holds A's Installation-wide administrator Role, so every grant a status
-      // read checks passes; only the initiating-actor check keeps A's request from B.
-      const bindings = await fixture.pool.query<{ role_id: string }>(
-        `SELECT role_id FROM occ.iam_access_bindings
-         WHERE identity_subject_id = $1 AND namespace_id IS NULL AND resource_kind IS NULL`,
-        [await fixture.administratorPrincipalId()],
-      );
-      assert.equal(bindings.rows.length, 1, JSON.stringify(bindings.rows));
-      const { role_id: administratorRoleId } = required(bindings.rows[0]);
-      const second = {
-        email: `postgres-agent-provisioning-second-${randomUUID()}@example.test`,
-        password: `generated-password-${randomUUID()}`,
-      };
-      const created = await fixture.requestChecked(
-        authAccountResponse,
-        "POST",
-        "/api/auth/accounts",
-        {
-          body: { ...second, name: "Second administrator", roleId: administratorRoleId },
-        },
-      );
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      // Account seeds scope their binding to the Installation resource; B also holds the Role
-      // across the Installation, like the bootstrap administrator.
-      await fixture.pool.query<Record<string, unknown>>(
-        `INSERT INTO occ.iam_access_bindings (id, identity_subject_id, role_id) VALUES ($1, $2, $3)`,
-        [`binding_second_admin_${randomUUID()}`, created.data.principalId, administratorRoleId],
-      );
-      const secondSession = await signInToControllerApp(fixture.app, second);
-      const status = await fixture.request("GET", admitted.data.provisioning.url, {
-        session: secondSession,
-      });
-      assert.equal(status.status, 403, JSON.stringify(status.body));
-      assert.equal(
-        provisioningError(status).message,
-        "Only the initiating actor can read provisioning status.",
-      );
-      // A retry says what was refused (finding 2588).
-      const retry = await fixture.request("POST", `${admitted.data.provisioning.url}/retry`, {
-        session: secondSession,
-      });
-      assertApiError(retry, 403, "FORBIDDEN");
-      assert.equal(
-        provisioningError(retry).message,
-        "Only the initiating actor can retry provisioning.",
-      );
-
-      const secretPath = `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`;
-      const own = await fixture.requestChecked(SecretDetailResponse, "GET", secretPath);
-      assert.equal(own.status, 200, JSON.stringify(own.body));
-      assert.deepEqual(own.data.consumers.provisioningRequests, [workId]);
-
-      const read = await fixture.requestChecked(SecretDetailResponse, "GET", secretPath, {
-        session: secondSession,
-      });
-      assert.equal(read.status, 200, JSON.stringify(read.body));
-      assert.deepEqual(read.data.consumers, {
-        agents: [],
-        credentialSources: [],
-        provisioningRequests: [],
-        unreadable: 1,
-        truncated: false,
-      });
-      const refused = await fixture.request("DELETE", secretPath, { session: secondSession });
-      assert.equal(refused.status, 409, JSON.stringify(refused.body));
-      assert.equal(
-        provisioningError(refused).message,
-        "The Secret is still referenced by 1 resource you cannot read. Remove those references first.",
-      );
-      for (const body of [read.body, refused.body]) {
-        assert.doesNotMatch(JSON.stringify(body), new RegExp(workId));
-      }
-    },
-  );
 }
 
 export function registerConfigurationAndAccountCases() {
   test(
-    "pending provisioning blocks deleting its ServiceAccount; a failed plan's retry names the deleted one",
+    "guided provisioning requires the issued Source instead of a ServiceAccount reference",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
       const created = await fixture.requestChecked(
         ServiceAccountResponse,
         "POST",
@@ -778,93 +621,26 @@ export function registerConfigurationAndAccountCases() {
       );
       assert.equal(created.status, 201, JSON.stringify(created.body));
       const account = created.data;
-      // Admission would reject this account, which has no Backend-issued credential, so store
-      // the plan directly; the worker fails it for the same reason before any effect.
-      // Omit Gateway managed mode as in plans accepted before that field existed.
-      const actorId = await fixture.administratorPrincipalId();
-      const body = provisioningBody(namespace.id, secrets);
-      const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
-      await fixture.state.transact((unit) =>
-        unit.provisioning.create({
-          workId,
-          namespaceId: namespace.id,
-          actorId,
-          requestId: body.requestId,
-          requestFingerprint: "0".repeat(64),
-          plan: {
-            name: body.name,
-            configuration: body.configuration,
-            harnessAuth: {
-              method: "codex_pat",
-              source: { kind: "service_account", namespaceId: account.namespaceId, id: account.id },
-            },
-            executionMode: body.executionMode,
-            drivers: {
-              compute: fixture.computeDriver.id,
-              configuration: fixture.configurationDriver.id,
-              iam: "native-iam",
-            },
-          },
-        }),
-      );
-      const provisioningUrl = `/namespaces/${namespace.id}/agents/provision/${workId}`;
-      const accountPath = `/namespaces/${namespace.id}/service-accounts/${account.id}`;
-
-      // Queued: no Agent names this account yet, only the accepted plan.
-      const refused = await fixture.request("DELETE", accountPath);
-      assert.equal(refused.status, 409, `DELETE ${JSON.stringify(refused.body)}`);
-      assert.equal(
-        provisioningError(refused).message,
-        "An Agent draft, active revision, pending deployment, or pending Agent provisioning request still references the ServiceAccount. Remove those references, or let provisioning finish, first.",
-      );
-
-      // The account has no issued credential, so the worker fails the plan before any effect.
-      await fixture.startWorker();
-      await waitFor("Agent provisioning to fail before its Configuration", async () => {
-        const { rows } = await fixture.pool.query<{ status: AgentProvisioningRecord["status"] }>(
-          "SELECT status FROM occ.agent_provisioning_work WHERE work_id = $1",
-          [workId],
-        );
-        return rows[0]?.status === "failed" ? true : undefined;
-      });
-      await fixture.stopWorker();
-      // This Installation has no ChatGPT Backend, so the failure names it instead of the
-      // generic text.
-      const job = await fixture.pool.query<{ error: unknown }>(
-        "SELECT progress->'error' AS error FROM occ.agent_provisioning_work WHERE work_id = $1",
-        [workId],
-      );
-      assert.deepEqual(job.rows, [
-        {
-          error: {
-            code: "PROVISIONING_REJECTED",
-            message: new ServiceAccountDriverNotConfiguredError("deploy").message,
+      const denied = await fixture.request("POST", `/namespaces/${namespace.id}/agents/provision`, {
+        body: {
+          ...provisioningBody(sourceId),
+          harnessAuth: {
+            method: "codex_pat",
+            source: { kind: "service_account", namespaceId: namespace.id, id: account.id },
           },
         },
-      ]);
-      const workState = async () =>
-        (
-          await fixture.pool.query<{ state: ControllerWorkState }>(
-            "SELECT state FROM occ.controller_work WHERE idempotency_key = $1",
-            [workId],
-          )
-        ).rows;
-      const failedWork = await workState();
-
-      // A failed plan has no owner that would ever remove it, so it does not block deletion.
-      const deleted = await fixture.request("DELETE", accountPath);
+      });
+      assertApiError(denied, 409, "RESOURCE_CONFLICT");
+      assert.equal(
+        provisioningError(denied).message,
+        "Bind the issued ServiceAccount's Credential Source instead.",
+      );
+      // No queued request may hold the account after a refusal.
+      const deleted = await fixture.request(
+        "DELETE",
+        `/namespaces/${namespace.id}/service-accounts/${account.id}`,
+      );
       assert.equal(deleted.status, 204, JSON.stringify(deleted.body));
-
-      const gone = `ServiceAccount ${account.id}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`;
-      for (const [method, path] of [
-        ["GET", provisioningUrl],
-        ["POST", `${provisioningUrl}/retry`],
-      ] as const) {
-        const answered = await fixture.request(method, path);
-        assertApiError(answered, 409, "RESOURCE_CONFLICT", method);
-        assert.equal(provisioningError(answered).message, gone);
-      }
-      assert.deepEqual(await workState(), failedWork, "a refused retry queues nothing");
     },
   );
 
@@ -1009,7 +785,7 @@ export function registerConfigurationAndAccountCases() {
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id);
       const name = `Duplicate ${randomUUID().slice(0, 8)}`;
       // Admission refuses a name an Agent already has (finding 2420), so both same-name requests
       // are admitted before the worker runs; the later Agent insert hits the name conflict.
@@ -1019,7 +795,7 @@ export function registerConfigurationAndAccountCases() {
           AgentProvisioningResponse,
           "POST",
           `/namespaces/${namespace.id}/agents/provision`,
-          { body: provisioningBody(namespace.id, secrets, { name }) },
+          { body: provisioningBody(sourceId, { name }) },
         );
         assert.equal(response.status, 202, JSON.stringify(response.body));
         admitted.push(response);
@@ -1097,7 +873,7 @@ export function registerConfigurationAndAccountCases() {
         );
         const removed = await fixture.request(
           "DELETE",
-          `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`,
+          `/namespaces/${namespace.id}/credential-sources/${sourceId}`,
         );
         assert.ok([200, 204].includes(removed.status), JSON.stringify(removed.body));
 
@@ -1138,8 +914,8 @@ export function registerRetainedPlanCase() {
           : { transportConfigured: false };
       const fixture = await createFixture(context, { computeDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -1225,6 +1001,7 @@ export function registerRetainedPlanCase() {
         await fixture.request(
           "POST",
           `/namespaces/${namespace.id}/agents/${failed.agentId}/deploy`,
+          { body: { development: true } },
         ),
         await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${failed.agentId}`, {
           body: { configurationId: failed.configurationId },
@@ -1303,6 +1080,57 @@ export function registerRetainedPlanCase() {
         [namespace.id, failed.agentId],
       );
       assert.equal(revisions.rowCount, 1);
+
+      // A claim before Agent creation belongs to the Namespace. Once the checkpoint
+      // names the Agent, its failed attempt and the retry belong on that Agent alone.
+      const workId = admitted.data.provisioning.workId;
+      const attempts = await waitFor("provisioning claim and settlement records", async () => {
+        const { rows } = await fixture.pool.query<{
+          id: string;
+          resource_kind: string;
+          resource_id: string;
+          action: string;
+          attempt_id: string;
+        }>(
+          `SELECT id, resource_kind, resource_id, action, details->>'attemptId' AS attempt_id
+           FROM occ.audit_events WHERE details->>'workId' = $1
+             AND action IN ('openclaw.controller_work.claimed', 'reconcile', 'openclaw.controller_work.completed')
+           ORDER BY occurred_at, id`,
+          [workId],
+        );
+        const first = rows.find((row) => row.action === "openclaw.controller_work.claimed");
+        const failure = rows.find((row) => row.action === "reconcile");
+        const completed = rows.find((row) => row.action === "openclaw.controller_work.completed");
+        const retry = rows.find((row) => row.id === completed?.attempt_id);
+        return first && failure && retry && completed
+          ? { first, failure, retry, completed }
+          : undefined;
+      });
+      assert.equal(attempts.first.resource_kind, "namespace");
+      assert.equal(attempts.first.resource_id, namespace.id);
+      assert.notEqual(attempts.retry.id, attempts.first.id);
+
+      await grantProvisioningAuditRead(fixture, namespace.id, [succeeded.agentId, other.data.id]);
+      const read = async (agentId: string) => {
+        const audit = await fixture.requestChecked(
+          AgentAuditResponse,
+          "GET",
+          `/namespaces/${namespace.id}/agents/${agentId}/audit-events`,
+        );
+        assert.equal(audit.status, 200);
+        return audit.data.events;
+      };
+      const own = await read(succeeded.agentId);
+      const peer = await read(other.data.id);
+      assert.ok(!own.some(({ id }) => id === attempts.first.id));
+      for (const [record, event] of [
+        [attempts.retry, "work_claimed"],
+        [attempts.failure, "work_result"],
+        [attempts.completed, "work_completed"],
+      ] as const) {
+        assert.equal(own.find(({ id }) => id === record.id)?.event, event);
+        assert.ok(!peer.some(({ id }) => id === record.id));
+      }
     },
   );
 }

@@ -625,6 +625,10 @@ test(
         codexImage: images.runtime,
         cluster: `production-tui-${suffix}`,
       });
+      if (!rehearsal) {
+        // Only the TUI scenario creates a model Credential Source on this Installation.
+        Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+      }
       // The native TUI runs as a second OpenClaw process inside the gateway container.
       configuration.drivers.compute.configuration.resources.gateway.limits.memory =
         productionGatewayMemoryLimit;
@@ -1033,13 +1037,16 @@ test(
         { kind: "agent", values: nativeConfiguration },
         201,
       );
-      const modelSecret = await api(
+      const modelSource = await api(
         "POST",
-        `/namespaces/${namespace.id}/secrets`,
-        { name: `model-${suffix}`, value: process.env.OPENAI_API_KEY },
+        `/namespaces/${namespace.id}/credential-sources`,
+        { name: `model-${suffix}`, type: "static", secret: process.env.OPENAI_API_KEY },
         201,
       );
-      const harnessAuth = { method: "api_key", source: modelSecret.ref };
+      const modelBindings = {
+        harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+        credentialSources: [{ sourceId: modelSource.id }],
+      };
       const agent = await api(
         "POST",
         `/namespaces/${namespace.id}/agents`,
@@ -1047,7 +1054,7 @@ test(
           name: `tui-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
+          ...modelBindings,
         },
         201,
       );
@@ -1058,7 +1065,7 @@ test(
           name: `stopped-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
+          ...modelBindings,
         },
         201,
       );
@@ -1069,33 +1076,11 @@ test(
           name: `secondary-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
-        },
-        201,
-      );
-      const secretOperator = await api(
-        "POST",
-        `/namespaces/${namespace.id}/iam/roles`,
-        {
-          name: `Model Secret operator ${suffix}`,
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          ...modelBindings,
         },
         201,
       );
       for (const target of [agent, stoppedAgent, secondaryAgent]) {
-        // Each Agent service principal needs exact authority over its selected model Secret.
-        await api(
-          "POST",
-          `/namespaces/${namespace.id}/iam/access-bindings`,
-          {
-            subjectKind: "identity",
-            subjectId: target.servicePrincipalId,
-            roleId: secretOperator.id,
-            resourceKind: "secret",
-            resourceId: modelSecret.id,
-          },
-          201,
-        );
         // The Compute Driver, rather than this fixture, owns transport credential materialization.
         assert.deepEqual(
           await api(
@@ -1160,13 +1145,13 @@ test(
       const secondaryRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${secondaryAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       const stoppedRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${stoppedAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       await waitFor(
@@ -1340,7 +1325,7 @@ test(
         const revision = await api(
           "POST",
           `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-          undefined,
+          { development: true },
           202,
         );
         const configMap = `gateway-${agentHash}-rev-${hash(revision.id)}`;
@@ -2013,7 +1998,7 @@ test(
         revisions.map(({ id }) => id),
         [stoppedBaselineRevision],
       );
-      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, undefined, 202);
+      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, { development: true }, 202);
       assert.notEqual(resumed.id, stoppedBaselineRevision);
       await waitFor("the explicit deployment to select its ready revision", async () => {
         const current = await api("GET", stoppedAgentPath);

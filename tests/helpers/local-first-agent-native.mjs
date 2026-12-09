@@ -572,13 +572,21 @@ async function nativeWorkerProof({
       assert.ok(typeof sessionId === "string" && sessionId.trim().length > 0);
       session = { key, sessionId };
       stage = "required-placement";
+      let consecutiveFailures = 0;
       while (!signal.aborted) {
         let described;
         try {
           described = await call("sessions.describe", { key, agentId: "main" });
         } catch (error) {
           stage = "required-placement-describe-rejected";
-          if (!nativePlacementReadRetryable(error, isGatewayProtocolResponseError(error))) {
+          consecutiveFailures++;
+          if (
+            !nativePlacementReadRetryable(error, isGatewayProtocolResponseError(error), {
+              placementState: lastPlacement?.state,
+              consecutiveFailures,
+              proofError: nativeWorkerTurnObservation({ error }).proofError,
+            })
+          ) {
             throw error;
           }
           placementReadRetries++;
@@ -587,6 +595,7 @@ async function nativeWorkerProof({
         }
         stage = "session-identity";
         lastPlacement = nativeWorkerSessionPlacement(described, session.sessionId);
+        consecutiveFailures = 0;
         stage = "required-placement";
         const state = lastPlacement?.state;
         if (state === "active") {
