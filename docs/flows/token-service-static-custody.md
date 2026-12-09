@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-11-22
-last_updated_session: authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc
+updated: 2026-12-04
+last_updated_session: authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec
 ---
 
 # Managed static credential source custody flow
@@ -15,18 +15,14 @@ A caller enrolls a credential through the authenticated Namespace Source API. Th
 - Trigger: Source POST with write-only `secret`, exact GET or PATCH, Namespace list, or exact DELETE.
 - Source: `apps/controller/src/http/credential-sources.ts:credentialSourceHandlers`
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
-- Source: `apps/controller/src/drivers/token-service/occ.ts:createSource`
+- Source: `apps/controller/src/drivers/token-service/occ/driver.ts:createSource`
 - Permissions: collection `credential_source:create`; exact Source `read`, `update`, or `delete`. Listing requires Namespace `read` and filters by exact Source `read`.
 - Context: a ready Namespace for enrollment and a selected TokenService instance for credential operations. Metadata reads do not require TokenService availability.
 
 ## Flow
 
 ```mermaid
----
-config:
-  htmlLabels: true
----
-flowchart TB
+graph TD
   A["<b>Source API</b><br/>Write-only credential"] --> B["<b>OCC</b><br/>Authorize and audit request"]
   B --> C["<b>TokenService</b><br/>Create Source and credential"]
   C -->|commit ready Source| D["<b>OCC</b><br/>Grant creator and audit separately"]
@@ -51,11 +47,30 @@ flowchart TB
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`
 
-Startup binds the selected TokenService instance to the Secret Driver's private store and the PostgreSQL Source catalog. The Source address includes the owning Namespace. The store sits outside the Namespace's workload Secrets. API composition takes the `credential_proxy_delivery` capability from the validated registration with `require`, so it can bind update notifications before Sandbox selection. Worker installs TokenService for Source resolution and does not bind the native Proxy’s Source placement resolver. A Source pins the TokenService instance that created it. Changing Driver selection does not transfer custody.
+At startup, OCC binds the selected TokenService instance to its store and
+the PostgreSQL Source catalog. OCC reads the owning TokenService instance
+from each Source record. No Namespace Secret lookup is needed. Changing the
+selected Driver does not transfer credentials.
+
+- OCC TokenService uses the selected [Secret Driver](../reference/drivers/secret.md#source-and-client-storage)
+  directly. The API and Worker check the same store identity marker. TokenService
+  passes the Installation ID and the Source address to `create`, `withValue`,
+  `update` and `delete`. The address includes the owning Namespace.
+- OpenShell TokenService uses its own Provider store. It binds the native
+  resolver only when the matching Sandbox and Credential Proxy are present.
+
+For OpenShell, [Namespace reconciliation](../../packages/occ/src/namespace-lifecycle.ts)
+records the cleanup owner before [Workspace setup](../../apps/controller/src/backends/openshell/workspace.ts).
+The Sandbox runs that step when selected. Otherwise TokenService runs it.
+Teardown checks the saved owner even after the last credential retires.
 
 ### 2. Create the Source
 
-`packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ.ts:createSource`
+`packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:createSource`
+
+Both Drivers use [`buildStaticSource`](../../apps/controller/src/drivers/token-service/source-metadata.ts)
+to record the same nonsecret fields. Each Driver sets the creation time when it
+saves the Source and stores the credential in its own backend.
 
 The OCC Source manager authorizes the collection request, then checks the ready Namespace and approved provider preset. It commits registration intent and releases its locks before calling TokenService. TokenService assigns the Source ID, creates the canonical ready record and private credential in its own operation, commits its PostgreSQL transaction, and returns the Source. OCC uses the returned Source to commit creator IAM and completion audit separately. An operation admitted before IAM revocation may finish after revocation. The credential never enters public metadata, Namespace Secret references, logs, or audit details.
 
@@ -63,7 +78,7 @@ An uncertain private-store write can leave material without a Source record. A f
 
 ### 3. Read or update the Source
 
-`packages/occ/src/managed-credential-sources.ts:updateManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`
+`packages/occ/src/managed-credential-sources.ts:updateManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`
 
 After exact IAM authorization, OCC reads Source metadata directly from the shared PostgreSQL catalog. Namespace listing filters catalog records by exact Source read authority. These reads work when TokenService is unavailable; they do not resolve credentials or prove live credential readiness. Any request for a usable credential goes through TokenService. OCC separately validates `config.provider_preset`; a Source without an approved preset supplies no destination authority. An effective preset change requires an unbound Source and a separate request from credential replacement. OCC commits policy-only changes with the unbound check and audit in its own transaction.
 
@@ -71,7 +86,7 @@ For a credential change, OCC commits intent and releases its locks before it cal
 
 ### 4. Retire the Source
 
-`packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`, `apps/controller/src/drivers/token-service/occ.ts:removeSource`
+`packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:removeSource`
 
 OCC authorizes exact DELETE, refuses blocking references, and commits `deleting` and retirement intent. It releases its locks before Driver calls. If a Proxy is selected, OCC asks it to retire the owned delivery copy and profile first. If that call fails, the Source stays `deleting` and TokenService keeps custody for a retry. After retirement succeeds, or when no Proxy is selected, TokenService locks the Namespace and Source in its own transaction, rechecks references, erases private material, and deletes the Source and its IAM bindings. TokenService returns the actual removed AccessBindings, and OCC records them in completion audit separately. An uncertain removal can leave `deleting` for retry. If TokenService commits before completion audit fails, the Source and its exact IAM bindings are gone. A retry can return `403` if the caller lost delete authority, or `404` if still authorized. Retirement intent remains.
 
@@ -79,7 +94,12 @@ OCC authorizes exact DELETE, refuses blocking references, and commits `deleting`
 
 `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`
 
-An authorized Agent draft can bind a ready same-Namespace Source by ID without resolving credentials. Admission can freeze its approved model route in a revision. During deployment, the Worker provisions an idle Sandbox, the Proxy attaches the Provider, and the Sandbox applies the admitted credential policy before the Harness starts. Source creation and draft binding do not establish runtime credential delivery or a model turn. The [credential lifecycle flow](credential-source-lifecycle.md#4-resolve-the-source-at-dispatch) owns deployment details.
+A draft can bind a ready Source in its Namespace with the exact grants. For
+native delivery, the Worker provisions the Sandbox and the Proxy attaches the
+Provider before the Harness starts. For an [Embedded model](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw),
+the [Worker](../../apps/controller/src/worker.ts) checks the revision, grants
+and static Source around an operator read. Compute stages the value in the
+revision Secret. The Provider stays in OpenShell when Compute removes the copy.
 
 ## Debugging and Verification
 
@@ -97,6 +117,12 @@ Run `node --test tests/integration/postgres-staged-agent-credential-binding.test
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 20:08: Trace Workspace ownership and Embedded startup without native attachment. (authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec - 3419b61ba44a048995c3f51d9510e5757dfc9bc4)
+
+- 2026-12-04 18:33: Explain how OCC finds the Source owner after removing obsolete Namespace Secret links. (authoring-run/09e2669e-000c-4e54-bf93-a5adec2a067c - 5627ba0d5c251b992ccb77f853b3b4f49f9faac3)
+
+- 2026-12-04 09:18: Trace the selected storage owner and the address OCC TokenService uses. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 327ce796f7ba2302759f79bed8789ee3392217b2)
 
 - 2026-11-22 12:28: Retire the selected Proxy delivery copy before TokenService removes Source custody. (authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc - 802c9adb9)
 

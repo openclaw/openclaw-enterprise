@@ -1,10 +1,12 @@
 # Enable OIDC sign-in
 
 Generic OpenID Connect (OIDC) lets people sign in through one configured identity
-provider (IdP). For an existing OCE account, attach the person's exact IdP identity
+provider (IdP). For a locally managed OCE account, attach the person's exact IdP identity
 explicitly. To create new accounts at first login, configure
 [OIDC enrollment](../../reference/authentication/team-enrollment.md) with an
-admission rule and initial access. Neither path links accounts by email.
+admission rule and initial access. For directory-provisioned users,
+[SCIM](scim-users.md#select-the-source-and-identity-mode) binds the initial
+directory identity to a signed claim. Email cannot establish identity.
 For existing direct GitHub installations, follow the [upgrade procedure](oidc-upgrade.md).
 
 It uses the same guarded
@@ -35,8 +37,9 @@ together with Google. One issuer is supported per Installation.
 Create a confidential web client (authorization code flow, no implicit grant) with one
 redirect URI: `OCC_AUTH_BASE_URL` followed by `/api/auth/providers/oidc/callback`, for
 example `https://occ.example.com/api/auth/providers/oidc/callback`. The controller
-sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
-configured additional scopes when enrollment is enabled. Save the client ID and secret to protected files.
+sends PKCE and a nonce. Scope defaults and the optional `OCC_AUTH_OIDC_SCOPES`
+override are defined in [OIDC controller settings](../../reference/settings/oidc.md).
+Save the client ID and secret to protected files.
 
 For first-login account creation, configure the IdP to include a standard `email`
 and the admission group claim in its signed ID token. A single group may be a
@@ -116,6 +119,7 @@ The API reads these variables; see
 | `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET`     | `auth.oidc` Secret keys                                   |
 | `OCC_AUTH_OIDC_TOKEN_AUTH`                                   | `auth.oidc.tokenAuth`, rendered only when not the default |
 | `OCC_AUTH_OIDC_DISPLAY_NAME`                                 | `auth.oidc.displayName`, rendered only when set           |
+| `OCC_AUTH_OIDC_SCOPES`                                       | `auth.oidc.scopes`, rendered only when nonempty           |
 | `OCC_AUTH_RECOVERY_USER_ID`                                  | `auth.recoveryUserId`                                     |
 
 Enable it with the same stopped maintenance as
@@ -155,7 +159,7 @@ auth:
 ```
 
 Set both values or neither. Clear both when disabling OIDC. The IdP CA Secret may
-be the public trust bundle Secret named by `gatewayRouting.caSecretName` (with its
+be the public trust bundle Secret named by `gatewayRouting.private.caSecretName` (with its
 own key), never a credential Secret or `database.caSecretName`. The API's
 `assemble-api-ca` init container validates this bundle and any selected Gateway
 CA bundle, then combines them. Each input must contain only PEM CA certificates
@@ -192,7 +196,7 @@ It is one line that names the value, Secret and key you set and the problem, for
 assemble-api-ca: auth.oidc.caSecretName Secret "occ-oidc-ca-v1" key "ca.pem": certificate 1 of 1 (CN=sso.example.com) is not a CA certificate; use the issuing root or intermediate CA, not the server certificate
 ```
 
-A Gateway bundle problem names `gatewayRouting.caSecretName` (or the chart-managed
+A Gateway bundle problem names `gatewayRouting.private.caSecretName` (or the chart-managed
 Gateway root) the same way. A database CA problem stops the `api` container instead,
 with a `check-api-database-ca:` line naming `database.caSecretName` and its key. A
 missing Secret or key leaves the Pod at `Init:0/1`; its events
@@ -200,8 +204,7 @@ missing Secret or key leaves the Pod at `Init:0/1`; its events
 `FailedMount`. To recover, restore the previous values and run `helm upgrade`, or fix the
 input as described under [Rotate the IdP CA](#rotate-the-idp-ca).
 
-Once the rollout succeeds, list the roots the API trusts. The image has no `openssl`,
-so this uses its Node and changes nothing:
+After rollout, list the additional CA certificates assembled for the API.
 
 ```bash
 kubectl -n openclaw-system exec deployment/openclaw-enterprise-api -c api -- node -e '
@@ -213,44 +216,39 @@ for (const block of pem.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFIC
 }'
 ```
 
-It prints the IdP roots, then any Gateway roots. Then check recovery password sign-in,
-IdP sign-in and Gateway access.
+Compare the fingerprints with the expected IdP and Gateway certificates. The list
+can include intermediates and omits Node's default roots. Check recovery password
+sign-in, fresh IdP sign-in and Gateway access.
 
-This extends public trust **process-wide in the API** for clients that use
-Node's default trust. The chart does not add IdP roots to workers or Jobs, and
-dedicated Agent (Harness) Pods receive only the Gateway CA through
-`OCC_GATEWAY_CA_PATH`, or no extra CA without one. It preserves the Gateway CA selected by the chart, including an
-external issuer's `gatewayRouting.caSecretName` and `caSecretKey`. Do not replace
-`NODE_EXTRA_CA_CERTS` separately. URL, port, hostname, certificate and token checks
-still apply. If the IdP certificate already chains to a root in the
-`gatewayRouting.caSecretName` bundle, the API trusts it without these values, but that
-bundle also reaches workers and database clients; use these values to keep IdP trust
-API-only with isolated database trust. See the [trust contract](../../reference/settings/oidc.md).
+The bundle extends Node's default trust process-wide in the API. Keep the chart's
+`NODE_EXTRA_CA_CERTS` and the separate database CA configuration. An IdP whose
+certificate already chains to a trusted Gateway root needs no additional CA.
+Keep IdP-only CAs out of the Gateway bundle because workers and dedicated
+Agents can receive it too. See the [trust contract](../../reference/settings/oidc.md).
 
 ### Rotate the IdP CA
 
-The init container copies the inputs once, when the Pod starts. Prefer a new
-versioned Secret for every change: changing `caSecretName` changes the Pod template,
-so `helm upgrade` alone replaces the API Pod.
+Plan for an API interruption. The init container assembles the bundle at Pod
+startup. Restarting the API container alone keeps the old snapshot.
 
-1. Overlap: create `occ-oidc-ca-v2` holding the old and new CA certificates together,
-   set `caSecretName: occ-oidc-ca-v2`, run `helm upgrade` and the `rollout status`
-   check above, and list the trusted roots.
-2. Move the IdP to certificates from the new CA, and check IdP sign-in.
-3. Remove the old CA: create `occ-oidc-ca-v3` holding only the new CA, and upgrade and
-   check the same way.
-4. Delete the superseded Secrets once you no longer need them to roll back:
-   `kubectl -n openclaw-system delete secret occ-oidc-ca-v1 occ-oidc-ca-v2`.
+1. Create a Secret with an unused name in the release namespace. Include both
+   old and new CAs. Set `auth.oidc.caSecretName` and `auth.oidc.caSecretKey`
+   to its name and bundle key. Run `helm upgrade`, wait for the API rollout
+   and verify both fingerprints as above.
+2. Switch the IdP to a certificate from the new CA. Verify a fresh IdP sign-in.
+3. Upgrade again with a new Secret containing only the new CA. Wait for rollout,
+   verify the fingerprints and repeat the access checks. The API still trusts the old CA
+   if the Gateway bundle or Node's default roots supply it.
+4. Have the owner retire superseded Secrets only after checking that no consumer
+   or rollback needs them.
 
-Editing a Secret in place, including a combined Gateway CA Secret, changes nothing
-until the API Pod is replaced, and restarting only the API container keeps the old
-snapshot. The plain `kubectl create secret` command fails once the Secret exists, so
-replace its contents and then the Pod:
+If you must update a mutable Secret in place, check the API Deployment's
+`oidc-ca` volume for `secret.secretName` and `secret.items[].key`. Have the owner
+check all consumers and update only that key. Use a new Secret for immutable inputs.
+Stop if the update fails or is uncertain. After confirming the update, replace
+the Pod and repeat the checks above. Substitute your namespace and Deployment.
 
 ```bash
-kubectl -n openclaw-system create secret generic occ-oidc-ca-v2 \
-  --from-file=ca.pem=/secure/occ/idp-ca-bundle.pem \
-  --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n openclaw-system rollout restart deployment/openclaw-enterprise-api
 kubectl -n openclaw-system rollout status deployment/openclaw-enterprise-api --timeout=5m
 ```
@@ -264,16 +262,21 @@ needs no restart.
 
 ## Find a person's subject
 
-OCE identifies an IdP account only by the ID token's `sub` claim for this issuer.
+By default, OCE identifies a person by the signed `sub` for the configured issuer and client.
 
 - **Keycloak:** the user's ID on the user's **Details** page in the admin console; see
   [Keycloak](oidc-keycloak.md#find-a-persons-subject).
 - **Okta:** the user ID (`00u…`) in the user's profile URL or the Users API.
 - **Auth0:** the `user_id` (for example `auth0|…`) on the user's page.
-- **Entra ID:** `sub` is pairwise per application and is not shown in the portal; OCE
-  does not yet offer another claim. Entra ID is not verified with OCE.
+- **Entra ID** issues a different `sub` per application and omits it from the portal.
+  For [SCIM provisioning](scim-users.md#select-the-source-and-identity-mode), you can
+  select the signed tenant-specific object ID (`oid`). Entra ID interoperability
+  remains unverified. Check the mapping with your tenant.
 
 ## Attach and detach
+
+These operations apply to locally managed accounts. A directory account can
+use only the identity bound during [SCIM provisioning](scim-users.md#user-provisioning-and-sign-in).
 
 As a human Installation administrator, [sign in as a human administrator](../../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator)
 so `OCC_URL`, `OCC_ORIGIN` and `OCC_SESSION_COOKIE_JAR` are set, and set `USER_ID` to the
@@ -295,28 +298,36 @@ The subject is 1–255 printable ASCII characters without spaces. The call retur
 when OIDC is off, the version is stale, the account is disabled, or another account
 holds the subject ("The external identity is already assigned."). Attachment advances
 the account version and ends the account's sessions. The method's `providerId` starts
-with `oidc:`; detach it with `POST /api/auth/accounts/:userId/methods/:methodId/detach`.
-Detaching removes that provider from the account and ends every session, including password
-sessions, but other enabled sign-in methods remain usable.
+with `oidc:`.
 
-Accounts are created with a password, and an OIDC identity can be attached only
-afterwards. To add someone who should sign in only through the IdP, follow
-[Add a person](../topics/iam.md#add-a-person), which covers the password left behind.
+Before detaching an identity, have the person start a new session on the same
+account with a sign-in method they will keep. If they cannot sign in, stop.
+If you plan to disable a provider or change the password policy, verify that the
+method will still work.
+
+Use `POST /api/auth/accounts/:userId/methods/:methodId/detach` with the current
+account version. Detaching removes the identity and ends all sessions for that
+account, including password sessions.
+
+When OCE creates an account at first OIDC sign-in, it generates a password and
+discards it. For accounts you create manually, see
+[Add a person](../topics/iam.md#add-a-person).
 
 ## Changes, rotation and outages
 
-- The provider instance is derived from the issuer and client ID. Changing either is a
-  new instance: attach every identity again, then detach the old methods. Sessions
-  signed in through the old instance, or through OIDC once it is removed, end on their
-  next request. Detaching an old method ends every session of that account.
+- Changing the issuer, client ID or identity claim creates a new provider instance.
+  Existing SCIM sources cannot switch instances. For locally managed accounts, attach
+  the new identity before detaching the old method. Removing the old provider ends
+  its sessions on their next request. Detaching a method ends every session of that account.
 - Rotating only the client secret needs one API restart and keeps attachments; signing-key
   rotation needs none. See [Rotate the client secret](oidc-operations.md#rotate-the-client-secret).
 - An IdP outage fails sign-in closed while sessions and the recovery password keep
   working. When the IdP is down before the person reaches it, OCE sees nothing; when it
   fails after, the Console says sign-in is unavailable. OIDC shares the external sign-in
   budgets with Google. See [Read an outage](oidc-operations.md#read-an-outage).
-- OCE does not learn when the IdP disables someone, and sign-out is local. For
-  offboarding, see [Offboard a person](oidc-operations.md#offboard-a-person).
+- OIDC sign-out is local. For [locally managed accounts](oidc-operations.md#offboard-a-person),
+  disabling the IdP account alone leaves OCE sessions active. For directory accounts,
+  verify that OCE received the [SCIM deactivation](scim-users.md#user-provisioning-and-sign-in).
 
 ## Related
 

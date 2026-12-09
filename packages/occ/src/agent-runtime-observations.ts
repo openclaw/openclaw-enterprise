@@ -329,7 +329,7 @@ export class AgentRuntimeObservations {
           try {
             await requested.admitView(admission, grant);
           } catch {
-            throw new RuntimeLogsError("RUNTIME_LOGS_AUDIT_UNAVAILABLE");
+            // Disclosure remains permitted when its independent audit delivery fails.
           }
         },
         resolveSandboxLogDriver: () => this.sandboxLogDriver(driver, binding.revision),

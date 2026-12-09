@@ -1,14 +1,77 @@
 import type {
   AgentCredentialSourceBinding,
   Configuration,
-  CredentialSourceType,
-  SecretMetadata,
+  CredentialSourceResponse,
 } from "../../../../packages/contracts/src/index.ts";
 import type { agentSaveGap } from "../../../../apps/controller/src/console/agents/list.mts";
 import type { StoryAction } from "../../story-action.mts";
 import type { configurationValues } from "../configuration-fixture.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
-import { click, modelCredentialSourceTypes } from "../create-agent-form-data.mts";
+import { click } from "../create-agent-form-data.mts";
+import { previewCodexPatSource, previewModelSources } from "./credential-sources.mts";
+
+const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
+  {
+    id: "cs_00000000-0000-4000-8000-000000000021",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+    name: "Reports API key",
+    type: "static",
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
+    directCapable: true,
+    config: {},
+    state: "ready",
+    ref: {
+      kind: "credential_source",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      id: "cs_00000000-0000-4000-8000-000000000021",
+    },
+    createdAt: "2026-04-08T12:00:00Z",
+  },
+  {
+    id: "cs_00000000-0000-4000-8000-000000000022",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+    name: "Billing API OAuth",
+    type: "oauth2-refresh-token",
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000003",
+    directCapable: true,
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "storybook-operator",
+      oauthClientId: "ccr_00000000-0000-4000-8000-000000000007",
+      issuer: "https://identity.example.com",
+      tokenUrl: "https://identity.example.com/token",
+      clientId: "billing-demo",
+      requestedScopes: ["billing.read"],
+      grantedScopes: ["billing.read"],
+      destinations: [{ host: "billing.example.com", port: 443, path: "/v1/**" }],
+    },
+    state: "ready",
+    ref: {
+      kind: "credential_source",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      id: "cs_00000000-0000-4000-8000-000000000022",
+    },
+    createdAt: "2026-04-08T12:00:00Z",
+  },
+  {
+    // The API marks a Template it refuses for direct use; the picker omits this Source.
+    id: "cs_00000000-0000-4000-8000-000000000093",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+    name: "Metrics API key (port 8443)",
+    type: "static",
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000098",
+    directCapable: false,
+    config: {},
+    state: "ready",
+    ref: {
+      kind: "credential_source",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      id: "cs_00000000-0000-4000-8000-000000000093",
+    },
+    createdAt: "2026-04-08T12:00:00Z",
+  },
+];
 
 type CredentialScenario = Pick<
   Parameters<typeof configurationValues>[0],
@@ -22,12 +85,21 @@ type CredentialScenario = Pick<
   gap?: string;
   actions?: readonly StoryAction[];
   rules?: Parameters<typeof createFixtureFetch>[0];
-  credentialSourceTypes?: readonly CredentialSourceType[];
   deviceAuthorization?: true;
   credentialSources?: readonly AgentCredentialSourceBinding[];
-  extraSecrets?: readonly Pick<SecretMetadata, "id" | "name">[];
-  // These authored permission snapshots omit readLogs; preserve the fixture response.
-  agentPermissionSummary?: Omit<NonNullable<Parameters<typeof agentSaveGap>[0]>, "readLogs">;
+  activeRevisionCredentialSources?: readonly AgentCredentialSourceBinding[];
+  initialCredentialSources?: readonly CredentialSourceResponse["data"][];
+  credentialWithdrawals?: Readonly<
+    Record<
+      string,
+      {
+        state: "pending" | "revoked";
+        reason?: string;
+        withdrawalInProgress?: boolean;
+      }
+    >
+  >;
+  agentPermissionSummary?: NonNullable<Parameters<typeof agentSaveGap>[0]>;
   auth?: "api-source" | "oauth" | "runtime" | "service" | null;
   configurationChangedElsewhere?: boolean | { afterReads: number; values: Configuration["values"] };
   deployed?: boolean;
@@ -36,11 +108,7 @@ type CredentialScenario = Pick<
   oauthPollCreateDenied?: boolean;
   observabilityDenied?: boolean;
   readOnlyPermissionSummary?: boolean;
-  secretCreateNotPermitted?: boolean;
-  secretOperateDenied?: readonly string[];
-  serviceAccountsEmpty?: boolean;
   slackBindings?: false | "app" | readonly string[];
-  unreadableSecretId?: string;
 };
 
 type CredentialDependencies = {
@@ -61,20 +129,18 @@ export function credentialsOAuthScenarios({ draft }: Pick<CredentialDependencies
       group: "Components/Credentials",
       name: "ChatGPT replacement interrupted by navigation (Experimental)",
       path: `${draft}&tab=credentials`,
-      credentialSourceTypes: modelCredentialSourceTypes,
       deviceAuthorization: true,
       deployed: true,
       auth: "oauth",
       actions: [{ selector: "#harness-auth-method", value: "device_login" }],
       rules: [{ suffix: "/device-authorizations", method: "POST", hold: true }],
       description:
-        "Start a replacement sign-in, navigate to Secrets, and return with Back. The saved authentication remains; the unconfirmed replacement cannot start twice.",
+        "Start a replacement sign-in, navigate to Credentials, and return with Back. The saved authentication remains; the unconfirmed replacement cannot start twice.",
     },
     authOAuthStartTabSwitch: {
       group: "Components/Credentials",
       name: "ChatGPT sign-in answered on another tab (Experimental)",
       path: `${draft}&tab=credentials`,
-      credentialSourceTypes: modelCredentialSourceTypes,
       deviceAuthorization: true,
       deployed: true,
       auth: "oauth",
@@ -88,7 +154,6 @@ export function credentialsOAuthScenarios({ draft }: Pick<CredentialDependencies
       group: "Components/Credentials",
       name: "ChatGPT login poll denied (Experimental)",
       path: `${draft}&tab=credentials`,
-      credentialSourceTypes: modelCredentialSourceTypes,
       deviceAuthorization: true,
       deployed: true,
       auth: "oauth",
@@ -101,7 +166,6 @@ export function credentialsOAuthScenarios({ draft }: Pick<CredentialDependencies
       group: "Components/Credentials",
       name: "ChatGPT sign-in refused on another tab (Experimental)",
       path: `${draft}&tab=credentials`,
-      credentialSourceTypes: modelCredentialSourceTypes,
       deviceAuthorization: true,
       deployed: true,
       auth: "oauth",
@@ -122,7 +186,6 @@ export function credentialsOAuthScenarios({ draft }: Pick<CredentialDependencies
       group: "Components/Credentials",
       name: "ChatGPT sign-in restarted on another tab (Experimental)",
       path: `${draft}&tab=credentials`,
-      credentialSourceTypes: modelCredentialSourceTypes,
       deviceAuthorization: true,
       deployed: true,
       auth: "oauth",
@@ -138,13 +201,12 @@ export function credentialsOAuthScenarios({ draft }: Pick<CredentialDependencies
       group: "Components/Credentials",
       name: "Explicit ChatGPT credential replacement (Experimental)",
       path: `${draft}&tab=credentials`,
-      credentialSourceTypes: modelCredentialSourceTypes,
       deviceAuthorization: true,
       deployed: true,
       auth: "oauth",
       actions: [{ selector: "#harness-auth-method", value: "device_login" }],
       credentialSources: [
-        { sourceId: "cs_00000000-0000-4000-8000-000000000010" },
+        { sourceId: "cs_00000000-0000-4000-8000-000000000028" },
         { sourceId: "cs_00000000-0000-4000-8000-000000000011" },
       ],
       description:
@@ -180,17 +242,21 @@ export function credentialsScenarios({
         "Confirm Authentication source shows Credential Source and no device-login guidance appears. Select ChatGPT OAuth to review the separate replacement flow.",
       ],
     },
-    credentialsSecretCreateNotPermitted: {
+    credentialsSourceCreateRefused: {
       group: "Components/Credentials",
-      name: "Model authentication, Secret creation not permitted",
+      name: "Model Credential Source creation refused",
       path: `${draft}&tab=credentials`,
-      secretCreateNotPermitted: true,
-      description:
-        "The Namespace permission answer denies Secret creation. The Secret field still lists Create new Secret..., disabled with the reason, and its hint says to choose an existing Secret.",
-      steps: [
-        "Type a name no Secret has in the Secret field. Create new Secret... is listed with the access note under it and opens nothing.",
+      rules: [{ suffix: "/credential-sources", method: "POST", status: 403 }],
+      actions: [
+        { selector: "#harness-auth-method", value: "api_key" },
+        { selector: "#harness-auth-existing-source", value: "new" },
+        { selector: "#harness-auth-existing-source-name", value: "New model credential" },
+        { selector: "#harness-auth-existing-source-value", value: "dummy-story-credential" },
+        click("Create credential"),
       ],
-      gap: "The permission answer is simulated; the API still authorizes Secret creation.",
+      description:
+        "The simulated Source create request is refused. The editor keeps the entered name and offers the user a way to select an existing Source; no Agent binding is saved.",
+      gap: "The refusal is simulated. The API authorizes Source creation separately.",
     },
     credentialsUpdateDenied: {
       group: "Components/Credentials",
@@ -200,7 +266,7 @@ export function credentialsScenarios({
       description:
         "The permission answer denies Agent update, so Save authentication source and its fields are disabled, and the note names the grant to ask for.",
       steps: [
-        "Tab to Authentication source, API key Secret and Save authentication source. Each takes focus and looks unavailable. The select and Save are described by the note; the Secret field by its status. Enter, Space, a click, an arrow key or typing changes nothing.",
+        "Tab to Authentication source, Model credential and Save authentication source. Each takes focus and looks unavailable. The fields and Save are described by their permission notes. Enter, Space, a click, an arrow key or typing changes nothing.",
       ],
       gap: "The permission answer is simulated; the API still authorizes every save.",
     },
@@ -220,14 +286,15 @@ export function credentialsScenarios({
         configurationSecretsOperateDeniedBindings: [],
         agentSourcesOperate: false,
         sandboxPolicyRead: false,
+        readLogs: true,
       },
       description:
-        "The permission answer allows Agent update but not operate on every Secret and credential source the Agent and its Configuration bind, which each Agent update checks. Save authentication source and its fields are disabled, and the note names the missing grant. Plugins and repository access saves show the same note.",
+        "The permission answer allows Agent update but not operate on every Credential Source the Agent and its Configuration bind, which each Agent update checks. Save authentication source and its fields are disabled, and the note names the missing grant. Plugins and repository access saves show the same note.",
       gap: "The permission answer is simulated; the API still authorizes every save.",
     },
-    credentialsServiceAccountReadDenied: {
+    credentialsIssuedSourceOperateDenied: {
       group: "Components/Credentials",
-      name: "Model authentication, editor may lack read on the ChatGPT service account",
+      name: "Model authentication, editor cannot operate the issued account Source",
       path: `${draft}&tab=credentials`,
       auth: "service",
       agentPermissionSummary: {
@@ -242,6 +309,7 @@ export function credentialsScenarios({
         configurationSecretsOperateDeniedBindings: [],
         agentSourcesOperate: false,
         sandboxPolicyRead: false,
+        readLogs: true,
       },
       description:
         "The Agent uses a Source enrolled from a ChatGPT service account. Agent updates require ordinary Source operate permission.",
@@ -500,7 +568,7 @@ export function credentialsScenarios({
       auth: null,
       actions: [
         { selector: "#harness-auth-method", value: "api_key" },
-        { selector: "#harness-auth-secret", value: "sec_demo_model" },
+        { selector: "#harness-auth-existing-source", value: previewModelSources[0].id },
       ],
       description:
         "Authentication method and existing source references survive navigation. Reload authentication source discards the choice.",
@@ -508,7 +576,7 @@ export function credentialsScenarios({
         "Switch to Configuration and back to Credentials.",
         "Open Namespaces and return. Reload authentication source to restore saved settings.",
       ],
-      gap: "Simulated Secret metadata, not provider authentication proof.",
+      gap: "Simulated Source metadata, not provider authentication proof.",
     },
     authMissing: {
       group: "Components/Credentials",
@@ -516,62 +584,51 @@ export function credentialsScenarios({
       path: `${draft}&tab=credentials`,
       auth: null,
       description: "Select a source before deployment.",
-      gap: "The API-key field expects an existing Secret or a Secret created through the picker. It never reads raw credential values back.",
+      gap: "The model picker accepts a saved compatible Source or creates a new write-only static Source. It never reads credential values back.",
     },
     authApiKeySwitch: {
       group: "Components/Credentials",
-      name: "API key Secret switch",
+      name: "API key Source switch",
       path: `${draft}&tab=credentials`,
-      extraSecrets: [
-        { id: "sec_demo_model_replacement", name: "Replacement model API key (simulated)" },
-      ],
-      actions: [{ selector: "#harness-auth-secret", value: "sec_demo_model_replacement" }],
-      description:
-        "The authentication source picker displays Secret names and stages a different API-key Secret.",
+      initialCredentialSources: previewModelSources,
+      actions: [{ selector: "#harness-auth-existing-source", value: previewModelSources[1].id }],
+      description: "The picker shows Source names and stages a different ready model Source.",
     },
-    authSecretReplacement: {
+    authSourceReplacement: {
       group: "Components/Credentials",
-      name: "Replace model Secret",
+      name: "Replace model Source",
       path: `${draft}&tab=credentials`,
-      extraSecrets: [{ id: "sec_demo_replacement", name: "Replacement model token" }],
+      initialCredentialSources: [previewCodexPatSource],
       actions: [
         { selector: "#harness-auth-method", value: "codex_pat" },
-        { selector: "#harness-auth-secret", value: "sec_demo_replacement" },
+        { selector: "#harness-auth-existing-source", value: previewCodexPatSource.id },
       ],
       description:
-        "Save the selected model Secret, then confirm the exact Agent grant through Namespace IAM. Saving does not establish model readiness.",
+        "Save the selected Codex PAT Source. The managed Proxy flow then checks the Agent's exact Source grant; saving does not establish model readiness.",
       steps: [
-        "Click Save authentication source.",
-        "Look for “Authentication source saved.” Focus stays at Save authentication source; the request log shows the Agent PATCH followed by access for that Secret.",
+        "Select Save authentication source. The request log shows the canonical Agent PATCH and, when needed, the managed Agent access grant.",
       ],
     },
-    authSecretGrantDenied: {
+    authSourceGrantDenied: {
       group: "Components/Credentials",
       name: "Authentication saved, grant denied",
       path: `${draft}&tab=credentials`,
+      harnessGrantMissing: true,
       rules: [{ suffix: "/iam/access-bindings", method: "POST", status: 403, once: true }],
       actions: [click("Save authentication source")],
       description:
-        "The Agent binding is saved, but the request to grant its Secret access is refused (403). The warning says that request was refused, names the Installation administrator step, and keeps Retry credential access for when access is restored. Deployment stays blocked in this view until access is confirmed.",
-      steps: [
-        "Read the partial-save message and disabled authentication controls.",
-        "Click Retry credential access. This fixture permits the next grant to simulate an administrator restoring authority.",
-        "The form refreshes without another Agent PATCH.",
-      ],
+        "The managed Proxy binding is saved, but the exact Agent Source grant is refused. Retry credential access retries the grant without another Agent PATCH.",
     },
-    authSecretGrantMissing: {
+    authSourceGrantMissing: {
       group: "Components/Credentials",
-      name: "Authentication Secret without an Agent grant",
+      name: "Authentication Source without an Agent grant",
       path: `${draft}&tab=credentials`,
       harnessGrantMissing: true,
       description:
-        "An Installation administrator opens an Agent whose saved model Secret has no Agent grant, for example after a member saved it. The console reads the Namespace IAM policy, says deploying would be refused, names Save authentication source and blocks Deploy.",
-      steps: [
-        "Read the warning under the authentication form; Prepare says to confirm authentication and Secret access in Credentials.",
-        "Select Save authentication source. The grant is written, the tab rebuilds without the warning, and Deploy new version is available; do not deploy.",
-      ],
+        "An Installation administrator opens a managed Proxy Agent whose saved Source has no exact Agent grant. Save authentication source confirms the grant before deployment.",
+      steps: ["Read the warning, then select Save authentication source and check that it clears."],
     },
-    authSecretGrantParked: {
+    authSourceGrantParked: {
       group: "Components/Credentials",
       name: "Parked authentication grant",
       path: `${draft}&tab=credentials`,
@@ -587,39 +644,29 @@ export function credentialsScenarios({
         { selector: 'p.status[data-tone="warning"][role="alert"]' },
       ],
       description:
-        "An Installation administrator opens Credentials while Namespace IAM is still answering, switches to Configuration, and returns after the read finds no operate grant. The warning is written on the parked form, so Credentials still names Save authentication source. Deploy stays disabled.",
-      steps: [
-        "Credentials shows the saved API-key Secret with Save authentication source enabled. The missing-grant warning is absent while Namespace IAM is delayed.",
-        "The story selects Configuration before that read finishes. Deploy new version becomes disabled and says to confirm authentication and Secret access in Credentials.",
-        "Set up credentials returns to the same form. The warning says deploying would be refused and names Save authentication source. The authentication source control stays enabled.",
-      ],
-      gap: "The IAM delay is simulated. The browser test holds the controller's real Namespace IAM read across the same tab change.",
+        "An administrator returns to Credentials after a delayed managed Proxy grant read. The warning remains attached to the same saved Source.",
+      gap: "The IAM delay is simulated.",
     },
-    authSecretGrantMemberUnverified: {
+    authSourceGrantMemberUnverified: {
       group: "Components/Credentials",
       name: "Member authentication saved, access checked at deploy",
       path: `${draft}&tab=credentials`,
       observabilityDenied: true,
-      extraSecrets: [{ id: "sec_demo_replacement", name: "Replacement model token" }],
+      initialCredentialSources: [previewCodexPatSource],
       actions: [
         { selector: "#harness-auth-method", value: "codex_pat" },
-        { selector: "#harness-auth-secret", value: "sec_demo_replacement" },
+        { selector: "#harness-auth-existing-source", value: previewCodexPatSource.id },
         click("Save authentication source"),
       ],
       description:
-        "A member saves a new model Secret. The session already knows this member does not administer the Installation, so the form sends no IAM request for the Agent's grant. The card settles to one saved status: deploying checks that the Agent can use the selected Secret, and an Installation administrator gives the Agent Secret operate on it if it cannot. It offers no Retry credential access.",
-      steps: [
-        "Read the status: the source saved, the deploy checks the Agent's access, and an Installation administrator gives it.",
-        "The method select, the Secret picker and Save authentication source stay enabled. Pick another Secret: the staged hint replaces the saved status.",
-        "Deploy new version stays available, since the API checks the Agent's access when it deploys. The request log shows the Agent PATCH and no /iam/ request.",
-      ],
-      gap: "The member browser test uses a member account and the real Installation permission check.",
+        "A member saves a compatible Source for a managed Proxy Agent without probing IAM. Deployment checks the Agent's exact Source access; an Installation administrator can grant it if required.",
+      steps: ["Check the request log for the Agent PATCH and no IAM request."],
     },
     authSaveRefused: {
       group: "Components/Credentials",
       name: "Authentication save refused",
       path: `${draft}&tab=credentials`,
-      extraSecrets: [{ id: "sec_demo_replacement", name: "Replacement model token" }],
+      initialCredentialSources: [previewCodexPatSource],
       rules: [
         {
           suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
@@ -630,21 +677,20 @@ export function credentialsScenarios({
       ],
       actions: [
         { selector: "#harness-auth-method", value: "codex_pat" },
-        { selector: "#harness-auth-secret", value: "sec_demo_replacement" },
+        { selector: "#harness-auth-existing-source", value: previewCodexPatSource.id },
         click("Save authentication source"),
       ],
-      description:
-        "The Agent update is refused. The refusal is a danger block that takes focus; progress (“Saving authentication…”) stays a grey hint.",
-      gap: "The refusal is simulated; the API decides every save.",
+      description: "The simulated Agent update is refused and the feedback takes focus.",
     },
-    authSecretGrantLoading: {
+    authSourceGrantLoading: {
       group: "Components/Credentials",
-      name: "Checking model Secret access",
+      name: "Checking model Source access",
       path: `${draft}&tab=credentials`,
+      harnessGrantMissing: true,
       rules: [{ suffix: "/iam/access-bindings", method: "POST", hold: true }],
       actions: [click("Save authentication source")],
       description:
-        "Authentication is saved while the grant is pending. Saving and deployment remain disabled; a timeout reports partial success.",
+        "The managed Proxy binding is saved while its exact Agent Source grant is pending.",
     },
     authSaveHoldsNavigation: {
       group: "Components/Credentials",
@@ -693,41 +739,186 @@ export function credentialsScenarios({
     },
     authService: {
       group: "Components/Credentials",
-      name: "ChatGPT service account",
+      name: "Issued ChatGPT service account Source",
       path: `${draft}&tab=credentials`,
       auth: "service",
-      actions: [
-        { selector: "#harness-auth-method", value: "service_account" },
-        { selector: "#service-account-id", value: "sa_demo" },
-      ],
       description:
-        "Select a freshly issued service account. Saving binds its canonical TokenService Source and uses ordinary Source permissions.",
-      gap: "Service-account issuance is outside the console.",
+        "The issued account identifies a stored Codex PAT Source. Select that Source explicitly for the Agent; issuance remains outside the Console.",
     },
-    authServiceEmpty: {
+    credentialsDirectEmpty: {
       group: "Components/Credentials",
-      name: "No issued service accounts",
+      name: "Direct API credentials, empty Namespace",
       path: `${draft}&tab=credentials`,
-      auth: null,
-      serviceAccountsEmpty: true,
-      actions: [{ selector: "#harness-auth-method", value: "service_account" }],
+      initialCredentialSources: [],
+      actions: [click("Add API credential")],
       description:
-        "An empty issued-account list cannot be saved. Choose another authentication source.",
+        "No ready template-associated Credential Sources exist in this Namespace. Adding a row displays the empty-inventory guidance while keeping validation intact.",
     },
-    authServiceDenied: {
+    credentialsDirectIneligible: {
       group: "Components/Credentials",
-      name: "Issued service accounts unavailable",
+      name: "Direct API credentials, no attachable Source",
       path: `${draft}&tab=credentials`,
-      auth: "service",
-      actions: [{ selector: "#harness-auth-method", value: "service_account" }],
-      rules: [{ suffix: "/service-accounts", method: "GET", status: 403 }],
+      initialCredentialSources: directTemplateSources.filter(
+        (source) => "directCapable" in source && source.directCapable === false,
+      ),
+      actions: [click("Add API credential")],
       description:
-        "A failed account list leaves the saved Source unchanged and explains the refusal only while issued-account selection is open.",
+        "The Namespace has one ready template-associated Credential Source, and the API marks its Template as not usable for a direct binding (directCapable: false). The picker leaves it out and says that none of the readable Sources can be attached directly.",
       steps: [
-        "Switch Authentication source to API key, Service Accounts, and Operator-managed credentials. The issued-account error disappears; each source shows its own fields with consistent styling.",
-        "Return to Issued ChatGPT service account. The unavailable-account feedback and saved account return; the failed lookup does not change its selection.",
-        "Tab to the account select. It takes focus and looks unavailable, its description is the feedback, and Enter, Space, a click or an arrow key changes nothing.",
+        "Read the status under the editor. Confirm it says that none of the ready template-associated Credential Sources readable in this Namespace can be attached directly, not that none exist.",
+        "Open the Credential Source picker in the new row. Confirm its only option is Choose a Credential Source and that Metrics API key (port 8443) is not offered.",
       ],
+    },
+    credentialsDirectAttached: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, editor and active withdrawal",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      description:
+        "Shows attached direct API credentials on the draft editor alongside the active deployment withdrawal panel. Unsaved direct edits survive saving Harness Authentication, and Withdraw opens a confirmation dialog before calling POST .../withdraw.",
+      steps: [
+        "Edit REPORTS_TOKEN without saving, then select Save authentication source. Confirm the unsaved direct API credential edit stays in the editor.",
+        "Select Withdraw on REPORTS_TOKEN and confirm in the dialog. Confirm the status transitions from Active to Pending against the simulated API.",
+      ],
+    },
+    credentialsDirectLoading: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, loading Source list and withdrawal status",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [
+        { suffix: "/credential-sources", method: "GET", hold: true },
+        { suffix: "/withdrawal", method: "GET", hold: true },
+      ],
+      description:
+        "Credential Source catalog and active withdrawal status reads are in flight. The editor shows loading status and the withdrawal badge stays Checking… until answers land.",
+    },
+    credentialsDirectDenied: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, permission denied",
+      path: `${draft}&tab=credentials`,
+      readOnlyPermissionSummary: true,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [{ suffix: "/credential-sources", method: "GET", status: 403 }],
+      description:
+        "A read-only viewer cannot update the Agent or list Namespace Credential Sources. Direct API credential inputs and Save are disabled, and the read refusal alert is shown.",
+    },
+    credentialsDirectError: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, validation and withdrawal status error",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [{ suffix: "/withdrawal", method: "GET", status: 503 }],
+      actions: [
+        { selector: ".direct-credential-row input.code-input", value: "OPENCLAW_TOKEN" },
+        click("Save direct API credentials"),
+      ],
+      description:
+        "Reserved environment variable names fail client-side validation before sending a PATCH, while an unavailable withdrawal status read shows Unavailable with a Refresh status retry button.",
+    },
+    credentialsDirectRefusedSave: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, refused save",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [
+        {
+          suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+          method: "PATCH",
+          status: 409,
+          code: "RESOURCE_CONFLICT",
+          message: "Credential bindings require distinct environment variables.",
+        },
+      ],
+      actions: [click("Save direct API credentials")],
+      description:
+        "The API refuses the direct API credential save with a conflict. The card shows the API's own sentence, not a generic conflict message, and keeps the rows for correction.",
+    },
+    credentialsDirectGrantUnconfirmed: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, saved with unconfirmed access",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000022",
+          environment: "BILLING_TOKEN",
+        },
+      ],
+      rules: [
+        { suffix: "/iam/access-bindings", method: "POST", status: 403, once: true },
+        { suffix: "/iam/access-bindings", method: "POST", status: 503 },
+      ],
+      actions: [click("Save direct API credentials")],
+      description:
+        "The Agent saves both direct API credentials. The first grant is refused (403) and the second returns 503. Check that the warning names the Source that needs an Installation administrator and the Source whose grant needs checking before retrying.",
+    },
+    credentialsDirectStopRequired: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, Stop required and revoked states",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [],
+      activeRevisionCredentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000022",
+          environment: "BILLING_TOKEN",
+        },
+      ],
+      credentialWithdrawals: {
+        "cs_00000000-0000-4000-8000-000000000021": {
+          state: "pending",
+          reason: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT",
+          withdrawalInProgress: false,
+        },
+        "cs_00000000-0000-4000-8000-000000000022": {
+          state: "revoked",
+          withdrawalInProgress: false,
+        },
+      },
+      description:
+        "Even after direct sources are removed from the draft, the active deployment panel renders exclusively from immutable revision metadata, showing Pending · Stop required guidance alongside a Revoked credential.",
     },
   } satisfies Record<string, CredentialScenario>;
 }

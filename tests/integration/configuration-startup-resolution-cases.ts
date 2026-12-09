@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import type { SpawnOptions } from "node:child_process";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmod, mkdir, readdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -10,29 +9,27 @@ import {
   loadInstallationConfiguration,
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
-import type {
-  GitHubRepositoryRegistration,
-  GitHubRepositoryRegistry,
-} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
+import type { GitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
-import type { OpenShellGitRuntimeConfiguration } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
 import { formatStartupConfigurationFailure } from "../../apps/controller/src/startup-failure.ts";
 import type {
   BackendConfiguration,
   ChatGPTBackendDefinition,
   ErrorDetail,
   GitHubRepositoryCredentialBackendDefinition,
+  OpenShellBackendDefinition,
 } from "../../packages/contracts/src/index.ts";
+import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type {
-  reservePort as reserveStartupPort,
-  reservedPortArgs as startupReservedPortArgs,
-} from "../helpers/available-port.ts";
 import type {
   createCredentialProxyInstallationConfiguration,
   createInstallationDriverConfiguration,
 } from "../helpers/installation-driver-configuration.ts";
 import { settled as waitForSiblings } from "../helpers/child-processes.ts";
+import { installedDriverPackage } from "../helpers/installed-driver-package.ts";
+import { setEnvironment } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type StartupFixture = (
@@ -72,7 +69,6 @@ type MutableComputeInstallation = InstallationInput & {
 type InstallationFactory = () => MutableComputeInstallation;
 
 type BaseInstallation = ReturnType<typeof createInstallationDriverConfiguration>;
-type ProxyInstallation = ReturnType<typeof createCredentialProxyInstallationConfiguration>;
 type RepositoryBackendInput = {
   -readonly [
     K in keyof GitHubRepositoryCredentialBackendDefinition
@@ -92,23 +88,6 @@ type CombinedRepositoryInput = Omit<RepositoryStartupInput, "backend" | "drivers
   backend: (RepositoryBackendInput | ChatGPTBackendDefinition)[];
   drivers: BaseInstallation["drivers"] & { service_account?: ChatGPTServiceAccountInput };
 };
-type ProtectedWorkerInput = Omit<ProxyInstallation, "backend" | "drivers"> & {
-  backend: [
-    ProxyInstallation["backend"][0],
-    ...(ProxyInstallation["backend"][0] | RepositoryBackendInput)[],
-  ];
-  drivers: Omit<ProxyInstallation["drivers"], "credential_proxy"> & {
-    credential_proxy: {
-      id: string;
-      configuration:
-        ProxyInstallation["drivers"]["credential_proxy"]["configuration"] | Record<string, never>;
-    };
-  };
-  repository?: Omit<RepositoryOptionsInput, "nativeSender"> & {
-    openShell: OpenShellGitRuntimeConfiguration;
-  };
-};
-type RepositoryFiles = Awaited<ReturnType<typeof prepareRepositoryFiles>>;
 
 type RepositoryInstallation = Readonly<Record<string, unknown>> & {
   drivers: {
@@ -667,10 +646,370 @@ export function registerStartupDriverResolutionCases(
     repositoryInstallation,
   }: {
     installation: InstallationFactory;
-    credentialProxyInstallation: InstallationFactory;
+    credentialProxyInstallation: typeof createCredentialProxyInstallationConfiguration;
     repositoryInstallation: RepositoryFixture;
   },
 ): void {
+  test("API startup closes its installed registration when composition cannot start", async (t) => {
+    const id = "api-startup-delivery-fixture";
+    const { directory } = await installedDriverPackage(t, id, "protected-execution-driver", [
+      "delivery-only",
+    ]);
+    // startApi discovers installed packages next to its source. Give it an isolated
+    // controller manifest so this exercises real startup without editing the checkout.
+    const controller = new URL("../../apps/controller/", import.meta.url);
+    const owner = join(directory, "apps", "controller");
+    await mkdir(owner, { recursive: true });
+    await mkdir(join(directory, "deploy"));
+    await writeFile(
+      join(owner, "package.json"),
+      JSON.stringify({ type: "module", dependencies: { [id]: "1.0.0" } }),
+    );
+    await rename(join(directory, "node_modules"), join(owner, "node_modules"));
+    await symlink(new URL("node_modules", controller), join(directory, "node_modules"), "dir");
+    await symlink(new URL("plugins", controller), join(owner, "plugins"), "dir");
+    await symlink(new URL("../../packages", import.meta.url), join(directory, "packages"), "dir");
+    await symlink(
+      new URL("../../deploy/presets", import.meta.url),
+      join(directory, "deploy", "presets"),
+      "dir",
+    );
+    await cp(new URL("src", controller), join(owner, "src"), { recursive: true });
+    const { startApi } = (await import(
+      join(owner, "src", "api-startup.ts")
+    )) as typeof import("../../apps/controller/src/api-startup.ts");
+    const { observations } = (await import(
+      join(owner, "node_modules", id, "delivery-only.mjs")
+    )) as typeof import("../fixtures/driver-packages/protected-execution-driver/delivery-only.ts");
+
+    const base = installation();
+    const drivers = {
+      ...base.drivers,
+      sandbox: { id, package: id, configuration: {} },
+      credential_proxy: { id, implementation: `${id}@1.0.0` },
+      token_service: { id: "occ", configuration: {} },
+    };
+    await t.test("missing ServiceAccount admin key", async (t) => {
+      const chatgpt = createChatGPTInstallation(installation);
+      const backend = chatgpt.backend[0];
+      const path = await fixture(t, {
+        ...base,
+        backend: [
+          {
+            ...backend,
+            configuration: {
+              ...backend.configuration,
+              apiKeyPath: join(directory, "missing-admin-key"),
+            },
+          },
+        ],
+        drivers: { ...drivers, service_account: chatgpt.drivers.service_account },
+      });
+      await assert.rejects(startApi({ ...productionEnvironment(path), ...productionServer }), {
+        message: "The configured ChatGPT admin-key Secret is unavailable.",
+      });
+      assert.equal(observations.closed, 1, "startup must close the installed Driver exactly once");
+    });
+
+    await t.test("database pool refusal with failing Driver cleanup", async (t) => {
+      setEnvironment(t, { OCC_DATABASE_AUTH: "unsupported" });
+      observations.failClose = true;
+      const previousCloses = observations.closed;
+      const path = await fixture(t, { ...base, drivers });
+      await assert.rejects(startApi({ ...productionEnvironment(path), ...productionServer }), {
+        message: "Unsupported OCC_DATABASE_AUTH mode.",
+      });
+      assert.equal(
+        observations.closed,
+        previousCloses + 1,
+        "startup must attempt cleanup and preserve the pool error",
+      );
+    });
+  });
+
+  test("OpenShell custody only enables native delivery with an explicit Sandbox and Proxy", async (t) => {
+    const base = installation();
+    const paired = credentialProxyInstallation();
+    const { sandbox, credential_proxy: proxy } = paired.drivers;
+    const custody = { secret: undefined, token_service: { id: "openshell", configuration: {} } };
+    const members = { token_service: custody.token_service.id };
+    const load = async (
+      backendDrivers: Record<string, string>,
+      drivers: Record<string, unknown> = custody,
+    ) =>
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: {
+          OCC_CONFIG_PATH: await fixture(t, {
+            ...base,
+            drivers: {
+              ...base.drivers,
+              ...(drivers.sandbox === undefined ? {} : { compute: paired.drivers.compute }),
+              ...drivers,
+            },
+            backend: [{ ...paired.backend[0], drivers: backendDrivers }],
+          }),
+        },
+      });
+
+    const standalone = await load(members);
+    assert.ok(standalone?.openShellTokenServiceBackend);
+    assert.equal(standalone.installation.drivers.secret, undefined);
+    assert.equal(standalone.secretDriver, undefined);
+    assert.equal(standalone.sandboxDriver, undefined);
+    assert.equal(standalone.credentialDeliveryRegistration, undefined);
+    assert.equal(standalone.openShellTokenServiceBackend.client.hasOperatorTls, false);
+
+    // The Sandbox owns the Workspace regardless of whether delivery is selected.
+    const shared = { ...members, sandbox: sandbox.id };
+    const withSandbox = await load(shared, { ...custody, sandbox });
+    assert.ok(withSandbox?.openShellTokenServiceBackend);
+    assert.equal(withSandbox.sandboxDriver?.id, sandbox.id);
+    assert.equal(withSandbox.credentialDeliveryRegistration, undefined);
+
+    const withProxy = await load(shared, {
+      ...custody,
+      sandbox,
+      credential_proxy: { ...proxy, id: "openshell-proxy" },
+    });
+    assert.equal(withProxy?.credentialDeliveryRegistration?.ref.id, "openshell-proxy");
+    for (const runtime of [withSandbox, withProxy]) {
+      assert.ok(runtime?.sandboxDriver);
+      assert.equal(runtime.secretDriver, undefined);
+      const bindings = runtime.namespaceLifecycleBindings;
+      assert.equal(bindings?.length, 1);
+      assert.equal(bindings[0]?.owner, runtime.sandboxDriver);
+    }
+
+    await assert.rejects(
+      load(members, { ...custody, credential_proxy: proxy }),
+      /requires drivers\.sandbox/,
+    );
+    await assert.rejects(load({}), /sandbox or token_service/);
+    await assert.rejects(load(members, {}), /token_service member/);
+    await assert.rejects(
+      load({ ...members, sandbox: "unselected" }),
+      /drivers\.sandbox must match/,
+    );
+  });
+
+  test("production startup selects only an explicit compatible Credential Proxy", async (t) => {
+    const base = credentialProxyInstallation();
+    const { credential_proxy: proxy, ...withoutProxy } = base.drivers;
+    const load = async (drivers: Readonly<Record<string, unknown>>) =>
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: { OCC_CONFIG_PATH: await fixture(t, { ...base, drivers }) },
+      });
+
+    // Sandbox and OCC TokenService can run without selecting credential delivery.
+    const sandboxOnly = await load(withoutProxy);
+    assert.equal(sandboxOnly?.sandboxDriver?.id, base.drivers.sandbox.id);
+    assert.equal(sandboxOnly?.credentialDeliveryRegistration, undefined);
+
+    const distinct = await load({
+      ...withoutProxy,
+      credential_proxy: { ...proxy, id: "openshell-proxy" },
+    });
+    assert.ok(distinct);
+    assert.equal(distinct.sandboxDriver?.id, base.drivers.sandbox.id);
+    assert.deepEqual(distinct.credentialDeliveryRegistration?.capabilities, ["credential_proxy"]);
+    assert.equal(
+      distinct.credentialDeliveryRegistration?.require("credential_proxy").id,
+      "openshell-proxy",
+    );
+
+    // A valid implementation name is incompatible with this configured Sandbox.
+    await assert.rejects(
+      load({
+        ...withoutProxy,
+        credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
+      }),
+      /Native credential delivery requires the selected OpenShell Sandbox/,
+    );
+  });
+
+  test("OpenShell native delivery uses the paired Sandbox and authenticated Gateway", async (t) => {
+    const registry = {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github-com",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 900,
+      repositories: [
+        {
+          repositoryRef: "project",
+          repository: "example/project",
+          repositoryId: "123",
+          namespaces: [
+            {
+              namespaceId: "ns_repository",
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { contents: "read", metadata: "read" },
+            },
+          ],
+        },
+      ],
+    };
+    const registryPath = await fixture(t, { ...registry, repositories: [] });
+    await chmod(registryPath, 0o600);
+    const base = credentialProxyInstallation();
+    const { sandbox } = base.drivers;
+    const directory = "/etc/openclaw/openshell-operator";
+    const operatorTls = {
+      certificatePath: `${directory}/tls.crt`,
+      privateKeyPath: `${directory}/tls.key`,
+    };
+    const gateway = {
+      ...base.backend[0],
+      configuration: {
+        ...base.backend[0].configuration,
+        operatorTls,
+      },
+      drivers: { sandbox: sandbox.id, token_service: "openshell" },
+    };
+    const github = {
+      id: "github",
+      type: "github",
+      configuration: { registryPath },
+      drivers: { repo: "repository-credentials" },
+    };
+    const installation = {
+      occ: base.occ,
+      drivers: {
+        ...base.drivers,
+        token_service: { id: "openshell", configuration: {} },
+      },
+      backend: [gateway, github],
+      repository: { id: github.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+      repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
+    };
+    const path = await fixture(t, { ...installation, repositoryNetworkPolicyCeiling: undefined });
+    const load = (mode: "development" | "production") =>
+      loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
+
+    // A configured App can accept a key before any repository is available to the Namespace.
+    const empty = await load("production");
+    assert.equal(empty?.repositoryRegistry?.githubInstallationId, "67890");
+    assert.deepEqual(
+      await empty?.repositoryAdmission?.policy.listOptions({ namespaceId: "ns_repository" }),
+      { options: [] },
+    );
+
+    await writeFile(path, JSON.stringify(installation));
+    const nameOnly = registry.repositories.map((entry) => ({ ...entry, repositoryId: undefined }));
+    await writeFile(registryPath, JSON.stringify({ ...registry, repositories: nameOnly }));
+    await assert.rejects(load("production"), /numeric repositoryId/);
+
+    await writeFile(registryPath, JSON.stringify(registry));
+    for (const mode of ["development", "production"] as const) {
+      const loaded = await load(mode);
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
+      assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+      const delivery = loaded.credentialDeliveryRegistration;
+      assert.ok(delivery);
+      assert.equal(delivery.require("sandbox"), loaded.sandboxDriver);
+      const proxy = delivery.require("credential_proxy");
+      assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
+    }
+
+    const withMount = (mount: string, mounted?: string) =>
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: {
+          OCC_CONFIG_PATH: path,
+          OCC_CHART_OPENSHELL_OPERATOR_DIR: mount,
+          OCC_CHART_OPENSHELL_OPERATOR_MOUNTED: mounted,
+        },
+      });
+    const worker = await withMount(directory);
+    assert.ok(worker?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+    // A Worker-only mount must preserve the registered pair across API and Worker
+    // while preventing the API from retrieving values or offering confidential Clients.
+    const api = await withMount(directory, "false");
+    assert.deepEqual(
+      api?.credentialDeliveryRegistration?.ref,
+      worker.credentialDeliveryRegistration?.ref,
+    );
+    const local = api?.openShellTokenServiceBackend?.client;
+    assert.ok(local?.hasOperatorTls);
+    assert.equal(local.hasOperatorCredentials, false);
+    assert.throws(() => local.credentialClientForNamespace("tenant"), /operator.*mounted/);
+    await assert.rejects(withMount(directory, "invalid"), /OPENSHELL_OPERATOR_MOUNTED/);
+    await assert.rejects(withMount(""), /operatorSecretName and OpenShell operatorTls together/);
+    // Kubernetes projects the same operator key under ..data during Secret rotation.
+    const shared = {
+      ...gateway,
+      configuration: {
+        ...gateway.configuration,
+        auth: {
+          mode: "mtls",
+          certificatePath: `${directory}/..data/tls.crt`,
+          privateKeyPath: `${directory}/..data/tls.key`,
+        },
+      },
+    };
+    await writeFile(path, JSON.stringify({ ...installation, backend: [shared, github] }));
+    await assert.rejects(withMount(directory), /separate key for management/);
+
+    const loadWithGateway = async (candidate: OpenShellBackendDefinition) => {
+      await writeFile(path, JSON.stringify({ ...installation, backend: [candidate, github] }));
+      return load("production");
+    };
+    // The same Backend ID can name another Gateway after a configuration change.
+    // Refuse to bind the old Proxy to that Gateway before trying to open its store.
+    const other = await loadWithGateway({
+      ...gateway,
+      configuration: { ...gateway.configuration, endpoint: "https://127.0.0.1:1" },
+    });
+    assert.ok(other?.openShellTokenServiceBackend);
+    const state = new InMemoryPlatformState();
+    const controller = new OpenClawController(
+      { id: "ins_native", name: "Native delivery", createdAt: new Date().toISOString() },
+      { state },
+    );
+    await assert.rejects(
+      installTokenServiceDriver(
+        controller,
+        { ...worker, openShellTokenServiceBackend: other.openShellTokenServiceBackend },
+        state,
+      ),
+      /Sandbox and Proxy on the same Backend/,
+    );
+    await assert.rejects(
+      loadWithGateway({ ...gateway, drivers: { sandbox: sandbox.id } }),
+      /token_service member must match/,
+    );
+    await assert.rejects(
+      loadWithGateway({ ...gateway, drivers: { token_service: "openshell" } }),
+      /drivers\.sandbox must match/,
+    );
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          endpoint: "http://openshell.example.test:8080",
+          insecureTransport: "network-policy",
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          scheme: "https",
+          serviceName: "openshell-gateway",
+          auth: gateway.configuration.auth,
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
+  });
+
   test("production Kubernetes Compute refuses disabled ServicePrincipal credentials unless a Sandbox is selected", async (t) => {
     // Finding 1753: #1400 dropped this production guard for every install, not only
     // Sandbox-backed ones, so a hand-written Installation could run Agents without it.
@@ -734,7 +1073,7 @@ export function registerStartupDriverResolutionCases(
         path: "/drivers/compute/configuration/network/repositoryCredentials",
         code: "INVALID_VALUE",
         message:
-          "drivers.compute.configuration.network.repositoryCredentials requires repository.nativeSender; remove it for protected Git or when no repository is configured.",
+          "drivers.compute.configuration.network.repositoryCredentials requires repository.nativeSender; remove it for other delivery modes.",
       },
     ];
     const [server, worker] = await settled([
@@ -870,116 +1209,6 @@ export async function checkRepositoryResolution(
   });
   assert.equal(server.status, 1);
   assert.equal(startupDiagnostic(server.stderr, "startup-error").code, "PERSISTENCE_UNAVAILABLE");
-}
-
-export async function checkProtectedRepositoryWorker(
-  t: TestContext,
-  {
-    repository,
-    registry,
-    registrySource,
-    certFile,
-    keyFile,
-  }: {
-    repository: RepositoryStartupInput;
-    registry: RepositoryFiles["registry"];
-    registrySource: string;
-    certFile: string;
-    keyFile: string;
-  },
-  {
-    boot,
-    fixture,
-    reservePort,
-    reservedPortArgs,
-    credentialProxyInstallation,
-  }: Pick<StartupProcessFixtures, "boot" | "fixture"> & {
-    reservePort: typeof reserveStartupPort;
-    reservedPortArgs: typeof startupReservedPortArgs;
-    credentialProxyInstallation: typeof createCredentialProxyInstallationConfiguration;
-  },
-): Promise<void> {
-  // Finding 2866: worker.mjs starts the prepared owner and hands the selected OpenShell transport
-  // only its protected authority, never the owner, which also holds the revision material
-  // reader and the trial request callback. This boots the real worker with repository.openShell:
-  // it starts the owner, binds the transport (its Git authority listener included) and stops
-  // only at the unreachable database.
-  // The prepared owner admits only one explicit write ref per Namespace.
-  const registration = registry.repositories[0];
-  const namespace = registration?.namespaces[0];
-  assert.ok(namespace);
-  Object.assign(namespace, {
-    profiles: ["git-write"],
-    transport: "git-only",
-    pushRefAllowlist: ["refs/heads/review"],
-  } satisfies Pick<
-    GitHubRepositoryRegistration["namespaces"][number],
-    "profiles" | "transport" | "pushRefAllowlist"
-  >);
-  await writeFile(registrySource, JSON.stringify(registry));
-  const configuration: ProtectedWorkerInput = credentialProxyInstallation();
-  configuration.backend.push(...repository.backend);
-  // repository.openShell selects the bundled Proxy's Git registration, with no egress authority,
-  // on the same installed Driver as the Sandbox.
-  const { sandbox } = configuration.drivers;
-  configuration.drivers.credential_proxy = { id: sandbox.id, configuration: {} };
-  configuration.backend[0].drivers.credential_proxy = sandbox.id;
-  const { nativeSender: _native, ...protectedRepository } = repository.repository;
-  const directory = dirname(protectedRepository.preparedGitHub.custodyKeyPath);
-  const issuerPublicKeyPath = join(directory, "gateway-public.pem");
-  // The worker binds the Git authority on this port seconds after its configuration names it,
-  // once its boot gets a slot. Hold the port until the worker exits, so a test file running in
-  // parallel cannot take it (finding 3024's race).
-  const authority = await reservePort();
-  t.after(() => authority.release());
-  configuration.repository = {
-    ...protectedRepository,
-    openShell: {
-      registrationName: "oce-prepared-git",
-      authority: {
-        host: "127.0.0.1",
-        port: authority.port,
-        certificatePath: certFile,
-        privateKeyPath: keyFile,
-        issuerPublicKeyPath,
-        issuer: "openshell-gateway:openshell-gateway",
-        audience: "oce-prepared-git",
-        keyId: "current",
-      },
-    },
-  };
-  const pkcs8 = { type: "pkcs8", format: "pem" } as const;
-  await Promise.all([
-    writeFile(protectedRepository.preparedGitHub.custodyKeyPath, randomBytes(32), { mode: 0o600 }),
-    writeFile(
-      protectedRepository.preparedGitHub.privateKeyPath,
-      generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export(pkcs8),
-      { mode: 0o600 },
-    ),
-    writeFile(
-      issuerPublicKeyPath,
-      generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }),
-    ),
-  ]);
-  const worker = await boot(
-    "apps/controller/src/worker.mjs",
-    {
-      PATH: process.env.PATH,
-      NODE_ENV: "production",
-      OCC_CONFIG_PATH: await fixture(t, configuration),
-      OCC_DATABASE_URL: "postgresql://127.0.0.1:1/occ",
-    },
-    undefined,
-    reservedPortArgs(authority),
-  );
-  assert.equal(worker.status, 1, worker.stderr);
-  // The bundled sender reads the authority's online port, which the owner does not have: handing
-  // over the owner fails the bind (WORKER_STARTUP_FAILED) before the database is reached.
-  assert.equal(
-    startupDiagnostic(worker.stderr, "worker.startup-error").code,
-    "PERSISTENCE_UNAVAILABLE",
-    worker.stderr,
-  );
 }
 
 export async function checkNativeRepositoryStartup(

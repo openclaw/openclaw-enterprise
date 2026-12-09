@@ -22,11 +22,11 @@ kind: reference/driver
 - [Methods](#methods)
   - [`ensureNamespace`](#method-ensure-namespace)
   - [`deleteNamespace`](#method-delete-namespace)
-  - [`checkNamespaceDeletion`](#method-check-namespace-deletion)
-  - [`resolveSandboxNamespaceContext`](#method-resolve-sandbox-namespace-context)
   - [`prepareRevision`](#method-prepare-revision)
   - [`stopRevision`](#method-stop-revision)
   - [`retireRevision`](#method-retire-revision)
+  - [`checkNamespaceDeletion`](#method-check-namespace-deletion)
+  - [`resolveSandboxNamespaceContext`](#method-resolve-sandbox-namespace-context)
   - [`preflight`](#method-preflight)
   - [`setLifecycleDrivers`](#method-set-lifecycle-drivers)
   - [`bindAgent`](#method-bind-agent)
@@ -41,8 +41,6 @@ kind: reference/driver
   - [`validateRepositoryCredentialSupport`](#method-validate-repository-credential-support)
   - [`validateRepositoryCredentials`](#method-validate-repository-credentials)
   - [`validateExecutionAdmission`](#method-validate-execution-admission)
-  - [`admitsProtectedRepositoryNetworkPolicySave`](#method-admits-protected-repository-network-policy-save)
-  - [`validateProtectedRepositoryNetworkPolicy`](#method-validate-protected-repository-network-policy)
   - [`admitRevision`](#method-admit-revision)
   - [`snapshotRuntimeInputs`](#method-snapshot-runtime-inputs)
   - [`activateRevision`](#method-activate-revision)
@@ -63,6 +61,7 @@ kind: reference/driver
   - [`retireExpiredRepositoryAccess`](#method-retire-expired-repository-access)
   - [`rejectedExecutionWithdrawal`](#method-rejected-execution-withdrawal)
   - [`observeRevision`](#method-observe-revision)
+  - [`observeCredentialDeployment`](#method-observe-credential-deployment)
   - [`getRuntimeImages`](#method-get-runtime-images)
   - [`discoverHarnessModels`](#method-discover-harness-models)
   - [`diagnoseAgentDeployment`](#method-diagnose-agent-deployment)
@@ -105,11 +104,11 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | -------------------------------------------------------------------------------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | <a id="method-ensure-namespace"></a>`ensureNamespace`                                                                | Required    | Prepare or verify Namespace isolation before Agents; return `namespaceReady` when ready.                                                                                                                                                                                                                                                                  |
 | <a id="method-delete-namespace"></a>`deleteNamespace`                                                                | Required    | Remove supported infrastructure for an empty Namespace. Return `namespaceDeleted` only after teardown. Refuse deletion of infrastructure outside the Driver's ownership.                                                                                                                                                                                  |
-| <a id="method-check-namespace-deletion"></a>`checkNamespaceDeletion`                                                 | Conditional | Read-only eligibility before participant cleanup.                                                                                                                                                                                                                                                                                                         |
-| <a id="method-resolve-sandbox-namespace-context"></a>`resolveSandboxNamespaceContext`                                | Conditional | Resolve Sandbox placement and client without provisioning.                                                                                                                                                                                                                                                                                                |
 | <a id="method-prepare-revision"></a>`prepareRevision`                                                                | Required    | Create or reuse the gateway and prepare the Harness. Return readiness for the requested Namespace, Agent, and revision. The worker supplies authorized revision context.                                                                                                                                                                                  |
 | <a id="method-stop-revision"></a>`stopRevision`                                                                      | Required    | Remove inbound routing and stop execution, including applicable Driver hooks and Sandbox cleanup. Keep Agent credentials, workspace data, and saved revisions. Repeated calls must be safe.                                                                                                                                                               |
 | <a id="method-retire-revision"></a>`retireRevision`                                                                  | Required    | Revoke workload access, stop the workload, and complete applicable Sandbox cleanup. Preserve the replacement's gateway.                                                                                                                                                                                                                                   |
+| <a id="method-check-namespace-deletion"></a>`checkNamespaceDeletion`                                                 | Optional    | Check deletion eligibility without side effects. OCC rejects Namespace deletion hooks without this check.                                                                                                                                                                                                                                                 |
+| <a id="method-resolve-sandbox-namespace-context"></a>`resolveSandboxNamespaceContext`                                | Optional    | Resolve Sandbox placement and client without provisioning. When OCC supplies Sandbox Namespace hooks, startup requires this method and `checkNamespaceDeletion`.                                                                                                                                                                                          |
 | <a id="method-preflight"></a>`preflight`                                                                             | Optional    | Check startup dependencies; errors block startup. Log warnings as `compute.preflight-warning`. Required for production Kubernetes Compute.                                                                                                                                                                                                                |
 | <a id="method-set-lifecycle-drivers"></a>`setLifecycleDrivers`                                                       | Optional    | Receive the selected Drivers that supply lifecycle hooks. Startup refuses a hook provider if Compute cannot accept it.                                                                                                                                                                                                                                    |
 | <a id="method-bind-agent"></a>`bindAgent`                                                                            | Optional    | Receive the approved Namespace and Agent before revision work; rejection ends the attempt.                                                                                                                                                                                                                                                                |
@@ -124,8 +123,6 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="method-validate-repository-credential-support"></a>`validateRepositoryCredentialSupport`                      | Optional    | Check support for repository credentials on the selected Sandbox topology. Without it, OCC cannot offer repository options.                                                                                                                                                                                                                               |
 | <a id="method-validate-repository-credentials"></a>`validateRepositoryCredentials`                                   | Optional    | Check repository bindings against the requested Harness and Sandbox. OCC refuses bindings if it cannot validate them.                                                                                                                                                                                                                                     |
 | <a id="method-validate-execution-admission"></a>`validateExecutionAdmission`                                         | Optional    | Check whether Compute supports the requested execution at admission and again before release. Without it the platform admits ordinary unprotected execution only.                                                                                                                                                                                         |
-| <a id="method-admits-protected-repository-network-policy-save"></a>`admitsProtectedRepositoryNetworkPolicySave`      | Optional    | Qualify protected grant saves.                                                                                                                                                                                                                                                                                                                            |
-| <a id="method-validate-protected-repository-network-policy"></a>`validateProtectedRepositoryNetworkPolicy`           | Optional    | Validate frozen policy before credentials.                                                                                                                                                                                                                                                                                                                |
 | <a id="method-admit-revision"></a>`admitRevision`                                                                    | Optional    | Return Driver-owned admission data for OCC to save with the revision. Without it, OCC stores the revision without Driver admission data.                                                                                                                                                                                                                  |
 | <a id="method-snapshot-runtime-inputs"></a>`snapshotRuntimeInputs`                                                   | Optional    | Capture bounded private launch inputs after admission; omission preserves legacy behavior. These facts are not execution authority.                                                                                                                                                                                                                       |
 | <a id="method-activate-revision"></a>`activateRevision`, <a id="method-deactivate-revision"></a>`deactivateRevision` | Optional    | Switch traffic to a ready revision or withdraw an unpublished candidate. Production startup checks for both. A Driver selecting `beforeCommit` must also implement activation in development.                                                                                                                                                             |
@@ -145,6 +142,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="method-retire-expired-repository-access"></a>`retireExpiredRepositoryAccess`                                  | Optional    | For expiry or committed standing/finite withdrawal, report `withdrawn` only after verifying revoked Git and the same independently authorized, ready inference runtime; otherwise `pending` or `retire-runtime`. Without this method, expiry retires the runtime except for `policyReductionVersion: 2` egress plans, which use policy reduction.         |
 | <a id="method-rejected-execution-withdrawal"></a>`rejectedExecutionWithdrawal`                                       | Optional    | After release is refused, select a callback to withdraw a previously admitted grant. The worker runs it under the active revision's claim. With no callback, the refusal stands.                                                                                                                                                                          |
 | <a id="method-observe-revision"></a>`observeRevision`                                                                | Optional    | Read Harness state for an unverified repository execution. Failure yields `unknown`. This cannot establish Git execution identity.                                                                                                                                                                                                                        |
+| <a id="method-observe-credential-deployment"></a>`observeCredentialDeployment`                                       | Optional    | Read only the paired Credential Proxy status of a retained deployment, or `undefined` without its Namespace. Behind a pending non-model withdrawal, the worker enforces a 5-second wait limit and fails maintenance on `failed`.                                                                                                                          |
 | <a id="method-get-runtime-images"></a>`getRuntimeImages`                                                             | Optional    | Report revision-owned containers, excluding separate Sandbox Driver workloads. Return full lowercase 40-character Git SHAs for known commits and `null` for unknown image IDs or commits; never infer commits from tags. OCC returns entries without validation. Without a selected revision it reports `undeployed`; without this method, `unsupported`. |
 | <a id="method-discover-harness-models"></a>`discoverHarnessModels`                                                   | Optional    | Accept `authMethod`, `provider`, and `apiKey`. Return native model IDs and names. Never persist the credential. If discovery is unavailable, enter the model ID manually.                                                                                                                                                                                 |
 | <a id="method-diagnose-agent-deployment"></a>`diagnoseAgentDeployment`                                               | Optional    | Return current checks for one revision. Without support, OCC reports dependency unavailable.                                                                                                                                                                                                                                                              |
@@ -288,12 +286,7 @@ sequenceDiagram
 Before calling Compute, the worker checks its selected identity and current
 credential references.
 Activation must be safe to repeat. A failed activation after selection resumes
-at finalization. In [protected Git startup](../repository-credentials/protected-openshell-git.md),
-both version 5 `online-request` and version 6 `request-hook-observed` support
-selection before readiness. When Compute reports `heldForRepositoryGitMaterial`
-and `REPOSITORY_GIT_ROUTE_PENDING` without a runtime failure, the worker can
-record the selection. The original work stays queued until that revision is ready;
-only then does the worker activate it, retire its predecessor, and complete the work.
+at finalization.
 
 Exclusive replacement crosses the [shared stop boundary](../agents/planned-replacement.md)
 before closing credentials and stopping predecessors. Failed stop blocks preparation.
@@ -306,6 +299,9 @@ A Sandbox can create the dedicated Harness. Compute owns the gateway, workload
 identity, readiness decision, and routing. Before starting a managed Harness,
 wait for Sandbox policy and Credential Proxy delivery readiness. Complete [Sandbox cleanup](sandbox.md#lifecycle)
 even if the workload is already absent.
+
+For Box activation, forward the Worker callback to Sandbox and follow the
+[staged startup write contract](credential-proxy.md#startup-write-dispatch).
 
 ### Optional selected-driver hooks
 
@@ -355,9 +351,9 @@ for topology, deletion support, and private gateway access.
 
 ## Troubleshooting
 
-| Symptom                                   | First check                                                                  | Recovery and expected result                                                                       |
+| Symptom                                   | Check                                                                        | Recovery and expected result                                                                       |
 | ----------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Production startup refuses the Driver     | Inspect the missing activation method, preflight error, or unsupported hook. | Supply the reported capability and restart. A preflight warning alone does not block startup.      |
+| Production startup refuses the Driver     | Identify the missing method, preflight error or unsupported hook.            | Correct the error and restart. A preflight warning alone does not block startup.                   |
 | Deployment fails before a revision exists | Check Harness authentication and admission errors.                           | Correct the rejected setting or missing capability. An accepted request returns a revision ID.     |
 | A revision stays pending                  | Check the pending reason, revision ID, and authenticated workload readiness. | Fix the named dependency and confirm the worker selects and routes the expected revision.          |
 | Stop or retirement stalls                 | Check credential revocation, hooks, and Sandbox cleanup.                     | Retry after restoring access. Confirm the revision no longer accepts traffic and cleanup succeeds. |

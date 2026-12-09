@@ -23,6 +23,7 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { injectJson } from "../helpers/inject-json.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   record,
   response,
@@ -33,6 +34,8 @@ import {
 type DevelopmentApp = Awaited<ReturnType<typeof composePostgresDevelopmentApp>>;
 type IssuedServiceKey = Awaited<ReturnType<ControllerAuth["createServiceKey"]>>;
 type ServiceKeyVerification = Awaited<ReturnType<ControllerAuth["admissionVerifier"]["verify"]>>;
+
+const migrationUrl = process.env.OCC_TEST_SERVICE_API_KEYS_MIGRATION_DATABASE_URL;
 
 function stringField(value: unknown, field: string): string {
   return text(record(value)[field]);
@@ -46,11 +49,11 @@ function parseJson(text: string): unknown {
   }
 }
 
-function data(response: InjectedResponse): unknown {
+function data(response: Pick<InjectedResponse, "body">): unknown {
   return record(parseJson(response.body)).data;
 }
 
-function id(response: InjectedResponse): string {
+function id(response: Pick<InjectedResponse, "body">): string {
   return stringField(data(response), "id");
 }
 
@@ -401,7 +404,13 @@ test(
       ).rows,
       [],
     );
-    const audit = await observer.query<Record<string, unknown>>(
+    const delivered = (count: number, sql: string, values: string[]) =>
+      waitFor("scoped service audit delivery", async () => {
+        const result = await observer.query<Record<string, unknown>>(sql, values);
+        return result.rows.length >= count ? result : undefined;
+      });
+    const audit = await delivered(
+      1,
       `SELECT actor_id, namespace_id, resource_kind, resource_id, outcome FROM occ.audit_events
        WHERE action = 'openclaw.iam.service_principals.create'
          AND details->>'servicePrincipalId' = $1`,
@@ -515,7 +524,8 @@ test(
       assert.equal(stringField(record(parseJson(denied.body)).error, "code"), "FORBIDDEN");
     }
     assert.deepEqual(await servicePrincipalEffects(teamId), effectsBeforePolicyDenials);
-    const policyDenials = await observer.query<Record<string, unknown>>(
+    const policyDenials = await delivered(
+      3,
       `SELECT actor_id, action, namespace_id, resource_kind, resource_id, outcome,
               details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events
@@ -612,7 +622,8 @@ test(
     assert.equal(removed.statusCode, 204);
     assert.deepEqual(
       (
-        await observer.query<Record<string, unknown>>(
+        await delivered(
+          1,
           `SELECT actor_id, details->>'actorServiceKeyId' AS key_id FROM occ.audit_events
            WHERE action = 'openclaw.configurations.delete' AND resource_id = $1`,
           [configurationId],
@@ -620,12 +631,13 @@ test(
       ).rows,
       [{ actor_id: principalId, key_id: key.id }],
     );
-    // The audit permission in this mixed Role applies only to human readers. The administrator
+    // The audit permissions in this mixed Role apply only to human readers. The administrator
     // needs the ordinary Agent read grant to issue or revoke the key for this ServicePrincipal.
     const agentReader = await admin("POST", `/namespaces/${teamId}/iam/roles`, {
       permissions: [
         { action: "read", resourceKind: "agent" },
         { action: "read_audit", resourceKind: "agent" },
+        { action: "read_audit_content", resourceKind: "agent" },
       ],
     });
     assert.equal(agentReader.statusCode, 201);
@@ -649,6 +661,11 @@ test(
     assert.equal((await withKey(secondKey.key, "GET", agentPath)).statusCode, 200);
     assert.equal(
       (await withKey(secondKey.key, "GET", `${agentPath}/audit-events`)).statusCode,
+      401,
+    );
+    assert.equal(
+      (await withKey(secondKey.key, "GET", `${agentPath}/audit-events/aud_${randomUUID()}/message`))
+        .statusCode,
       401,
     );
     assert.equal((await admin("DELETE", `/api/auth/service-keys/${secondKey.id}`)).statusCode, 200);
@@ -710,7 +727,8 @@ test(
     assert.deepEqual(await servicePrincipalEffects(teamId), effectsBeforeKeyDenials);
     assert.deepEqual(
       (
-        await observer.query<Record<string, unknown>>(
+        await delivered(
+          1,
           `SELECT actor_id, namespace_id, resource_kind, resource_id, outcome,
                   details->'__occAuditMetadata'->'authorization' AS authorization
            FROM occ.audit_events
@@ -742,6 +760,101 @@ test(
       404,
     );
 
+    await t.test(
+      "service API key issuance and revocation complete while audit writes are blocked",
+      { skip: migrationUrl ? false : "Prepare the dedicated postgres-auth file fixture." },
+      async (lockTest) => {
+        assert.ok(migrationUrl && databaseUrl);
+        const appTarget = new URL(databaseUrl);
+        const migrationTarget = new URL(migrationUrl);
+        assert.equal(appTarget.host, migrationTarget.host);
+        assert.equal(appTarget.pathname, migrationTarget.pathname);
+        assert.notEqual(appTarget.username, migrationTarget.username);
+        const migrator = new pg.Pool({ connectionString: migrationUrl });
+        lockTest.after(() => migrator.end());
+        const applicationName = `service-key-audit-${randomUUID()}`;
+        appTarget.searchParams.set("application_name", applicationName);
+        appTarget.searchParams.set("options", "-c lock_timeout=2000ms");
+        // Isolate service key records from generic request observations.
+        const bounded = await composePostgresDevelopment(
+          { ...config, databaseUrl: appTarget.toString(), controlPlaneAuditEnabled: false },
+          {
+            computeDriver: createDevelopmentComputeDriver(),
+            configurationDriver: createTestConfigurationDriver(),
+          },
+        );
+        lockTest.after(() => bounded.close());
+        let issuedId: string;
+        const locker = await migrator.connect();
+        try {
+          await locker.query("BEGIN");
+          await locker.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+
+          const newKeyName = "during-outage";
+          const pending = injectJson(bounded, "POST", "/api/auth/service-keys", {
+            session,
+            host,
+            body: { servicePrincipalId: principalId, namespaceId: teamId, name: newKeyName },
+          });
+          const existingKey = async () =>
+            observer.query("SELECT id FROM occ.apikey WHERE reference_id = $1 AND name = $2", [
+              principalId,
+              newKeyName,
+            ]);
+          try {
+            // Verify the actual writer waits behind the audit-only lock.
+            await waitFor(
+              "the key issuance audit to reach PostgreSQL and wait for the ledger",
+              async () => {
+                const { rows } = await observer.query(
+                  `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                   AND application_name = $1 AND usename = current_user AND state = 'active'
+                   AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO occ.audit_events%'`,
+                  [applicationName],
+                );
+                return rows.length === 1 ? true : undefined;
+              },
+              { timeoutMs: 5_000 },
+            );
+            const issued = await pending;
+            assert.equal(issued.statusCode, 201);
+            issuedId = id(issued);
+            assert.deepEqual((await existingKey()).rows, [{ id: issuedId }]);
+            const revoked = await injectJson(
+              bounded,
+              "DELETE",
+              `/api/auth/service-keys/${issuedId}`,
+              {
+                session,
+                host,
+              },
+            );
+            assert.equal(revoked.statusCode, 200);
+            assert.equal((await existingKey()).rowCount, 0);
+          } finally {
+            await Promise.allSettled([pending]);
+          }
+        } finally {
+          try {
+            await locker.query("ROLLBACK");
+          } finally {
+            locker.release();
+          }
+        }
+        const records = await delivered(
+          2,
+          `SELECT action FROM occ.audit_events WHERE details->>'serviceKeyId' = $1
+             AND outcome = 'success' ORDER BY action`,
+          [issuedId],
+        );
+        assert.deepEqual(
+          records.rows.map((row) => row.action),
+          ["openclaw.auth.service-keys.create", "openclaw.auth.service-keys.revoke"],
+        );
+      },
+    );
+
+    // With the ledger available, revoke the original key and verify access ends.
     const revoked = await admin("DELETE", `/api/auth/service-keys/${key.id}`);
     assert.equal(revoked.statusCode, 200);
     assert.equal((await withKey(key.key, "GET", `/namespaces/${teamId}`)).statusCode, 401);
@@ -749,14 +862,16 @@ test(
     // Each of the key's eight refusals above (the read before its binding and the seven
     // out-of-scope requests) names the key; issuance and revocation by the session name the
     // key acted on and its name, with no acting key. No row holds the credential.
-    const denials = await observer.query<Record<string, unknown>>(
+    const denials = await delivered(
+      8,
       `SELECT actor_id FROM occ.audit_events
        WHERE kind = 'authorization_denial' AND details->>'actorServiceKeyId' = $1`,
       [key.id],
     );
     assert.equal(denials.rowCount, 8);
     assert.ok(denials.rows.every((row) => stringField(row, "actor_id") === principalId));
-    const managed = await observer.query<Record<string, unknown>>(
+    const managed = await delivered(
+      2,
       `SELECT action, details->>'serviceKeyName' AS name, details ? 'actorServiceKeyId' AS keyed
        FROM occ.audit_events
        WHERE action LIKE 'openclaw.auth.service-keys.%' AND details->>'serviceKeyId' = $1

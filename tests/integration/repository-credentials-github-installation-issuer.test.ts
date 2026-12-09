@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import test from "node:test";
+import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/repo/github/access/origin.ts";
 import type { GitHubPreparationAdmission } from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
 import { createGitHubPreparationOwner } from "../../apps/controller/src/drivers/repo/github/access/prepared-owner.ts";
 import type { GitHubPreparationDiagnostic } from "../../apps/controller/src/drivers/repo/github/access/provider-diagnostics.ts";
+import {
+  createGitHubAppSourceIssuer,
+  GitHubTokenRefusedError,
+} from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { createOccLogger, emitOccLogEvent } from "../../apps/controller/src/logging.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createPreparedStore } from "../fixtures/repository-credentials/github/prepared-store.ts";
@@ -372,4 +379,159 @@ test("background issuer records definite non-issuance only for unambiguous token
       assert.equal(requests, before + 1);
     });
   }
+});
+
+test("GitHub App Source rejects and revokes Actions tokens for a transferred repository or an elevated permission", async (t) => {
+  const tls = await createTlsMaterial(t);
+  const clock = createControlledClock();
+  const repository = { repositoryId: "5321", repository: "test-org/repo" };
+  const permissions = { metadata: "read", contents: "read", actions: "read" } as const;
+  const scope = { appId: "3217", installationId: "91374", repositories: [repository], permissions };
+  let fullName = repository.repository;
+  let actions: "read" | "write" = "read";
+  let candidate = "approved-candidate";
+  let status = 201;
+  let message = "refused";
+  let headers: Record<string, string> = {};
+  const requests: string[] = [];
+  const server = createServer(tls, async (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (status !== 201) {
+      res.writeHead(status, headers).end(JSON.stringify({ message }));
+      return;
+    }
+    if (req.method === "DELETE") {
+      assert(req.headers.authorization === `Bearer ${candidate}`, "wrong token revoked");
+      res.writeHead(204).end();
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) {
+      body += chunk;
+    }
+    assert.deepEqual(JSON.parse(body), { repository_ids: [5321], permissions });
+    res.writeHead(201).end(
+      JSON.stringify({
+        token: candidate,
+        expires_at: new Date(clock.wallNow() + 3_600_000).toISOString(),
+        repository_selection: "selected",
+        repositories: [{ id: 5321, full_name: fullName }],
+        permissions: { ...permissions, actions },
+      }),
+    );
+  });
+  const apiOrigin = await listen(t, server);
+  const issuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca, clock });
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const mint = () => issuer.mintInstallationToken(scope, key, t.signal);
+  const approved = await mint();
+  assert.equal(approved.disposition, "mint");
+  assert.deepEqual(approved.repositories, [repository]);
+
+  // A transfer preserves the numeric ID, so the returned full name must also match the saved grant.
+  fullName = "new-owner/repo";
+  candidate = "transferred-candidate";
+  await assert.rejects(mint(), /GitHub did not issue a usable installation token/);
+  // Even with the approved repository and the same permission names, write exceeds read.
+  fullName = repository.repository;
+  actions = "write";
+  candidate = "elevated-candidate";
+  await assert.rejects(mint(), /GitHub did not issue a usable installation token/);
+  // A plain refusal leaves time for a retry in the 45-second renewal window.
+  // GitHub throttles without a deadline require at least a minute.
+  // An outage stays an ordinary failure for the next scan.
+  const reset = (seconds: number) => String(Math.floor(clock.wallNow() / 1000) + seconds);
+  const waits: [number, string, Record<string, string>, number | undefined][] = [
+    [422, "refused", {}, 30_000],
+    [403, "Resource not accessible by integration", {}, 30_000],
+    [429, "refused", {}, 60_000],
+    [403, "refused", { "x-ratelimit-remaining": "0" }, 60_000],
+    [429, "refused", { "retry-after": "7" }, 7_000],
+    [403, "refused", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset(120) }, 120_000],
+    [403, "refused", { "retry-after": "90" }, 90_000],
+    [
+      403,
+      "refused",
+      { "retry-after": "90", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset(120) },
+      120_000,
+    ],
+    [403, "You have exceeded a secondary rate limit.", {}, 60_000],
+    [429, "refused", { "retry-after": "86400" }, 3_600_000],
+    [503, "refused", { "retry-after": "7" }, undefined],
+  ];
+  for (const [code, text, replyHeaders, expected] of waits) {
+    [status, message, headers] = [code, text, replyHeaders];
+    const error = await mint().then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    assert.ok(error instanceof Error, `${code} ${text}`);
+    const wait = error instanceof GitHubTokenRefusedError ? error.retryAfterMs : undefined;
+    // The quota reset is in whole seconds.
+    assert.ok(
+      expected === undefined ? wait === undefined : Math.abs(wait! - expected) <= 1_000,
+      `${code} ${text}: ${wait}`,
+    );
+  }
+  assert.deepEqual(requests, [
+    "POST /app/installations/91374/access_tokens",
+    "POST /app/installations/91374/access_tokens",
+    "DELETE /installation/token",
+    "POST /app/installations/91374/access_tokens",
+    "DELETE /installation/token",
+    ...waits.map(() => "POST /app/installations/91374/access_tokens"),
+  ]);
+});
+
+test("scheduled renewal logs each failed Source with its Namespace and Source IDs", async (t) => {
+  const namespaceId = `ns_${randomUUID()}`;
+  const renewal = `cs_${randomUUID()}`;
+  const delivery = `cs_${randomUUID()}`;
+  const firstPass = Promise.withResolvers<void>();
+  const owner = Object.assign(Object.create(OCCTokenServiceDriver.prototype), {
+    maintainGitSources: async () => {
+      // The loop logs this result before the next timer phase.
+      setImmediate(firstPass.resolve);
+      const failures = [
+        { id: renewal, namespaceId, delivery: false },
+        { id: delivery, namespaceId, delivery: true },
+      ];
+      return { cursor: undefined, failed: true, deliveryFailed: true, failures };
+    },
+    maintainOAuthSources: async () => ({
+      cursor: undefined,
+      failed: false,
+      deliveryFailed: false,
+      failures: [],
+    }),
+  }) as OCCTokenServiceDriver;
+  const hooks: (() => Promise<void>)[] = [];
+  const app = { addHook: (_name: string, hook: () => Promise<void>) => hooks.push(hook) };
+  const controller = { cleanupDeploymentSources: async () => undefined };
+  const logged: Record<string, unknown>[] = [];
+  const logger = createOccLogger({
+    component: "renewal-test",
+    destination: { write: (chunk) => logged.push(JSON.parse(String(chunk))) },
+  });
+  type Schedule = Parameters<typeof scheduleTokenServiceMaintenance>;
+  const stop = scheduleTokenServiceMaintenance(
+    app as unknown as Schedule[0],
+    owner,
+    controller as unknown as Schedule[2],
+    logger,
+  );
+  t.after(stop);
+  await hooks[0]!();
+  await firstPass.promise;
+  await stop();
+  assert.deepEqual(
+    logged
+      .filter(({ event }) => event === "git-source.maintenance-failed")
+      .map(({ code, namespaceId: ns, credentialSourceId }) => [code, ns, credentialSourceId]),
+    [
+      ["GIT_SOURCE_RENEWAL_FAILED", namespaceId, renewal],
+      ["CREDENTIAL_DELIVERY_FAILED", namespaceId, delivery],
+    ],
+  );
 });

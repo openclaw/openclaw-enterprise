@@ -1,33 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import pg from "pg";
 import { createRequire } from "node:module";
+import pg from "pg";
 import Type from "typebox";
 import { Check } from "typebox/value";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 
-interface KubernetesObject {
-  apiVersion: string;
-  kind: string;
-  metadata?: { name?: string; namespace?: string };
-}
-const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
-const kubernetesRequire = createRequire(require.resolve("@kubernetes/client-node"));
-const { loadAll } = kubernetesRequire("js-yaml") as { loadAll: (source: string) => unknown[] };
 import { composeProduction } from "../../apps/controller/src/composition/production.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { runNamespaceGatewayTurn } from "../helpers/namespace-gateway-turn.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import {
@@ -38,11 +29,8 @@ import {
   createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellKubernetesFixture,
   openshellHash,
-  openShellChartImageValues,
-  openShellGatewayNetworkPolicies,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import {
   createScopedController,
   apiServerPodProxySourceCidrs,
@@ -52,19 +40,21 @@ import {
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { redactedQaTail } from "../helpers/qa-secrets.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
   ensureEnvoyGatewayControllers,
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "../helpers/workspace-gateway-host-relay.ts";
 
-const execute = promisify(execFile);
+const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
 const selected = process.env.OCC_TEST_NAMESPACE_OPENSHELL_REAL === "1";
 
 const podView = Type.Object({
   metadata: Type.Object({
     name: Type.String(),
     namespace: Type.Optional(Type.String()),
+    deletionTimestamp: Type.Optional(Type.String()),
     labels: Type.Optional(Type.Record(Type.String(), Type.String())),
   }),
   spec: Type.Object({
@@ -110,7 +100,7 @@ function metadata(value: unknown) {
 }
 
 test(
-  "bootstrap reconciles OpenShell gateways and Workspaces before any Agent, then runs Agents in both Namespaces",
+  "bootstrap reconciles managed OpenShell Workspaces before any Agent, then runs Agents in both Namespaces",
   {
     skip: selected
       ? false
@@ -125,7 +115,11 @@ test(
       env.OCC_TEST_OPENAI_MODEL,
       "the live Agent proof requires an explicitly selected model",
     );
+    // The provider must outlive the tenant. After Compute removes its namespace,
+    // the next worker pass still has to confirm that the Workspace is gone.
+    const gatewayNamespaceFor = (workspace: string) => `provider-${workspace}`;
     const fixture = createOpenShellKubernetesFixture({
+      gatewayNamespaceFor,
       commandTimeoutMs: 60_000,
       signal: undefined,
       kubeconfigPath: env.OCC_TEST_KUBERNETES_KUBECONFIG,
@@ -138,7 +132,7 @@ test(
       openShellSupervisorImage: env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE,
       openShellHelmPath: env.OCC_TEST_OPENSHELL_HELM,
       openShellHelmChart: env.OCC_TEST_OPENSHELL_HELM_CHART,
-      openShellWorkspaceHelmChart: env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART,
+      openShellChartVersion: env.OCC_TEST_OPENSHELL_CHART_VERSION,
     });
     const resourceMetadata = async (kind: string, name: string, namespace?: string) =>
       metadata(await fixture.resource(kind, name, namespace));
@@ -148,6 +142,13 @@ test(
       return pods.map(observedPod);
     };
     const kubeconfig = await fixture.validateOpenShellPrerequisites();
+    const { AuthorizationV1Api, KubeConfig } = await import(
+      require.resolve("@kubernetes/client-node")
+    );
+    const reviewConfig = new KubeConfig();
+    reviewConfig.loadFromFile(env.OCC_TEST_KUBERNETES_KUBECONFIG);
+    reviewConfig.setCurrentContext(env.OCC_TEST_KUBERNETES_CONTEXT);
+    const authorization = reviewConfig.makeApiClient(AuthorizationV1Api);
     const directory = await mkdtemp(join(tmpdir(), "oce-namespace-bootstrap-"));
     const platformNamespace = `oce-ns-${openshellHash(randomUUID())}`;
     const custodyNamespace = `${platformNamespace}-credentials`;
@@ -322,121 +323,17 @@ test(
       limits: Record<string, string>;
     };
     sandboxResources.limits.memory = "6Gi";
-    const templateNamespace = "oce-namespace-template";
-    const service = `openshell-${openshellHash(templateNamespace, 10)}`;
-    const common = ["--namespace", templateNamespace, `--set-string=fullnameOverride=${service}`];
-    const sandboxApis = String(await fixture.kubectl("api-versions"))
-      .split("\n")
-      .filter((version) => /^agents\.x-k8s\.io\/v1(?:alpha|beta)1$/.test(version));
-    assert.ok(sandboxApis.length > 0, "the real cluster must serve Agent Sandbox before rendering");
-    const render = async (chart: string, args: string[]) => {
-      const { stdout } = await execute(
-        env.OCC_TEST_OPENSHELL_HELM!,
-        [
-          "template",
-          service,
-          chart,
-          ...common,
-          ...sandboxApis.flatMap((version) => ["--api-versions", version]),
-          ...args,
-        ],
-        { maxBuffer: 16 * 1024 * 1024 },
-      );
-      return loadAll(stdout).filter(Boolean) as KubernetesObject[];
-    };
-    const workspace = await render(env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART!, [
-      `--set-string=fullnameOverride=${service}-workspace`,
-      "--set=gateway.allowDriverConfig=true",
-      `--set-string=gateway.serviceAccount.name=${service}`,
-      `--set-string=gateway.serviceAccount.namespace=${templateNamespace}`,
-      `--set-string=gateway.networkPolicy.podSelector.app\\.kubernetes\\.io/instance=${service}`,
-    ]);
-    const sandboxAccounts = workspace.filter((resource) => resource.kind === "ServiceAccount");
-    assert.equal(sandboxAccounts.length, 1, "the workspace chart must supply its Sandbox account");
-    const sandboxAccount = sandboxAccounts[0]!.metadata!.name!;
-    // Rendering contributes configuration only. Neither Helm nor this test creates a gateway,
-    // Service, gateway data volume, signing key, or Workspace.
-    const gateway = await render(env.OCC_TEST_OPENSHELL_HELM_CHART!, [
-      "--set=pkiInitJob.enabled=false",
-      "--set=server.disableTls=true",
-      "--set=server.auth.allowUnauthenticatedUsers=true",
-      "--set=server.drivers.kubernetes.allowDriverConfig=true",
-      "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-      "--set-string=server.drivers.kubernetes.workspaceMode=operator",
-      "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
-      "--set=workspaceResources.enabled=false",
-      "--set=sandboxServiceAccount.create=false",
-      `--set-string=sandboxServiceAccount.name=${sandboxAccount}`,
-      "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
-      `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
-      ...openShellChartImageValues("gateway.image", env.OCC_TEST_OPENSHELL_GATEWAY_IMAGE),
-      ...openShellChartImageValues("sandboxRuntime.image", env.OCC_TEST_OPENSHELL_SANDBOX_IMAGE),
-      ...openShellChartImageValues("supervisor.image", env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE),
-    ]);
-    const operatorKinds = new Set(["Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"]);
-    const prerequisites = [...gateway, ...workspace].filter((item) =>
-      operatorKinds.has(item.kind!),
+    // Gateway installation is an infrastructure prerequisite. The worker creates
+    // each logical Workspace through OpenShell; it does not install a Helm release.
+    Object.assign(configuration.drivers.sandbox.configuration, { gateway: {} });
+    Reflect.deleteProperty(
+      configuration.drivers.sandbox.configuration.kubernetes.sandboxDataMount,
+      "claimName",
     );
-    const clusterRoles = new Set(
-      prerequisites
-        .filter((object) => object.kind === "ClusterRole")
-        .map((object) => object.metadata!.name!),
-    );
-    const clusterBindings = new Set<string>();
-    const installedClusterRoles = new Set<string>();
-    for (const object of prerequisites) {
-      if (object.kind === "ClusterRole") {
-        object.metadata!.name = `${platformNamespace}-${object.metadata!.name}`;
-      }
-      const roleRef = (object as KubernetesObject & { roleRef?: { kind: string; name: string } })
-        .roleRef;
-      if (roleRef?.kind === "ClusterRole" && clusterRoles.has(roleRef.name)) {
-        roleRef.name = `${platformNamespace}-${roleRef.name}`;
-      }
-    }
-    context.after(async () => {
-      for (const name of clusterBindings) {
-        await fixture.kubectl("delete", "clusterrolebinding", name, "--ignore-not-found=true");
-      }
-      for (const name of installedClusterRoles) {
-        await fixture.kubectl("delete", "clusterrole", name, "--ignore-not-found=true");
-      }
-    });
-    const runtime = [...gateway, ...workspace].filter((item) => !operatorKinds.has(item.kind!));
-    const endpoints = (await fixture.resource("endpoints", "kubernetes", "default")) as {
-      subsets: { addresses: { ip: string }[] }[];
-    };
-    const peers = endpoints.subsets.flatMap((subset) =>
-      subset.addresses.map(({ ip }) => ({ ipBlock: { cidr: `${ip}/32` } })),
-    );
-    const templates = JSON.parse(
-      JSON.stringify([
-        ...runtime,
-        ...openShellGatewayNetworkPolicies(templateNamespace, peers).items,
-      ]).replaceAll(templateNamespace, "${OCE_NAMESPACE}"),
-    );
-    for (const object of templates) {
-      if (object.kind === "Deployment" || object.kind === "StatefulSet") {
-        object.spec.replicas = 0;
-      }
-    }
-    Object.assign(configuration.drivers.sandbox.configuration.gateway, {
-      namespaceGatewayResources: templates,
-      operatorNamespaceLabels: { "openshell.ai/openclaw-workspace": "true" },
-      readiness: {
-        serviceName: service,
-        podSelector: { "app.kubernetes.io/instance": service },
-        timeoutMs: 30_000,
-      },
-    });
-    // Resolve each Agent's approved workspace PVC from its workload requirements.
-    Object.assign(configuration.drivers.sandbox.configuration.kubernetes.sandboxDataMount, {
-      claimName: undefined,
-    });
-    configuration.backend[0]!.configuration = {
-      serviceName: service,
+    Reflect.set(configuration.backend[0]!, "configuration", {
+      endpoint: "http://127.0.0.1:1",
       insecureTransport: "network-policy",
-    };
+    });
     const startupPath = join(directory, "installation.json");
     const keyPath = join(directory, "gateway-key");
     await writeFile(startupPath, JSON.stringify(configuration), { mode: 0o600 });
@@ -492,15 +389,36 @@ test(
     assert.equal(initial[0].status, "provisioning");
     const forwards = new Map<
       string,
-      Promise<{ client: GrpcOpenShellGatewayClient; stop: () => Promise<void> }>
+      Promise<{
+        client: GrpcOpenShellGatewayClient;
+        hasExited: () => boolean;
+        stop: () => Promise<void>;
+      }>
     >();
-    const connected = (namespace: string) => {
+    const connected = async (namespace: string) => {
+      // The later Namespace reconciles while Helm starts the Gateway. kubectl can bind
+      // locally, then exit when the first RPC reaches a Pod that is not listening yet.
+      const cached = forwards.get(namespace);
+      if (cached) {
+        const transport = await cached;
+        if (transport.hasExited() && forwards.get(namespace) === cached) {
+          transport.client.close();
+          forwards.delete(namespace);
+        }
+      }
       let pending = forwards.get(namespace);
       if (!pending) {
-        pending = fixture.startPortForward(namespace, service).then((forward) => ({
-          client: new GrpcOpenShellGatewayClient({ endpoint: forward.url }),
-          stop: forward.stop,
-        }));
+        pending = fixture
+          .startOpenShellGatewayPortForward(namespace)
+          .then((forward) => ({
+            client: new GrpcOpenShellGatewayClient({ endpoint: forward.url }),
+            hasExited: forward.hasExited,
+            stop: forward.stop,
+          }))
+          .catch((error: unknown) => {
+            forwards.delete(namespace);
+            throw error;
+          });
         forwards.set(namespace, pending);
       }
       return pending;
@@ -612,6 +530,7 @@ test(
     context.after(() => app.close());
     let request = await createAuthenticatedControllerRequest(app, credentials, authBaseURL);
     const namespaceOutcomes: unknown[] = [];
+    const namespacesDeniedTenantAccess = new Set<string>();
     const startWorker = (selectedDrivers: typeof drivers) =>
       createControllerWorker({
         mode: "production",
@@ -625,6 +544,13 @@ test(
         maxAttempts: 40,
         emit: (event) => {
           if (event.event === "worker.completed") {
+            if (
+              event.operation === "namespace.ensure" &&
+              event.hintCode === "KUBERNETES_TENANT_ACCESS_DENIED" &&
+              typeof event.namespaceId === "string"
+            ) {
+              namespacesDeniedTenantAccess.add(event.namespaceId);
+            }
             namespaceOutcomes.push({
               operation: event.operation,
               code: event.code,
@@ -653,39 +579,6 @@ test(
             ),
           ).trim() || undefined,
       );
-      // Operator grants are prerequisites. The test creates no gateway workload or Workspace.
-      const prerequisitePath = join(directory, `${placement}-operator.json`);
-      const objects = JSON.parse(
-        JSON.stringify(prerequisites).replaceAll(templateNamespace, placement),
-      ) as KubernetesObject[];
-      // Chart role names can contain the namespace template too. Match the rendered names
-      // before adding the disposable-installation suffix to both sides of each binding.
-      const renderedClusterRoles = new Set(
-        objects
-          .filter((object) => object.kind === "ClusterRole")
-          .map((object) => object.metadata!.name!),
-      );
-      for (const object of objects) {
-        if (object.kind === "ClusterRole") {
-          object.metadata!.name += `-${placement}`;
-          installedClusterRoles.add(object.metadata!.name!);
-        }
-        const roleRef = (object as KubernetesObject & { roleRef?: { kind: string; name: string } })
-          .roleRef;
-        if (roleRef?.kind === "ClusterRole" && renderedClusterRoles.has(roleRef.name)) {
-          roleRef.name += `-${placement}`;
-        }
-        if (object.kind === "ClusterRoleBinding") {
-          object.metadata!.name = `${platformNamespace}-${object.metadata!.name}-${placement}`;
-          clusterBindings.add(object.metadata!.name);
-        }
-      }
-      await writeFile(
-        prerequisitePath,
-        JSON.stringify({ apiVersion: "v1", kind: "List", items: objects }),
-        { mode: 0o600 },
-      );
-      await fixture.kubectl("apply", "--namespace", placement, "-f", prerequisitePath);
       await fixture.kubectl(
         "create",
         "rolebinding",
@@ -709,39 +602,28 @@ test(
     };
     const ready = async (id: string) => {
       const placement = await prepareNamespace(id);
+      assert.equal((await request("GET", `/namespaces/${id}`)).data.status, "provisioning");
+      // The operator installs the Gateway while the Namespace is still provisioning.
+      // A successor worker must finish the Workspace operation after that prerequisite arrives.
       if (id === initial[0].id) {
-        // Zero replicas makes real gateway readiness pending. Interrupt the worker, repair
-        // configuration, and let a successor resume queued work without replacing its key.
-        await fixture.waitFor("Driver-created gateway Service", () =>
-          fixture.maybeResource("service", service, placement),
-        );
-        assert.equal((await request("GET", `/namespaces/${id}`)).data.status, "provisioning");
-        assert.equal(
-          (await pool.query("select count(*)::int as count from occ.agents")).rows[0].count,
-          0,
-        );
-        const signingKey = await resourceMetadata("secret", `${service}-jwt-keys`, placement);
         await worker.stop();
-        for (const object of templates) {
-          if (object.kind === "Deployment" || object.kind === "StatefulSet") {
-            object.spec.replicas = 1;
-          }
-        }
-        await writeFile(startupPath, JSON.stringify(configuration), { mode: 0o600 });
-        // The gateway templates contribute to the Sandbox registration. The API must admit
-        // Agent revisions against the same repaired configuration as the successor worker.
-        await app.close();
-        app = await startApi(await loadDrivers(true));
-        request = await createAuthenticatedControllerRequest(app, credentials, authBaseURL);
+      }
+      const providerNamespace = gatewayNamespaceFor(placement);
+      await fixture.kubectl("create", "namespace", providerNamespace);
+      placements.push(providerNamespace);
+      context.after(() => fixture.removeManagedOpenShellGateway(placement));
+      await fixture.installOpenShellGateway(placement);
+      context.after(await fixture.allowManagedSupervisorRoute(placement, workspaceGateway.routing));
+      if (id === initial[0].id) {
         worker = startWorker(await loadDrivers());
         await worker.start();
-        assert.equal(
-          (await resourceMetadata("secret", `${service}-jwt-keys`, placement)).uid,
-          signingKey.uid,
-        );
       }
       await fixture.waitFor(
-        "all Namespace participants complete",
+        () =>
+          `all Namespace participants complete (${JSON.stringify({
+            outcomes: namespaceOutcomes.slice(-3),
+            transportFailures: transportFailures.slice(-3),
+          })})`,
         async () => {
           const observed = await request("GET", `/namespaces/${id}`);
           assert.equal(observed.status, 200);
@@ -755,15 +637,12 @@ test(
         0,
         "both gateway and Workspace must precede every Agent",
       );
-      const serviceResource = await resourceMetadata("service", service, placement);
-      assert.equal(asRecord(serviceResource.labels)?.["openclaw.dev/namespace"], id);
-      const pods = await observedPods(placement);
+      const service = fixture.openShellGatewayServiceName(placement);
+      const pods = await observedPods(providerNamespace);
       assert.ok(
         pods.some(
           (pod) =>
             pod.metadata.labels?.["app.kubernetes.io/instance"] === service &&
-            pod.metadata.labels?.["openclaw.dev/namespace"] === id &&
-            pod.metadata.labels?.["openclaw.dev/namespace-gateway"] === "true" &&
             pod.spec.containers.some(({ image }) =>
               image.endsWith(`@${env.OCC_TEST_OPENSHELL_GATEWAY_IMAGE!.split("@")[1]}`),
             ) &&
@@ -792,7 +671,7 @@ test(
 
     // Only now create Agents: both persisted zero-Agent checkpoints above have already proved
     // the shipped Namespace worker created healthy gateways and owned Workspaces independently.
-    const proveAgent = async (namespaceId: string, name: string) => {
+    const proveAgent = async (namespaceId: string, name: "default" | "later") => {
       const placement = kubernetesNamespaceName(namespaceId);
       const { client: provider } = await connected(placement);
       const workspaceBefore = await provider.getWorkspace(placement, AbortSignal.timeout(10_000));
@@ -883,20 +762,32 @@ test(
           { cause: error },
         );
       }
-      const sandbox = await fixture.waitForSandbox(placement, deployed.data);
-      const harness = observedPod(
-        await fixture.waitForProviderHarnessPod(placement, deployed.data),
-      );
-      assert.equal(harness.metadata.namespace, placement);
-      assert.equal(harness.spec.serviceAccountName, sandboxAccount);
-      // The authorized gateway-configured identity uses the maintained launcher's Namespace account.
-      await fixture.assertProviderOwnedHarness(
-        placement,
-        deployed.data,
-        sandbox,
-        harness,
-        "maintainedLauncher",
-      );
+      const harnessNamespace = fixture.managedHarnessNamespace(placement);
+      const sandbox = await fixture.waitForManagedSandbox(placement, agent.data.id);
+      const harness = await fixture.waitForManagedHarnessPod(harnessNamespace, deployed.data);
+      fixture.assertManagedHarnessBinding(harnessNamespace, deployed.data, sandbox, harness);
+      // Tenant-local workload grants must not let OCC operate in the provider namespace.
+      for (const account of [identity.account, identity.apiIdentity.account]) {
+        for (const verb of ["get", "list", "create", "delete"]) {
+          const { status } = await authorization.createSubjectAccessReview({
+            body: {
+              apiVersion: "authorization.k8s.io/v1",
+              kind: "SubjectAccessReview",
+              spec: {
+                user: `system:serviceaccount:${platformNamespace}:${account}`,
+                groups: [
+                  "system:serviceaccounts",
+                  `system:serviceaccounts:${platformNamespace}`,
+                  "system:authenticated",
+                ],
+                resourceAttributes: { namespace: harnessNamespace, resource: "pods", verb },
+              },
+            },
+          });
+          assert.ok(status && !status.evaluationError, "Kubernetes must evaluate Harness access");
+          assert.equal(status.allowed, false, `${account} must not ${verb} provider-owned Pods`);
+        }
+      }
       const workspaceAfter = await provider.getWorkspace(placement, AbortSignal.timeout(10_000));
       assert.ok(workspaceBefore);
       assert.ok(workspaceAfter);
@@ -907,10 +798,10 @@ test(
         "Agent deployment must reuse the Workspace created by Namespace reconciliation",
       );
       assert.deepEqual(workspaceAfter.labels, workspaceBefore.labels);
-      // Enrollment updates the Gateway Pod template. Wait for its replacement to carry
-      // the node ID before comparing that ID with the live Gateway's connection.
+      // Enrollment replaces the Gateway Pod. Its spec contains the node ID even while
+      // the container is starting, before it can serve the authenticated WebSocket.
       const workspaceNodeId = await fixture.waitFor(
-        "the revision's single Gateway Pod with its enrolled node ID",
+        "the revision's single ready Gateway Pod with its enrolled node ID",
         async () => {
           const gatewayPods = (await observedPods(placement)).filter(
             (pod) =>
@@ -923,6 +814,14 @@ test(
           }
           assert.equal(gatewayPod.metadata.labels?.["openclaw.dev/namespace"], namespaceId);
           assert.equal(gatewayPod.metadata.labels?.["openclaw.dev/revision"], deployed.data.id);
+          if (
+            gatewayPod.metadata.deletionTimestamp !== undefined ||
+            !gatewayPod.status?.conditions?.some(
+              (condition) => condition.type === "Ready" && condition.status === "True",
+            )
+          ) {
+            return undefined;
+          }
           const gateway = gatewayPod.spec.containers.find(
             (container) => container.name === "gateway",
           );
@@ -934,123 +833,29 @@ test(
         120_000,
       );
       const { GatewayClient } = await import(require.resolve("@openclaw/gateway-client"));
-      const hello = Promise.withResolvers();
-      const client = new GatewayClient({
-        url: `wss://${workspaceGateway.routing.hostname}:${gatewayEndpointPort}${path}`,
-        edgeAuthHeaders: { "x-api-key": workspaceGateway.apiKey },
-        clientName: "gateway-client",
-        mode: "backend",
-        role: "operator",
-        scopes: [],
-        deviceIdentity: null,
-        onHelloOk: hello.resolve,
-        onConnectError: (error: { code?: string; details?: { httpStatus?: number } }) => {
-          // The real client retries startup admission; authentication refusals still fail immediately.
-          if (error.code === "UNAVAILABLE" && error.details?.httpStatus === 503) {
-            return;
-          }
-          hello.reject(error);
-        },
-      });
-      const timeout = setTimeout(
-        () => hello.reject(new Error("Agent gateway connection timed out")),
-        120_000,
-      );
-      try {
-        client.start();
-        await hello.promise;
-        // Runtime Pod readiness precedes native node enrollment. Use the live Gateway contract
-        // to wait for this revision's exact paired node before exercising its remote workspace.
-        await fixture.waitFor(
-          "the revision's native workspace node connection",
-          async () => {
-            const { nodes } = await client.request("node.list", {});
-            return nodes.some(
-              (node: { nodeId: string; paired: boolean; connected: boolean }) =>
-                node.nodeId === workspaceNodeId && node.paired && node.connected,
-            )
-              ? true
-              : undefined;
-          },
-          120_000,
-        );
-        const nonce = `namespace-proof-${randomUUID()}`;
-        const sessionKey = `agent:main:${nonce}`;
-        const turn = {
-          sessionKey,
-          idempotencyKey: randomUUID(),
-          message: `Reply with exactly this nonce and no other text: ${nonce}`,
-        };
-        // A paired worker can be visible before the Gateway admits chat. Retry only the
-        // Gateway's explicit startup refusal and keep the same turn identity.
-        const sent = await fixture.waitFor("Gateway chat admission", async () => {
-          try {
-            return await client.request("chat.send", turn);
-          } catch (error) {
-            const failure = asRecord(error);
-            if (
-              failure?.gatewayCode === "UNAVAILABLE" &&
-              failure.retryable === true &&
-              asRecord(failure.details)?.reason === "startup-sidecars"
-            ) {
-              return undefined;
-            }
-            throw error;
-          }
-        });
-        await fixture.waitFor(
-          "real Agent model turn completion",
-          async () => {
-            const outcome = await client.request("agent.wait", {
-              runId: sent.runId,
-              timeoutMs: 3_000,
-            });
-            if (["pending", "timeout"].includes(outcome.status) && outcome.endedAt === undefined) {
-              return undefined;
-            }
-            assert.equal(
-              outcome.status,
-              "ok",
-              `the real provider-backed Agent run must succeed: ${redactedQaTail(
-                JSON.stringify(outcome),
-                {
-                  ...environment,
-                  AUTH_SECRET: authSecret,
-                  BOOTSTRAP_PASSWORD: credentials.password,
-                  GATEWAY_API_KEY: workspaceGateway.apiKey,
-                },
-                { lines: 4, lineChars: 2000 },
-              ).join("\n")}`,
-            );
-            return true;
-          },
-          600_000,
-        );
-        const history = await client.request("chat.history", { sessionKey, limit: 20 });
-        assert.ok(
-          history.messages.some(
-            (message: { role: string; content: string | { type: string; text?: string }[] }) =>
-              message.role === "assistant" &&
-              (typeof message.content === "string"
-                ? message.content
-                : message.content
-                    .filter((part) => part.type === "text")
-                    .map((part) => part.text)
-                    .join("\n")
-              ).includes(nonce),
-          ),
-          "the real model must return the unique nonce",
-        );
-      } catch (error) {
-        const pods = await observedPods(placement);
-        const messages: string[] = [];
-        for (const pod of pods.filter(
-          (pod) =>
-            pod.metadata.labels?.["openclaw.dev/agent"] === agent.data.id &&
-            pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway",
-        )) {
-          const logs = String(
-            await fixture
+      await runNamespaceGatewayTurn({
+        name,
+        workspaceNodeId,
+        waitFor: fixture.waitFor,
+        createClient: (callbacks) =>
+          new GatewayClient({
+            url: `wss://${workspaceGateway.routing.hostname}:${gatewayEndpointPort}${path}`,
+            edgeAuthHeaders: { "x-api-key": workspaceGateway.apiKey },
+            clientName: "gateway-client",
+            mode: "backend",
+            role: "operator",
+            scopes: [],
+            deviceIdentity: null,
+            ...callbacks,
+          }),
+        async *gatewayLogs() {
+          const pods = await observedPods(placement);
+          for (const pod of pods.filter(
+            (pod) =>
+              pod.metadata.labels?.["openclaw.dev/agent"] === agent.data.id &&
+              pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway",
+          )) {
+            yield await fixture
               .kubectl(
                 "logs",
                 pod.metadata.name,
@@ -1060,36 +865,10 @@ test(
                 "gateway",
                 "--tail=150",
               )
-              .catch(() => "unavailable"),
-          );
-          messages.push(
-            ...logs
-              .split("\n")
-              .filter((line) =>
-                /unauthor|forbidden|denied|admission|origin|proxy|error|failed/iu.test(line),
-              )
-              .slice(-16),
-          );
-        }
-        // eslint-disable-next-line preserve-caught-error -- Raw gateway responses may contain credentials; retain only the redacted diagnostic.
-        throw new Error(
-          redactedQaTail(
-            `${error instanceof Error ? error.message : "Agent model turn failed"}\n${messages.join("\n")}`,
-            {
-              ...environment,
-              AUTH_SECRET: authSecret,
-              BOOTSTRAP_PASSWORD: credentials.password,
-              GATEWAY_API_KEY: workspaceGateway.apiKey,
-            },
-            { lines: 18, lineChars: 900 },
-          )
-            .join("\n")
-            .replace(/[A-Za-z0-9_+/.=-]{40,}/g, "[opaque]"),
-        );
-      } finally {
-        clearTimeout(timeout);
-        await client.stopAndWait();
-      }
+              .catch(() => undefined);
+          }
+        },
+      });
       // Teardown goes through the regular Agent operation before Namespace cleanup can run.
       assert.equal((await request("DELETE", path)).status, 202);
       await fixture.waitFor(
@@ -1145,14 +924,22 @@ test(
       ).rows[0].count,
       workBefore,
     );
-    assert.ok(
-      (
-        await pool.query(
-          "select id from occ.audit_events where actor_id = $1 and outcome = 'denied'",
-          [ungrantedAccount.data.principalId],
-        )
-      ).rows.length > 0,
-    );
+    // API and Worker transactions queue their audit writes after commit. Poll only
+    // the evidence, never the denied request or the lifecycle operation itself.
+    const waitForCreateDenial = (actorId: string, namespaceId: string | null) =>
+      waitFor(
+        namespaceId ? "queued Namespace denial audit" : "Namespace creation denial audit",
+        async () => {
+          const { rows } = await pool.query(
+            `SELECT id FROM occ.audit_events
+             WHERE actor_id = $1 AND action = 'openclaw.namespaces.create' AND outcome = 'denied'
+               AND ($2::text IS NULL OR namespace_id = $2)`,
+            [actorId, namespaceId],
+          );
+          return rows[0];
+        },
+      );
+    await waitForCreateDenial(ungrantedAccount.data.principalId, null);
 
     // Apply a real Installation IAM configuration, then remove its grant while queued
     // work is paused. Account disable is a sign-in control, not an IAM grant revocation.
@@ -1209,38 +996,8 @@ test(
       ).trim(),
       "",
     );
-    assert.ok(
-      (
-        await pool.query(
-          "select id from occ.audit_events where namespace_id = $1 and actor_id = $2 and outcome = 'denied'",
-          [revoked.data.id, queuedAccount.data.principalId],
-        )
-      ).rows.length > 0,
-    );
+    await waitForCreateDenial(queuedAccount.data.principalId, revoked.data.id);
 
-    // Kubernetes quota is a real provider refusal after owned Secrets have been created.
-    // Deleting this partial setup must remove those resources without requiring a gateway.
-    await worker.stop();
-    const originalQuota = structuredClone(
-      configuration.drivers.compute.configuration.resources.namespace.quota,
-    );
-    Object.assign(configuration.drivers.compute.configuration.resources.namespace.quota, {
-      services: "0",
-    });
-    await writeFile(startupPath, JSON.stringify(configuration), { mode: 0o600 });
-    worker = startWorker(await loadDrivers());
-    await worker.start();
-    const refused = await request("POST", "/namespaces", { name: "quota-refused" });
-    assert.equal(refused.status, 201);
-    const refusedPlacement = await prepareNamespace(refused.data.id);
-    await fixture.waitFor("provider refusal blocks readiness", async () => {
-      const observed = await request("GET", `/namespaces/${refused.data.id}`);
-      assert.equal(observed.status, 200);
-      assert.notEqual(observed.data.status, "ready");
-      return observed.data.status === "failed" ? true : undefined;
-    });
-    assert.ok(await fixture.maybeResource("secret", `${service}-jwt-keys`, refusedPlacement));
-    assert.equal(await fixture.maybeResource("service", service, refusedPlacement), undefined);
     const remove = async (id: string, { retainBackingNamespace = false } = {}) => {
       assert.equal((await request("DELETE", `/namespaces/${id}`)).status, 202);
       await fixture.waitFor("Namespace cleanup completes through the worker", async () => {
@@ -1277,25 +1034,42 @@ test(
         "",
       );
     };
-    await remove(refused.data.id);
-    await worker.stop();
-    configuration.drivers.compute.configuration.resources.namespace.quota = originalQuota;
-    for (const object of templates) {
-      if (object.kind === "Deployment" || object.kind === "StatefulSet") {
-        object.spec.replicas = 0;
-      }
-    }
-    await writeFile(startupPath, JSON.stringify(configuration), { mode: 0o600 });
-    worker = startWorker(await loadDrivers());
-    await worker.start();
-    // A Service can exist without a reachable gateway. Deletion must remove the actual
-    // partially prepared resources rather than retry an RPC to an absent backend forever.
+    // The scoped worker can create and delete its Kubernetes namespace. Without a tenant
+    // RoleBinding it cannot prepare tenant resources or run OpenShell cleanup there.
+    const unprovisioned = await request("POST", "/namespaces", { name: "tenant-access-missing" });
+    assert.equal(unprovisioned.status, 201);
+    const unprovisionedId = unprovisioned.data.id;
+    placements.push(kubernetesNamespaceName(unprovisionedId));
+    await fixture.waitFor("the scoped worker to hit the Kubernetes tenant access denial", () =>
+      Promise.resolve(namespacesDeniedTenantAccess.has(unprovisionedId) || undefined),
+    );
+    assert.equal(
+      (await request("GET", `/namespaces/${unprovisionedId}`)).data.status,
+      "provisioning",
+    );
+    await remove(unprovisionedId);
+    const unprovisionedCleanup = await waitFor("never-ready Namespace deletion audit", async () => {
+      const result = await pool.query(
+        `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
+         FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
+         WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
+           AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
+        [unprovisionedId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
+    assert.equal(unprovisionedCleanup.rowCount, 1);
+    assert.ok(unprovisionedCleanup.rows[0].deleted_at instanceof Date);
+    assert.equal(unprovisionedCleanup.rows[0].cleanup_skip, "never-ready");
+    testContext.diagnostic(
+      "OpenShell Namespace proof: no tenant grants, Kubernetes namespace removed, OCC tombstone committed",
+    );
+
+    // No Gateway is installed for this tenant. Deletion of the never-ready Namespace
+    // must not depend on reaching an OpenShell endpoint for a Workspace that never existed.
     const cold = await request("POST", "/namespaces", { name: "gateway-never-started" });
     assert.equal(cold.status, 201);
-    const coldPlacement = await prepareNamespace(cold.data.id);
-    await fixture.waitFor("unavailable gateway Service created by the Driver", () =>
-      fixture.maybeResource("service", service, coldPlacement),
-    );
+    await prepareNamespace(cold.data.id);
     assert.notEqual((await request("GET", `/namespaces/${cold.data.id}`)).data.status, "ready");
     await remove(cold.data.id);
 
@@ -1360,20 +1134,33 @@ test(
     const unclaimed = await resourceMetadata("namespace", externalPlacement);
     assert.equal(asRecord(unclaimed.labels)?.["openclaw.dev/namespace"], undefined);
     assert.equal(asRecord(unclaimed.annotations)?.["openclaw.dev/namespace-id"], undefined);
-    assert.equal(await fixture.maybeResource("service", service, externalPlacement), undefined);
+    assert.equal(
+      await fixture.maybeResource(
+        "service",
+        fixture.openShellGatewayServiceName(externalPlacement),
+        externalPlacement,
+      ),
+      undefined,
+    );
     await remove(external.data.id, { retainBackingNamespace: true });
     assert.equal((await resourceMetadata("namespace", externalPlacement)).uid, externalUid);
     assert.equal(
       (await resourceMetadata("configmap", "operator-sentinel", externalPlacement)).uid,
       sentinelUid,
     );
-    const cleanupEvidence = (
-      await pool.query(
-        "select details from occ.audit_events where namespace_id = $1 and action = 'openclaw.namespaces.lifecycle.delete'",
+    const cleanupEvidence = await waitFor("external Namespace deletion audit", async () => {
+      const { rows } = await pool.query(
+        "select details, outcome from occ.audit_events where namespace_id = $1 and action = 'openclaw.namespaces.lifecycle.delete'",
         [external.data.id],
+      );
+      // A pending pass also records success. Wait for the terminal observation,
+      // then check every pass for unexpected Sandbox participation.
+      return rows.some(
+        ({ details, outcome }) => outcome === "success" && details.namespaceDeleted === true,
       )
-    ).rows;
-    assert.ok(cleanupEvidence.length > 0);
+        ? rows
+        : undefined;
+    });
     assert.ok(
       cleanupEvidence.every(({ details }) =>
         details.participants?.every(
@@ -1383,6 +1170,13 @@ test(
       ),
     );
     await remove(later.data.id);
+    const removedPlacement = kubernetesNamespaceName(later.data.id);
+    const removedProvider = await connected(removedPlacement);
+    await removedProvider.client.health(AbortSignal.timeout(10_000));
+    assert.equal(
+      await removedProvider.client.getWorkspace(removedPlacement, AbortSignal.timeout(10_000)),
+      undefined,
+    );
     const remaining = await connected(kubernetesNamespaceName(initial[0].id));
     await remaining.client.health(AbortSignal.timeout(10_000));
     assert.ok(

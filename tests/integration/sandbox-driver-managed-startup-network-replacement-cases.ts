@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   HarnessWorkloadRequirements,
   SandboxLogContext,
@@ -52,7 +52,7 @@ export function registerManagedStartupNetworkReplacementCases(): void {
   test("managed network policy replacement survives lost responses and gates activation", async (t) => {
     const client = workspaceGatewayClient();
     const options = sandboxInstallation().drivers.sandbox.configuration;
-    options.integrationMode = "service";
+
     options.gateway = {};
     options.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     const makeDriver = (configuration: OpenShellSandboxDriverOptions) =>
@@ -168,10 +168,7 @@ export function registerManagedStartupNetworkReplacementCases(): void {
     for (const field of ["process", "network_middlewares"]) {
       const saved = structuredClone(currentPolicy());
       currentPolicy()[field] = { changed: true };
-      await assert.rejects(
-        provision(replacement, next),
-        /static policy or non-Git middleware bindings/,
-      );
+      await assert.rejects(provision(replacement, next), /static policy or middleware bindings/);
       policy = saved;
     }
     assert.equal(writes, 0);

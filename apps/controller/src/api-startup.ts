@@ -1,9 +1,11 @@
+import { startGatewayRuntimeAuditListener } from "./http/runtime-audit.ts";
 import type { ChatGPTBackendDefinition } from "@openclaw-enterprise/contracts";
 import { ScopeViolationError } from "@openclaw-enterprise/occ";
 import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
   isDevelopmentBrowserOrigin,
   validateAuthSecret,
+  validateScimBaseURL,
   refuseRewrittenIpv4Host,
   refuseWrittenUserinfo,
 } from "./auth/configuration.ts";
@@ -14,10 +16,17 @@ import {
   type HumanLoginConfiguration,
 } from "./auth/index.ts";
 import { readFile } from "node:fs/promises";
+import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import { isIP } from "node:net";
-import { closeResources } from "./composition/close-resources.ts";
+import { closeDriverResources } from "./composition/close-resources.ts";
 import { ConsoleThemeError, loadConsoleTheme } from "./composition/console-theme.ts";
-import { controlPlaneAuditEnabled } from "./composition/control-plane-audit.ts";
+import {
+  CHART_RUNTIME_AUDIT_TLS_DIRECTORY,
+  OpenShellAuditPoolSizeError,
+  chartRuntimeAudit,
+  apiAuditSettings,
+  resolveAuditContentSecret,
+} from "./composition/control-plane-audit.ts";
 import {
   loadInstallationConfiguration,
   loadStartupConfigurationSnapshot,
@@ -53,10 +62,14 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly poolMax?: number;
   readonly gatewayApiKeyPath?: string;
   readonly authSecret: string;
+  readonly auditContentSecret: AuditContentSecret;
   readonly authBaseURL: string;
+  readonly scimSource?: string;
+  readonly scimBaseURL?: string;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
+  readonly requireDisclosureReceipt: boolean;
 };
 
 type ApiSettings = SharedApiSettings &
@@ -84,6 +97,12 @@ function startupFailureCode(error: unknown): string {
   }
   if (/OCC_AUTH_SECRET/.test(message)) {
     return "AUTH_SECRET_INVALID";
+  }
+  if (/OCC_AUDIT_CONTENT_(?:PREVIOUS_SECRETS|SECRET)/.test(message)) {
+    return "AUDIT_CONTENT_SECRET_INVALID";
+  }
+  if (/OCC_SCIM_BASE_URL/.test(message)) {
+    return "SCIM_BASE_URL_INVALID";
   }
   if (
     /OCC_AUTH_BASE_URL|OCC_AUTH_COOKIE_DOMAIN|OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN|OCC_AGENT_NATIVE_ADMIN_DOMAIN|Shared session cookies|Console and Agent hostnames|loopback host|loopback HTTP\(S\) URL/.test(
@@ -134,6 +153,9 @@ function startupFailureCode(error: unknown): string {
 
 /** The log fields that name a startup failure: its `code`, and for some causes, more. */
 export function startupFailureFields(error: unknown) {
+  if (error instanceof OpenShellAuditPoolSizeError) {
+    return { code: "DATABASE_CONFIGURATION_INVALID", reason: error.message };
+  }
   if (
     error instanceof ScopeViolationError &&
     error.message === "Enrollment requires an existing Installation Role."
@@ -263,7 +285,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
   }
 
   const nativeAdminEnabled = optionalBooleanEnvironment(env, "OCC_AGENT_NATIVE_ADMIN_ENABLED");
-  const auditEnabled = controlPlaneAuditEnabled(mode, env.OCC_CONTROL_PLANE_AUDIT_ENABLED);
+  const audit = apiAuditSettings(mode, env);
   // Default on: the routes are IAM-gated and audited; the chart value turns them off.
   const agentRuntimeLogsEnabled =
     env.OCC_AGENT_RUNTIME_LOGS_ENABLED === undefined ||
@@ -310,6 +332,18 @@ function configuration(env: ApiEnvironment): ApiSettings {
 
   // { google?, oidc? }: each configured provider carries the recovery user ID.
   const humanLogin = humanLoginConfiguration(env);
+  validateScimBaseURL(env.OCC_SCIM_BASE_URL);
+  if (
+    env.OCC_SCIM_SOURCE !== undefined &&
+    (!databaseUrl ||
+      !humanLogin.oidc ||
+      humanLogin.passwordSignIn !== "recovery-only" ||
+      !/^[a-z][a-z0-9-]{0,62}$/.test(env.OCC_SCIM_SOURCE))
+  ) {
+    throw new Error(
+      "SCIM requires PostgreSQL, a named source, guarded OIDC and recovery-only password sign-in.",
+    );
+  }
   const clientAddress = clientAddressConfiguration(env);
   const authSecret =
     mode === "production"
@@ -320,17 +354,21 @@ function configuration(env: ApiEnvironment): ApiSettings {
           "openclaw-development-auth-secret-minimum-32-bytes",
         );
   validateAuthSecret(authSecret);
+  const auditContentSecret = resolveAuditContentSecret(env, authSecret);
   const settings: SharedApiSettings = {
     port,
     ...(databaseUrl === undefined ? {} : { databaseUrl }),
     ...(poolMax === undefined ? {} : { poolMax }),
     authSecret,
+    auditContentSecret,
     authBaseURL,
+    ...(env.OCC_SCIM_SOURCE === undefined ? {} : { scimSource: env.OCC_SCIM_SOURCE }),
+    ...(env.OCC_SCIM_BASE_URL === undefined ? {} : { scimBaseURL: env.OCC_SCIM_BASE_URL }),
     ...humanLogin,
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),
     nativeAdmin,
     agentRuntimeLogsEnabled,
-    controlPlaneAuditEnabled: auditEnabled,
+    ...audit,
   };
   if (listener.mode === "production") {
     return Object.freeze({
@@ -385,7 +423,13 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   if (settings.gatewayApiKeyPath !== undefined) {
     await validateWorkspaceFilesApiKeyPath(settings.gatewayApiKeyPath);
   }
+  const privateRuntimeAudit = settings.controlPlaneAuditEnabled
+    ? chartRuntimeAudit(env.OCC_CHART_RUNTIME_AUDIT)
+    : undefined;
   const compositionSettings = {
+    ...(privateRuntimeAudit !== undefined && env.OCC_CHART_OPENSHELL_AUDIT === "true"
+      ? { openShellAuditHeaders: await readFile("/etc/openclaw/openshell-audit/headers", "utf8") }
+      : {}),
     ...(consoleTheme === undefined ? {} : { consoleTheme }),
     logger,
     logging,
@@ -399,15 +443,13 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     environment: env,
     startupConfiguration,
   });
+  const privateGatewayRuntimeAudit = drivers?.privateGatewayRuntimeAudit === true;
   let app: Awaited<ReturnType<typeof composeProduction>>;
-  // Composition owns cleanup once it returns an app. InstalledDriver.close is idempotent.
+  // Startup and composition can both unwind. Driver and Gateway close are idempotent.
   await using _startupCleanup = {
     async [Symbol.asyncDispose]() {
       if (app === undefined) {
-        await closeResources(
-          drivers?.protectedDriver,
-          drivers?.credentialDeliveryRegistration,
-        ).catch(() => undefined);
+        await closeDriverResources(drivers).catch(() => undefined);
       }
     },
   };
@@ -465,6 +507,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
       ...compositionSettings,
       databaseUrl,
       drivers,
+      privateGatewayRuntimeAudit,
       ...(serviceAccountDriverFactory === undefined ? {} : { serviceAccountDriverFactory }),
       onStartupPhase: (phase, durationMs) => {
         phasesMs[phase] = durationMs;
@@ -474,7 +517,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   } else {
     const { composePostgresDevelopment } = await import("./composition/development-postgres.ts");
     app = await composePostgresDevelopment(
-      { ...settings, ...compositionSettings, databaseUrl },
+      { ...settings, ...compositionSettings, databaseUrl, privateGatewayRuntimeAudit },
       drivers,
       serviceAccountDriverFactory,
     );
@@ -483,6 +526,17 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
 
   let closing = false;
   let metricsListener: Awaited<ReturnType<typeof startMetricsListener>> | undefined;
+  let gatewayAuditListener:
+    Awaited<ReturnType<typeof startGatewayRuntimeAuditListener>> | undefined;
+  app.addHook("preClose", async () => {
+    const listener = gatewayAuditListener;
+    if (listener !== undefined) {
+      await new Promise<void>((resolve, reject) => {
+        listener.close((error) => (error === undefined ? resolve() : reject(error)));
+        listener.closeIdleConnections();
+      });
+    }
+  });
   app.addHook("onClose", async () => {
     await metricsListener?.close();
   });
@@ -521,6 +575,24 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     phaseCompleted("ready");
     if (metrics !== undefined && metricsSettings !== undefined) {
       metricsListener = await startMetricsListener(metrics, metricsSettings);
+    }
+    if (privateGatewayRuntimeAudit && privateRuntimeAudit !== undefined) {
+      gatewayAuditListener = await startGatewayRuntimeAuditListener(app, {
+        host: settings.host,
+        port: privateRuntimeAudit.listenerPort,
+        loadTls: async () => {
+          const [key, cert] = await Promise.all([
+            readFile(`${CHART_RUNTIME_AUDIT_TLS_DIRECTORY}/tls.key`),
+            readFile(`${CHART_RUNTIME_AUDIT_TLS_DIRECTORY}/tls.crt`),
+          ]);
+          return { key, cert };
+        },
+        onTlsReloadError: () =>
+          logger.warn({
+            event: "runtime_audit.tls_reload_failed",
+            code: "RUNTIME_AUDIT_TLS_UNAVAILABLE",
+          }),
+      });
     }
     await app.listen({ host: settings.host, port: settings.port });
     phaseCompleted("listen");

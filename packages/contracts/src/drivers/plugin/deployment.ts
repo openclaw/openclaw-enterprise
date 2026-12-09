@@ -1,3 +1,4 @@
+import type { PluginConnectionRelease } from "./import-package.ts";
 import type {
   CredentialSourceReference,
   PluginDesiredState,
@@ -5,7 +6,8 @@ import type {
   PluginToolPolicy,
 } from "../../index.ts";
 import type {
-  BearerCredentialProjection,
+  CredentialPresentation,
+  DeploymentCredentialBinding,
   DeploymentWorkloadRequirement,
   DeploymentRequestMatch,
 } from "../../credential-deployment.ts";
@@ -20,34 +22,44 @@ type CodexAppDefaults =
       readonly destructiveEnabled: boolean;
     };
 
+type ImageSkill = { readonly kind: "image-skill"; readonly path: string; readonly sha256: string };
+
+type ImageExecutable = {
+  readonly kind: "image-executable";
+  readonly path: string;
+  /** Hash the installed binary for the actual platform (e.g. linux-arm64). Reject missing pins. */
+  readonly binarySha256ByPlatform: Readonly<Record<string, string>>;
+};
+
+/** Selection before native lookup. This identity alone cannot satisfy artifact verification. */
+type CodexMarketplaceSelection = {
+  readonly kind: "codex-marketplace-selection";
+  readonly marketplaceName: string;
+  readonly nativePluginId: string;
+};
+
+type OpenClawPackage = {
+  readonly kind: "openclaw-package";
+  readonly package: string;
+  readonly integrity: string;
+};
+
+type HostedMcpServer = {
+  readonly kind: "hosted-mcp";
+  readonly endpoint: string;
+  /** Required when installation loads a server entry from a bundled configuration file. */
+  readonly configuration:
+    | { readonly kind: "inline" }
+    | {
+        readonly kind: "image-manifest";
+        readonly path: string;
+        readonly sha256: string;
+        readonly server: string;
+      };
+};
+
 type ToolInstallation =
-  | { readonly kind: "image-skill"; readonly path: string; readonly sha256: string }
-  | {
-      readonly kind: "image-executable";
-      readonly path: string;
-      /** Hash the installed binary for the actual platform (e.g. linux-arm64). Reject missing pins. */
-      readonly binarySha256ByPlatform: Readonly<Record<string, string>>;
-    }
-  | {
-      /** Selection before native lookup. This identity alone cannot satisfy artifact verification. */
-      readonly kind: "codex-marketplace-selection";
-      readonly marketplaceName: string;
-      readonly nativePluginId: string;
-    }
-  | { readonly kind: "openclaw-package"; readonly package: string; readonly integrity: string }
-  | {
-      readonly kind: "hosted-mcp";
-      readonly endpoint: string;
-      /** Required when installation loads a server entry from a bundled configuration file. */
-      readonly configuration:
-        | { readonly kind: "inline" }
-        | {
-            readonly kind: "image-manifest";
-            readonly path: string;
-            readonly sha256: string;
-            readonly server: string;
-          };
-    };
+  ImageSkill | ImageExecutable | CodexMarketplaceSelection | OpenClawPackage | HostedMcpServer;
 
 export type PluginDeploymentTool =
   | {
@@ -78,10 +90,13 @@ export interface PluginDeploymentNetworkRequirement {
 
 export interface PluginCredentialConnection {
   readonly sourceRef: CredentialSourceReference;
-  readonly projection: BearerCredentialProjection;
+  readonly projection: DeploymentCredentialBinding["projection"];
   readonly toolIds: readonly string[];
   /** Invocation requirements eligible to receive this connection's credential. */
-  readonly networkRequirementIds: readonly string[];
+  readonly requests: readonly {
+    readonly networkRequirementId: string;
+    readonly presentation: CredentialPresentation;
+  }[];
 }
 
 /** For one plugin. An empty connection map preserves a declared, unconnected requirement. */
@@ -110,6 +125,8 @@ export interface PluginDeploymentContract {
           readonly appIds: readonly string[];
           readonly requiresSkillBundle: boolean;
         };
+    /** OCC resolves the exact selected release in the owning Namespace. */
+    readonly release?: PluginConnectionRelease;
     readonly selection: PluginDesiredState[string];
     readonly connections: Readonly<
       Record<string, Readonly<Record<string, CredentialSourceReference>>>

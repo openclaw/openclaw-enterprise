@@ -10,68 +10,75 @@ author: kevinlin-openai
 
 ## Decision for review
 
-Let the selected Secret Driver expose Vault KV v2 through its existing `privateSecrets` property. The Kubernetes Secret Driver continues to handle public Namespace Secrets, while the OpenClaw Control Plane (OCC) TokenService uses the private store without knowing which implementation it receives. An administrator enrolls a Credential Source, an authorized Agent uses it, and its owner can replace or retire it through the existing OCE APIs. Vault stores the authoritative bytes. TokenService still owns their meaning, including provider issuance and renewal. Credential Proxy and Compute still own their respective delivery copies.
+Add Vault KV v2 as a bundled [Secret Driver](../../../docs/reference/drivers/secret.md). An administrator enrolls a Credential Source, an authorized Agent uses it, and the owner replaces or retires it through the existing OCE APIs. The OpenClaw Control Plane (OCC) TokenService owns Source and Client credentials, including issuance and renewal. Vault stores their values and uses native KV v2 check-and-set (CAS) to prevent concurrent writers from overwriting the same version. Credential Proxy and Compute own their delivery copies.
 
-This changes the user workflow proposed in [#6511](https://github.com/openclaw/openclaw-enterprise/issues/6511) to use Credential Sources. Current public Secrets, including direct model authentication, Configuration environment bindings, Network Proxy credentials and legacy protected credential reads, continue through their selected Kubernetes Secret Driver. Vault can be implemented and enabled while those callers still exist. Steven’s [Source consolidation](../20261126-credential-source-consolidation.md) and [retirement PR](https://github.com/openclaw/openclaw-enterprise/pull/7486) can proceed independently.
+The [original proposal](https://github.com/openclaw/openclaw-enterprise/pull/7743) kept Kubernetes for public Namespace Secrets. [Source consolidation](../20261126-credential-source-consolidation.md) retired those resources. This revision follows the [single storage interface](../20261203-secret-driver-storage.md) proposed in [#7939](https://github.com/openclaw/openclaw-enterprise/pull/7939). See the [implementation plan](https://github.com/openclaw/openclaw-enterprise/pull/7756).
 
 ## Where Vault fits
 
 ```mermaid
+---
+config:
+  htmlLabels: true
+  flowchart:
+    curve: linear
+    nodeSpacing: 28
+    rankSpacing: 32
+---
 flowchart TB
-  Admin["Administrator"] -->|enroll or replace| OCC["OCC API and TokenService"]
-  Legacy["Public Secret callers"] -->|existing operations| K8s["Kubernetes Secret Driver"]
-  OCC -->|privateSecrets| K8s
-  K8s -.->|private material| Vault["Vault KV v2"]
-  OCC -->|notify committed Source version| Proxy["Credential Proxy"]
-  Proxy -->|update admitted delivery copy| Provider["OpenShell Provider"]
-  Worker["OCC Worker"] -->|resolve authorized Gateway binding| OCCOwner["OCC TokenService in Worker"]
-  OCCOwner -->|privateSecrets| K8s
-  Worker -->|authorized startup value| Compute["Kubernetes Compute"]
-  Compute -->|revision copy| Gateway["Dedicated Gateway"]
+  Admin["<b>Administrator</b>"] -->|enroll or replace| OCC["<b>OCC TokenService</b><br/>API and Worker"]
+  OCC -.->|store and read| Vault["<b>Vault KV v2</b><br/>Secret Driver"]
+  OCC -->|notify on update| Proxy["<b>Credential Proxy</b>"]
+  Proxy -->|update delivery copy| Provider["<b>OpenShell Provider</b>"]
+  OCC -->|authorized startup value| Worker["<b>Worker</b>"]
+  Worker -->|stage a copy| Compute["<b>Kubernetes Compute</b>"]
+  Compute -->|revision Secret| Gateway["<b>Dedicated Gateway</b>"]
+  classDef control fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
+  classDef pending fill:#F3F4F6,stroke:#879AB0,color:#25364A,stroke-dasharray:4 3
+  classDef delivery fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
+  class Admin,OCC,Worker control
+  class Vault pending
+  class Proxy,Provider,Compute,Gateway delivery
 ```
 
-Dashed lines show the proposed Vault access. The two delivery paths have different recipients and different revocation guarantees.
+The dashed line shows the proposed Vault access. The two delivery paths have different recipients and different revocation guarantees.
 
 - **Protected requests.** With OCC custody, Proxy obtains material through a resolver scoped to the admitted Source and updates the delivery Provider. The Harness uses a placeholder. Sandbox network rules and Proxy destination, route and presentation checks still apply. A failed push leaves the committed Source version in custody. Authorized retry delivers that version without issuing or replacing it again. Withdrawal detaches the Agent and preserves other authorized consumers. Vault access grants no permission to send a model, Plugin or Git request. [Credential cutover](https://github.com/openclaw/openclaw-enterprise/pull/7224) · [Source lifecycle](../../../docs/flows/credential-source-lifecycle.md)
 - **Gateway startup.** For an explicit ready static Source binding, Worker rechecks the claim, caller, Agent ServicePrincipal and Source owner. Compute reauthorizes before a managed start or reuse and stages a Kubernetes Secret for that revision’s dedicated Gateway. The Harness cannot read that copy. A running Gateway retains its value until redeployment. Withdrawal prevents future authorized starts, and Compute removes a retired copy after its Pods stop. Namespace workload managers with mount rights are inside this custody boundary. [Gateway delivery](../20261125-gateway-startup-credentials.md) · [Worker and Compute implementation](https://github.com/openclaw/openclaw-enterprise/pull/7444)
-- **Other owners.** OpenShell TokenService keeps its own authoritative Provider. Credential Client registrations identify signing keys and their owners. Connection Templates specify approved provider policy. Repository grants, GitHub App minting, OAuth endpoints and hosted Plugin routes keep their current owners. Vault supplies neither a Proxy credential presentation nor a new delivery mode. The open [Driver retirement](https://github.com/openclaw/openclaw-enterprise/pull/7413), [presentation](https://github.com/openclaw/openclaw-enterprise/pull/7385) and [CredentialService rename](https://github.com/openclaw/openclaw-enterprise/pull/7498) proposals do not need to land to decide storage. [Credential Design 1.0](../20261124-credential-design-1-0/index.md) · [OpenShell static custody](https://github.com/openclaw/openclaw-enterprise/pull/7349)
+- **Other owners.** OpenShell TokenService keeps its own authoritative Provider. Credential Client registrations identify signing keys and their owners. Connection Templates specify approved provider policy. Repository grants, GitHub App minting, OAuth endpoints and hosted Plugin routes keep their current owners. Vault supplies neither a Proxy credential presentation nor a new delivery mode. [Credential Design 1.0](../20261124-credential-design-1-0/index.md) · [OpenShell static custody](https://github.com/openclaw/openclaw-enterprise/pull/7349)
 
 ## Select and operate the store
 
-Keep `drivers.secret` selected as Kubernetes for public Secret operations. Add an optional `privateSecrets` setting to that Driver's closed Installation configuration. The Secret Driver initializes its private store and exposes it through the existing readonly `SecretDriver.privateSecrets: PrivateSecretStore` property before TokenService installation. When the setting is omitted, the Driver uses its existing Kubernetes private store. When the setting selects `vault-kv-v2`, the Driver exposes the bundled Vault implementation instead. API and Worker pass `drivers.secretDriver.privateSecrets` to TokenService as they do today. TokenService has no Vault configuration, import, or selection branch.
+Select `vault-kv-v2` in the Installation. The API and Worker supply the selected Secret Driver directly to OCC TokenService. TokenService has no Vault configuration, import, or selection branch.
 
 ```yaml
 drivers:
   secret:
-    id: secret-kubernetes
+    id: vault-kv-v2
     configuration:
+      origin: https://vault.example.com
+      caFile: /etc/openclaw/vault/ca.crt
+      mount: oce-kv
+      prefix: installation-a
       authentication:
-        mode: inCluster
-      privateSecrets:
-        id: vault-kv-v2
-        configuration:
-          origin: https://vault.example.com
-          caFile: /etc/oce/vault-ca.pem
-          mount: oce-kv
-          prefix: installation-a
-          authentication:
-            mount: kubernetes
-            role: oce-controller
-            audience: vault
-            jwtFile: /var/run/secrets/vault/token
+        mount: kubernetes
+        role: oce-controller
+        audience: vault
+        jwtFile: /var/run/secrets/vault/token
   token_service:
     id: occ
+    configuration: {}
 ```
 
 The proposed Vault schema also accepts an optional Vault Enterprise namespace. Operators provision Vault and its policies. API and Worker must select the same custody domain, including Vault namespace, mount and prefix, using their own authorized Pod identities. The Secret Driver validates the selected store, TLS, authentication and closed configuration at startup. OpenShell TokenService keeps its own Provider and does not use this private store. Redact sensitive authentication and filesystem details from configuration inspection and errors. Re-read the projected JWT and log in again before the Vault token expires. Use request deadlines, verified TLS and same-origin endpoints. Refuse redirects and path traversal. A Vault failure refuses the affected private operation. It never redirects custody to Kubernetes.
 
-Operators provide a Vault endpoint with consistent reads. Vault's native version and compare-and-swap (CAS) protect concurrent replacement. Vault writes and OCC database commits are separate operations, as with Kubernetes private Secrets. A failed or uncertain operation can leave Vault ahead of OCC and requires manual operator recovery. See [storage and manual recovery](storage.md).
+Operators provide a Vault endpoint with consistent reads. As with Kubernetes Secrets, a PostgreSQL rollback cannot undo a successful backend write. If an update fails after Vault accepts the replacement, the next read can return the new value. Orphaned Vault records require manual operator recovery. See [storage and manual recovery](storage.md).
 
 ## Interface changes
 
 ### APIs
 
-No changes. Existing Source and Client endpoints accept write-only material and return safe metadata. Keep Vault paths and authentication details private.
+No changes. Existing Source and Client endpoints accept write-only material and return safe metadata. Keep Vault paths, KV versions and authentication details private.
 
 ### IAM
 
@@ -79,22 +86,22 @@ No changes. OCC checks exact Source or Client permissions, target operation, sam
 
 ### Database entities
 
-No new database entities. Reuse existing TokenService instance and ownership records. Vault owns its KV versions; TokenService credential versions and delivery receipts retain their existing meanings. Public Namespace Secret records retain their Kubernetes identities.
+No schema changes. PostgreSQL keeps the existing TokenService instance and ownership records. Vault supplies the current KV version for each conditional write. TokenService continues to manage its own credential versions for delivery.
 
 ### Driver contracts
 
-Extend the Kubernetes Secret Driver configuration to select the store exposed by its existing `privateSecrets` property. Implement the existing [PrivateSecretStore](../../../packages/contracts/src/drivers/secret/index.ts) methods without changing the TypeScript interface. TokenService continues to consume the property without selecting or importing Vault. Use existing operation cancellation context and Vault HTTP deadlines. Extend a call boundary only if a required caller cannot propagate cancellation through the existing context. Public Secret operations continue through Kubernetes.
+Add the bundled `vault-kv-v2` selection and its configuration. Vault implements [SecretDriver](../../../packages/contracts/src/drivers/secret/index.ts) directly. It uses `PrivateSecretRef` for `create`, `withValue`, `update`, `compareAndSwap` and `delete`. Use the existing operation cancellation context and Vault HTTP deadlines. The TypeScript interface stays the same.
 
 ## Simplifications
 
-Reuse private owner addresses, TokenService instance selection, Source and Client lifecycle operations, OAuth refresh fencing, Credential Proxy delivery and Compute delivery. Vault adds storage operations and configuration. Operators handle uncertain writes, store switching and orphan recovery. No receipt table, write journal, dispatch suspension mechanism or automated recovery service is needed.
+Reuse private owner addresses, TokenService instance selection, Source and Client lifecycle operations, OAuth refresh fencing, Credential Proxy delivery and Compute delivery. The Driver reads the version from Vault on each update. Saving a second version in PostgreSQL would require a recovery procedure when the two stores disagree. Operators handle store switching and orphan recovery.
 
 ## Acceptance Criteria
 
 Qualify with Vault, Kubernetes authentication, PostgreSQL, API, Worker, Kubernetes Compute, Credential Proxy, a real Agent and a controlled upstream.
 
-1. **Select and isolate.** Boot API and Worker with Vault private custody and public Kubernetes Secrets enabled. Use a public Secret through an existing caller while a separate Source uses Vault. Verify the default Kubernetes private store, unchanged TokenService composition, marker continuity, existing instance replacement checks, token re-login and failure on invalid TLS, policy denial, inconsistent reads or outage. Deny cross-Namespace and missing-grant access.
+1. **Select and isolate.** Start API and Worker with Vault, enroll a Source and verify its storage in Vault. Separately verify Kubernetes storage, unchanged TokenService composition, marker continuity, existing instance replacement checks, token re-login and failure on invalid TLS, policy denial, inconsistent reads or outage. Deny cross-Namespace and missing-grant access.
 2. **Use a protected Source.** Enroll, bind and deploy a static Source through the supported Proxy path. Complete an admitted request and deny an off-route request. Replace the value, fail the first Proxy push, retry the committed version and observe it at the origin. Withdraw one of two Agents, verify the other still works, then retire the Source. Check metadata, audit, logs and Harness for leaked material.
 3. **Deliver to a Gateway.** Bind a ready static Source for a dedicated Gateway. Verify recipient isolation, restart behavior, replacement on redeploy, denial after grant loss and Pod-before-copy cleanup.
-4. **Handle failed storage operations.** Race two OAuth grant replacements and require one CAS winner. Exercise private OAuth Client storage and refresh through their real callers with a real issuer or approved service; do not mock the issuer exchange. Lose Vault create, update and delete replies or a PostgreSQL commit. Verify native CAS, idempotent retirement and the documented manual recovery when Vault is ahead of OCC. Demonstrate manual orphan identification and cleanup without deleting a committed owner's record. Verify ownership substitution refusal and actual destruction of retired material under the configured retention policy.
+4. **Handle failed storage operations.** Race two replacements of the same version and require one CAS winner. Exercise private OAuth Client storage and refresh through their real callers. Lose Vault create, update and delete replies. Verify that a successful replacement remains readable and that retrying retirement confirms the existing marker. Demonstrate manual orphan cleanup without deleting an owned record. Refuse an incorrect owner and verify that retirement removes earlier credential values.
 5. **Release evidence.** Document Vault setup, custody, policy, manual recovery, troubleshooting and delivery limits in the affected reference, guide, flows and navigation. Record tested versions and actual Agent proof. Keep #6511 open for implementation and qualification.

@@ -7,7 +7,6 @@ const replacementId = "cs_00000000-0000-4000-8000-000000000021";
 const codexPatId = "cs_00000000-0000-4000-8000-000000000023";
 type StaticSource = Extract<CredentialSourceResponse["data"], { type: "static" }>;
 type OAuthSource = Extract<CredentialSourceResponse["data"], { type: "oauth2-refresh-token" }>;
-type ProxySource = Extract<CredentialSourceResponse["data"], { ownerCapability: string }>;
 const source = (id: string, name: string): StaticSource => ({
   id,
   namespaceId,
@@ -24,14 +23,18 @@ export const previewModelSources = [
   source(sourceId, "Research model"),
   source(replacementId, "Replacement model"),
 ] as const;
+export const previewChannelProxyCredential: StaticSource = {
+  ...source("cs_00000000-0000-4000-8000-000000000029", "Channel proxy credential (simulated)"),
+  config: {},
+};
 const templateSourceId = "cs_00000000-0000-4000-8000-000000000022";
-const previewTemplateSource: StaticSource = {
+export const previewTemplateSource: StaticSource = {
   ...source(templateSourceId, "Reporting credential"),
   config: {},
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
 };
 const oauthSourceId = "cs_00000000-0000-4000-8000-000000000024";
-const previewOAuthSource: OAuthSource = {
+const previewOAuthSource = {
   id: oauthSourceId,
   namespaceId,
   name: "Support OAuth",
@@ -52,38 +55,60 @@ const previewOAuthSource: OAuthSource = {
   state: "ready",
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
-};
-const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
-const previewProxySource: ProxySource = {
-  id: proxySourceId,
-  namespaceId,
-  name: "Repository metadata",
-  type: "credential-free-repository-metadata",
-  ownerCapability: "credential_proxy",
-  config: {
-    origin: "https://api.github.com",
-    repository_id: "12345",
-    repository: "example/widgets",
-    agent_id: "agt_00000000-0000-4000-8000-000000000001",
-    authority: "execution",
-  },
-  secrets: {},
-  egress: { adoption: "credential_free", retention: "none" },
+} satisfies OAuthSource;
+const registeringId = "cs_00000000-0000-4000-8000-000000000029";
+const registeringOAuthSource: OAuthSource = {
+  ...previewOAuthSource,
+  id: registeringId,
+  name: "Unfinished support login",
   state: "registering",
-  ref: { kind: "credential_source", namespaceId, id: proxySourceId },
+  ref: { kind: "credential_source", namespaceId, id: registeringId },
 };
+const gitHubId = "cs_00000000-0000-4000-8000-000000000030";
+const registeringGitHubSource = {
+  id: gitHubId,
+  namespaceId,
+  name: "Repository access",
+  type: "github-app-installation",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: gitHubId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  clientId: "ccr_00000000-0000-4000-8000-000000000008",
+  scope: {
+    appId: "12345",
+    installationId: "67890",
+    repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+    permissions: { metadata: "read", contents: "read" },
+  },
+} satisfies CredentialSourceResponse["data"];
 const previewInventory = [
   ...previewModelSources,
   previewTemplateSource,
-  previewOAuthSource,
-  previewProxySource,
+  {
+    ...previewOAuthSource,
+    // This grant predates the Template and Client used for new sign-ins.
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000014",
+    consent: {
+      ...previewOAuthSource.consent,
+      oauthClientId: "ccr_00000000-0000-4000-8000-000000000016",
+      clientId: "support-demo-legacy",
+    },
+    status: {
+      state: "failed",
+      refresh: {
+        state: "failed",
+        failureCode: "consent_upgrade_required",
+        recoveryAction: "reauthorize",
+      },
+    },
+  } satisfies OAuthSource,
 ];
-const previewCodexPatSource: StaticSource = {
+export const previewCodexPatSource: StaticSource = {
   ...source(codexPatId, "Codex PAT"),
   config: { provider_preset: "codex-pat" },
 };
 const codexOAuthId = "cs_00000000-0000-4000-8000-000000000028";
-const previewCodexOAuthSource: OAuthSource = {
+export const previewCodexOAuthSource: OAuthSource = {
   id: codexOAuthId,
   namespaceId,
   name: "Saved ChatGPT login",
@@ -107,7 +132,7 @@ const previewCodexOAuthSource: OAuthSource = {
   },
 };
 
-const path = `/console/secrets?namespace=${namespaceId}`;
+const path = `/console/credentials?namespace=${namespaceId}`;
 const createInventorySource = [
   click("Create Credential Source"),
   { selector: "#credential-source-choice", value: "model:openai" },
@@ -121,9 +146,13 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: previewInventory,
+    initialCredentialSources: [
+      registeringOAuthSource,
+      registeringGitHubSource,
+      ...previewInventory,
+    ],
     description:
-      "Inspect readable static, OAuth, and protected Proxy Source metadata. This preview uses the interim combined Credentials route while Channel consumers move off Namespace Secrets; the fixture contains no credential values or Proxy configuration.",
+      "Inspect the GitHub App and OAuth Sources during registration. Another OAuth account needs reconnection after an upgrade.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
@@ -165,7 +194,7 @@ export const credentialSourceScenarios = {
     initialCredentialSources: previewInventory,
     actions: [click("Create Credential Source")],
     description:
-      "Choose a built-in preset or approved Connection Template. Static choices reveal a write-only value; OAuth choices reveal the relevant sign-in or compatible Client controls.",
+      "Choose a built-in preset or a Connection Template. Static choices show a write-only field. OAuth choices show sign-in options or compatible Clients.",
   },
   credentialsSourceStatic: {
     group: "Pages/Credentials",
@@ -209,7 +238,7 @@ export const credentialSourceScenarios = {
       },
     ],
     description:
-      "An approved OAuth Template offers only issuer-compatible available Credential Clients and Continue to sign in. No Source exists until the verified callback succeeds.",
+      "Choose a Credential Client that matches the issuer and allows the exact token URL. The Source appears only after a successful callback.",
   },
   credentialsSourceOAuthNoClient: {
     group: "Pages/Credentials",
@@ -328,6 +357,7 @@ export const credentialSourceScenarios = {
     name: "Existing Source list loading",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     rules: [{ suffix: "/credential-sources", method: "GET", hold: true }],
     actions: form,
     description:
@@ -338,6 +368,7 @@ export const credentialSourceScenarios = {
     name: "Retry an unavailable Source list",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     rules: [
       {
@@ -353,11 +384,26 @@ export const credentialSourceScenarios = {
       "The first simulated inventory read fails. Retry Source list makes another read without creating a Source or Agent.",
     steps: ["Select Retry Source list and confirm Research model becomes available."],
   },
+  createModelDeliveryUnavailable: {
+    group: "Pages/Create Agent",
+    name: "Dedicated model delivery unavailable",
+    path: create,
+    dedicatedModelDelivery: null,
+    openclawExecutionModes: ["embedded"],
+    actions: form,
+    description:
+      "The Installation answered the capability check but cannot deliver Dedicated model credentials. The form explains why it cannot accept a new key.",
+    steps: [
+      "Switch between API key and Service Accounts. Neither choice should ask for a value.",
+      "Select API key and switch to OpenClaw. Embedded delivery is unavailable too.",
+    ],
+  },
   createExistingSourceNoMatch: {
     group: "Pages/Create Agent",
     name: "No eligible model Credential Source",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: [previewTemplateSource],
     actions: form,
     description:
@@ -368,6 +414,7 @@ export const credentialSourceScenarios = {
     name: "Reuse an existing Credential Source",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     actions: [
       ...form,
@@ -377,9 +424,60 @@ export const credentialSourceScenarios = {
       { selector: "#agent-model-credential", value: sourceId },
     ],
     description:
-      "Select an existing ready model Source. Create Agent saves its exact ID on the draft without enrolling another Source.",
+      "Select an existing ready model Source. Create Agent uses its exact ID without enrolling another Source.",
     steps: [
       "Select Refresh Source list and confirm Research model stays selected before creating the Agent.",
+    ],
+  },
+  createDirectTemplateExcluded: {
+    group: "Pages/Create Agent",
+    name: "Direct model delivery excludes Template Sources",
+    path: create,
+    dedicatedModelDelivery: "direct",
+    initialCredentialSources: [previewTemplateSource, ...previewModelSources],
+    actions: [
+      ...form,
+      { selector: "#agent-name", value: "Direct Source example" },
+      click("Enter model ID manually"),
+      { selector: "#agent-model-manual", value: "gpt-5.1" },
+      { selector: "#agent-model-credential", value: sourceId },
+    ],
+    description:
+      "The simulated direct profile excludes Template Sources because it cannot enforce their request destinations. A compatible saved static Source remains selectable.",
+    steps: [
+      "Open Model credential and confirm the Template Source is absent while the static Source is selected. ChatGPT OAuth is unavailable for this profile.",
+    ],
+    gap: "Simulated filtering only; this does not establish admission or runtime delivery.",
+  },
+  createInterceptorPlainCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Choose a plain static Source for the trusted interceptor",
+    path: create,
+    dedicatedModelDelivery: "interceptor",
+    initialCredentialSources: [
+      { ...previewChannelProxyCredential, name: "Plain model API key" },
+      previewTemplateSource,
+      ...previewModelSources,
+    ],
+    actions: form,
+    description:
+      "The simulated trusted interceptor lists only a plain ready static API key. Template and provider-preset Sources are unavailable for this profile.",
+    steps: ["Open Model credential and confirm Plain model API key is the only stored choice."],
+  },
+  createWithPresetCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Preset with a model Credential Source",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    initialCredentialSources: [previewModelSources[0]],
+    presetAgent: { harnessAuth: { method: "credential_source", sourceId } },
+    description:
+      "Use a Preset that already names a ready static Source for a dedicated Codex Agent.",
+    steps: [
+      "Choose Research assistant, enter an Agent name, and select Use Preset.",
+      "Check that Preset authentication displays the Credential Source ID without asking for a value.",
+      "Select Create Agent. The simulated provisioning request uses the same Source ID and records it once in the Agent credential bindings.",
     ],
   },
   createExistingSourceUnsupportedDestination: {
@@ -387,6 +485,7 @@ export const credentialSourceScenarios = {
     name: "Existing Source destination mismatch",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     actions: [
       ...form,
@@ -397,7 +496,7 @@ export const credentialSourceScenarios = {
       click("Enter model ID manually"),
       { selector: "#agent-model-manual", value: "gpt-5.1" },
       { selector: "#agent-model-credential", value: sourceId },
-      { selector: ".launch-advanced summary", click: true },
+      { selector: "#create-tab-configuration", click: true },
       {
         selector: "#configuration-json",
         value: JSON.stringify(
@@ -426,13 +525,14 @@ export const credentialSourceScenarios = {
       click("Create Agent"),
     ],
     description:
-      "The selected Source preset does not authorize the custom destination in Advanced settings. The form refuses the save before writing Configuration or Agent state.",
+      "The selected Source preset does not authorize the custom destination on the Configuration tab. The form refuses the save before writing Configuration or Agent state.",
   },
   createExistingSourceDenied: {
     group: "Pages/Create Agent",
     name: "Existing Source operate denied after Configuration save",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: previewModelSources,
     rules: [
       {
@@ -463,6 +563,23 @@ export const credentialSourceScenarios = {
     actions: [{ selector: "#harness-auth-existing-source", value: replacementId }],
     description:
       "Choose another ready Source and save authentication. The simulated Agent PATCH replaces the Harness Source Reference without enrolling another Source. An active Agent must complete Stop before deployment of the replacement.",
+  },
+  credentialsReplaceEmbeddedSource: {
+    group: "Components/Credentials",
+    name: "Replace an Embedded OpenClaw Credential Source",
+    path: `/console/agents/agt_00000000-0000-4000-8000-000000000001?namespace=${namespaceId}&revision=draft&tab=credentials`,
+    harnessId: "openclaw",
+    agentExecutionMode: "embedded",
+    openclawExecutionModes: ["embedded"],
+    embeddedModelSources: true,
+    auth: "api-source",
+    initialCredentialSources: [previewTemplateSource],
+    actions: [{ selector: "#harness-auth-existing-source", value: previewTemplateSource.id }],
+    description:
+      "Select a ready static Template Source for an Embedded OpenClaw draft. The notice explains that Embedded is a testing mode, the Gateway and its tools can use the key directly, and Source updates require a managed redeploy. Saving simulates the Agent PATCH; it does not deploy the Agent.",
+    steps: [
+      "Select Save authentication source. Confirm the draft shows the selected Source and its previous Source is no longer selected.",
+    ],
   },
   credentialsFirstManagedSource: {
     group: "Components/Credentials",

@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { runDeployedCapability } from "./deployed-repository-capability.ts";
@@ -32,6 +32,7 @@ import {
 import {
   type CapabilityProbe,
   type PreflightIdentity,
+  type RecoveryState,
   field,
   isList,
   journalInteger,
@@ -119,6 +120,85 @@ function resourceAddress(address: string): { kind: keyof typeof collections; nam
   );
   assert.ok(name !== undefined, `missing name in ${address}`);
   return { kind, name };
+}
+
+async function servingDeployment(root: string, state: RecoveryState, component: "api" | "worker") {
+  const image =
+    component === "worker" ? (state.workerObservedImage ?? state.controller) : state.controller;
+  const container: ServingContainer = { name: component, image };
+  const podSpec: ServingPodSpec = { containers: [container] };
+  if (state.installationSuccessor) {
+    const values = await yamlFile(join(root, "live-values"));
+    const installation = field(values, "installation");
+    podSpec.volumes = [
+      {
+        name: "installation-startup",
+        secret: {
+          secretName: field(installation, "secretName"),
+          items: [{ key: field(installation, "key"), path: "installation.yaml" }],
+        },
+      },
+    ];
+    container.env = [
+      { name: "OCC_CONFIG_PATH", value: "/etc/openclaw/installation/installation.yaml" },
+    ];
+    container.volumeMounts = [
+      {
+        name: "installation-startup",
+        mountPath: state.installationDeploymentMountPath ?? "/etc/openclaw/installation",
+        readOnly: true,
+      },
+    ];
+  }
+  if (component === "worker" && state.workerPlacement !== "container") {
+    podSpec.containers =
+      state.workerPlacement === "ambiguous"
+        ? [container]
+        : [{ name: "repository-credentials", image: "broker" }];
+    if (state.workerPlacement !== "missing") {
+      podSpec.initContainers = [
+        {
+          ...container,
+          ...(state.workerPlacement === "nonrestartable" ? {} : { restartPolicy: "Always" }),
+        },
+      ];
+    }
+  }
+  const identity = optionalField(state.deploymentIdentities, component);
+  const generation = optionalField(identity, "generation") ?? 1;
+  const replicas = state[component];
+  const available = state.unavailableWriter === component ? undefined : replicas;
+  const labels = {
+    "app.kubernetes.io/name": "openclaw-enterprise",
+    "app.kubernetes.io/instance": state.release,
+    "app.kubernetes.io/component": component,
+  };
+  return {
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: {
+      namespace: "system",
+      name: "openclaw-enterprise-" + component,
+      uid: optionalField(identity, "uid") ?? component + "-deployment-uid",
+      resourceVersion: optionalField(identity, "resourceVersion") ?? "1",
+      generation,
+      labels,
+    },
+    spec: {
+      replicas,
+      template: {
+        metadata: { labels, annotations: { "openclaw.dev/installation-checksum": state.checksum } },
+        spec: podSpec,
+      },
+    },
+    status: {
+      observedGeneration: generation,
+      replicas,
+      updatedReplicas: replicas,
+      readyReplicas: available,
+      availableReplicas: available,
+    },
+  };
 }
 
 function servingComponent(args: readonly string[]) {
@@ -743,16 +823,20 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           );
         }
         save();
-        if (fault === "migration-apply-ack-staging") {
+        if (fault === "migration-ack-staging" || fault === "migration-pod-ack-staging") {
           // The API has accepted the Job and its child before local receipt publication fails.
-          const attempt = join(root, "evidence", "migration-deploy-apply");
-          assert.equal(
-            realpathSync(source),
-            realpathSync(join(attempt, "preflight-migration-job.json")),
+          const jobFile = realpathSync(source);
+          const attempt = dirname(jobFile);
+          assert.equal(dirname(attempt), realpathSync(join(root, "evidence")));
+          assert.equal(basename(jobFile), "preflight-migration-job.json");
+          assert.match(
+            basename(attempt),
+            /^(migration-deploy-apply|upgrade-preflight-resume\.[A-Za-z0-9]+)$/,
           );
           assert.equal(kind, "job.batch");
           assert.equal(fileArg("-o"), "jsonpath={.metadata.uid}");
-          writeFileSync(join(attempt, ".preflight-migration-identity.json.tmp"), uid + "\n", {
+          const slot = fault === "migration-pod-ack-staging" ? "migration-pod" : "migration";
+          writeFileSync(join(attempt, `.preflight-${slot}-identity.json.tmp`), uid + "\n", {
             flag: "wx",
             mode: 0o600,
           });
@@ -1066,6 +1150,20 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         } else {
           out(kind === "pod" ? preflightPodStatus(object) : object);
         }
+      } else if (args.includes("get") && args.includes("events")) {
+        // A scripted Pod's `events` are Warning events the kubelet recorded against it.
+        const selector = requiredArg("--field-selector");
+        const uid = selector.slice("involvedObject.uid=".length);
+        const pod = Object.values(record(field(preflight, "pods"), "preflight Pods")).find(
+          (item) => optionalResourceField(item, "uid") === uid,
+        );
+        out({
+          items: list(optionalField(pod, "events") ?? [], "preflight Pod events").map((event) => ({
+            ...properties(event),
+            type: "Warning",
+            involvedObject: { uid },
+          })),
+        });
       } else if (
         args.includes("get") &&
         args.includes("pods") &&
@@ -1082,17 +1180,33 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
               "batch.kubernetes.io/controller-uid",
             ) === ownerUid,
         );
+        const changeMode = optionalField(state.preflightFault, "mode");
         const changing = pods.find(
           (pod) =>
-            optionalField(state.preflightFault, "mode") === "replace-after-observation" &&
+            (changeMode === "replace-after-observation" ||
+              changeMode === "deadline-after-observation") &&
             field(state.preflightFault, "target") === requiredContainerName(field(pod, "spec")),
         );
         if (changing) {
           const observations = record(preflight, "preflight observations");
           if (observations.childObserved && !observations.childReplaced) {
-            // The previously observed running Pod disappeared; its name now selects a new UID.
-            record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
-            record(changing, "changing Pod").phase = "Succeeded";
+            if (changeMode === "replace-after-observation") {
+              // The previously observed running Pod disappeared; its name now selects a new UID.
+              record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
+              record(changing, "changing Pod").phase = "Succeeded";
+            } else {
+              // The Job deadline passes while its original Pod is still visible.
+              const jobUid = field(
+                field(field(changing, "metadata"), "labels"),
+                "batch.kubernetes.io/controller-uid",
+              );
+              const job = Object.values(record(field(preflight, "jobs"), "preflight Jobs")).find(
+                (item) => optionalResourceField(item, "uid") === jobUid,
+              );
+              record(job, "preflight Job").status = {
+                conditions: [{ type: "Failed", status: "True", reason: "DeadlineExceeded" }],
+              };
+            }
             observations.childReplaced = true;
           }
           observations.childObserved = true;
@@ -1208,6 +1322,15 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
         save();
         log("scale-" + component);
+        if (component === "api" && take("replace-api-after-scale")) {
+          // The PATCH succeeded. The next GET sees a different Deployment with the same name.
+          identities.api = {
+            uid: "replacement-api-uid",
+            resourceVersion: String(Number(identity.resourceVersion) + 1),
+            generation: 1,
+          };
+          save();
+        }
         if (component === "worker" && args.includes("--output")) {
           assert.equal(
             fileArg("--output"),
@@ -1315,84 +1438,16 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         });
       } else if (args.some((a) => a.startsWith("deployment/")) && args.includes("get")) {
         const component = servingComponent(args);
-        const image =
-          component === "worker"
-            ? (state.workerObservedImage ?? state.controller)
-            : state.controller;
-        const container: ServingContainer = { name: component, image };
-        const podSpec: ServingPodSpec = { containers: [container] };
-        if (state.installationSuccessor) {
-          const values = await yamlFile(join(root, "live-values"));
-          const installation = field(values, "installation");
-          podSpec.volumes = [
-            {
-              name: "installation-startup",
-              secret: {
-                secretName: field(installation, "secretName"),
-                items: [{ key: field(installation, "key"), path: "installation.yaml" }],
-              },
-            },
-          ];
-          container.env = [
-            { name: "OCC_CONFIG_PATH", value: "/etc/openclaw/installation/installation.yaml" },
-          ];
-          container.volumeMounts = [
-            {
-              name: "installation-startup",
-              mountPath: state.installationDeploymentMountPath ?? "/etc/openclaw/installation",
-              readOnly: true,
-            },
-          ];
-        }
-        if (component === "worker" && state.workerPlacement !== "container") {
-          podSpec.containers =
-            state.workerPlacement === "ambiguous"
-              ? [container]
-              : [{ name: "repository-credentials", image: "broker" }];
-          if (state.workerPlacement !== "missing") {
-            podSpec.initContainers = [
-              {
-                ...container,
-                ...(state.workerPlacement === "nonrestartable" ? {} : { restartPolicy: "Always" }),
-              },
-            ];
-          }
-        }
+        const deployment = await servingDeployment(root, state, component);
         if (args.some((a) => a.startsWith("jsonpath="))) {
           out(
-            podSpec.containers
+            deployment.spec.template.spec.containers
               .filter((item) => item.name === component)
               .map((item) => item.image)
               .join(" "),
           );
         } else {
-          const identity = optionalField(state.deploymentIdentities, component);
-          const generation = optionalField(identity, "generation") ?? 1;
-          out({
-            metadata: {
-              name: "openclaw-enterprise-" + component,
-              uid: optionalField(identity, "uid") ?? component + "-deployment-uid",
-              resourceVersion: optionalField(identity, "resourceVersion") ?? "1",
-              generation,
-              labels: {
-                "app.kubernetes.io/instance": state.release,
-                "app.kubernetes.io/component": component,
-              },
-            },
-            spec: {
-              replicas: state[component],
-              template: {
-                metadata: { annotations: { "openclaw.dev/installation-checksum": state.checksum } },
-                spec: podSpec,
-              },
-            },
-            status: {
-              observedGeneration: generation,
-              replicas: 1,
-              updatedReplicas: 1,
-              availableReplicas: 1,
-            },
-          });
+          out(deployment);
         }
       } else if (args.includes("get") && args.includes("jobs")) {
         out({ items: state.initJobActive ? [{ status: { active: 0, conditions: [] } }] : [] });
@@ -1589,7 +1644,13 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         args.includes("get") &&
         args.includes("deployments,statefulsets,pods,persistentvolumeclaims")
       ) {
-        out({ items: state.workloadInventory ?? [] });
+        out({
+          items: [
+            await servingDeployment(root, state, "api"),
+            await servingDeployment(root, state, "worker"),
+            ...list(state.workloadInventory ?? [], "additional workloads"),
+          ],
+        });
       } else if (args.includes("get")) {
         out({ items: [] });
       } else if (args.includes("exec") && args.includes("/sys/fs/cgroup/memory.max")) {
@@ -1784,6 +1845,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           namespaceId: "ns_test",
           status: "active",
           name: "Mail triage",
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: "cs_00000000-0000-4000-8000-000000000001",
+          },
           configurationId: "cfg_agt_test",
           desiredRuntimeState: state.channelAgentStopped ? "stopped" : "running",
           activeRevisionId: state.channelAgentStopped ? null : (state.activeRevision ?? "rev_old"),
@@ -1851,7 +1916,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
                       id: "agt_test",
                       status: "active",
                       desiredRuntimeState: state.channelAgentStopped ? "stopped" : "running",
-                      executionMode: "embedded",
+                      executionMode: state.agentExecutionMode,
                       deploymentInProgress: false,
                       ...(state.channelAgentStopped
                         ? {}
@@ -1977,6 +2042,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         out({
           id: "agt_test",
           name: "Mail triage",
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: "cs_00000000-0000-4000-8000-000000000001",
+          },
           configurationId: "cfg_agt_test",
           activeRevisionId: state.activeRevision ?? "rev_old",
         });

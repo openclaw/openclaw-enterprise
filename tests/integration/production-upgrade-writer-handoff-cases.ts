@@ -55,6 +55,8 @@ import {
 } from "../helpers/upgrade-doctor-observations.ts";
 
 const doctorPod = createDoctorPodFixture(runtime);
+const workspaceReminder =
+  /keep workspace writes paused.*replacement Gateway.*matches your saved copy/i;
 
 function readUpgradeFailure(error: unknown) {
   assert.ok(error instanceof Error);
@@ -496,7 +498,15 @@ exec "$real_python" "$@"
       const failure = readUpgradeFailure(error);
       return failure.code === 3 && /separate database deployment/.test(failure.stderr);
     });
+    // The operator completes the separate migration before resuming Helm.
     const stopped = await f.state();
+    stopped.preflightResults = {
+      "--check-for-installation": {
+        phase: "Succeeded",
+        log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+      },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(stopped));
     assert.deepEqual([stopped.api, stopped.worker], [0, 0]);
     assert.equal(stopped.helmSubmissions ?? 0, 0);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
@@ -706,6 +716,18 @@ exec "$real_python" "$@"
       await preflights(),
       await f.events(),
     ];
+    // A rejected submission can outlive the operator's manual history check.
+    // The default migration response reports a supported but incomplete history.
+    await writeFile(stateFile, JSON.stringify({ ...rejected, preflightResults: null }));
+    const savedSettings = await settings();
+    await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+    assert.equal((await f.state()).helmSubmissions, 1);
+    assert.deepEqual(await settings(), savedSettings);
+    assert.deepEqual(await readFile(helmIntent), originalHelmIntent);
+    await writeFile(
+      stateFile,
+      JSON.stringify({ ...(await f.state()), preflightResults: stopped.preflightResults }),
+    );
     const beforeRetry = await retryEffects();
 
     // Manual migration has no sibling journal to reject a missing handoff.
@@ -769,6 +791,7 @@ exec "$real_python" "$@"
       { kind = "Deployment", replicas = 1, namespace = "system", release = "oce" } = {},
     ) {
       return {
+        apiVersion: "apps/v1",
         kind,
         metadata: { namespace, name: "extra" },
         spec: {
@@ -801,16 +824,16 @@ exec "$real_python" "$@"
       assert.equal(existsSync(join(f.evidence, "helm-started")), false);
     }
     const f = await fixture(t);
-    const own = writer("api");
-    own.metadata.name = "openclaw-enterprise-api";
+    const other = writer("api", { namespace: "elsewhere" });
+    other.metadata.name = "openclaw-enterprise-api";
     await writeFile(
       join(f.directory, "state.json"),
       JSON.stringify({
         ...(await f.state()),
         workloadInventory: [
-          own,
-          writer("worker", { replicas: 0 }),
+          other,
           writer("api", { namespace: "elsewhere" }),
+          writer("worker", { replicas: 0 }),
           writer("api", { release: "other" }),
           writer("collector"),
         ],
@@ -961,6 +984,23 @@ exec "$real_python" "$@"
     const failure = await expectUpgradeFailure(f.run(), "API replicas must gate Worker shutdown");
     const state = await f.state();
     assert.deepEqual([state.api, state.worker, state.version], [1, 1, 1]);
+    assert.deepEqual(await f.events(), ["scale-api"]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+    assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
+  });
+
+  test("a replacement API Deployment at zero replicas leaves the Worker running", async (t) => {
+    const f = await fixture(t);
+    await f.failNext("replace-api-after-scale");
+    const failure = await expectUpgradeFailure(f.run(), "API identity must gate Worker shutdown");
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [0, 1, 1]);
+    const apiUid = async (file: string) => {
+      const deployment: unknown = JSON.parse(await f.readEvidence(file));
+      return field(field(deployment, "metadata"), "uid");
+    };
+    assert.equal(await apiUid("observed-api-deployment.json"), "api-deployment-uid");
+    assert.equal(await apiUid("quiescence-api-deployment.json"), "replacement-api-uid");
     assert.deepEqual(await f.events(), ["scale-api"]);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
     assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
@@ -1439,6 +1479,21 @@ exec "$real_python" "$@"
     "Configuration setting tools.gatewayPolicy.actions.sessions must use reviewed task actions.";
   const unknownOverrides =
     "revision rev_5f34f0b3-e660-4106-88a9-fa4df634398d has unreadable saved settings (SAVED_CONFIGURATION_UNREADABLE: harnessAuth) and the Agent's revision list has no Harness summary for it, so its requested Harness overrides are unknown; pass them with --harness-overrides instead";
+  function unknownOutcome(evidence: string, agent: string) {
+    return [
+      "upgrade-production-images: Stop. At least one Agent deployment outcome is unknown. OCC may already have deployed these Agents. Do not resume or redeploy while any outcome is unknown.",
+      `  - Agent ${agent} in Namespace ns_test`,
+      `Keep the original evidence and dispatch journal. Check ${join(evidence, "dispatch")}/*.error, revision history and audit records.`,
+      "Follow docs/guides/deploy/production-upgrade-recovery.md to record each confirmed revision. If you cannot identify a revision, stop and contact the release owner.",
+      "Do not replace a failed revision until resume records its ID in the dispatch journal.",
+    ];
+  }
+  const refusedDeployment =
+    "upgrade-production-images: OCC refused to deploy 1 recorded Agent(s) with the new release and saved no revision for them:";
+  const correctRefusals =
+    "upgrade-production-images: Fix the errors above. See dispatch/*.rejected for the refusal history. Do not deploy these Agents yourself. The upgrade retries each refused or unsent request once on resume.";
+  const resumeAdvice =
+    "upgrade-production-images: Once you have confirmed every outcome and fixed any errors, resume with the original checkout, inputs and evidence directory. For a profile, use the resume subcommand and keep the required attestations. Otherwise add --resume to the original command.";
   for (const { name, error, refusal, keyRefused = false, notSent = false } of [
     {
       name: "HTTP 400",
@@ -1504,34 +1559,29 @@ exec "$real_python" "$@"
       const diagnostic = upgradeDiagnosticLines(failure.stderr);
       if (!refusal) {
         assert.deepEqual(diagnostic, [
-          `upgrade-production-images: at least one Agent deployment outcome is unknown; inspect ${join(f.evidence, "dispatch")} and reconcile it before resuming:`,
-          '  - Agent agt_test "Mail triage" in Namespace ns_test',
+          ...unknownOutcome(f.evidence, 'agt_test "Mail triage"'),
+          resumeAdvice,
         ]);
         assert.equal(existsSync(prefix + ".rejected"), false);
         await assert.rejects(f.run("--resume"), /unknown deployment outcome/);
         assert.equal((await f.state()).dispatches, 2);
         return;
       }
-      assert.deepEqual(
-        diagnostic,
-        keyRefused
+      const agent = '  - Agent agt_test "Mail triage" in Namespace ns_test';
+      const cause = keyRefused
+        ? [
+            `upgrade-production-images: OCC rejected the service key in ${join(f.directory, "key")}, so it did not deploy 1 recorded Agent(s) and saved no revision for them:`,
+            agent,
+            "The key is invalid, expired or revoked. Ask an Installation administrator for a new key and point OCC_SERVICE_KEY_FILE at it.",
+          ]
+        : notSent
           ? [
-              `upgrade-production-images: OCC rejected the service key in ${join(f.directory, "key")}, so it did not deploy 1 recorded Agent(s) and saved no revision for them:`,
-              '  - Agent agt_test "Mail triage" in Namespace ns_test',
-              "The key is invalid, expired or revoked; the Agents are not at fault. Ask an Installation administrator for a new key, point OCC_SERVICE_KEY_FILE at it, then repeat this command with --resume and the same evidence directory. The resume deploys these Agents once.",
+              "upgrade-production-images: occ sent no deployment request for 1 recorded Agent(s), so OCC saved no revision for them:",
+              `${agent}: ${refusal}`,
+              "occ could not determine the Harness overrides that each Agent's active revision requested.",
             ]
-          : notSent
-            ? [
-                "upgrade-production-images: occ sent no deployment request for 1 recorded Agent(s), so OCC saved no revision for them:",
-                `  - Agent agt_test "Mail triage" in Namespace ns_test: ${refusal}`,
-                "occ could not establish the Harness overrides that each Agent's active revision requested. Correct what each error names, then repeat this command with --resume and the same evidence directory. The resume deploys each of these Agents once; do not deploy it yourself. The errors are in dispatch/*.rejected.",
-              ]
-            : [
-                "upgrade-production-images: OCC refused to deploy 1 recorded Agent(s) with the new release and saved no revision for them:",
-                `  - Agent agt_test "Mail triage" in Namespace ns_test: ${refusal}`,
-                "Correct what each refusal names, such as a Configuration setting the new release refuses, then repeat this command with --resume and the same evidence directory. The resume deploys each refused Agent once; do not deploy it yourself. The refusals are in dispatch/*.rejected.",
-              ],
-      );
+          : [refusedDeployment, `${agent}: ${refusal}`];
+      assert.deepEqual(diagnostic, [...cause, correctRefusals, resumeAdvice]);
       assert.equal(await readFile(prefix + ".rejected", "utf8"), refusal + "\n");
       assert.equal(existsSync(prefix + ".intent"), false);
       // The operator corrected the cause; the resume sends only the refused deploy, once.
@@ -1544,6 +1594,56 @@ exec "$real_python" "$@"
     });
   }
 
+  test("a mixed deployment stops for the unknown outcome before advising a retry", async (t) => {
+    const names = { ns_test: "Support", agt_a: "A", agt_b: "B", agt_refused: "Mail triage" };
+    const f = await fixture(t, {
+      inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b", "agt_refused")],
+      names,
+    });
+    const refusal = "OCC operation failed (HTTP 400): INVALID_REQUEST: Correct the draft.";
+    const state = await f.state();
+    state.deployFailures = { agt_refused: `Error: ${refusal}` };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await f.failNext("lost-agent-response");
+
+    const failure = await expectUpgradeFailure(f.run(), "the mixed batch must stop");
+    assert.equal(failure.code, 1);
+    // Dispatch is concurrent. Either accepted Agent can lose its response.
+    const prefix = join(f.evidence, "dispatch/ns_test--");
+    const accepted = existsSync(prefix + "agt_a.json") ? "agt_a" : "agt_b";
+    const lost = accepted === "agt_a" ? "agt_b" : "agt_a";
+    assert.ok(existsSync(prefix + accepted + ".json"));
+    assert.equal(existsSync(prefix + lost + ".json"), false);
+    assert.deepEqual(upgradeDiagnosticLines(failure.stderr), [
+      ...unknownOutcome(f.evidence, `${lost} "${names[lost]}"`),
+      refusedDeployment,
+      `  - Agent agt_refused "Mail triage" in Namespace ns_test: ${refusal}`,
+      correctRefusals,
+      resumeAdvice,
+    ]);
+
+    assert.equal((await f.state()).dispatches, 3, "each Agent gets one initial request");
+    const calls = f.commands.length;
+    await assert.rejects(f.run("--resume"), /unknown deployment outcome/);
+    assert.equal(
+      f.commands.length,
+      calls,
+      "stop before any external command while the reply is missing",
+    );
+    // Simulate the operator matching the lost response in revision history.
+    await writeFile(prefix + lost + ".json", JSON.stringify({ id: "rev_new" }), { mode: 0o600 });
+    await f.run("--resume");
+    assert.deepEqual(
+      (await f.events()).filter((event) => event.startsWith("agent-deploy")).sort(),
+      [
+        "agent-deploy agt_a",
+        "agent-deploy agt_b",
+        "agent-deploy agt_refused",
+        "agent-deploy-failed agt_refused",
+      ],
+    );
+  });
+
   test("a failed deployment poll preserves the last observed Agent status", async (t) => {
     const f = await fixture(t, { agent: true });
     // The second poll writes a complete succeeded response before the CLI exits with an error.
@@ -1555,20 +1655,43 @@ exec "$real_python" "$@"
     const running = JSON.stringify({ ...identity, status: "running" });
     assert.equal(await readFile(snapshot, "utf8"), running);
 
-    // A successful CLI can also return an invalid state. Shell output capture
-    // strips trailing newlines, so compare the state inside the JSON document.
-    await writeFile(
-      join(f.directory, "state.json"),
-      JSON.stringify({
-        ...(await f.state()),
-        deploymentStatusResponses: {
-          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded\n" }) },
-        },
-      }),
-    );
-    await assert.rejects(f.run("--resume"), /invalid deployment status/);
+    const reply = async (status: object, exitCode?: number) => {
+      await writeFile(
+        join(f.directory, "state.json"),
+        JSON.stringify({
+          ...(await f.state()),
+          deploymentStatusResponses: { rev_new: { stdout: JSON.stringify(status), exitCode } },
+        }),
+      );
+    };
+    const succeeded = { ...identity, status: "succeeded" };
+    for (const invalid of [
+      // Shell output capture strips trailing newlines. Check the state inside JSON.
+      { ...identity, status: "succeeded\n" },
+      { ...succeeded, namespaceId: "ns_other" },
+      { ...succeeded, agentId: "agt_other" },
+      { ...succeeded, deploymentId: "rev_other" },
+      { status: "succeeded" },
+    ]) {
+      await reply(invalid);
+      await assert.rejects(f.run("--resume"), /invalid deployment status/);
+      assert.equal(await readFile(snapshot, "utf8"), running);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    }
+
+    // OCC can itself exit 124 after printing a valid reply.
+    await reply(succeeded, 124);
+    const failure = await expectUpgradeFailure(f.run("--resume"), "the CLI failure must propagate");
+    assert.equal(failure.code, 124);
+    assert.doesNotMatch(failure.stderr, /Timed out checking Agent deployments/);
     assert.equal(await readFile(snapshot, "utf8"), running);
     assert.equal(existsSync(join(f.evidence, "completed")), false);
+
+    await reply(succeeded);
+    await f.run("--resume");
+    assert.equal(await readFile(snapshot, "utf8"), JSON.stringify(succeeded));
+    assert.equal(existsSync(join(f.evidence, "completed")), true);
+    assert.equal((await f.state()).dispatches, 1);
   });
 
   registerAcceptedAgentDeployNoticeTest(fixture);
@@ -1643,9 +1766,171 @@ exec "$real_python" "$@"
     ]);
   });
 
-  // These cases each wait out a real upgrade timeout (3 s or 8 s) with their own fixture,
+  // These cases each wait out a real upgrade timeout with their own fixture,
   // so they run side by side instead of one after another.
-  describe("OpenClaw Doctor at the upgrade timeout", { concurrency: true }, () => {
+  describe("Agent and OpenClaw Doctor checks at the upgrade timeout", { concurrency: true }, () => {
+    const timeoutRecovery =
+      "Check deployment status in OCC before resuming. Keep the original checkout, options and evidence directory. With a profile, use the 'resume' command. For scripts/upgrade-production-images, add --resume.";
+
+    async function wrapOcc(f: RecoveryFixture, beforeCommand: string) {
+      const occ = join(f.directory, "bin", "occ");
+      await rename(occ, occ + ".original");
+      await writeFile(
+        occ,
+        `#!/usr/bin/env bash
+set -euo pipefail
+${beforeCommand}
+exec "$0.original" "$@"
+`,
+        { mode: 0o700 },
+      );
+      return occ;
+    }
+
+    test("a stalled first status check leaves the deployment unconfirmed until resume", async (t) => {
+      const f = await fixture(t, { agent: true });
+      // The first check writes OCC's successful reply but never exits before the deadline.
+      const occ = await wrapOcc(
+        f,
+        `case " $* " in
+  *" agent deployment-status "*)
+    if [[ ! -e "$0.first" ]]; then
+      "$0.original" "$@" | tee "$0.first"
+      exec sleep 15
+    fi ;;
+esac`,
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "8"),
+        "the first status check must time out",
+      );
+      assert.equal(
+        field(JSON.parse(await readFile(occ + ".first", "utf8")), "status"),
+        "succeeded",
+      );
+      assert.equal(existsSync(join(f.evidence, "status/ns_test--agt_test--rev_new.json")), false);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+      assert.match(
+        failure.stderr,
+        /Agent "agt_test" in Namespace "ns_test".*deployment "rev_new": no status confirmed this run, polling stopped here/,
+      );
+      assert.match(failure.stderr, /Deployments may continue/);
+      assert.equal((await f.state()).dispatches, 1);
+
+      await f.run("--resume");
+      assert.equal(existsSync(join(f.evidence, "completed")), true);
+      assert.equal((await f.state()).dispatches, 1);
+    });
+
+    test("the upgrade deadline interrupts a whole status command and stops the sweep", async (t) => {
+      const f = await fixture(t, {
+        inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b")],
+      });
+      await f.failNext("deployment-status-running");
+      // The first sweep consumes at least four seconds. Both simulated reads
+      // in the next command fit a fresh 12 seconds, but exceed the time left.
+      const occ = await wrapOcc(
+        f,
+        `log="$0.reads"
+case " $* " in
+  *" agent deployment-status agt_a "*)
+    if [[ -f "$log" ]]; then
+      echo deployment >>"$log"
+      sleep 1
+      echo metadata >>"$log"
+      sleep 8
+      echo finished >>"$log"
+    fi
+    echo a >>"$log" ;;
+  *" agent deployment-status agt_b "*) echo b >>"$log"; sleep 4 ;;
+esac`,
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "12"),
+        "the second sweep must stop during the metadata read",
+      );
+      assert.match(
+        failure.stderr,
+        /Agent "agt_a" in Namespace "ns_test".*deployment "rev_new": last confirmed status this run: running, polling stopped here/,
+      );
+      // B used at least four seconds before the interrupted poll of A started.
+      assert.match(
+        failure.stderr,
+        /polling stopped here \([1-8] of 12 seconds remained before this poll\)/,
+      );
+      assert.deepEqual((await readFile(occ + ".reads", "utf8")).trim().split("\n"), [
+        "a",
+        "b",
+        "deployment",
+        "metadata",
+      ]);
+      const snapshot = join(f.evidence, "status/ns_test--agt_a--rev_new.json");
+      assert.equal(field(JSON.parse(await readFile(snapshot, "utf8")), "status"), "running");
+      assert.equal((await f.state()).dispatches, 2);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+
+    test("the upgrade deadline interrupts the active revision read after a successful poll", async (t) => {
+      const f = await fixture(t, { agent: true });
+      const occ = await wrapOcc(
+        f,
+        `case " $* " in
+  *" agent deployment-status "*)
+    [[ -f "$0.reading" ]] || sleep 5
+    touch "$0.polled" ;;
+  *" agent get "*)
+    if [[ -f "$0.polled" ]]; then
+      if [[ -f "$0.reading" ]]; then
+        "$0.original" "$@"
+        echo "active revision read failed" >&2
+        exit 9
+      fi
+      # The descendant holds the file lock until it exits. Killing only this
+      # wrapper leaves it able to record that it finished within a fresh budget.
+      python3 -I -S -c '
+import fcntl, sys, time
+with open(sys.argv[1], "w") as marker:
+    fcntl.flock(marker, fcntl.LOCK_EX)
+    marker.write("reading")
+    marker.flush()
+    time.sleep(9)
+    marker.write(" finished")
+' "$0.reading"
+    fi ;;
+esac`,
+      );
+      const failure = await expectUpgradeFailure(
+        f.run("--timeout-seconds", "12"),
+        "the active revision read must share the same deadline",
+      );
+      assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
+      assert.match(failure.stderr, /The timeout did not cancel deployment rev_new\./);
+      assert.ok(failure.stderr.includes(timeoutRecovery));
+      // Wait for the descendant to release its lock before checking the marker.
+      // This distinguishes group cleanup from observing the marker too soon.
+      await execute("python3", [
+        "-I",
+        "-S",
+        "-c",
+        `import fcntl, signal, sys
+with open(sys.argv[1]) as marker:
+    signal.alarm(2)
+    fcntl.flock(marker, fcntl.LOCK_EX)
+`,
+        occ + ".reading",
+      ]);
+      assert.equal(await readFile(occ + ".reading", "utf8"), "reading");
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+
+      // On resume, a native failure after valid output must survive the JSON pipeline.
+      await rm(occ + ".polled");
+      const native = await expectUpgradeFailure(f.run("--resume"), "the active read must fail");
+      assert.equal(native.code, 9);
+      assert.match(native.stderr, /active revision read failed/);
+      assert.equal((await f.state()).dispatches, 1);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+
     // A memory timeout at one gateway starts no further Doctor but waits for the ones
     // already running: the evidence lock must outlast them, or a second upgrade could
     // start while a Doctor still runs in a serving gateway. Doctor's own exit status, not
@@ -1735,11 +2020,17 @@ exec "$real_python" "$@"
         const name = resume
           ? "name unavailable"
           : String.raw`saved name "Mail \"triage\"\nNight\u202eshift\u2028"`;
-        assert.deepEqual(failure.stderr.trimEnd().split("\n").slice(-3), [
-          "upgrade-production-images: 1 Agent deployments remained incomplete at the upgrade timeout:",
-          `  - Agent "agt_test" in Namespace "ns_test" (${name}): last status running, waiting for succeeded`,
-          `Their last statuses are in ${f.evidence}/status.`,
-        ]);
+        const [heading, detail, recovery] = failure.stderr.trimEnd().split("\n").slice(-3);
+        assert.equal(heading, "upgrade-production-images: Timed out checking Agent deployments:");
+        // The deadline can fall during a poll or between polls.
+        assert.equal(
+          detail?.replace(
+            /, polling stopped here \([0-8] of 8 seconds remained before this poll\)$/,
+            "",
+          ),
+          `  - Agent "agt_test" in Namespace "ns_test" (${name}), deployment "rev_new": last confirmed status this run: running`,
+        );
+        assert.equal(recovery, `Deployments may continue. ${timeoutRecovery}`);
         assert.equal(existsSync(join(f.evidence, "completed")), false);
       }
     });
@@ -2039,6 +2330,32 @@ exec "$real_python" "$@"
     },
   );
 
+  test("a Worker that loses availability during Doctor blocks completion until resume", async (t) => {
+    const f = await fixture(t, { agent: true });
+    // The Agent stays healthy and the Worker still requests one replica. Kubernetes
+    // can omit availableReplicas when the only Worker Pod becomes unavailable.
+    await updateDoctorFixtureState(f, { afterDoctor: { unavailableWriter: "worker" } });
+    const failure = await expectUpgradeFailure(f.run(), "the upgrade must stay resumable");
+    assert.match(failure.stderr, /openclaw-enterprise-worker.*after-workloads\.json.*resume/u);
+    assert.doesNotMatch(failure.stdout, /Upgraded/u);
+    assert.equal(existsSync(join(f.evidence, "completed")), false);
+    const rollout: unknown = JSON.parse(await f.readEvidence("after-worker-deployment.json"));
+    assert.equal(field(field(rollout, "status"), "availableReplicas"), 1);
+    const final: unknown = JSON.parse(await f.readEvidence("after-workloads.json"));
+    const worker = list(field(final, "items"), "final workloads").find(
+      (item) => field(field(item, "metadata"), "name") === "openclaw-enterprise-worker",
+    );
+    assert.equal(field(field(worker, "spec"), "replicas"), 1);
+    assert.equal(field(field(worker, "status"), "availableReplicas"), undefined);
+
+    await updateDoctorFixtureState(f, { unavailableWriter: null });
+    await f.run("--resume");
+    assert.ok(existsSync(join(f.evidence, "completed")));
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    assert.equal(state.dispatches, 1);
+  });
+
   // Doctor passing proves nothing about a gateway that Kubernetes then evicted, replaced
   // or restarted (finding 2736: node memory pressure evicted a gateway after its Doctor
   // passed, and the upgrade still reported success). Each case changes the gateway right
@@ -2220,7 +2537,8 @@ exec "$real_python" "$@"
       inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b", "agt_c")],
     });
     await updateDoctorFixtureState(f, { doctorSpanMs: 500 });
-    await f.run();
+    const { stderr } = await f.run();
+    assert.equal(stderr.split("\n").filter((line) => workspaceReminder.test(line)).length, 1);
     assert.deepEqual(
       (await f.events()).filter((event) => /^(gateway-memory|doctor)/.test(event)),
       Array.from({ length: 3 }, () => [
@@ -2273,10 +2591,12 @@ exec "$real_python" "$@"
       failure.stderr,
       /OpenClaw Doctor ran out of its 384 MiB heap in Agent agt_test's gateway\. Repeat the command with --resume and a larger --doctor-heap-mib/,
     );
+    assert.doesNotMatch(failure.stderr, workspaceReminder);
     assert.deepEqual(await doctorEvents(f), ["gateway-memory missing", doctorCommand(384)]);
     // 1100 MiB is short of one read's 1408 MiB at a 768 MiB cap, so two reads are needed.
     await scriptGatewayMemory(f, [1100, 1100]);
-    await f.run("--resume", "--doctor-heap-mib", "768");
+    const resumed = await f.run("--resume", "--doctor-heap-mib", "768");
+    assert.match(resumed.stderr, workspaceReminder);
     assert.equal((await f.state()).dispatches, 1);
     assert.deepEqual((await doctorEvents(f)).slice(2), [
       "gateway-memory 1100",

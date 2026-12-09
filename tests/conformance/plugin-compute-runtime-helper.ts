@@ -15,6 +15,7 @@ type RuntimeOptions = {
   baseConfig?: OpenClawConfigurationDocument;
   env?: NodeJS.ProcessEnv;
   workspaceNodeBindingPath?: true;
+  files?: readonly (readonly [string, string])[];
 };
 type RuntimeResult = {
   calls: readonly unknown[];

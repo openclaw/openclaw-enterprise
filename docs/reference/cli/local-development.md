@@ -22,6 +22,9 @@ an outer checkout that could own a different stack.
 | `occ dev down --volumes`                        | Also removes Compose volumes. Docker Compute Namespace networks and local key files remain. Kubernetes cleanup already removes its volumes.                                        |
 
 `occ dev check` uses the current checkout's recorded state and loopback kubeconfig.
+If the directory is absent, check the path and its parent before starting a new
+stack. If the directory exists but its state is incomplete, check
+`OCC_DEVELOPMENT_STATE_DIRECTORY` and inspect the directory before retrying.
 It requires an available Agent Sandbox controller replica and prints bounded
 rollout diagnostics on failure. A serving controller remains sufficient while
 its replacement starts. It does not
@@ -36,18 +39,23 @@ also fails, the returned error includes both failures.
 
 Compose global options, when needed, must follow `--`. Keep the cleanup command
 printed by startup so it selects the same profile and state directory.
-Without a Compute Driver selection, `occ dev down` reads the state directory
-(`OCC_DEVELOPMENT_STATE_DIRECTORY`, or the default under the temporary
-directory) and stops the Kubernetes stack recorded there; the Kubernetes control
-plane or a Sandbox Driver selection also selects that path. Compose options
-after `--`, or an absent state directory, stop the Docker profile instead. A
-state directory that exists but is unreadable or invalid stops cleanup with an
-error naming it; down never falls back to Docker in that case. Every checkout
-shares the default state directory, so when the recorded stack belongs to
-another checkout, unselected cleanup stops nothing and names that checkout: run
-`occ dev down` there, or select `OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes`.
+`occ dev down` validates `OCC_DEVELOPMENT_CONTROL_PLANE` (along with the Sandbox
+and Compute Driver selectors) before teardown, stopping nothing on invalid values.
+An explicit Compute Driver selection takes precedence. Otherwise, selecting the
+Kubernetes control plane, OpenShell, or `OCC_DEVELOPMENT_STATE_DIRECTORY`
+selects Kubernetes cleanup. If none is selected, Compose options after `--`
+select Docker. Otherwise, the default state directory determines the stack.
+An absent default directory selects Docker. Missing or unusable state on the
+selected Kubernetes path returns an error without falling back to Docker.
+
+When the state directory alone selects Kubernetes cleanup, whether explicitly
+or by default, `occ dev down` refuses a stack recorded by another checkout and
+names the owning checkout. Run the command there, or deliberately set
+`OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes` to stop that recorded stack from
+another checkout. In either case, keep the original state directory setting.
 The final line says which stack was stopped.
-The Kubernetes-only profile rejects Compose options. Use
+Kubernetes cleanup rejects Compose options (it uses the recorded state snapshot);
+on `occ dev up`, the Kubernetes-only profile rejects Compose options. Use
 `scripts/dev-up` and `scripts/dev-down` as the common entry points for every
 profile; both resolve the same defaults.
 When `scripts/dev-up` fails on the Docker profile, `occ dev up` exits with the

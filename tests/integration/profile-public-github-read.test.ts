@@ -7,6 +7,7 @@ import { chartTooling } from "../helpers/production-chart.ts";
 import {
   arrayAt,
   computeConfiguration,
+  profileDriverConfiguration,
   helmSkip,
   helmTemplate,
   loadYaml,
@@ -79,7 +80,7 @@ function renderPublicReaderProfile() {
   );
   const compute = requireConfiguration(
     KubernetesComputeDriver,
-    computeConfiguration(output.installation),
+    profileDriverConfiguration(computeConfiguration(output.installation)),
   );
   const peer = compute.network?.publicGithubRead;
   assert.ok(peer);
@@ -157,7 +158,7 @@ test("reader fixture waits for a current ready endpoint owned by its Service", a
     t.skip(tooling.skip);
     return;
   }
-  const { installPublicGithubReadFixture } = await import("../helpers/public-github-read-k3d.mjs");
+  const { installPublicGithubReadFixture } = await import("../helpers/public-github-read-k3d.ts");
   const serviceUid = "reader-service-uid";
   const podUid = "reader-pod-uid";
   let selector: Record<string, unknown> | undefined;

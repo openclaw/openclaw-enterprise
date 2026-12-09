@@ -3,6 +3,7 @@ package occdev
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -28,18 +29,19 @@ const (
 )
 
 // developmentCodexProfile matches the localhost seccomp profile name
-// `scripts/lib/codex-seccomp-k3d.ts` builds for the dedicated Codex sandbox.
+// `developmentCodexProfileName` in `codex_seccomp_profile.go` builds for the
+// dedicated Codex sandbox.
 //
-// The reviewed Codex version is deliberately not pinned here. That script owns
+// The reviewed Codex version is deliberately not pinned here. That helper owns
 // the list of reviewed versions and refuses to prepare a profile for any other,
 // so repeating the version would only let the two drift apart on the next bump.
-// This checks the shape of an untrusted subprocess result: a relative path under
+// This checks the shape of the preparer result: a relative path under
 // `openclaw/` naming a reviewed version and the profile's content digest.
 var developmentCodexProfile = regexp.MustCompile(`^openclaw/codex-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?-[a-f0-9]{64}\.json$`)
 
-// validDevelopmentCodexSeccompResult reports whether the preparation script
-// returned a result the lifecycle can act on: either the node's RuntimeDefault
-// profile already confines the Codex sandbox and no profile was installed, or a
+// validDevelopmentCodexSeccompResult reports whether the Go preparer returned
+// a result the lifecycle can act on: either the node's RuntimeDefault profile
+// already confines the Codex sandbox and no profile was installed, or a
 // localhost profile was installed and named.
 func validDevelopmentCodexSeccompResult(mode, profileName string) bool {
 	switch mode {
@@ -64,6 +66,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return fmt.Errorf("the Kubernetes-only profile does not accept Compose options")
 	}
 	if err := r.protectedEgressSelection(); err != nil {
+		return err
+	}
+	if _, err := r.channelEgressEnabled(); err != nil {
 		return err
 	}
 	databaseName, err := r.selectedDevelopmentDatabase("kubernetes")
@@ -152,6 +157,13 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 			return err
 		}
 	}
+	if sandboxDriver == "openshell" {
+		external, err := selectExternalOpenShell(r.env, state.ProtectedEgress)
+		if err != nil {
+			return err
+		}
+		state.openShellExternal = external
+	}
 	if !namespaceName.MatchString(state.PlatformNamespace) || len(state.PlatformNamespace) > 63 {
 		return fmt.Errorf("invalid OCC_DEVELOPMENT_KUBERNETES_NAMESPACE %q: the name must match %s and be at most 63 characters", state.PlatformNamespace, namespaceName)
 	}
@@ -160,10 +172,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	} else if err := validateKeyOutput(state.KeyPath); err != nil {
 		return err
 	}
-	required := []string{"k3d", "kubectl", "helm"}
-	if sandboxDriver == "none" {
-		required = append(required, "node")
-	}
+	required := []string{"k3d", "kubectl", "helm", "git"}
 	for _, name := range required {
 		if _, err := exec.LookPath(name); err != nil {
 			return fmt.Errorf("%s is required on PATH", name)
@@ -235,6 +244,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		cleanupErr := r.cleanup(cleanupCtx, state, clusterAttempted)
 		if clusterCreationFailed {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cluster creation failed; verify and retry recorded cleanup"))
+		}
+		if clusterAttempted && cleanupErr == nil {
+			cleanupErr = r.verifyK3dImageVolumeAbsent(cleanupCtx, state)
 		}
 		if cleanupErr == nil {
 			cleanupErr = os.RemoveAll(directory)
@@ -408,6 +420,11 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		if _, err := r.waitDevelopmentRouting(ctx, state.PlatformNamespace, routingPodCIDR, timeout); err != nil {
 			return err
 		}
+		if openShellDestinationTrustRequired(state, assets, routingPodCIDR) {
+			if err := r.configureOpenShellDestinationTrust(ctx, state, assets, timeout); err != nil {
+				return startupError("openshell-destination-trust", err)
+			}
+		}
 	}
 	var keycloakSecrets developmentKeycloakSecrets
 	var keycloakRealm []byte
@@ -426,9 +443,14 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	keyWritten = true
-	_, namespaceID, err := r.waitForDevelopmentKubernetesNamespace(ctx, timeout)
+	tenant, namespaceID, err := r.waitForDevelopmentKubernetesNamespace(ctx, timeout)
 	if err != nil {
 		return err
+	}
+	if state.SandboxDriver == "openshell" {
+		if err := r.configureManagedOpenShellTenant(ctx, state, tenant, namespaceID); err != nil {
+			return startupError("openshell-managed-tenant", err)
+		}
 	}
 	if err := waitForDevelopmentNamespace(ctx, client, namespaceID, timeout); err != nil {
 		return err
@@ -480,11 +502,66 @@ type developmentPlatformInputs struct {
 	codexSeccompProfile, routingPodCIDR          string
 }
 
+// installExternalOpenShellBridge creates a selectorless Service whose Endpoints
+// forward to the external gateway's resolved addresses, giving the compute
+// driver's providerHarness an in-cluster route to the external harness
+// endpoints. Returns the Service's ClusterIP.
+func (r *runner) installExternalOpenShellBridge(ctx context.Context, state *developmentState) (string, error) {
+	bridge := "openshell-external-bridge"
+	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
+	addresses := make([]any, 0, len(state.openShellExternal.addresses))
+	for _, cidr := range state.openShellExternal.addresses {
+		addresses = append(addresses, map[string]any{"ip": strings.Split(cidr, "/")[0]})
+	}
+	service := map[string]any{
+		"apiVersion": "v1", "kind": "Service",
+		"metadata": kubernetesMetadata(bridge, state.PlatformNamespace, labels),
+		"spec": map[string]any{
+			"type": "ClusterIP",
+			"ports": []any{map[string]any{
+				"port":       state.openShellExternal.port,
+				"targetPort": state.openShellExternal.port,
+				"protocol":   "TCP",
+			}},
+		},
+	}
+	if err := r.writeAndApply(ctx, state, "openshell-external-bridge-service", service); err != nil {
+		return "", err
+	}
+	endpoints := map[string]any{
+		"apiVersion": "v1", "kind": "Endpoints",
+		"metadata": kubernetesMetadata(bridge, state.PlatformNamespace, labels),
+		"subsets": []any{map[string]any{
+			"addresses": addresses,
+			"ports":     []any{map[string]any{"port": state.openShellExternal.port, "protocol": "TCP"}},
+		}},
+	}
+	if err := r.writeAndApply(ctx, state, "openshell-external-bridge-endpoints", endpoints); err != nil {
+		return "", err
+	}
+	data, err := r.output(ctx, "kubectl", "get", "service", bridge, "--namespace", state.PlatformNamespace, "-o", "jsonpath={.spec.clusterIP}")
+	if err != nil {
+		return "", err
+	}
+	address := strings.TrimSpace(string(data))
+	if address == "" {
+		return "", fmt.Errorf("the external OpenShell bridge Service has no ClusterIP")
+	}
+	fmt.Fprintf(r.opts.Out, "External OpenShell bridge Service at %s...\n", address)
+	return address, nil
+}
+
 func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developmentState, inputs developmentPlatformInputs, timeout time.Duration) error {
+	if state.SandboxDriver == "openshell" && inputs.routingPodCIDR == "" {
+		return fmt.Errorf("managed OpenShell requires private Envoy routing")
+	}
 	if err := r.ensureKubernetesNamespace(ctx, state.PlatformNamespace); err != nil {
 		return startupError("platform-namespace", err)
 	}
-	if state.SandboxDriver == "openshell" {
+	// An external gateway brings its own deployment; installing the profile's
+	// in-cluster gateway beside it would fail on absent images and gate on a
+	// Service nothing uses.
+	if state.SandboxDriver == "openshell" && state.openShellExternal == nil {
 		fmt.Fprintf(r.opts.Out, "Installing OpenShell Gateway and OCE in Namespace %s...\n", state.PlatformNamespace)
 		if err := r.installOpenShellGateway(ctx, state, inputs.openShell, state.PlatformNamespace, timeout); err != nil {
 			return err
@@ -497,8 +574,17 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 		return err
 	}
 	openShellGatewayAddress := ""
-	if state.SandboxDriver == "openshell" {
+	if state.SandboxDriver == "openshell" && state.openShellExternal == nil {
 		openShellGatewayAddress, err = r.openShellGatewayAddress(ctx, state.PlatformNamespace)
+		if err != nil {
+			return err
+		}
+	}
+	if state.SandboxDriver == "openshell" && state.openShellExternal != nil {
+		// The compute driver requires an in-cluster providerHarness route for
+		// SandboxDriver harness endpoints; a selectorless bridge Service gives
+		// the external gateway one.
+		openShellGatewayAddress, err = r.installExternalOpenShellBridge(ctx, state)
 		if err != nil {
 			return err
 		}
@@ -510,7 +596,7 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 		return err
 	}
 	if inputs.routingPodCIDR != "" {
-		if err := configureDevelopmentRouting(state, []string{inputs.routingPodCIDR}, developmentRoutingEndpoint{gatewayNamespace: state.PlatformNamespace, hostname: developmentRoutingHostname(state)}); err != nil {
+		if err := configureDevelopmentRouting(state, []string{inputs.routingPodCIDR}, nil); err != nil {
 			return err
 		}
 	}
@@ -530,13 +616,9 @@ func kubernetesOnlyClusterArgs(state *developmentState, timeoutSeconds, kubernet
 		"--k3s-arg", "--tls-san=k3d-" + state.Cluster + "-serverlb@server:*",
 		"--env", "IPTABLES_MODE=legacy@server:0",
 		"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
-		// The local profile uses imagePullPolicy Never with verified digest aliases. Keep
-		// their content until dev-down removes the disposable node; ordinary image GC
-		// otherwise drops idle Sandbox images on a busy developer host.
-		"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
-		"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
 		"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
 	}
+	args = append(args, developmentImageGCArgs()...)
 	if state.BrowserPort != 0 {
 		args = append(args, "--port", fmt.Sprintf("127.0.0.1:%d:30081@loadbalancer", state.BrowserPort))
 	}
@@ -642,9 +724,15 @@ func (r *runner) importDevelopmentController(ctx context.Context, state *develop
 			return "", fmt.Errorf("the checkout must have a full Git commit revision")
 		}
 		base := r.setting("OCC_DEVELOPMENT_NODE_BASE_IMAGE", developmentNodeBase)
+		args := []string{"build", "--target", "runtime", "--build-arg", "NODE_BASE_IMAGE=" + base,
+			"--build-arg", "OCC_BUILD_REVISION=" + revision, "--label", "org.opencontainers.image.revision=" + revision}
+		args, err = r.appendBuildCAArgs(args)
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--tag", image, ".")
 		// Keep the engine as the runner's direct child for cancellation and timing.
-		if err := r.run(ctx, r.engine, "build", "--target", "runtime", "--build-arg", "NODE_BASE_IMAGE="+base,
-			"--build-arg", "OCC_BUILD_REVISION="+revision, "--label", "org.opencontainers.image.revision="+revision, "--tag", image, "."); err != nil {
+		if err := r.run(ctx, r.engine, args...); err != nil {
 			return "", err
 		}
 	}
@@ -653,7 +741,11 @@ func (r *runner) importDevelopmentController(ctx context.Context, state *develop
 
 func (r *runner) importDevelopmentPostgres(ctx context.Context, state *developmentState) (string, error) {
 	image := r.setting("OCC_DEVELOPMENT_POSTGRES_IMAGE", developmentPostgres)
-	if _, err := r.output(ctx, r.engine, "image", "inspect", image); err != nil {
+	if _, _, ok := r.imageRegistry.source(image); ok {
+		if err := r.requireSelectedDevelopmentImage(ctx, "PostgreSQL", image); err != nil {
+			return "", err
+		}
+	} else if _, err := r.output(ctx, r.engine, "image", "inspect", image); err != nil {
 		if err := r.run(ctx, r.engine, "pull", image); err != nil {
 			return "", err
 		}
@@ -713,6 +805,10 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		return err
 	}
 	authSecret, err := randomDevelopmentSecret()
+	if err != nil {
+		return err
+	}
+	auditContentSecret, err := randomDevelopmentSecret()
 	if err != nil {
 		return err
 	}
@@ -794,12 +890,18 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		return err
 	}
 	postgresIP, err := r.output(ctx, "kubectl", "-n", namespace, "get", "pod", "postgres-0", "-o", "jsonpath={.status.podIP}")
-	if err != nil || len(postgresIP) == 0 {
+	if err != nil {
 		return fmt.Errorf("resolve PostgreSQL Pod IP: %w", err)
 	}
+	if len(postgresIP) == 0 {
+		return fmt.Errorf("resolve PostgreSQL Pod IP: empty address")
+	}
 	clusterIP, err := r.output(ctx, "kubectl", "-n", "default", "get", "endpoints", "kubernetes", "-o", "jsonpath={.subsets[0].addresses[0].ip}")
-	if err != nil || len(clusterIP) == 0 {
+	if err != nil {
 		return fmt.Errorf("resolve Kubernetes API endpoint IP: %w", err)
+	}
+	if len(clusterIP) == 0 {
+		return fmt.Errorf("resolve Kubernetes API endpoint IP: empty address")
 	}
 	clusterPortData, err := r.output(ctx, "kubectl", "-n", "default", "get", "endpoints", "kubernetes", "-o", "jsonpath={.subsets[0].ports[0].port}")
 	if err != nil {
@@ -812,8 +914,12 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	if err := r.applyDevelopmentRestartEgress(ctx, state, string(clusterIP), clusterPort); err != nil {
 		return err
 	}
+	channelEgressSelected, err := r.channelEgressEnabled()
+	if err != nil {
+		return err
+	}
 	channelEgress := map[string]any{"enabled": false}
-	if routing {
+	if routing && channelEgressSelected {
 		channelEgress, err = r.prepareDevelopmentChannelEgress(ctx, state)
 		if err != nil {
 			return err
@@ -828,21 +934,53 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-installation-startup", namespace, labels), "stringData": map[string]string{"installation.yaml": string(installationData)}},
 			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-database", namespace, labels), "stringData": map[string]string{"application-url": fmt.Sprintf("postgresql://occ_app:%s@postgres.%s.svc.cluster.local:5432/%s", appPassword, namespace, databaseName), "migration-url": fmt.Sprintf("postgresql://occ_migrator:%s@postgres.%s.svc.cluster.local:5432/%s", migrationPassword, namespace, databaseName)}},
 			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-auth", namespace, labels), "stringData": map[string]string{"secret": authSecret}},
+			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-audit-content", namespace, labels), "stringData": map[string]string{"secret": auditContentSecret}},
 		},
 	}
 	if err := r.writeAndApply(ctx, state, "oce-secrets", secrets); err != nil {
 		return err
 	}
+	if state.openShellExternal != nil {
+		// The external gateway's OIDC client secret mounts read-only into the API
+		// and worker Deployments beside the other development credentials.
+		clientSecret, err := os.ReadFile(state.openShellExternal.clientSecretPath)
+		if err != nil {
+			return fmt.Errorf("read the OpenShell OIDC client secret: %w", err)
+		}
+		oidcSecret := map[string]any{
+			"apiVersion": "v1", "kind": "Secret",
+			"metadata":   kubernetesMetadata("occ-openshell-oidc", namespace, labels),
+			"stringData": map[string]string{"client-secret": string(clientSecret)},
+		}
+		if err := r.writeAndApply(ctx, state, "openshell-oidc-client-secret", oidcSecret); err != nil {
+			return err
+		}
+		if state.openShellExternal.caPath != "" {
+			caBundle, err := os.ReadFile(state.openShellExternal.caPath)
+			if err != nil {
+				return fmt.Errorf("read the OpenShell external CA bundle: %w", err)
+			}
+			caSecret := map[string]any{
+				"apiVersion": "v1", "kind": "Secret",
+				"metadata":   kubernetesMetadata("occ-openshell-ca", namespace, labels),
+				"stringData": map[string]string{"ca.crt": string(caBundle)},
+			}
+			if err := r.writeAndApply(ctx, state, "openshell-external-ca", caSecret); err != nil {
+				return err
+			}
+		}
+	}
 	values := map[string]any{
-		"images":         map[string]string{"controller": controllerImage},
-		"installation":   map[string]string{"name": "Kubernetes development"},
-		"bootstrap":      map[string]any{"adminEmail": developmentAdministratorEmail, "credentials": map[string]string{"secretName": "bootstrap-credentials"}},
-		"database":       map[string]any{"cidrs": []string{string(postgresIP) + "/32"}},
-		"cluster":        map[string]any{"cidrs": []string{string(clusterIP) + "/32"}, "port": clusterPort},
-		"api":            map[string]any{"clients": []any{map[string]any{"namespace": namespace, "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}},
-		"resources":      resources,
-		"gatewayRouting": map[string]any{"enabled": routing},
-		"channelEgress":  channelEgress,
+		"images":            map[string]string{"controller": controllerImage},
+		"installation":      map[string]string{"name": "Kubernetes development"},
+		"bootstrap":         map[string]any{"adminEmail": developmentAdministratorEmail, "credentials": map[string]string{"secretName": "bootstrap-credentials"}},
+		"database":          map[string]any{"cidrs": []string{string(postgresIP) + "/32"}},
+		"cluster":           map[string]any{"cidrs": []string{string(clusterIP) + "/32"}, "port": clusterPort},
+		"api":               map[string]any{"clients": []any{map[string]any{"namespace": namespace, "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}},
+		"resources":         resources,
+		"gatewayRouting":    map[string]any{"enabled": routing},
+		"channelEgress":     channelEgress,
+		"controlPlaneAudit": map[string]any{"enabled": false, "contentEncryptionSecretName": "occ-audit-content"},
 	}
 	if state.authenticatedOpenShell() {
 		values["backend"] = map[string]any{"openshell": map[string]string{"clientSecretName": "openshell-client-tls"}}
@@ -867,6 +1005,19 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		values["auth"] = map[string]string{"baseUrl": developmentBrowserOrigin(consoleHost, state.BrowserPort)}
 		values["agentNativeAdmin"] = map[string]any{"enabled": routing, "domain": agentDomain}
 	}
+	if state.openShellExternal != nil {
+		openshell := map[string]any{
+			"oidcSecretName": "occ-openshell-oidc",
+			"oidcSecretKey":  "client-secret",
+			"oidcFilePath":   openShellClientSecretContainerPath,
+		}
+		if state.openShellExternal.caPath != "" {
+			openshell["caSecretName"] = "occ-openshell-ca"
+			openshell["caSecretKey"] = "ca.crt"
+			openshell["caFilePath"] = openShellExternalCAKubernetesPath
+		}
+		values["backend"] = map[string]any{"openshell": openshell}
+	}
 	if routing {
 		gatewayKey, err := randomDevelopmentSecret()
 		if err != nil {
@@ -877,9 +1028,10 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 			return err
 		}
 
-		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"}
+		private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
 		if hostname := developmentRoutingHostname(state); hostname != "" {
-			values["gatewayRouting"].(map[string]any)["hostname"] = hostname
+			private["hostname"] = hostname
 		}
 	}
 	valuesData, err := json.Marshal(values)
@@ -889,11 +1041,6 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	valuesPath := filepath.Join(state.directory, "helm-values.json")
 	if err := exclusiveWrite(valuesPath, valuesData, 0600); err != nil {
 		return err
-	}
-	if routing {
-		if err := r.run(ctx, "python3", "scripts/setup-channel-egress", "check", "--kubeconfig", filepath.Join(state.directory, "kubeconfig"), "--context", "k3d-"+state.Cluster, "--namespace", namespace, "--values", valuesPath, "--timeout-seconds", strconv.Itoa(int(timeout.Seconds()))); err != nil {
-			return err
-		}
 	}
 	if err := r.helmUpgrade(ctx, state, valuesPath, timeout, "--install"); err != nil {
 		return err
@@ -1018,18 +1165,11 @@ func (r *runner) waitPodSucceeded(ctx context.Context, namespace, name string, t
 func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developmentState, controllerImage string, timeout time.Duration) error {
 	namespace := state.PlatformNamespace
 	labels := map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client", "app.kubernetes.io/managed-by": "openclaw-development"}
-	roles := []any{
-		developmentClusterRoleBinding("openclaw-development-tenant-worker", "openclaw-enterprise-openclaw-tenant-worker", namespace, "openclaw-enterprise-worker", labels),
-		developmentClusterRoleBinding("openclaw-development-tenant-configuration", "openclaw-enterprise-openclaw-tenant-configuration", namespace, "openclaw-enterprise-api", labels),
-		developmentClusterRoleBinding("openclaw-development-tenant-secrets", "openclaw-enterprise-openclaw-tenant-api", namespace, "openclaw-enterprise-api", labels),
-	}
-	if state.SandboxDriver == "openshell" {
-		roles = append(roles, developmentOpenShellWorkspaceRole(labels),
-			developmentClusterRoleBinding("openclaw-development-openshell-workspace-rbac", "openclaw-development-openshell-workspace-rbac", namespace, "openclaw-enterprise-worker", labels))
-	}
-	bindings := map[string]any{"apiVersion": "v1", "kind": "List", "items": roles}
-	if err := r.writeAndApply(ctx, state, "development-tenant-access", bindings); err != nil {
-		return err
+	if state.SandboxDriver != "openshell" {
+		bindings := map[string]any{"apiVersion": "v1", "kind": "List", "items": developmentTenantBindings(namespace, "", labels)}
+		if err := r.writeAndApply(ctx, state, "development-tenant-access", bindings); err != nil {
+			return err
+		}
 	}
 	proxy := map[string]any{
 		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": kubernetesMetadata("occ-development-api-proxy", namespace, labels),
@@ -1075,7 +1215,7 @@ func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developm
 	if state.SandboxDriver != "openshell" {
 		return r.run(ctx, "kubectl", "-n", namespace, "rollout", "status", "deployment/occ-development-api-proxy", "--timeout", timeout.String())
 	}
-	networkPolicies := developmentOpenShellNetworkPolicies(namespace, labels)
+	networkPolicies := developmentOpenShellNetworkPolicies(state, namespace, labels)
 	if err := r.writeAndApply(ctx, state, "openshell-network-policies", networkPolicies); err != nil {
 		return err
 	}
@@ -1083,8 +1223,10 @@ func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developm
 }
 
 // developmentOpenShellNetworkPolicies admits only the OCE clients and Agent
-// Gateways that use the Kubernetes-only profile's OpenShell gateway.
-func developmentOpenShellNetworkPolicies(namespace string, labels map[string]string) map[string]any {
+// Gateways that use the Kubernetes-only profile's OpenShell gateway. An external
+// gateway is admitted by its translated exact addresses; it has no in-cluster
+// Pods, so the gateway ingress policy does not apply.
+func developmentOpenShellNetworkPolicies(state *developmentState, namespace string, labels map[string]string) map[string]any {
 	// The worker provisions Sandboxes; the API registers credential sources.
 	controlPlaneClients := map[string]any{
 		"matchLabels": map[string]string{
@@ -1099,80 +1241,125 @@ func developmentOpenShellNetworkPolicies(namespace string, labels map[string]str
 		"app.kubernetes.io/name":     "openshell",
 		"app.kubernetes.io/instance": openShellGatewayService,
 	}
-	supervisorLabels := map[string]string{
-		openShellManagedByLabel:    openShellManagedByValue,
-		openShellBoundaryRoleLabel: openShellSupervisorRole,
-	}
 	port := []any{map[string]any{"protocol": "TCP", "port": 8080}}
-	networkPolicies := map[string]any{
-		"apiVersion": "v1", "kind": "List", "items": []any{
-			map[string]any{
-				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-enterprise-openshell-egress", namespace, labels),
-				"spec": map[string]any{
-					"podSelector": controlPlaneClients,
-					"policyTypes": []string{"Egress"},
-					"egress":      []any{map[string]any{"to": []any{map[string]any{"podSelector": map[string]any{"matchLabels": gatewayLabels}}}, "ports": port}},
-				},
-			},
-			map[string]any{
-				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-development-openshell-ingress", namespace, labels),
-				"spec": map[string]any{
-					"podSelector": map[string]any{"matchLabels": gatewayLabels},
-					"policyTypes": []string{"Ingress"},
-					"ingress": []any{map[string]any{
-						"from": []any{
-							map[string]any{"podSelector": controlPlaneClients},
-							map[string]any{
-								"namespaceSelector": map[string]any{
-									"matchLabels":      map[string]string{openShellOperatorNamespaceLabel: openShellOperatorNamespaceValue},
-									"matchExpressions": []any{map[string]any{"key": "openclaw.dev/namespace", "operator": "Exists"}},
-								},
-								"podSelector": map[string]any{"matchLabels": supervisorLabels},
-							},
-							// Dedicated Agent Gateways reach OpenShell-exposed Harness endpoints
-							// through this relay.
-							map[string]any{
-								"namespaceSelector": map[string]any{
-									"matchExpressions": []any{map[string]any{"key": "openclaw.dev/gateway-namespace", "operator": "Exists"}},
-								},
-								"podSelector": map[string]any{"matchLabels": map[string]string{
-									"app.kubernetes.io/managed-by": "openclaw-enterprise",
-									"openclaw.dev/workload-role":   "gateway",
-								}},
-							},
-						},
-						"ports": port,
-					}},
-				},
+	controlPlaneEgressTargets := []any{map[string]any{"podSelector": map[string]any{"matchLabels": gatewayLabels}}}
+	gatewayPort := port
+	controlPlaneEgress := []any{map[string]any{"to": controlPlaneEgressTargets, "ports": gatewayPort}}
+	if state.openShellExternal != nil {
+		controlPlaneEgressTargets = make([]any, 0, len(state.openShellExternal.addresses))
+		for _, cidr := range state.openShellExternal.addresses {
+			controlPlaneEgressTargets = append(controlPlaneEgressTargets, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+		}
+		controlPlaneEgress = []any{map[string]any{
+			"to":    controlPlaneEgressTargets,
+			"ports": []any{map[string]any{"protocol": "TCP", "port": state.openShellExternal.port}},
+		}}
+		// The API and worker exchange client credentials with the issuer before any
+		// gateway RPC; a distinct IdP host or port needs its own translated allowance.
+		tokenTargets := make([]any, 0, len(state.openShellExternal.tokenAddresses))
+		for _, cidr := range state.openShellExternal.tokenAddresses {
+			tokenTargets = append(tokenTargets, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+		}
+		controlPlaneEgress = append(controlPlaneEgress, map[string]any{
+			"to":    tokenTargets,
+			"ports": []any{map[string]any{"protocol": "TCP", "port": state.openShellExternal.tokenPort}},
+		})
+	}
+	items := []any{
+		map[string]any{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-enterprise-openshell-egress", namespace, labels),
+			"spec": map[string]any{
+				"podSelector": controlPlaneClients,
+				"policyTypes": []string{"Egress"},
+				"egress":      controlPlaneEgress,
 			},
 		},
+	}
+	if state.openShellExternal == nil {
+		items = append(items, map[string]any{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-development-openshell-ingress", namespace, labels),
+			"spec": map[string]any{
+				"podSelector": map[string]any{"matchLabels": gatewayLabels},
+				"policyTypes": []string{"Ingress"},
+				"ingress": []any{map[string]any{
+					"from": []any{
+						map[string]any{"podSelector": controlPlaneClients},
+						// Dedicated Agent Gateways reach OpenShell-exposed Harness endpoints
+						// through this relay.
+						map[string]any{
+							"namespaceSelector": map[string]any{
+								"matchExpressions": []any{map[string]any{"key": "openclaw.dev/gateway-namespace", "operator": "Exists"}},
+							},
+							"podSelector": map[string]any{"matchLabels": map[string]string{
+								"app.kubernetes.io/managed-by": "openclaw-enterprise",
+								"openclaw.dev/workload-role":   "gateway",
+							}},
+						},
+					},
+					"ports": port,
+				}},
+			},
+		})
+	}
+	networkPolicies := map[string]any{
+		"apiVersion": "v1", "kind": "List", "items": items,
 	}
 	return networkPolicies
 }
 
-func developmentOpenShellWorkspaceRole(labels map[string]string) map[string]any {
-	return map[string]any{
-		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
-		"metadata": map[string]any{"name": "openclaw-development-openshell-workspace-rbac", "labels": labels},
-		"rules": []any{
-			map[string]any{
-				"apiGroups": []string{"rbac.authorization.k8s.io"},
-				"resources": []string{"roles"},
-				"verbs":     []string{"get", "list", "create", "patch", "delete"},
-			},
-			map[string]any{
-				"apiGroups":     []string{"rbac.authorization.k8s.io"},
-				"resources":     []string{"roles"},
-				"resourceNames": []string{"openshell-workspace-sandbox"},
-				"verbs":         []string{"bind", "escalate"},
-			},
-			map[string]any{
-				"apiGroups": []string{"rbac.authorization.k8s.io"},
-				"resources": []string{"rolebindings"},
-				"verbs":     []string{"get", "list", "create", "patch", "delete"},
-			},
-		},
+// Bind workload access only in the initial OCE tenant Namespace, never in the
+// separate Namespace that OpenShell creates for its Workspace.
+func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *developmentState, tenant, namespaceID string) error {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(namespaceID)))
+	if tenant != "oce-"+digest[:15] {
+		return fmt.Errorf("the bootstrap Kubernetes Namespace does not match its OCE Namespace ID")
 	}
+	const namespaceRole = "openclaw-enterprise-openclaw-namespace-worker"
+	patch, err := json.Marshal(map[string]any{"rules": []any{
+		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "verbs": []string{"get", "list"}},
+		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "resourceNames": []string{tenant}, "verbs": []string{"patch", "delete"}},
+		map[string]any{"nonResourceURLs": []string{"/version"}, "verbs": []string{"get"}},
+	}})
+	if err != nil {
+		return err
+	}
+	if err := r.run(ctx, "kubectl", "patch", "clusterrole/"+namespaceRole, "--type=merge", "--patch", string(patch)); err != nil {
+		return err
+	}
+	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
+	items := developmentTenantBindings(state.PlatformNamespace, tenant, labels)
+	// The supervisor policies select the gateway's managed workspace namespaces
+	// by its Kubernetes driver identity; an external gateway may use any ID and
+	// runs no local management Pods to admit.
+	gatewayID := openShellGatewayService
+	localGatewayPods := true
+	if state.openShellExternal != nil {
+		gatewayID = state.openShellExternal.gatewayID
+		localGatewayPods = false
+	}
+	items = append(items, developmentManagedSupervisorPolicies(state.PlatformNamespace, state.PlatformNamespace, tenant, gatewayID, localGatewayPods, nil)...)
+	if state.openShellExternal != nil {
+		items = append(items, openShellExternalHarnessEgressPolicy(state.openShellExternal, tenant, labels))
+	}
+	return r.writeAndApply(ctx, state, "managed-openshell-tenant-access", map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
+}
+
+func developmentTenantBindings(platform, tenant string, labels map[string]string) []any {
+	var items []any
+	for _, binding := range []struct{ name, suffix, account string }{
+		{"worker", "worker", "worker"},
+		{"configuration", "configuration", "api"},
+		{"secrets", "api", "api"},
+	} {
+		name := "openclaw-development-tenant-" + binding.name
+		item := developmentClusterRoleBinding(name, "openclaw-enterprise-openclaw-tenant-"+binding.suffix, platform, "openclaw-enterprise-"+binding.account, labels)
+		if tenant != "" {
+			item["kind"] = "RoleBinding"
+			item["metadata"] = kubernetesMetadata(name, tenant, labels)
+		}
+		items = append(items, item)
+	}
+	return items
 }
 
 func developmentClusterRoleBinding(name, role, namespace, account string, labels map[string]string) map[string]any {

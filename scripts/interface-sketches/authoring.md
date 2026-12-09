@@ -72,19 +72,16 @@ This writes `my-layout.svg` and `my-layout.png`. The renderer rejects scenes wit
 
 ## Draw a source-backed view
 
-Generate a report from the current checkout. Use `--root` to inspect another revision and `--file` to inspect a particular source file.
+Select a source file and the declaration whose outgoing references you want to draw. For example, inspect how the native OpenShell Credential Proxy derives Git requests.
 
 ```sh
-node graph.ts > coupling.json
-jq '.evidence.claims[] | select(.diagram == "generic-exchange")' coupling.json
-node graph.ts --root /path/to/oce --file apps/controller/src/composition/egress-authority.ts
+file=apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts
+node graph.ts --file "$file" > coupling.json
+node projection.ts coupling.json --from "$file#openShellRepositoryCredentialRequests" git-requests
 ```
 
-Choose what to draw. A diagram ID shows **only** its matched claims. An exact source declaration shows its resolved outgoing references, whether or not anyone mapped them to a diagram.
+Open `git-requests.png` and check `git-requests.sources.json` for the declarations and lines behind each arrow. A missing arrow can mean that the compiler could not resolve a call or that the scan excluded a file.
 
-```sh
-node projection.ts coupling.json --diagram generic-exchange exchange --captions views/exchange.json
-node projection.ts coupling.json --from 'apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts#protectedOpenShellGitOwner' git-authorities --captions views/git-choice.json
-```
+Use `graph.ts --root` to inspect another checkout. Pass `--captions FILE` to `projection.ts` to change labels and positions without changing the source evidence.
 
-Open the PNG for review, or the sibling `.sources.json` for the exact declarations and lines behind each arrow. The scene JSON can be rendered again. Captions and optional board positions change presentation only. Omit `--captions` for an automatically laid-out graph using declaration names. Missing evidence, a proposal, or an oversized selection fails instead of producing a plausible partial drawing. A missing arrow can still mean an unresolved call or a file outside the scan; it does not prove isolation.
+The current catalog contains historical diagrams and a proposal, so it has no matched claims for `--diagram`. The [earlier examples](https://github.com/openclaw/openclaw-enterprise/blob/0799a22b596b49dda05ec8fbd99237fff49a997f/scripts/interface-sketches/authoring.md#draw-a-source-backed-view) show diagram selection and custom captions with the retired exchanges.

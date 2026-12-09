@@ -5,8 +5,18 @@ import hashlib
 import json
 import sys
 
-# Linux arm64, containerd 2.2.10-k3s1, nonroot user namespaces, drop ALL.
-BASELINE = "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12"
+BASELINES = {
+    # Linux arm64, containerd 2.2.10-k3s1, nonroot user namespaces, drop ALL.
+    "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12": {
+        "native": "SCMP_ARCH_AARCH64",
+        "allowed": {"SCMP_ARCH_AARCH64", "SCMP_ARCH_ARM"},
+    },
+    # Linux amd64, containerd 2.2.7-k3s1 (K3s v1.35.9+k3s1), nonroot user namespaces, drop ALL.
+    "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114": {
+        "native": "SCMP_ARCH_X86_64",
+        "allowed": {"SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"},
+    },
+}
 
 
 MASKED = {
@@ -26,13 +36,22 @@ MASKED = {
 READONLY = {"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
 
 
-def generate(linux):
+def generate(linux, baselines=BASELINES):
     if set(linux["maskedPaths"]) != MASKED or set(linux["readonlyPaths"]) != READONLY:
         raise ValueError("unreviewed containerd kernel paths")
     profile = copy.deepcopy(linux["seccomp"])
     canonical = json.dumps(profile, sort_keys=True, separators=(",", ":"))
-    if hashlib.sha256(canonical.encode()).hexdigest() != BASELINE:
+    expected = baselines.get(hashlib.sha256(canonical.encode()).hexdigest())
+    if expected is None:
         raise ValueError("unreviewed RuntimeDefault")
+    architectures = profile.get("architectures")
+    if (
+        not isinstance(architectures, list)
+        or not all(isinstance(arch, str) for arch in architectures)
+        or expected["native"] not in architectures
+        or not set(architectures).issubset(expected["allowed"])
+    ):
+        raise ValueError("unexpected RuntimeDefault architectures")
 
     def allow(name, index, values):
         for value in values:
@@ -46,12 +65,13 @@ def generate(linux):
 
     # Private user, mount/IPC/UTS/network, then PID namespaces.
     allow("unshare", 0, [0x10000000, 0x4C020000, 0x20000000])
-    # Recursive private and bind, empty-file bind, fresh mounts and bind remounts.
+    # Recursive private and bind, empty-file bind, fresh mounts and bind remounts
+    # (including 0x1026 writable+executable nosuid+nodev for LeafBox shell:spawn tools).
     # AppArmor additionally restricts their targets to Box's staging tree.
     allow(
         "mount",
         3,
-        [0x44000, 0x5000, 0x1000, 0x7, 0xE, 0xF, 0x102A, 0x102F, 0x1027, 0x102E],
+        [0x44000, 0x5000, 0x1000, 0x7, 0xE, 0xF, 0x102A, 0x102F, 0x1027, 0x102E, 0x1026],
     )
     profile["syscalls"].append({"names": ["pivot_root"], "action": "SCMP_ACT_ALLOW"})
     allow("umount2", 1, [2])  # MNT_DETACH

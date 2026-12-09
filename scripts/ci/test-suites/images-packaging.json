@@ -75,6 +75,7 @@
         "production image server startup loads bundled Kubernetes, OpenShell, and ChatGPT modules",
         "production image startup rejects an invalid gateway StorageClass before persistence",
         "production image worker startup loads the shared runtime graph",
+        "production image packages the SCIM source operator",
         "production image runs the chart's pre-upgrade Installation check",
         "production image includes the OpenShell gRPC proto asset",
         "production image includes console shell and public assets"
@@ -117,6 +118,7 @@
       "path": "tests/integration/production-kubernetes-packaging.test.mjs",
       "expectedTests": [
         "OpenShell Envoy cleanup reports rejected deletes and continues remaining cleanup",
+        "Helm rejects the retired OpenShell network audit exporter before installation or upgrade",
         "database CA mounts stay distinct from active production volume mounts",
         "two-cluster packaging separates remote API identities without optional services",
         "production native examples satisfy the current Helm, Installation, and PVC schemas",
@@ -125,7 +127,6 @@
         "the chart runs the migration selected by each controller image in the same process",
         "the staged sign-in chart preserves the historical worker probes for both Helm operations",
         "the production image executes the chart worker probes as the worker user",
-        "the plugin request guard installs beside OpenShell without control-plane access",
         "the optional ChatGPT Backend isolates admin credentials and tenant Secrets to the API",
         "Helm leaves API and Worker egress unrestricted without widening other workloads",
         "the real Helm renderer rejects mutable images, broad dependencies, and shared credentials",
@@ -133,8 +134,9 @@
         "private Envoy Gateway routing defaults on with automatic CA and deterministic hostnames",
         "private Envoy Gateway routing preserves explicit hostnames and external CA trust",
         "Collector exporter ports preserve decimal meaning in Kubernetes YAML",
-        "protected OpenShell Git installs without a repository broker and refuses the retired trial",
-        "Helm supplies protected Git custody for a separately installed Credential Proxy"
+        "TokenService Git mounts the finite registry without legacy Git components",
+        "prepared Git broker Helm selection omits App credentials and preserves TLS/control",
+        "the production chart refuses retired credential delivery settings"
       ]
     },
     {

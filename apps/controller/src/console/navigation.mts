@@ -4,7 +4,7 @@ export const credentialClientsPage = "credentials/credential-clients";
 
 export const pages = Object.freeze({
   agents: "Agents",
-  secrets: "Credentials",
+  credentials: "Credentials",
   [connectionTemplatesPage]: "Credentials",
   [credentialClientsPage]: "Credentials",
   backends: "Backends",
@@ -18,8 +18,6 @@ interface LoginIntent {
   namespaceId: string | null;
   revision: string | null;
   tab: string | null;
-  /** A Secrets page link's Secret, opened once the page shows (finding 2645). */
-  secret?: string | null;
 }
 
 export type AgentsLanding = "deletion-status-unavailable";
@@ -80,13 +78,32 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     return `${url.pathname}${url.search}`;
   }
 
+  // Version links and sign-in can order the same selectors differently.
+  // Share the retained view while preserving the original address for navigation.
+  function retainedViewKey(address: string) {
+    const url = new URL(address, location.origin);
+    const { searchParams } = url;
+    const prefix = "/console/agents/";
+    if (
+      url.pathname.startsWith(prefix) &&
+      agentId.test(url.pathname.slice(prefix.length)) &&
+      searchParams.size === 3 &&
+      searchParams.has("namespace") &&
+      searchParams.has("revision") &&
+      searchParams.has("tab")
+    ) {
+      searchParams.sort();
+      return `${url.pathname}${url.search}`;
+    }
+    return address;
+  }
+
   // Login destinations are structured routes, never a URL supplied to the login page.
   const resourceSuffix = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
   const agentId = new RegExp(`^agt_${resourceSuffix}$`);
   const namespaceId = new RegExp(`^ns_${resourceSuffix}$`);
 
   const revisionId = new RegExp(`^rev_${resourceSuffix}$`);
-  const secretId = new RegExp(`^sec_${resourceSuffix}$`);
   const agentTabs = new Set([
     "configuration",
     "plugins",
@@ -121,12 +138,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
           typeof intent.revision === "string" &&
           (intent.revision === "draft" || revisionId.test(intent.revision)))) &&
       (intent.tab === null ||
-        (detail && typeof intent.tab === "string" && agentTabs.has(intent.tab))) &&
-      (intent.secret === undefined ||
-        intent.secret === null ||
-        (intent.feature === "secrets" &&
-          typeof intent.secret === "string" &&
-          secretId.test(intent.secret)))
+        (detail && typeof intent.tab === "string" && agentTabs.has(intent.tab)))
     );
   }
 
@@ -139,15 +151,12 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
       return null;
     }
     const feature = url.pathname.slice("/console/".length);
-    // Only a well-formed Secret ID on the Secrets page goes through sign-in; anything else drops.
-    const secret = url.searchParams.get("secret");
     const intent = {
       kind: "console",
       feature,
       namespaceId: url.searchParams.get("namespace"),
       revision: url.searchParams.get("revision"),
       tab: url.searchParams.get("tab"),
-      secret: feature === "secrets" && secret !== null && secretId.test(secret) ? secret : null,
     };
     return validIntent(intent) ? intent : null;
   }
@@ -165,9 +174,6 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     }
     if (intent.tab !== null) {
       query.set("tab", intent.tab);
-    }
-    if (typeof intent.secret === "string") {
-      query.set("secret", intent.secret);
     }
     return `/console/${intent.feature}${query.size ? `?${query}` : ""}`;
   }
@@ -267,6 +273,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     replaceUrl,
     route,
     pageUrl,
+    retainedViewKey,
     captureIntent,
     validIntent,
     intentUrl,

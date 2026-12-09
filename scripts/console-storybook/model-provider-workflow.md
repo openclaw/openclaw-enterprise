@@ -3,26 +3,44 @@
 Open **Pages/Create Agent → Codex with model Credential Source**. The story fills a
 dummy OpenAI API key in a masked field after selecting **Add new credential…** under
 **Model credential**. Select **Create Agent**. Confirm that the request log shows
-`POST …/credential-sources` before the Agent draft save, with no `POST …/secrets`.
+`POST …/credential-sources` before the Agent draft save.
 The draft uses the returned Credential Source ID. The response does not contain
 the entered key. Deploying this draft is a separate action.
 
-Also inspect these changed states:
+Also inspect these changed states.
 
+- **Dedicated model delivery unavailable** explains why you cannot add a key.
+  Select **Service Accounts** and confirm that the form also keeps the token
+  field hidden.
 - **Credential Source creation denied** shows a simulated permission refusal.
 - **Credential Source outcome unknown** shows a simulated TokenService outage and clears the entered key.
 - **Credential Source creation pending** shows the submitting state while the request waits.
 
-For Embedded execution, a password Preset, another provider, or an Installation without
-a supported model Source preset, use the visible **Model credential Secret** picker.
+Open **Pages/Create Agent → Embedded OpenClaw with a Credential Source**. Select the saved
+static Template Source, then select **Add new credential…** and enter a dummy key. Check the
+notice that Embedded is a testing mode and that the Gateway and its tools can read and use
+the key directly. Create the draft and inspect its **Credentials** tab. Updating the Source
+requires a managed redeploy; this story does not deploy the Agent. **Embedded Preset with a
+saved Credential Source** shows the same notice when a Preset fixes the Source.
+
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Register a client from a saved template
+
+Open **Pages/Credentials → Connection templates**. Choose **Register client**
+on the Support MCP row. Check the issuer, token URL and callback. Cancel and
+check that focus returns to the same button. Repeat at phone width.
+Open registration on the Google OAuth starter. Check the issuer, token URL
+and setup instructions. Cancel, save the template and reopen registration.
+The form now shows the callback URL.
+Reporting API uses static credentials and has no registration action.
+
 ## Discover, create, and reuse a Source
 
-Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows readable static, OAuth, and protected Proxy Source metadata.
-Until all consumer workflows support Sources, the page also retains Namespace Secret controls.
-Confirm that the inventory does not show Proxy configuration or credential values.
+Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows metadata for readable Sources.
+Confirm that the inventory does not show credential values.
+Check that **Support OAuth** shows **Reconnect required** and still offers **Disconnect**.
 Open **Create Credential Source** with the keyboard. If you Tab to **Cancel** while templates load,
 focus should stay on **Cancel** when the form appears. Press Enter to close the dialog.
 If you leave focus on the heading, **Preset or Connection Template** should receive focus instead. The
@@ -32,8 +50,9 @@ preview loads too quickly.
 In **Create a Credential Source**, choose **OpenAI API key**, **Codex PAT**, **Static credential**,
 or an approved static Connection Template. The static choices show **Source name** and
 **Credential value**. Enter a dummy value and select **Create Source**. Confirm that the
-Source appears in the inventory and its value is not returned. A Template Source cannot
-serve as model authentication or be admitted directly to an Agent.
+Source appears in the inventory and its value is not returned. Dedicated model authentication
+excludes Template Sources. Qualified Embedded OpenClaw can use a ready static Template Source;
+the Gateway and its tools can use its key outside the Template routes.
 
 Open **Create with Codex OAuth** and confirm that the static fields are absent and
 **Sign in with OAuth** is available. Open **Create with an OAuth Template** and confirm
@@ -52,6 +71,9 @@ built-in OAuth Source in the same field without starting another sign-in. Open
 **Components/Credentials → Replace an existing
 Credential Source**, select **Save authentication source**, and check that the Agent
 uses the replacement ID without another Source enrollment. Deployment is separate.
+Open **Replace an Embedded OpenClaw Credential Source** and save the selected static Template
+Source. Check the testing-mode notice and the updated draft. The simulated save does not deploy
+the Agent or apply the updated key to its runtime.
 **Select a first managed Source for Codex** shows the Stop requirement and the destination check that occurs at deployment.
 Open **Components/Credentials → Codex PAT Source with a previous model provider override**.
 The simulated draft has switched from an OpenAI Source to a Codex PAT Source. Expand
@@ -63,7 +85,7 @@ fixed destination. This story does not deploy the draft.
 Inspect these list and failure stories:
 
 - **Pages/Credentials → No readable Credential Sources** shows an empty Source inventory.
-- **Credential Sources loading** keeps Namespace Secret controls available while the Source collection waits.
+- **Credential Sources loading** shows the pending Source request.
 - **Pages/Create Agent → Existing Source list loading**, **Retry an unavailable Source list**,
   and **No eligible model Credential Source** show pending, retry, and missing-choice states.
 - **Pages/Credentials → Credential Source inventory denied** and **Credential Source
@@ -83,16 +105,20 @@ Inspect these list and failure stories:
 - **Model Source unavailable without an approved destination** preserves the current Source
   and disables replacement for a Configuration that cannot use the approved model preset.
 - **Pages/Create Agent → Existing Source destination mismatch** refuses an incompatible
-  Advanced settings route before saving Configuration or Agent state.
+  **Configuration** tab route before saving Configuration or Agent state.
+
+## Bind a Gateway Configuration credential
+
+Open **Pages/Create Agent → Gateway Configuration credential binding**. Under **Configuration**, inspect `WEB_FETCH_TOKEN`, its ready static Source and the direct Gateway delivery notice. Apply Slack settings on **Channels**. Return to **Configuration** and confirm the same Source is selected. Reference `${WEB_FETCH_TOKEN}` in Configuration JSON, then save the draft. Open **Pages/Agent detail → Edit Gateway Configuration credential binding** to save and reopen a staged binding. Check **Gateway Source list refused** for a simulated list refusal. These previews do not check real Source authorization, delivery or deployment.
 
 ## Correct an edited model catalog
 
 Open **Pages/Create Agent → Model choices before credential entry**. Use the
 story's catalog correction steps before entering credentials:
 
-1. In **Advanced settings**, add `models.providers.codex.models` as `{}` to
-   **Configuration JSON**. Close Advanced settings and choose `gpt-6-sol`.
-   Confirm the list returns to **Choose a model**, Advanced settings opens, and
+1. On the **Configuration** tab, add `models.providers.codex.models` as `{}` to
+   **Configuration JSON**. Return to **Basics** and choose `gpt-6-sol`.
+   Confirm the list returns to **Choose a model**, the Configuration tab opens, and
    JSON receives focus. The inline guidance says to use an array of model
    objects with an `id` or remove the field. The raw text stays unchanged.
 2. Correct the list to `[{"id":"gpt-6-astra","cost":{"input":1}}]` and choose

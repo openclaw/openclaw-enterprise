@@ -19,6 +19,8 @@ import {
   type ComputeDriver,
   type Driver,
   type IAMDriver,
+  type Namespace,
+  type NamespaceLifecycleHooks,
   type OpenClawConfigurationDocument,
   type Permission,
   type Role,
@@ -43,11 +45,15 @@ import {
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { registerAndSelectDrivers } from "../helpers/development.ts";
-import { bindRole, permissionsFor } from "../helpers/iam-grants.ts";
+import { AuditEventFactory } from "../../packages/audit/src/index.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import { permissionsFor } from "../helpers/iam-grants.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
 import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 
 const installation = {
   id: "installation-a",
@@ -125,12 +131,11 @@ function createIAMDriver({
           permissionsFor({
             namespace: ["create", "read", "delete"],
             configuration: ["create", "read"],
-            secret: ["create", "operate"],
+            credential_source: ["create", "operate"],
             agent: ["create", "read", "update", "deploy", "operate"],
           }),
         ),
       },
-      { id: "role-harness-secret", permissions: [{ action: "operate", resourceKind: "secret" }] },
       ...roles,
     ],
     bindings: [
@@ -166,10 +171,10 @@ function createDrivers(iam: IAMDriver) {
     implementation: "test-only-compute",
     // This passive lifecycle fixture represents a managed-capable Compute Driver.
     supportsGatewayManagedMode: true,
-    // It admits synthetic API-key references, not provider login.
+    // The deterministic lifecycle fixture needs no provider login.
     validateHarnessAuth(harness, auth) {
       if (
-        auth.method !== "api_key" ||
+        auth.method !== "runtime" ||
         !(
           (harness.id === "openclaw" &&
             (harness.mode === "embedded" || harness.mode === "dedicated")) ||
@@ -248,8 +253,8 @@ function createController(iam: IAMDriver = createIAMDriver(), options: Controlle
     createId: (kind) =>
       kind === "configuration"
         ? `cfg_${randomUUID()}`
-        : kind === "secret"
-          ? `sec_${randomUUID()}`
+        : kind === "credential_source"
+          ? `cs_${randomUUID()}`
           : kind === "namespace"
             ? `ns_00000000-0000-4000-8000-${String(++nextIdentifier).padStart(12, "0")}`
             : `${kind}-${++nextIdentifier}`,
@@ -265,11 +270,6 @@ function createController(iam: IAMDriver = createIAMDriver(), options: Controlle
 }
 
 async function bindHarnessAuth(controller: OpenClawController, agent: Agent) {
-  const secret = await controller.createSecret("principal-admin", {
-    namespaceId: agent.namespaceId,
-    name: `harness-key-${agent.id}`,
-    value: "synthetic-lifecycle-key",
-  });
   const iamState = iamStates.get(controller.selectedDriver("iam"));
   assert.ok(iamState);
   iamState.identities.push({
@@ -278,17 +278,11 @@ async function bindHarnessAuth(controller: OpenClawController, agent: Agent) {
     namespaceId: agent.namespaceId,
     agentId: agent.id,
   });
-  bindRole(iamState, agent.servicePrincipalId, {
-    id: `harness-secret-${agent.id}`,
-    roleId: "role-harness-secret",
-    namespaceId: agent.namespaceId,
-    resource: { kind: "secret", id: secret.id },
-  });
   await controller.updateAgent("principal-admin", {
     namespaceId: agent.namespaceId,
     agentId: agent.id,
     configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: secret.ref },
+    harnessAuth: { method: "runtime" },
   });
 }
 
@@ -317,7 +311,7 @@ test("Agent stop records an authorized Agent-scoped target without deleting its 
   await bindHarnessAuth(controller, created);
   const revision = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: created.id },
+    { development: true, namespaceId: namespace.id, agentId: created.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(
@@ -654,11 +648,6 @@ test("direct controller creates and renames apply the API Name rule", async () =
       label,
     );
     await assert.rejects(
-      controller.createSecret("principal-admin", { namespaceId, name, value: "synthetic" }),
-      { message: "The Secret name is invalid." },
-      label,
-    );
-    await assert.rejects(
       controller.createPreset("principal-admin", { namespaceId, name, template: { agent: {} } }),
       { message: "The Preset name is invalid." },
       label,
@@ -666,14 +655,6 @@ test("direct controller creates and renames apply the API Name rule", async () =
     await assert.rejects(
       controller.updatePreset("principal-admin", { namespaceId, presetId: "preset-a", name }),
       { message: "The Preset name is invalid." },
-      label,
-    );
-    await assert.rejects(
-      invokeMalformed(controller.createCredentialSource, controller, [
-        "principal-admin",
-        { namespaceId, name, config: {} },
-      ]),
-      { message: "The credential source name is invalid." },
       label,
     );
     await assert.rejects(
@@ -724,7 +705,7 @@ test("authorized resources retain exact Namespace ownership without metadata-onl
   await bindHarnessAuth(controller, agent);
   const firstRevision = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(Object.hasOwn(firstRevision, "installationId"), false);
@@ -753,7 +734,7 @@ test("authorized resources retain exact Namespace ownership without metadata-onl
   });
   const nextRevision = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(nextRevision.revision, 2);
@@ -846,7 +827,7 @@ test("deployment refuses with 503 and creates nothing when an earlier revision i
   const deploy = () =>
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
   const first = await deploy();
@@ -905,7 +886,7 @@ test("deployment fails closed when no Compute Driver is selected", async () => {
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     DependencyUnavailableError,
@@ -945,7 +926,7 @@ test("Agent configuration references stay mutable while deployment admits deeply
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     NamespaceNotReadyError,
@@ -991,7 +972,7 @@ test("Agent configuration references stay mutable while deployment admits deeply
   assert.equal(controller.pendingOperations().length, 1);
   const first = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(first.revision, 1);
@@ -1066,7 +1047,7 @@ test("Agent configuration references stay mutable while deployment admits deeply
   });
   const second = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(second.revision, 2);
@@ -1127,6 +1108,190 @@ async function createDedicatedAgentForSandboxAdmission(
   await bindHarnessAuth(controller, agent);
   return { namespaceId, agentId: agent.id };
 }
+
+test("Strands admission binds Dedicated Codex to the revision listener", async () => {
+  const { controller } = createController();
+  const sandbox = new StrandsBoxSandboxDriver(
+    {
+      kubernetes: {
+        seccompProfile: "strands.json",
+        nodeSelector: { "kubernetes.io/arch": "arm64" },
+        controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+      },
+      policy: { network: { endpoints: [] } },
+    },
+    {
+      id: "strands",
+      authentication: { mode: "inCluster" },
+      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      routing: gatewayRouting,
+    },
+  );
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+
+  // Test a missing preset, a custom app server, an openai/<model> configuration,
+  // and a disabled codex entry. The saved Configuration belongs to the caller.
+  // Only the revision gets the listener credentials by reference.
+  const custom = {
+    transport: "stdio",
+    url: "wss://other.example.test",
+    authToken: "${APP_SERVER_URL}",
+    headers: { Host: "other.example.test" },
+    networkProxy: { enabled: true },
+    sandbox: "workspace-write",
+    approvalsReviewer: "auto_review",
+    mode: "yolo",
+    approvalPolicy: "on-request",
+  };
+  const implicitMode = {
+    transport: "websocket",
+    url: "${APP_SERVER_URL}",
+    authToken: "${APP_SERVER_TOKEN}",
+  };
+  const openaiModelValues: OpenClawConfigurationDocument = {
+    agents: {
+      defaults: {
+        model: "openai/gpt-5.1",
+        models: { "openai/gpt-5.1": { agentRuntime: { id: "codex" } } },
+      },
+    },
+    plugins: {
+      entries: {
+        codex: {
+          enabled: true,
+          config: {
+            appServer: {
+              transport: "websocket",
+              url: "wss://other.example.test",
+              headers: { Host: "other.example.test" },
+              sandbox: "workspace-write",
+              approvalsReviewer: "auto_review",
+            },
+          },
+        },
+      },
+    },
+  };
+  const disabledPluginValues: OpenClawConfigurationDocument = {
+    ...codexSandboxConfiguration(),
+    plugins: {
+      entries: {
+        codex: {
+          enabled: false,
+          config: {
+            appServer: {
+              sandbox: "workspace-write",
+              approvalPolicy: "on-request",
+            },
+          },
+        },
+      },
+    },
+  };
+  for (const [name, values, expectedMode, expectedApprovalPolicy] of [
+    ["No preset", codexSandboxConfiguration(), "guardian", undefined],
+    [
+      "Custom transport",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: custom } } } },
+      },
+      custom.mode,
+      custom.approvalPolicy,
+    ],
+    [
+      "Implicit mode",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: implicitMode } } } },
+      },
+      "guardian",
+      undefined,
+    ],
+    ["OpenAI model", openaiModelValues, "guardian", undefined],
+    ["Disabled plugin", disabledPluginValues, "guardian", "on-request"],
+    // The runtime reads this variable only when appServer.mode is unset, so the
+    // generated mode takes precedence over it on the next deployment.
+    [
+      "Environment mode",
+      { ...codexSandboxConfiguration(), env: { vars: { OPENCLAW_CODEX_APP_SERVER_MODE: "yolo" } } },
+      "guardian",
+      undefined,
+    ],
+  ] as const) {
+    const target = await createDedicatedAgentForSandboxAdmission(
+      controller,
+      name,
+      "Dedicated Codex",
+      values,
+    );
+    const revision = await controller.deployAgent(
+      "principal-admin",
+      { ...target, development: true },
+      resolveApprovedDevelopmentHarness,
+    );
+    const codexEntry = nested(revision.configuration, "plugins", "entries", "codex");
+    assert.equal(codexEntry.enabled, true);
+    const config = nested(codexEntry, "config");
+    const server = nested(config, "appServer");
+    assert.equal(server.transport, "websocket");
+    assert.equal(server.url, "${APP_SERVER_URL}");
+    assert.equal(server.authToken, "${APP_SERVER_TOKEN}");
+    assert.equal(server.tlsPeerCertificate, "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}");
+    assert.equal(server.sandbox, "danger-full-access");
+    assert.equal(server.approvalsReviewer, "user");
+    assert.equal(Object.hasOwn(server, "headers"), false);
+    assert.equal(Object.hasOwn(server, "networkProxy"), false);
+    assert.equal(server.mode, expectedMode);
+    assert.equal(server.approvalPolicy, expectedApprovalPolicy);
+    assert.deepEqual(revision.configuration.env, "env" in values ? values.env : undefined);
+    const saved = await controller.getConfiguration(
+      "principal-admin",
+      target.namespaceId,
+      revision.configurationId,
+    );
+    assert.deepEqual(saved.values, values);
+  }
+
+  const dedicatedCodex = {
+    id: "codex",
+    version: "1.0.0",
+    mode: "dedicated" as const,
+  };
+  const explicitUndefinedMode = sandbox.configureAgent(
+    {
+      ...codexSandboxConfiguration(),
+      plugins: {
+        entries: {
+          codex: {
+            config: {
+              appServer: { mode: undefined },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfigurationDocument,
+    dedicatedCodex,
+  );
+  assert.equal(
+    nested(explicitUndefinedMode, "plugins", "entries", "codex", "config", "appServer").mode,
+    "guardian",
+  );
+  for (const appServer of [null, "websocket", []]) {
+    assert.throws(
+      () =>
+        sandbox.configureAgent(
+          {
+            ...codexSandboxConfiguration(),
+            plugins: { entries: { codex: { config: { appServer } } } },
+          } as unknown as OpenClawConfigurationDocument,
+          dedicatedCodex,
+        ),
+      { code: "SANDBOX_HARNESS_UNSUPPORTED" },
+    );
+  }
+});
 
 test("Sandbox admission applies provider-owned Agent configuration before freezing its revision", async () => {
   const iam = createIAMDriver({
@@ -1204,7 +1369,7 @@ test("Sandbox admission applies provider-owned Agent configuration before freezi
 
   const revision = await controller.deployAgent(
     "principal-admin",
-    target,
+    { ...target, development: true },
     resolveApprovedDevelopmentHarness,
   );
 
@@ -1273,7 +1438,11 @@ test("deployment refuses stored OpenClaw after the Installation selects unsuppor
   controller.registerDriver(refused);
   controller.selectDriver("sandbox", refused.id);
   await assert.rejects(
-    controller.deployAgent("principal-admin", target, resolveApprovedDevelopmentHarness),
+    controller.deployAgent(
+      "principal-admin",
+      { ...target, development: true },
+      resolveApprovedDevelopmentHarness,
+    ),
     { name: "ConfigurationHarnessError", message: reason },
   );
   assert.deepEqual(
@@ -1307,7 +1476,7 @@ test("Sandbox Drivers without an Agent configuration hook preserve the admitted 
 
   const revision = await controller.deployAgent(
     "principal-admin",
-    target,
+    { ...target, development: true },
     resolveApprovedDevelopmentHarness,
   );
 
@@ -1365,7 +1534,11 @@ for (const { title, implementation, namespaceName, agentName, configureAgent, me
     );
 
     await assert.rejects(
-      controller.deployAgent("principal-admin", target, resolveApprovedDevelopmentHarness),
+      controller.deployAgent(
+        "principal-admin",
+        { ...target, development: true },
+        resolveApprovedDevelopmentHarness,
+      ),
       { name: "ScopeViolationError", message },
     );
     assert.deepEqual(
@@ -1393,7 +1566,7 @@ for (const facets of [["networking"], ["filesystem"], ["process"], ["networking"
     // A provider's declared subset is sufficient to admit and persist a revision.
     const revision = await controller.deployAgent(
       "principal-admin",
-      target,
+      { ...target, development: true },
       resolveApprovedDevelopmentHarness,
     );
     assert.equal(revision.sandboxDriverId, sandbox.id);
@@ -1438,7 +1611,7 @@ test("dedicated native OpenClaw with the pinned runtime requires a full-facet pr
 
     const deployment = controller.deployAgent(
       "principal-admin",
-      target,
+      { ...target, development: true },
       resolveApprovedDevelopmentHarness,
     );
     if (refusal === undefined) {
@@ -1457,56 +1630,54 @@ test("dedicated native OpenClaw with the pinned runtime requires a full-facet pr
   }
 });
 
-async function createDedicatedNativeAgentWithUngrantedSecret(
-  controller: OpenClawController,
-  name: string,
-) {
-  const namespace = await controller.createNamespace("principal-admin", { name });
-  await controller.handleNamespaceLifecycle("principal-admin", namespace.id, "ready");
-  const configuration = await createConfiguration(controller, namespace.id, {
-    agents: {
-      defaults: {
-        model: "openai/gpt-5",
-        models: { "openai/gpt-5": { agentRuntime: { id: "openclaw" } } },
-      },
-    },
-  });
-  const agent = await controller.createAgent("principal-admin", {
-    namespaceId: namespace.id,
-    name,
-    configurationId: configuration.id,
-    executionMode: "dedicated",
-  });
-  // Bind a Harness Secret without granting the Agent service principal operate on it.
-  const secret = await controller.createSecret("principal-admin", {
-    namespaceId: namespace.id,
-    name: `harness-key-${agent.id}`,
-    value: "synthetic-lifecycle-key",
-  });
-  await controller.updateAgent("principal-admin", {
-    namespaceId: namespace.id,
-    agentId: agent.id,
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
-  return { namespace, agent, secret };
-}
-
 test("deploy refuses for the Agent service principal's missing grant without naming the principal", async () => {
-  const { controller } = createController();
-  const sandbox = createSandboxDriver();
-  controller.registerDriver(sandbox);
-  controller.selectDriver("sandbox", sandbox.id);
-  const { namespace, agent, secret } = await createDedicatedNativeAgentWithUngrantedSecret(
-    controller,
-    "Ungranted Agent principal",
+  const state = new InMemoryPlatformState();
+  const { controller } = createController(undefined, {
+    state,
+    gatewayStartupSourceDelivery: () => true,
+  });
+  const admin = "principal-admin";
+  await ensureStaticTokenService(controller, state);
+  const namespace = await controller.createNamespace(admin, { name: "Ungranted Agent principal" });
+  await controller.handleNamespaceLifecycle(admin, namespace.id, "ready");
+  const audit = new AuditEventFactory();
+  const source = await controller.createManagedCredentialSource(
+    admin,
+    namespace.id,
+    {
+      name: "Key",
+      type: "static",
+      lifecycleConfig: { settings: {} },
+      secret: "synthetic-lifecycle-key",
+    },
+    (resource, phase) =>
+      audit.create({
+        installationId: installation.id,
+        namespaceId: namespace.id,
+        actorId: admin,
+        action: "openclaw.credential_sources.create",
+        resource,
+        ...(phase === undefined ? {} : { details: { phase } }),
+      }),
   );
+  const configuration = await controller.createConfiguration(admin, {
+    namespaceId: namespace.id,
+    kind: "agent",
+    values: { hooks: { token: "${GW_HOOK_TOKEN}" } },
+    secretBindings: { GW_HOOK_TOKEN: { source: source.ref } },
+  });
+  const agent = await controller.createAgent(admin, {
+    namespaceId: namespace.id,
+    name: "Ungranted",
+    configurationId: configuration.id,
+    harnessAuth: { method: "runtime" },
+  });
 
   let refusal: unknown;
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     (error) => {
@@ -1519,16 +1690,23 @@ test("deploy refuses for the Agent service principal's missing grant without nam
   assert.equal(refusal.principalId, agent.servicePrincipalId);
   assert.deepEqual(refusal.authorization, {
     action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    resource: source.ref,
   });
-  // This caller holds Secret operate but not Secret read, so the answer names no Secret; without
+  // This caller holds Source operate but lacks read, so the answer omits the Source ID; without
   // the request's Agent ID it names no Agent, and it never names the principal (finding 2592).
   assert.equal(refusal.agentId, agent.id);
   assert.equal(refusal.callerMayReadResource, false);
   const failure = requestFailure(refusal);
   assert.equal(failure.status, 403);
   assert.equal(failure.code, "FORBIDDEN");
-  assert.equal(failure.message, agentPrincipalDenied("This Agent", "one of its bound Secrets"));
+  assert.equal(
+    failure.message,
+    agentPrincipalDenied(
+      "This Agent",
+      "one of its bound CredentialSources",
+      "CredentialSource operate",
+    ),
+  );
   // The refused deploy records no revision.
   assert.deepEqual(
     await controller.transact((state) => state.revisions.listRevisions(namespace.id, agent.id)),
@@ -1588,7 +1766,7 @@ test("selected Sandbox Drivers fail closed for embedded Agents regardless of dec
     await assert.rejects(
       controller.deployAgent(
         "principal-admin",
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       { name: "ConfigurationHarnessError", message },
@@ -1640,7 +1818,7 @@ test("configuration updates and admission reject unauthorized or foreign exact A
   await assert.rejects(
     controller.deployAgent(
       "principal-unbound",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     AuthorizationDeniedError,
@@ -1667,7 +1845,7 @@ test("the one-shot lifecycle harness gates deployment and tombstones an empty Na
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     NamespaceNotReadyError,
@@ -1679,7 +1857,7 @@ test("the one-shot lifecycle harness gates deployment and tombstones an empty Na
     (
       await controller.deployAgent(
         "principal-admin",
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       )
     ).agentId,
@@ -1743,6 +1921,249 @@ test("the one-shot lifecycle harness gates deployment and tombstones an empty Na
         event.details?.computeDriverId === "compute-driver-a",
     ),
   );
+});
+
+test("Namespace cleanup waits for the original store and Compute claim after partial setup", async () => {
+  const { controller, compute, calls } = createController();
+  let store = "original";
+  let claimed = true;
+  const removed: string[] = [];
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+    ...(!claimed && { skipParticipantCleanup: true as const }),
+  });
+  const hooks: NamespaceLifecycleHooks = {
+    async cleanupIdentity() {
+      return store;
+    },
+    async ensureNamespace({ namespace }) {
+      // A write may have landed before the participant reported success.
+      return { namespaceId: namespace.id, namespaceReady: false };
+    },
+    async deleteNamespace({ namespace }) {
+      assert.equal(Object.hasOwn(namespace, "cleanupOwner"), false);
+      removed.push(store);
+      return { namespaceId: namespace.id, namespaceDeleted: true };
+    },
+  };
+  const sandbox = Object.assign(createSandboxDriver(), { namespaceLifecycleHooks: hooks });
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+  const { id } = await controller.createNamespace("principal-admin", { name: "Interrupted setup" });
+  await controller.handleNamespaceLifecycle("principal-admin", id, "ready");
+  await controller.deleteNamespace("principal-admin", id);
+  const cleanup = () => controller.handleNamespaceLifecycle("principal-admin", id, "deleted");
+
+  store = "replacement";
+  await cleanup();
+  store = "original";
+  claimed = false;
+  await cleanup();
+  assert.deepEqual(removed, []);
+  assert.equal(calls.deleteNamespace, 0);
+
+  claimed = true;
+  await cleanup();
+  assert.deepEqual(removed, ["original"]);
+  assert.equal(calls.deleteNamespace, 1);
+});
+
+test("the one-shot lifecycle harness skips participant cleanup only for a never-ready Namespace it owns", async () => {
+  const { controller, compute, calls } = createController();
+  // Compute reports a claimed, eligible backing namespace so OCC alone decides to skip.
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+  });
+  const effects: string[] = [];
+  let participantEnsureFails = false;
+  // Driver-visible contexts must carry only the public Namespace shape, never persistence facts.
+  const assertPublicNamespace = (target: Readonly<Namespace>) => {
+    assert.equal(Object.hasOwn(target, "participantsRan"), false);
+    assert.equal(Object.hasOwn(target, "deletedAt"), false);
+  };
+  const hooks: NamespaceLifecycleHooks = {
+    async ensureNamespace({ namespace: target }) {
+      return participantEnsureFails
+        ? { namespaceId: target.id, namespaceReady: false, failure: "retryable" }
+        : { namespaceId: target.id, namespaceReady: true };
+    },
+    async deleteNamespace({ namespace: target }) {
+      assertPublicNamespace(target);
+      effects.push("sandbox");
+      return { namespaceId: target.id, namespaceDeleted: true };
+    },
+  };
+  const sandbox = Object.assign(createSandboxDriver(), { namespaceLifecycleHooks: hooks });
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+
+  // A Namespace deleted while still provisioning never reached ready, so it owns no tenant
+  // resources a participant could clean up. The one-shot path must derive that from its row.
+  const neverReady = await controller.createNamespace("principal-admin", {
+    name: "Never ready tenant",
+  });
+  assert.equal(
+    (await controller.deleteNamespace("principal-admin", neverReady.id)).status,
+    "deleting",
+  );
+  const tombstoned = await controller.handleNamespaceLifecycle(
+    "principal-admin",
+    neverReady.id,
+    "deleted",
+  );
+  assert.equal(tombstoned?.status, "deleting");
+  assert.deepEqual(effects, [], "participant cleanup must not run for a never-ready Namespace");
+  assert.equal(calls.deleteNamespace, 1);
+  await assert.rejects(
+    controller.getNamespace("principal-admin", neverReady.id),
+    ScopeViolationError,
+  );
+
+  // Compute completed its ensure but the participant ensure then failed: the Namespace never
+  // reached ready, yet participant effects may exist, so deletion keeps participant cleanup.
+  participantEnsureFails = true;
+  const computeCompleted = await controller.createNamespace("principal-admin", {
+    name: "Compute completed tenant",
+  });
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", computeCompleted.id, "ready"))
+      ?.status,
+    "provisioning",
+  );
+  participantEnsureFails = false;
+  assert.equal(
+    (await controller.deleteNamespace("principal-admin", computeCompleted.id)).status,
+    "deleting",
+  );
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", computeCompleted.id, "deleted"))
+      ?.status,
+    "deleting",
+  );
+  assert.deepEqual(
+    effects,
+    ["sandbox"],
+    "a Namespace whose participants ran keeps participant cleanup even without reaching ready",
+  );
+  assert.equal(calls.deleteNamespace, 2);
+
+  // The same one-shot path keeps the cleanup-before-teardown ordering once a Namespace was ready.
+  const ready = await controller.createNamespace("principal-admin", { name: "Ready tenant" });
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", ready.id, "ready"))?.status,
+    "ready",
+  );
+  assert.equal((await controller.deleteNamespace("principal-admin", ready.id)).status, "deleting");
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", ready.id, "deleted"))?.status,
+    "deleting",
+  );
+  assert.deepEqual(effects, ["sandbox", "sandbox"], "a ready Namespace keeps participant cleanup");
+  assert.equal(calls.deleteNamespace, 3);
+
+  const audits = await controller.transact((state) => state.audit.list());
+  // Both entry points write the same audit field for the skip, so one query covers them.
+  const skipped = (namespaceId: string) =>
+    audits
+      .filter(
+        (event) =>
+          event.namespaceId === namespaceId &&
+          event.action === "openclaw.namespaces.lifecycle.delete" &&
+          event.details?.participantCleanupSkipped !== undefined,
+      )
+      .map((event) => event.details?.participantCleanupSkipped);
+  assert.deepEqual(skipped(neverReady.id), ["never-ready"]);
+  assert.deepEqual(skipped(computeCompleted.id), []);
+  assert.deepEqual(skipped(ready.id), []);
+});
+
+test("a concurrent delete between Compute ensure and participants stops one-shot setup", async () => {
+  const { controller, compute, calls } = createController();
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+  });
+  const effects: string[] = [];
+  let participantEnsureCalls = 0;
+  const hooks: NamespaceLifecycleHooks = {
+    async ensureNamespace({ namespace: target }) {
+      participantEnsureCalls += 1;
+      effects.push("sandbox-ensure");
+      return { namespaceId: target.id, namespaceReady: true };
+    },
+    async deleteNamespace({ namespace: target }) {
+      effects.push("sandbox");
+      return { namespaceId: target.id, namespaceDeleted: true };
+    },
+  };
+  const sandbox = Object.assign(createSandboxDriver(), { namespaceLifecycleHooks: hooks });
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+  const namespace = await controller.createNamespace("principal-admin", { name: "Racing tenant" });
+  // The DELETE lands after Compute's ensure completes but before participants observe.
+  compute.ensureNamespace = async (target) => {
+    await controller.deleteNamespace("principal-admin", target.id);
+    return { namespaceId: target.id, namespaceReady: true };
+  };
+  await assert.rejects(
+    controller.handleNamespaceLifecycle("principal-admin", namespace.id, "ready"),
+    { name: "NamespaceSetupSupersededError" },
+  );
+  assert.equal(
+    participantEnsureCalls,
+    0,
+    "participants must not provision into a deleting Namespace",
+  );
+  const record = await controller.transact((state) =>
+    state.namespaces.findNamespaceRecord(namespace.id),
+  );
+  assert.equal(record?.status, "deleting");
+  // Participants never ran, so teardown skips their cleanup and goes straight to Compute.
+  assert.equal(record?.participantsRan, false);
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", namespace.id, "deleted"))?.status,
+    "deleting",
+  );
+  assert.deepEqual(effects, []);
+  assert.equal(calls.deleteNamespace, 1);
+});
+
+test("the one-shot delete audit keeps only a bounded printable Driver reason", async () => {
+  const { controller, compute } = createController();
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+  });
+  const cases = [
+    { reason: "Namespace cleanup failed.", kept: true },
+    // An unpaired code point such as NUL serializes to a jsonb-invalid escape; the one-shot
+    // path must drop the whole reason so the audit insert cannot fail the delete transaction.
+    { reason: `bad${String.fromCharCode(0)}reason`, kept: false },
+    { reason: "x".repeat(257), kept: false },
+  ];
+  for (const { reason, kept } of cases) {
+    const namespace = await controller.createNamespace("principal-admin", {
+      name: `Reason ${randomUUID()}`,
+    });
+    await controller.deleteNamespace("principal-admin", namespace.id);
+    compute.deleteNamespace = async (target) => ({
+      namespaceId: target.id,
+      namespaceDeleted: false,
+      failure: "permanent",
+      reason,
+    });
+    await controller.handleNamespaceLifecycle("principal-admin", namespace.id, "deleted");
+    const audit = (await controller.transact((state) => state.audit.list())).find(
+      (event) =>
+        event.namespaceId === namespace.id &&
+        event.action === "openclaw.namespaces.lifecycle.delete" &&
+        event.details?.namespaceDeleted !== undefined,
+    );
+    assert.ok(audit);
+    assert.equal(audit.details?.reason, kept ? reason : undefined);
+  }
 });
 
 test("incomplete and permanent lifecycle results preserve fail-closed Namespace status", async () => {
@@ -1971,7 +2392,6 @@ test("two Namespace tenants cannot create or deploy each other's Agents", async 
     id: "role-tenant-b",
     namespaceId: "ns_00000000-0000-4000-8000-000000000002",
     permissions: [
-      { action: "operate", resourceKind: "secret" },
       { action: "create", resourceKind: "configuration" },
       { action: "read", resourceKind: "configuration" },
       { action: "create", resourceKind: "agent" },
@@ -2041,7 +2461,7 @@ test("two Namespace tenants cannot create or deploy each other's Agents", async 
   await bindHarnessAuth(controller, agentB);
   const revisionB = await controller.deployAgent(
     "principal-tenant-b",
-    { namespaceId: namespaceB.id, agentId: agentB.id },
+    { development: true, namespaceId: namespaceB.id, agentId: agentB.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(revisionB.namespaceId, namespaceB.id);
@@ -2051,7 +2471,7 @@ test("two Namespace tenants cannot create or deploy each other's Agents", async 
   await assert.rejects(
     controller.deployAgent(
       "principal-tenant-b",
-      { namespaceId: namespaceB.id, agentId: agentA.id },
+      { development: true, namespaceId: namespaceB.id, agentId: agentA.id },
       resolveApprovedDevelopmentHarness,
     ),
     ScopeViolationError,
