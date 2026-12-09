@@ -8,9 +8,9 @@ a saved Agent with synthetic credentials and recovery to Restricted in isolation
 Start at Restricted. Before Baseline, verify that only the trusted `box-workload`
 launcher can unmask outer `/proc` and that it restores masks before Agent startup.
 
-Identify all serving API servers before installation. Require trusted
+Before installation, identify every serving API server and verify trusted
 [EKS audit events](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html)
-from each before cutover.
+from each. Recheck before cutover.
 
 ## 1. Prepare AWS and node infrastructure
 
