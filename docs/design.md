@@ -105,7 +105,9 @@ These approved requirements are not established by the implemented architecture:
 
 Dedicated OpenClaw MCP tools can require human approval for native Gateway-dispatched
 calls; scripts using the credential directly are outside that approval boundary.
-Agent and Plugin Directories, broader plugin approval workflows, audit export and retention, Budgets, and Routers remain future work. Existing logging
+Agent and Plugin Directories, broader plugin approval workflows, Budgets, and Routers remain future work.
+OCC supports [audit retention](guides/topics/audit-log.md) and optional
+[export of approved Agent audit metadata](guides/topics/audit-export.md). Existing logging
 and metrics integrations have their own [operational contracts](guides/observability.md).
 
 ## Control Plane

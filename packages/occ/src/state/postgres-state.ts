@@ -806,21 +806,33 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   auditOtlpOutbox(installationId: string, destinationId: string) {
-    return createPostgresAuditOtlp(this.pool, installationId, destinationId);
-  }
-
-  async prepareAuditOtlp(
-    unit: PlatformUnitOfWork,
-    claim: AuditOtlpClaim,
-    destinationId: string,
-    ids: readonly string[],
-  ) {
-    return prepareAuditOtlp(
-      (statement, values) => this.queryInTransaction(unit, statement, values),
-      claim,
-      destinationId,
-      ids,
-    );
+    const prepare = (
+      claim: AuditOtlpClaim,
+      ids: readonly string[],
+      authorize: () => Promise<boolean>,
+    ) =>
+      this.transactWithNativeIAMAuthority(installationId, "read", async (unit) => {
+        const query = this.queryInTransaction.bind(this, unit);
+        const { namespaceId, agentId } = claim;
+        await boundAgentAuditTransaction(query);
+        // Check before locking resources, then again under the policy lock.
+        if (
+          !(await authorize()) ||
+          !(await holdAgentAuditResource(
+            query,
+            installationId,
+            namespaceId,
+            agentId,
+            "evidence",
+          )) ||
+          (await agentAuditHistoryCoverage(query, namespaceId, agentId)) === "legacy_incomplete" ||
+          !(await authorize())
+        ) {
+          return [];
+        }
+        return prepareAuditOtlp(query, claim, destinationId, ids);
+      });
+    return { ...createPostgresAuditOtlp(this.pool, installationId, destinationId), prepare };
   }
 
   async holdNativeIAMPolicyForRead(unit: PlatformUnitOfWork, installationId: string) {

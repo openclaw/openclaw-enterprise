@@ -1,22 +1,26 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID, X509Certificate } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { createServer } from "node:https";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
 
-import { loadAuditOtlpCollector } from "../../apps/controller/src/worker/audit-otlp-collector.ts";
+import { createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
+import {
+  loadAuditOtlpCollector,
+  type AuditOtlpCollector,
+} from "../../apps/controller/src/worker/audit-otlp-collector.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import type { AuditEvent } from "../../packages/contracts/src/index.ts";
 import { appendAuditRows } from "../../packages/occ/src/state/postgres-audit-delivery.ts";
-import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
+import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
+import { selfSigned } from "../helpers/certificates.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { captureLogs } from "./common-logging-output.ts";
 
 const migrationUrl = process.env.OCC_TEST_AUDIT_OTLP_MIGRATION_DATABASE_URL;
 const options = {
@@ -25,44 +29,19 @@ const options = {
 };
 const token = "synthetic-collector-bearer";
 const authSecret = "postgres-otlp-synthetic-fixture-auth-secret";
-let bootstrap: Promise<unknown> | undefined;
 const protectedText = "synthetic protected prompt and tool output";
 
 type Receipt = { readonly ids: string[]; readonly body: string; readonly receivedAt: number };
 
 async function receiver(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), "occ-audit-otlp-"));
-  t.after(() => rm(dir, { force: true, recursive: true }));
-  const ca = join(dir, "cert.pem");
-  const key = join(dir, "key.pem");
+  const dir = await privateBootstrapDirectory(t, "occ-audit-otlp-");
+  const { cert, key, certPath } = await selfSigned(dir, { subjectAltName: "DNS:localhost" });
   const tokenFile = join(dir, "token");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=DNS:localhost",
-      "-keyout",
-      key,
-      "-out",
-      ca,
-    ],
-    { stdio: "ignore" },
-  );
   await writeFile(tokenFile, token, { mode: 0o600 });
   const receipts: Receipt[] = [];
   let reply = (_receipt: Receipt, response: ServerResponse) =>
     response.writeHead(200, { "content-type": "application/json" }).end("{}");
-  const cert = await readFile(ca);
-  const server = createServer({ cert, key: await readFile(key) }, (request, response) => {
+  const server = createServer({ cert, key }, (request, response) => {
     if (
       request.method !== "POST" ||
       request.url !== "/v1/logs" ||
@@ -98,7 +77,7 @@ async function receiver(t: TestContext) {
   const settings = {
     OCC_AUDIT_OTLP_ENDPOINT: endpoint,
     OCC_AUDIT_OTLP_TOKEN_FILE: tokenFile,
-    OCC_AUDIT_OTLP_CA_FILE: ca,
+    OCC_AUDIT_OTLP_CA_FILE: certPath,
     OCC_AUDIT_OTLP_CERT_SHA256: new X509Certificate(cert).fingerprint256
       .replaceAll(":", "")
       .toLowerCase(),
@@ -117,15 +96,6 @@ async function receiver(t: TestContext) {
 
 async function fixture(t: TestContext) {
   assert.ok(databaseUrl);
-  bootstrap ??= ensureDevelopmentBootstrap(t, {
-    databaseUrl,
-    email: "postgres-admin@openclaw.local",
-    password: "postgres-development-password",
-    authSecret,
-    installationName: "Audit OTLP PostgreSQL test",
-    inProcess: true,
-  });
-  await bootstrap;
   const app = await createPostgresAgentApp(t, {
     label: "audit-otlp",
     authSecret,
@@ -133,23 +103,14 @@ async function fixture(t: TestContext) {
   });
   const { agent, namespace, revision } = await app.deployAgent("Audit export");
   const installationId = app.controller.installation.id;
-  const deployWorker = createControllerWorker({
-    pool: new pg.Pool({ connectionString: databaseUrl }),
-    mode: "development",
-    computeDriver: app.computeDriver,
-    emit() {},
-  });
-  try {
-    await deployWorker.start();
-    await waitUntil(
-      "Agent activation",
-      async () =>
-        (await app.pool.query("SELECT active_revision_id FROM occ.agents WHERE id=$1", [agent.id]))
-          .rows[0]?.active_revision_id === revision.id,
-    );
-  } finally {
-    await deployWorker.stop();
-  }
+  const deployWorker = await worker(t, app);
+  await waitUntil(
+    "Agent activation",
+    async () =>
+      (await app.pool.query("SELECT active_revision_id FROM occ.agents WHERE id=$1", [agent.id]))
+        .rows[0]?.active_revision_id === revision.id,
+  );
+  await deployWorker.stop();
   await waitUntil(
     "deployment audit drain before export approval",
     () => app.state.auditDelivery.health().queuedEvents === 0,
@@ -214,14 +175,14 @@ function migratorUrl() {
 
 async function worker(
   t: TestContext,
-  app: Awaited<ReturnType<typeof fixture>>,
-  collector: Awaited<ReturnType<typeof receiver>>["collector"],
+  app: Awaited<ReturnType<typeof createPostgresAgentApp>>,
+  collector?: AuditOtlpCollector,
   emit: (event: Readonly<Record<string, unknown>>) => void = () => {},
 ) {
   const instance = createControllerWorker({
     pool: new pg.Pool({ connectionString: databaseUrl }),
     mode: "development",
-    auditOtlp: collector,
+    ...(collector && { auditOtlp: collector }),
     computeDriver: app.computeDriver,
     emit,
   });
@@ -254,6 +215,9 @@ test(
     for (const endpoint of [
       "http://localhost/v1/logs",
       "https://localhost/v1/logs?other=1",
+      "https://localhost/v1/logs?",
+      "https://localhost/v1/logs#",
+      "https://localhost:0/v1/logs",
       "https://127.0.0.1/v1/logs",
     ]) {
       await assert.rejects(
@@ -304,20 +268,27 @@ test(
         resource: { kind: "agent_revision", id: revision.id, namespaceId: namespace.id },
       });
       const unknown = app.event({ action: "synthetic.user.supplied.action" });
+      // A fallback owner in details can queue a reference, but cannot prove
+      // ownership of a revision when the worker prepares the disclosure.
+      const missingRevision = app.event({
+        action: "openclaw.agents.deploy",
+        resource: { kind: "agent_revision", id: `rev_${randomUUID()}`, namespaceId: namespace.id },
+        details: { agentId: agent.id },
+      });
       const otherAgent = app.event({
         resource: { kind: "agent", id: `agt_${randomUUID()}`, namespaceId: namespace.id },
       });
-      await writeBulk(pool, [exact, unknown, otherAgent]);
+      await writeBulk(pool, [exact, unknown, otherAgent, missingRevision]);
       await writeBulk(pool, [exact, unknown]);
-      const eligible = (await pending(pool)).filter((id) => id !== unknown.id);
+      const queued = await pending(pool);
+      assert.ok(queued.includes(missingRevision.id));
+      const eligible = queued.filter((id) => id !== unknown.id && id !== missingRevision.id);
       assert.equal(eligible.length, 2);
       assert.ok(eligible.includes(exact.id));
-      const diagnosticCodes = new Set<unknown>();
-      const observe = (event: Readonly<Record<string, unknown>>) => {
-        if (event.event === "audit.otlp_health" && event.code !== undefined) {
-          diagnosticCodes.add(event.code);
-        }
-      };
+      const { logger, lines } = captureLogs("occ-worker", "warn");
+      const observe = createWorkerLogEmitter(logger);
+      const reported = (code: string) =>
+        lines.some((line) => line.event === "audit.otlp_health" && line.code === code);
       const first = await worker(t, app, collector, observe);
       const second = await worker(t, app, collector);
       await waitUntil(
@@ -365,6 +336,32 @@ test(
       assert.ok(accepted.receivedAt - timedOut.receivedAt >= 9_000);
 
       await second.stop();
+      // OTLP uses partialSuccess with zero rejections for an accepted batch
+      // with a warning. The receiver's free-form text stays out of diagnostics.
+      const warning = app.event();
+      const previous = (await pool.query("SELECT * FROM occ.audit_otlp_health")).rows[0];
+      respond((_receipt, response) =>
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(
+            '{"partialSuccess":{"rejectedLogRecords":"0","errorMessage":"synthetic receiver detail"}}',
+          ),
+      );
+      await writeBulk(pool, [warning]);
+      await waitUntil(
+        "the accepted batch with a warning to settle",
+        async () =>
+          receipts.some(({ ids }) => ids.includes(warning.id)) && !(await pending(pool)).length,
+      );
+      const warned = (await pool.query("SELECT * FROM occ.audit_otlp_health")).rows[0];
+      assert.equal(warned.failed_requests, previous.failed_requests);
+      assert.ok(warned.latest_acceptance > previous.latest_acceptance);
+      await waitUntil("the sanitized Collector warning", () =>
+        reported("AUDIT_OTLP_COLLECTOR_WARNING"),
+      );
+      assert.ok(!JSON.stringify(lines).includes("synthetic receiver detail"));
+      assert.ok(!reported("AUDIT_OTLP_PARTIAL_REJECTION"));
+
       const partial = [app.event(), app.event()];
       const beforePartial = receipts.length;
       respond((_receipt, response) =>
@@ -379,7 +376,7 @@ test(
         "partial rejection to settle without replay",
         async () =>
           receipts.length > beforePartial &&
-          diagnosticCodes.has("AUDIT_OTLP_PARTIAL_REJECTION") &&
+          reported("AUDIT_OTLP_PARTIAL_REJECTION") &&
           !(await pending(pool)).length,
       );
       assert.deepEqual(
@@ -453,8 +450,7 @@ test(
       const pinned = await worker(t, app, wrongPin, observe);
       await waitUntil(
         "the mismatched TLS certificate to reject before any HTTP body",
-        async () =>
-          diagnosticCodes.has("AUDIT_OTLP_PERMANENT_REJECTION") && !(await pending(pool)).length,
+        async () => reported("AUDIT_OTLP_PERMANENT_REJECTION") && !(await pending(pool)).length,
       );
       assert.equal(
         receipts.some(({ ids }) => ids.includes(refused.id) || ids.includes(blocked.id)),
@@ -474,6 +470,12 @@ test(
     const app = await fixture(t);
     const { collector, receipts, respond } = await receiver(t);
     const { pool, installationId, namespace, state } = app;
+    const retainOneDay = () =>
+      pool.query(
+        `INSERT INTO occ.audit_metadata_retention_policy
+         (installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')`,
+        [installationId, randomUUID()],
+      );
     await withPool(owned, async (migrator: pg.Pool) => {
       await app.approve(migrator, collector.destinationId);
       const stale = app.event({ occurredAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
@@ -496,11 +498,7 @@ test(
 
       // Both rows were eligible when first sent. The stricter current policy
       // cancels the expired row even before the storage lifecycle sweeps it.
-      await pool.query(
-        `INSERT INTO occ.audit_metadata_retention_policy
-      (installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')`,
-        [installationId, randomUUID()],
-      );
+      await retainOneDay();
       await app.revoke();
       await pool.query("UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp()");
       const restarted = await worker(t, app, collector);
@@ -521,11 +519,7 @@ test(
         installationId,
       ]);
       await writeBulk(pool, [expiryOnly]);
-      await pool.query(
-        `INSERT INTO occ.audit_metadata_retention_policy
-      (installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')`,
-        [installationId, randomUUID()],
-      );
+      await retainOneDay();
       const expiry = await worker(t, app, collector);
       await waitUntil(
         "eligibility recheck to discard expired work before cleanup",
@@ -548,11 +542,7 @@ test(
       await waitUntil("the request to reach the stalling receiver", () =>
         receipts.some(({ ids }) => ids.includes(inFlight.id)),
       );
-      await pool.query(
-        `INSERT INTO occ.audit_metadata_retention_policy
-      (installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')`,
-        [installationId, randomUUID()],
-      );
+      await retainOneDay();
       const short = await pool.connect();
       try {
         await short.query("BEGIN");
@@ -624,6 +614,28 @@ test(
       await app.approve(migrator, collector.destinationId);
       const outbox = state.auditOtlpOutbox(installationId, collector.destinationId);
       const beforeOverflow = await outbox.health();
+      // Concurrent writers must not choose a slot that another transaction
+      // filled after the first writer took its statement snapshot.
+      const concurrent = Array.from({ length: 6 }, () =>
+        Array.from({ length: 32 }, () => app.event()),
+      );
+      await Promise.all(
+        concurrent.map(async (events) => {
+          for (const event of events) {
+            await writeBulk(pool, [event]);
+          }
+        }),
+      );
+      assert.deepEqual(
+        await pending(pool),
+        concurrent
+          .flat()
+          .map(({ id }) => id)
+          .sort(),
+      );
+      await migrator.query("DELETE FROM occ.audit_otlp_approvals");
+      await app.approve(migrator, collector.destinationId);
+
       const overflow = Array.from({ length: 4098 }, () => app.event());
       await writeBulk(pool, overflow);
       assert.equal((await pending(pool)).length, 4096);

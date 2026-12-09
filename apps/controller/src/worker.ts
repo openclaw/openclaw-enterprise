@@ -54,7 +54,6 @@ import { isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AuditOtlpClaim } from "@openclaw-enterprise/occ";
 import type { AuditOtlpCollector } from "./worker/audit-otlp-collector.ts";
 import { runAuditOtlp } from "./worker/audit-otlp.ts";
 import {
@@ -1629,11 +1628,6 @@ export class ControllerWorker {
     if (this.iam.capability !== "iam" || this.iam.id !== this.iamDriverId) {
       throw new Error("The selected IAM Driver is unavailable.");
     }
-    this.auditOtlp =
-      options.auditOtlp !== undefined &&
-      NativeIAMDriver.usesStateForAuthorization(this.iam, this.iam.authorize, this.state)
-        ? options.auditOtlp
-        : undefined;
     const computeDriver = drivers === undefined ? options.computeDriver : drivers.computeDriver;
     if (computeDriver === undefined) {
       throw new Error("The selected Compute Driver must be explicitly provided.");
@@ -1702,8 +1696,13 @@ export class ControllerWorker {
       ((event) => {
         process.stdout.write(`${JSON.stringify(event)}\n`);
       });
-    if (options.auditOtlp !== undefined && this.auditOtlp === undefined) {
+    if (
+      options.auditOtlp &&
+      !NativeIAMDriver.usesStateForAuthorization(this.iam, this.iam.authorize, this.state)
+    ) {
       this.emit({ event: "audit.otlp_health", code: "AUDIT_OTLP_AUTHORITY_UNSUPPORTED" });
+    } else {
+      this.auditOtlp = options.auditOtlp;
     }
     this.onHealthy = options.onHealthy;
     this.healthClock = options.healthClock ?? (() => performance.now());
@@ -1900,8 +1899,14 @@ export class ControllerWorker {
       this.auditOtlpLoop = runAuditOtlp({
         outbox: this.state.auditOtlpOutbox(installation.id, collector.destinationId),
         collector,
-        authorize: (claim) => this.auditExportAllowed(claim),
-        prepare: (claim, ids) => this.prepareAuditExport(claim, ids, collector.destinationId),
+        authorize: async ({ principalId, agentId, namespaceId }) => {
+          const decision = await this.iamDecision(this.iam, {
+            principalId,
+            action: "read_audit",
+            resource: { kind: "agent", id: agentId, namespaceId },
+          });
+          return decision.allowed;
+        },
         emit: this.emit,
         signal: this.abort.signal,
       });
@@ -2101,44 +2106,6 @@ export class ControllerWorker {
       .finally(() => {
         this.pendingProgress = false;
       });
-  }
-
-  private async auditExportAllowed(claim: AuditOtlpClaim) {
-    return (
-      await this.iamDecision(this.iam, {
-        principalId: claim.principalId,
-        action: "read_audit",
-        resource: { kind: "agent", id: claim.agentId, namespaceId: claim.namespaceId },
-      })
-    ).allowed;
-  }
-
-  private prepareAuditExport(claim: AuditOtlpClaim, ids: readonly string[], destinationId: string) {
-    return this.state.transactWithNativeIAMAuthority(claim.installationId, "read", async (unit) => {
-      await this.state.boundAgentAuditTransaction(unit);
-      if (
-        !(await this.auditExportAllowed(claim)) ||
-        !(await this.state.holdAgentAuditResource(
-          unit,
-          claim.installationId,
-          claim.namespaceId,
-          claim.agentId,
-          "evidence",
-        ))
-      ) {
-        return [];
-      }
-      if (
-        (await this.state.agentAuditHistoryCoverage(unit, claim.namespaceId, claim.agentId)) ===
-        "legacy_incomplete"
-      ) {
-        return [];
-      }
-      if (!(await this.auditExportAllowed(claim))) {
-        return [];
-      }
-      return this.state.prepareAuditOtlp(unit, claim, destinationId, ids);
-    });
   }
 
   private async expireAuthenticationStates(controller: OpenClawController): Promise<void> {

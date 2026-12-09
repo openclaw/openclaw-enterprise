@@ -1,15 +1,18 @@
-import { createHash } from "node:crypto";
 import { lookup } from "node:dns";
 import { readFile } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
 import { isAbsolute } from "node:path";
+import { Readable } from "node:stream";
 import { checkServerIdentity, type TLSSocket } from "node:tls";
+import { asRecord, readCappedBody, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { readPublicCaBundle } from "../composition/installation-config.ts";
 
 interface Accepted {
   readonly status: "accepted";
+  readonly warning?: boolean;
 }
 interface Rejected {
   readonly status: "rejected";
@@ -35,7 +38,7 @@ export interface AuditOtlpCollector {
   ): Promise<CollectorResult>;
 }
 
-const RESPONSE_LIMIT = 16_384;
+const UNCONFIRMED: Rejected = { status: "rejected", count: 0, reason: "unconfirmed" };
 const RETRYABLE = new Set([429, 502, 503, 504]);
 const blockedAddresses = new BlockList();
 blockedAddresses.addSubnet("0.0.0.0", 8);
@@ -49,45 +52,65 @@ blockedAddresses.addSubnet("ff00::", 8, "ipv6");
 
 function retryDelay(value: string | undefined) {
   if (value === undefined) {
-    return undefined;
+    return 0;
   }
   const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-  return Number.isFinite(ms) ? Math.min(300_000, Math.max(0, ms)) : undefined;
+  return Number.isFinite(ms) ? Math.min(300_000, Math.max(0, ms)) : 0;
 }
 
-function responseResult(body: string, count: number): CollectorResult {
+async function responseResult(response: IncomingMessage, count: number): Promise<CollectorResult> {
   try {
-    const value: unknown = JSON.parse(body);
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
+    const status = response.statusCode ?? 0;
+    if (RETRYABLE.has(status)) {
+      return {
+        status: "retry",
+        ambiguous: status === 502 || status === 504,
+        delayMs: retryDelay(response.headers["retry-after"]),
+      };
+    }
+    if (status !== 200) {
+      return { status: "rejected", count, reason: "permanent" };
+    }
+    const mediaType = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+    if (mediaType !== "application/json") {
+      return UNCONFIRMED;
+    }
+    const body = await readCappedBody(Readable.toWeb(response), 16_384);
+    if (!body) {
+      return UNCONFIRMED;
+    }
+    const value = asRecord(JSON.parse(body.toString("utf8")));
+    if (!value) {
       return { status: "retry", ambiguous: true };
     }
     if (!("partialSuccess" in value)) {
-      // OTLP JSON consumers ignore unknown fields.
       return { status: "accepted" };
     }
-    // OTLP forbids retry on any partial success response. An invalid rejection
-    // count is accounted as unconfirmed by the caller, without replay.
-    const partial = value.partialSuccess;
-    if (partial === null || typeof partial !== "object" || Array.isArray(partial)) {
-      return { status: "rejected", count: 0, reason: "unconfirmed" };
+    // Never replay a partial response, even when its rejection count is invalid.
+    const partial = asRecord(value.partialSuccess);
+    if (!partial) {
+      return UNCONFIRMED;
     }
-    const rejected = "rejectedLogRecords" in partial ? partial.rejectedLogRecords : 0;
+    const { rejectedLogRecords: rejected = 0, errorMessage = "" } = partial;
     const parsed =
       typeof rejected === "string" && /^\d+$/.test(rejected) ? Number(rejected) : rejected;
     if (
       typeof parsed !== "number" ||
-      !Number.isSafeInteger(parsed) ||
+      !Number.isInteger(parsed) ||
       parsed < 0 ||
-      parsed > count
+      parsed > count ||
+      typeof errorMessage !== "string"
     ) {
-      return { status: "rejected", count: 0, reason: "unconfirmed" };
+      return UNCONFIRMED;
     }
-    if (parsed === 0 && (!("errorMessage" in partial) || partial.errorMessage === "")) {
-      return { status: "accepted" };
+    if (parsed > 0) {
+      return { status: "rejected", count: parsed, reason: "partial" };
     }
-    return { status: "rejected", count: parsed, reason: "partial" };
+    return errorMessage ? { status: "accepted", warning: true } : { status: "accepted" };
   } catch {
     return { status: "retry", ambiguous: true };
+  } finally {
+    response.destroy();
   }
 }
 
@@ -99,30 +122,20 @@ export async function loadAuditOtlpCollector(
   if (configured === undefined) {
     return undefined;
   }
-  const invalid = () =>
-    new Error(
-      "OCC_AUDIT_OTLP_ENDPOINT requires a pinned HTTPS logs receiver and a bearer token file.",
-    );
-  if (!URL.canParse(configured)) {
-    throw invalid();
+  const invalid = new Error(
+    "OCC_AUDIT_OTLP_ENDPOINT requires a pinned HTTPS logs receiver and a bearer token file.",
+  );
+  const endpoint = URL.parse(configured);
+  if (!endpoint || configured !== `https://${endpoint.host}/v1/logs` || endpoint.port === "0") {
+    throw invalid;
   }
-  const endpoint = new URL(configured);
   const host = endpoint.hostname;
   const loopback = mode === "development" && host === "localhost";
   if (
-    endpoint.protocol !== "https:" ||
-    endpoint.href !== configured ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.search ||
-    endpoint.hash ||
-    endpoint.pathname !== "/v1/logs" ||
-    (!loopback &&
-      (isIP(host) !== 0 ||
-        !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host) ||
-        host.endsWith(".localhost")))
+    !loopback &&
+    (isIP(host) !== 0 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host) || host.endsWith(".localhost"))
   ) {
-    throw invalid();
+    throw invalid;
   }
   const caPath = environment.OCC_AUDIT_OTLP_CA_FILE;
   const tokenPath = environment.OCC_AUDIT_OTLP_TOKEN_FILE;
@@ -134,7 +147,7 @@ export async function loadAuditOtlpCollector(
     !isAbsolute(tokenPath) ||
     (caPath !== undefined && !isAbsolute(caPath))
   ) {
-    throw invalid();
+    throw invalid;
   }
   let ca: string | undefined;
   let token: string;
@@ -144,138 +157,93 @@ export async function loadAuditOtlpCollector(
       ca = await readPublicCaBundle(caPath);
     }
   } catch {
-    throw invalid();
+    throw invalid;
   }
   if (!/^[\w.~+/-]{1,4096}={0,2}$/.test(token)) {
-    throw invalid();
+    throw invalid;
   }
-  const destinationId = createHash("sha256")
-    .update(endpoint.href)
-    .update("\n")
-    .update(pin)
-    .digest("hex");
 
   return {
-    destinationId,
-    send(prepare, signal) {
-      return new Promise((resolve, reject) => {
-        let count = 0;
-        let untrustedPeer = false;
-        const outgoing = request(
-          endpoint,
-          {
-            agent: false,
-            lookup(hostname, options, callback) {
-              lookup(hostname, { ...options, all: true }, (error, addresses) => {
-                const allowed = (addresses ?? []).filter(({ address, family }) =>
-                  loopback
-                    ? address === "127.0.0.1"
-                    : !blockedAddresses.check(address, family === 6 ? "ipv6" : "ipv4"),
-                );
-                const address = allowed?.[0];
-                if (error || !address) {
-                  untrustedPeer = !error;
-                  callback(
-                    error ?? new Error("Unapproved audit Collector address"),
-                    options.all ? [] : "",
-                    0,
-                  );
-                  return;
-                }
-                if (options.all) {
-                  callback(null, allowed);
-                } else {
-                  callback(null, address.address, address.family);
-                }
-              });
-            },
-            method: "POST",
-            signal,
-            ca,
-            rejectUnauthorized: true,
-            minVersion: "TLSv1.2",
-            checkServerIdentity(hostname, certificate) {
-              const error = checkServerIdentity(hostname, certificate);
-              if (error || certificate.fingerprint256.replaceAll(":", "").toLowerCase() !== pin) {
-                untrustedPeer = true;
-                return new Error("Unapproved audit Collector certificate");
-              }
-              return undefined;
-            },
-          },
-          (response) => {
-            const status = response.statusCode ?? 0;
-            if (status !== 200) {
-              if (RETRYABLE.has(status)) {
-                const delayMs = retryDelay(response.headers["retry-after"]);
-                resolve({
-                  status: "retry",
-                  ambiguous: status === 502 || status === 504,
-                  ...(delayMs === undefined ? {} : { delayMs }),
-                });
-              } else {
-                resolve({ status: "rejected", count, reason: "permanent" });
-              }
-              response.destroy();
-              return;
-            }
-            const mediaType = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
-            if (mediaType !== "application/json") {
-              resolve({ status: "rejected", count: 0, reason: "unconfirmed" });
-              response.destroy();
-              return;
-            }
-            const chunks: Buffer[] = [];
-            let size = 0;
-            response.on("error", () => resolve({ status: "retry", ambiguous: true }));
-            response.on("data", (chunk: Buffer) => {
-              size += chunk.length;
-              if (size > RESPONSE_LIMIT) {
-                resolve({ status: "rejected", count: 0, reason: "unconfirmed" });
-                response.destroy();
-              } else {
-                chunks.push(chunk);
-              }
-            });
-            response.once("end", () =>
-              resolve(responseResult(Buffer.concat(chunks).toString("utf8"), count)),
+    destinationId: sha256Hex(`${configured}\n${pin}`),
+    async send(prepare, signal) {
+      let untrustedPeer = false;
+      const outgoing = request(endpoint, {
+        agent: false,
+        lookup(hostname, options, callback) {
+          lookup(hostname, { ...options, all: true }, (error, addresses) => {
+            const allowed = (addresses ?? []).filter(({ address, family }) =>
+              loopback
+                ? address === "127.0.0.1"
+                : !blockedAddresses.check(address, family === 6 ? "ipv6" : "ipv4"),
             );
-          },
-        );
-        outgoing.once("error", (error) => {
+            const address = allowed[0];
+            if (error || !address) {
+              untrustedPeer = !error;
+              callback(
+                error ?? new Error("Unapproved audit Collector address"),
+                options.all ? [] : "",
+                0,
+              );
+              return;
+            }
+            if (options.all) {
+              callback(null, allowed);
+            } else {
+              callback(null, address.address, address.family);
+            }
+          });
+        },
+        method: "POST",
+        signal,
+        ca,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.2",
+        checkServerIdentity(hostname, certificate) {
+          const error = checkServerIdentity(hostname, certificate);
+          if (error || certificate.fingerprint256.replaceAll(":", "").toLowerCase() !== pin) {
+            untrustedPeer = true;
+            return new Error("Unapproved audit Collector certificate");
+          }
+          return undefined;
+        },
+      });
+      try {
+        const failure = await new Promise<Error | undefined>((resolve) => {
+          outgoing.once("error", resolve);
+          outgoing.once("socket", (socket: TLSSocket) =>
+            socket.once("secureConnect", () => resolve(undefined)),
+          );
+        });
+        if (failure) {
+          const code = "code" in failure ? String(failure.code) : "";
           if (
             untrustedPeer ||
-            /^(ERR_TLS_|CERT_|DEPTH_ZERO_|UNABLE_TO_VERIFY_|UNABLE_TO_GET_|SELF_SIGNED_)/.test(
-              String("code" in error ? error.code : ""),
-            )
+            /^(ERR_TLS_|CERT_|DEPTH_ZERO_|UNABLE_TO_VERIFY_|UNABLE_TO_GET_|SELF_SIGNED_)/.test(code)
           ) {
-            resolve({ status: "rejected", count, reason: "permanent" });
-          } else {
-            resolve({ status: "retry", ambiguous: count > 0 });
+            return { status: "rejected", count: 0, reason: "permanent" };
           }
+          return { status: "retry", ambiguous: false };
+        }
+
+        // Let the final authority transaction settle even if the peer disconnects.
+        const payload = await prepare();
+        if (!payload) {
+          return { status: "cancelled" };
+        }
+        if (signal.aborted || outgoing.destroyed) {
+          return { status: "retry", ambiguous: false };
+        }
+        outgoing.setHeader("authorization", `Bearer ${token}`);
+        outgoing.setHeader("content-type", "application/json");
+        outgoing.setHeader("content-length", Buffer.byteLength(payload.body));
+        return await new Promise<CollectorResult>((resolve) => {
+          outgoing.once("error", () => resolve({ status: "retry", ambiguous: true }));
+          outgoing.once("response", (response) => resolve(responseResult(response, payload.count)));
+          outgoing.end(payload.body);
         });
-        outgoing.once("socket", (socket: TLSSocket) => {
-          socket.once("secureConnect", () => {
-            void prepare()
-              .then((payload) => {
-                if (payload === undefined || signal.aborted) {
-                  resolve({ status: "cancelled" });
-                  outgoing.destroy();
-                  return;
-                }
-                outgoing.setHeader("authorization", `Bearer ${token}`);
-                outgoing.setHeader("content-type", "application/json");
-                outgoing.setHeader("content-length", Buffer.byteLength(payload.body));
-                count = payload.count;
-                outgoing.end(payload.body);
-              })
-              .catch((error: unknown) => {
-                reject(error);
-                outgoing.destroy();
-              });
-          });
-        });
-      });
+      } finally {
+        outgoing.destroy();
+      }
     },
   };
 }

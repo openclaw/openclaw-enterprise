@@ -540,6 +540,24 @@ Sets the Installation retention period for event metadata.
 - `updated_by`
 - `updated_at`
 
+### `audit_otlp_approvals`
+
+Approves [audit export](../../guides/topics/audit-export.md) for one Agent, principal and Collector.
+Columns include `id`, `installation_id`, `namespace_id`, `agent_id`, `principal_id` and `destination_id`.
+
+### `audit_otlp_outbox`
+
+Queues ledger references and tracks delivery leases.
+Columns include `slot`, `event_id`, `approval_id`, `enqueued_at`, `available_at`, `lease_id`, `sending` and `attempts`.
+
+### `audit_otlp_slots`
+
+Limits pending exports to 4,096 references. Each `slot` is available when `occupied` is null.
+
+### `audit_otlp_health`
+
+Tracks `failed_requests`, `rejected_events`, `unconfirmed_events` and `latest_acceptance` in one `singleton` row.
+
 ### `audit_content_descriptors`
 
 Links an event to each capture outcome and records expiry or removal.

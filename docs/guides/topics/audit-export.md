@@ -4,7 +4,7 @@ Audit export is off by default. The worker uses PostgreSQL State and Native IAM.
 Give the export principal a direct `read_audit` grant on the exact Agent. A
 database operator must also approve that Agent for the specific Collector.
 The approval binds the Installation, Namespace, Agent, and principal IDs to
-the destination ID. Only an owner of the approval table can add or revoke
+the destination ID. The application database role cannot add or revoke
 approvals. Ledger appends queue new eligible events after approval.
 
 ## Configure the worker
@@ -42,12 +42,17 @@ continues.
 ## Verify delivery
 
 The worker emits `audit.otlp_health` with backlog (up to 4,096 references),
-oldest pending age in seconds, statements that encountered overload, failed
-deliveries, rejected records, unconfirmed attempts, and latest full Collector
-acceptance across the Installation. The worker reports separate diagnostics for
-permanent rejection, partial acceptance, and unconfirmed receiver responses. The worker tries each record up to eight times. The outbox tracks new evidence only. It exports allowlisted event
-identifiers, scope, action, kind, outcome, and timestamp from Agent and Agent
-revision events. The Collector receives no ledger credentials. Full Collector
+oldest pending age in seconds, failed deliveries, rejected records, unconfirmed
+attempts, and latest full Collector acceptance across the Installation.
+`overloadedWrites` counts statements that could not reserve enough slots,
+including slots held by concurrent writers. Export can miss records in this
+case. The ledger keeps the evidence. A rolled-back statement can increment this counter.
+
+The worker reports permanent rejection, partial rejection, and unconfirmed
+responses separately. A warning with zero rejections counts as acceptance.
+The worker tries each record up to eight times. It exports allowlisted
+identifiers, scope, action, kind, outcome, and timestamp from new Agent and
+Agent revision events. The Collector receives no ledger credentials. Full Collector
 acceptance only acknowledges the receiver. A downstream system must verify
 persistence and can deduplicate retries by `audit.event.id`. A request already
 in flight can reach the approved receiver while authority or retention changes.

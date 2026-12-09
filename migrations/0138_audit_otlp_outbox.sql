@@ -13,12 +13,8 @@ CREATE TABLE occ.audit_otlp_approvals (
 CREATE TRIGGER audit_otlp_approval_is_immutable BEFORE UPDATE ON occ.audit_otlp_approvals
 FOR EACH ROW EXECUTE FUNCTION occ.reject_row_mutation();
 --> statement-breakpoint
-CREATE TABLE occ.audit_otlp_slots (slot integer PRIMARY KEY);
---> statement-breakpoint
-INSERT INTO occ.audit_otlp_slots SELECT generate_series(1, 4096);
---> statement-breakpoint
 CREATE TABLE occ.audit_otlp_outbox (
-  slot integer PRIMARY KEY REFERENCES occ.audit_otlp_slots(slot),
+  slot integer PRIMARY KEY CHECK (slot BETWEEN 1 AND 4096),
   event_id text NOT NULL UNIQUE REFERENCES occ.audit_events(id) ON DELETE CASCADE,
   approval_id uuid NOT NULL REFERENCES occ.audit_otlp_approvals(id) ON DELETE CASCADE,
   enqueued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -27,6 +23,15 @@ CREATE TABLE occ.audit_otlp_outbox (
   sending boolean NOT NULL DEFAULT false,
   attempts integer NOT NULL DEFAULT 0
 );
+--> statement-breakpoint
+-- Lock and recheck occupancy on the same row. A separate outbox lookup could
+-- miss another writer's commit between the statement snapshot and the slot lock.
+CREATE TABLE occ.audit_otlp_slots (
+  slot integer PRIMARY KEY,
+  occupied integer UNIQUE REFERENCES occ.audit_otlp_outbox(slot) ON DELETE SET NULL CHECK (occupied = slot)
+);
+--> statement-breakpoint
+INSERT INTO occ.audit_otlp_slots(slot) SELECT generate_series(1, 4096);
 --> statement-breakpoint
 CREATE INDEX audit_otlp_outbox_due ON occ.audit_otlp_outbox(available_at, slot);
 --> statement-breakpoint
@@ -74,7 +79,7 @@ BEGIN
     FOR KEY SHARE OF a SKIP LOCKED
   ), free_slots AS MATERIALIZED (
     SELECT s.slot FROM occ.audit_otlp_slots s
-    WHERE NOT EXISTS (SELECT 1 FROM occ.audit_otlp_outbox q WHERE q.slot = s.slot)
+    WHERE s.occupied IS NULL
     ORDER BY s.slot LIMIT (SELECT count(*) FROM eligible)
     FOR UPDATE OF s SKIP LOCKED
   ), inserted AS (
@@ -83,11 +88,12 @@ BEGIN
     SELECT s.slot, e.event_id, e.approval_id
     FROM (SELECT *, row_number() OVER (ORDER BY event_id) AS position FROM eligible) e
     JOIN (SELECT slot, row_number() OVER (ORDER BY slot) AS position FROM free_slots) s USING (position)
-    -- A writer may have committed between this statement's snapshot and the slot lock.
-    ON CONFLICT (slot) DO NOTHING
+    RETURNING slot
+  ), reserved AS (
+    UPDATE occ.audit_otlp_slots s SET occupied = i.slot FROM inserted i WHERE s.slot = i.slot
     RETURNING 1
   )
-  SELECT (SELECT count(*) FROM eligible) > (SELECT count(*) FROM inserted) INTO v_overloaded;
+  SELECT (SELECT count(*) FROM eligible) > (SELECT count(*) FROM reserved) INTO v_overloaded;
   IF v_overloaded THEN PERFORM nextval('occ.audit_otlp_overloaded_writes'); END IF;
   RETURN NULL;
 END $$;

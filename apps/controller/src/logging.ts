@@ -514,6 +514,7 @@ function sanitizedEvent(
       event.code === "AUDIT_OTLP_WORKER_UNAVAILABLE" ||
       event.code === "AUDIT_OTLP_CONFIGURATION_INVALID" ||
       event.code === "AUDIT_OTLP_AUTHORITY_UNSUPPORTED" ||
+      event.code === "AUDIT_OTLP_COLLECTOR_WARNING" ||
       event.code === "AUDIT_OTLP_PERMANENT_REJECTION" ||
       event.code === "AUDIT_OTLP_PARTIAL_REJECTION" ||
       event.code === "AUDIT_OTLP_RESPONSE_UNCONFIRMED"
