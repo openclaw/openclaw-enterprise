@@ -303,9 +303,14 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
             observedSince: _since,
             eventsPerSecond: _rate,
             lastFailureReasonCode: _lastReason,
+            lastFailureAt,
             ...writer
           } = health.writer;
-          return { ...health, writer };
+          // The default shape pairs the failure times and reports them only during an incident.
+          return {
+            ...health,
+            writer: writer.firstFailureAt ? { ...writer, lastFailureAt } : writer,
+          };
         }
         if (operation.operationId === "getInstallationAuditRetentionPolicy") {
           return controller.installationAuditRetentionPolicy(

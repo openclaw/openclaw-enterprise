@@ -458,6 +458,22 @@ test(
         );
       }
     });
+    assert.equal((await inject("GET", auditPath)).statusCode, 200);
+    await waitUntil(
+      "the gap record to close the incident",
+      () => state.auditDelivery.health().firstFailureAt === undefined,
+    );
+    const afterIncident = await inject("GET", "/installation/audit-delivery-health");
+    assert.equal(afterIncident.statusCode, 200, afterIncident.body);
+    assert.equal(afterIncident.json().data.writer.firstFailureAt, undefined);
+    assert.equal(
+      afterIncident.json().data.writer.lastFailureAt,
+      undefined,
+      "failure times end with the incident",
+    );
+    assert.ok(
+      (await monitored("/installation/audit-delivery-health")).json().data.writer.lastFailureAt,
+    );
 
     // A failure of the authorization/resource transaction itself is distinct from a failed
     // audit writer. Do not disclose after losing the transaction acknowledgement.
