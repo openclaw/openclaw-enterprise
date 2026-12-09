@@ -461,6 +461,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- include "openclaw.requireString" (dict "label" "controlPlane.stockModelConfigSHA256" "value" $approval) -}}
 {{- if and $approval .Values.preprovisionedNamespace -}}{{- fail "Stock model approval cannot use preprovisionedNamespace" -}}{{- end -}}
 {{- if and $approval (not (regexMatch "^[a-f0-9]{64}$" $approval)) -}}{{- fail "controlPlane.stockModelConfigSHA256 must be an empty string or a lowercase SHA-256 digest" -}}{{- end -}}
+{{- if and $approval .Values.controlPlane.installationChecksum (ne $approval .Values.controlPlane.installationChecksum) -}}{{- fail "controlPlane.stockModelConfigSHA256 must match controlPlane.installationChecksum when both are set" -}}{{- end -}}
 {{- end -}}
 {{- range $label, $key := dict "database.appUrlKey" .Values.database.appUrlKey "database.migrationUrlKey" .Values.database.migrationUrlKey -}}
 {{- include "openclaw.validateSecretKey" (dict "label" $label "value" $key) -}}

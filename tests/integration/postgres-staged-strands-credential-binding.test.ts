@@ -2067,7 +2067,7 @@ test(
         Reflect.deleteProperty(pilotReplay.drivers, "credential_proxy");
         await assert.rejects(
           loadStockBox(subtest, pilotReplay, environment),
-          /approved stock model configuration/,
+          /Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane\.stockModelConfigSHA256\./,
         );
         await assert.rejects(
           loadStockBox(subtest, pilotReplay, {
@@ -2089,7 +2089,7 @@ test(
         });
         await assert.rejects(
           loadStockBox(subtest, alteredSettings, environment),
-          /approved stock model configuration/,
+          /Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane\.stockModelConfigSHA256\./,
         );
 
         const otherNamespaceId = `ns_${randomUUID()}`;
@@ -2116,7 +2116,7 @@ test(
         });
         await assert.rejects(
           loadStockBox(subtest, otherNamespace, environment),
-          /approved stock model configuration/,
+          /Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane\.stockModelConfigSHA256\./,
         );
       },
     );

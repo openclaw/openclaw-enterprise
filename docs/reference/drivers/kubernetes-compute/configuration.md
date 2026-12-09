@@ -267,7 +267,8 @@ Sources with per-Agent release approval without editing startup YAML or
 restarting.
 
 Set Helm `controlPlane.stockModelConfigSHA256` to the reviewed lowercase
-digest from `sha256sum approved.yaml`. Helm supplies
+digest from `sha256sum approved.yaml`. When `controlPlane.installationChecksum`
+is also set, both digests must match. Helm supplies
 `OCC_STOCK_MODEL_CONFIG_SHA256` to the Installation check, API and Worker.
 Startup checks the exact bytes. Deployment checks saved selections and
 permissions. Reapprove file changes. Never derive approval from the running

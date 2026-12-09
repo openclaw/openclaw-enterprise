@@ -879,6 +879,8 @@ test("stock model approval is independent of the Installation checksum", tooling
   for (const [overrides, expected] of [
     [{ "controlPlane.installationChecksum": "b".repeat(64) }, []],
     [{ [field]: digest }, [{ name, value: digest }]],
+    [{ "controlPlane.installationChecksum": "", [field]: digest }, [{ name, value: digest }]],
+    [{ "controlPlane.installationChecksum": digest, [field]: digest }, [{ name, value: digest }]],
   ]) {
     const { api, worker, initialization } = controlPlaneWorkloads(
       await renderObjects({ ...box, ...overrides }, { isUpgrade: true }),
@@ -897,6 +899,14 @@ test("stock model approval is independent of the Installation checksum", tooling
       );
     }
   }
+  await assert.rejects(
+    render({
+      ...box,
+      "controlPlane.installationChecksum": "b".repeat(64),
+      [field]: digest,
+    }),
+    /controlPlane\.stockModelConfigSHA256 must match controlPlane\.installationChecksum when both are set/,
+  );
   await assert.rejects(
     render({
       ...gatewayRoutingValues,

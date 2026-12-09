@@ -106,10 +106,15 @@ test("guarded stock tenant admission requires independent approval of the exact 
       loadInstallationFile(t, installation, {
         environment: { OCC_STOCK_MODEL_CONFIG_SHA256: invalid },
       }),
-      /approved stock model configuration/,
+      /OCC_STOCK_MODEL_CONFIG_SHA256 must be a lowercase 64-character SHA-256 digest\./,
       `invalid digest ${JSON.stringify(invalid)}`,
     );
   }
+  const withoutDrivers = { occ: { cluster: "kind-local" } };
+  await assert.rejects(
+    loadInstallationFile(t, withoutDrivers, approve(withoutDrivers)),
+    /OCC_STOCK_MODEL_CONFIG_SHA256 requires a startup YAML with drivers\./,
+  );
   await assert.rejects(
     loadInstallationFile(t, installation, {
       environment: {
@@ -160,13 +165,13 @@ test("guarded stock tenant admission requires independent approval of the exact 
   });
   await assert.rejects(
     loadInstallationFile(t, changed, approved),
-    /approved stock model configuration/,
+    /Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane\.stockModelConfigSHA256\./,
   );
   const pilot = structuredClone(installation);
   Reflect.deleteProperty(pilot.drivers, "credential_proxy");
   await assert.rejects(
     loadInstallationFile(t, pilot, approved),
-    /approved stock model configuration/,
+    /Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane\.stockModelConfigSHA256\./,
   );
   await assert.rejects(
     loadInstallationFile(t, pilot, approve(pilot)),

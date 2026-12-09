@@ -1021,13 +1021,20 @@ async function composeInstallationConfiguration(
   const { configuration, configurationPath, logging } = startup;
   // Match the bytes parsed for this start. Reopening a mounted file can read a different revision.
   const approved = environment.OCC_STOCK_MODEL_CONFIG_SHA256;
-  if (
-    approved !== undefined &&
-    (!/^[a-f0-9]{64}$/u.test(approved) ||
-      !configuration?.drivers ||
-      approved !== startup.fileSha256)
-  ) {
-    throw new Error("Startup does not match the approved stock model configuration.");
+  if (approved !== undefined) {
+    if (!/^[a-f0-9]{64}$/u.test(approved)) {
+      throw new Error(
+        "OCC_STOCK_MODEL_CONFIG_SHA256 must be a lowercase 64-character SHA-256 digest.",
+      );
+    }
+    if (!configuration?.drivers) {
+      throw new Error("OCC_STOCK_MODEL_CONFIG_SHA256 requires a startup YAML with drivers.");
+    }
+    if (approved !== startup.fileSha256) {
+      throw new Error(
+        "Startup YAML does not match OCC_STOCK_MODEL_CONFIG_SHA256; recompute sha256sum on the approved startup file and update controlPlane.stockModelConfigSHA256.",
+      );
+    }
   }
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");

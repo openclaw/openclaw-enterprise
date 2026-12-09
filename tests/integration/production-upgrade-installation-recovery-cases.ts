@@ -1092,4 +1092,98 @@ export function registerInstallationRecoveryCases({
       });
     }
   });
+
+  test("upgrades fail before stopping writers or mutating secrets when stockModelConfigSHA256 drifts", async (t) => {
+    const cases: readonly {
+      name: string;
+      candidates: boolean;
+      controllerOnly: boolean;
+      approval: (digest: string) => unknown;
+      expectedError?: RegExp;
+    }[] = [
+      {
+        name: "installation changed without updating stockModelConfigSHA256",
+        candidates: true,
+        controllerOnly: true,
+        approval: (digest) => digest,
+        expectedError:
+          /controlPlane\.stockModelConfigSHA256 does not match the candidate Installation YAML SHA-256.*Independently approve the candidate startup YAML and set controlPlane\.stockModelConfigSHA256 in --candidate-values/,
+      },
+      {
+        name: "matching stockModelConfigSHA256 succeeds when installation is unchanged",
+        candidates: false,
+        controllerOnly: true,
+        approval: (digest) => digest,
+      },
+      {
+        name: "empty stockModelConfigSHA256 allows installation change",
+        candidates: true,
+        controllerOnly: true,
+        approval: () => "",
+      },
+      {
+        name: "non-string stockModelConfigSHA256 fails fast",
+        candidates: false,
+        controllerOnly: true,
+        approval: () => false,
+        expectedError:
+          /controlPlane\.stockModelConfigSHA256 must be an empty string or a lowercase SHA-256 digest/,
+      },
+      {
+        name: "malformed stockModelConfigSHA256 fails fast",
+        candidates: false,
+        controllerOnly: true,
+        approval: (digest) => digest.toUpperCase(),
+        expectedError:
+          /controlPlane\.stockModelConfigSHA256 must be an empty string or a lowercase SHA-256 digest/,
+      },
+    ];
+    for (const entry of cases) {
+      await t.test(entry.name, async (subtest) => {
+        const f = await fixture(subtest, {
+          candidates: entry.candidates,
+          controllerOnly: entry.controllerOnly,
+        });
+        const beforeInstallation = await readFile(join(f.directory, "installation.json"));
+        const digest = createHash("sha256").update(beforeInstallation).digest("hex");
+        const approval = entry.approval(digest);
+        const baseline = mapping(await yamlFile(join(f.directory, "values.json")));
+        baseline.controlPlane = {
+          ...(isMapping(baseline.controlPlane) ? baseline.controlPlane : {}),
+          stockModelConfigSHA256: approval,
+        };
+        for (const file of ["values.json", "live-values"]) {
+          await writeFile(join(f.directory, file), JSON.stringify(baseline));
+        }
+        if (entry.candidates) {
+          const candidateValues = mapping(
+            await yamlFile(join(f.directory, "candidate-values.json")),
+          );
+          candidateValues.controlPlane = {
+            ...(isMapping(candidateValues.controlPlane) ? candidateValues.controlPlane : {}),
+            stockModelConfigSHA256: approval,
+          };
+          await writeFile(
+            join(f.directory, "candidate-values.json"),
+            JSON.stringify(candidateValues),
+            { mode: 0o600 },
+          );
+        }
+        const secretBefore = mappingAt((await f.state()).secret, "data")["installation.yaml"];
+        if (entry.expectedError) {
+          await assert.rejects(f.run(), entry.expectedError);
+          assert.deepEqual(await f.events(), []);
+          const state = await f.state();
+          assert.deepEqual([state.api, state.worker], [1, 1]);
+          assert.equal(state.helmSubmissions ?? 0, 0);
+          assert.equal(state.preflight, undefined);
+          assert.equal(mappingAt(state.secret, "data")["installation.yaml"], secretBefore);
+        } else {
+          await f.run();
+          const after = mapping(await yamlFile(join(f.directory, "live-values")));
+          assert.equal(mappingAt(after, "controlPlane").stockModelConfigSHA256, approval);
+        }
+      });
+    }
+  });
 }
