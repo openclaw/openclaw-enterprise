@@ -701,6 +701,10 @@
                     "label": "Private Images"
                   },
                   {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
+                  },
+                  {
                     "page": "guides/deploy/eks-private-access",
                     "label": "Private EKS Access"
                   },

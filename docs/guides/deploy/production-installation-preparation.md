@@ -20,6 +20,7 @@ or build these images for your registry:
 | Runtime    | [`deploy/runtime/Dockerfile`](../../../deploy/runtime/Dockerfile), assembling pinned OpenClaw source and Codex | Gateways and Agents (one image serves both) |
 
 Build the runtime and controller. For Git access, see [native Git setup](#build-a-controller-for-native-git).
+For a base other than Debian, see [image bases](image-bases.md).
 Authenticate with `docker login <registry-host>` and approved credentials; for
 private ECR, follow [ECR authentication](eks-openshell-setup.md#authenticate-the-image-builder-to-ecr).
 

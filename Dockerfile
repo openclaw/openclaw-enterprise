@@ -1,9 +1,17 @@
 # Operators must select an approved, immutable Node 24 base image explicitly.
 ARG NODE_BASE_IMAGE
 ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
-FROM ${NODE_BASE_IMAGE} AS dependencies
+# Each base is an earlier stage or an image that meets the requirements in
+# docs/guides/deploy/image-bases.md. Only the Debian stages run Debian package tools.
+ARG BUILD_BASE=debian-build-base
+ARG RUNTIME_BASE=debian-runtime-base
+FROM ${NODE_BASE_IMAGE} AS debian-build-base
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
+FROM ${NODE_RUNTIME_BASE_IMAGE} AS debian-runtime-base
+RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+
+FROM ${BUILD_BASE} AS dependencies
 WORKDIR /app
 RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
 COPY LICENSE package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -28,7 +36,7 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
 # The stamp needs only Node, so it starts from the runtime base image the runtime stage already
 # uses. On the dependencies stage, every build that changed runtime source had to unpack the
 # full build base and its dependencies just to rewrite one HTML file.
-FROM ${NODE_RUNTIME_BASE_IMAGE} AS console-build
+FROM ${RUNTIME_BASE} AS console-build
 WORKDIR /app
 ARG OCC_BUILD_REVISION=""
 COPY apps/controller/src/console/index.html apps/controller/src/console/index.html
@@ -57,9 +65,8 @@ USER node
 ENTRYPOINT ["node"]
 CMD ["apps/controller/src/server.mjs"]
 
-FROM ${NODE_RUNTIME_BASE_IMAGE} AS runtime
+FROM ${RUNTIME_BASE} AS runtime
 RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
-RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 WORKDIR /app
 
