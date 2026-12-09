@@ -92,7 +92,7 @@ consumption rate continues. Other filesystem users can change it. A restart,
 capacity change, outage, or nonpositive consumption leaves the estimate unknown.
 
 `progress` is unknown until the archive worker supplies a measured, bounded
-snapshot. Its scope identifies installation-wide or worker-process data. Counts
+snapshot. Its scope is always `archive_worker_process`: one worker's view. Counts
 must not be inferred from missing audit rows.
 
 If storage is unavailable, inspect the claim binding, StorageClass, Pod events,

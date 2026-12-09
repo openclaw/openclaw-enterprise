@@ -761,7 +761,7 @@ test("archive status preserves legacy full replies but rejects malformed new fie
     progress: null,
   });
   const progress = {
-    scope: ["installation"],
+    scope: ["archive_worker_process"],
     pendingEvents: 0,
     oldestPendingAt: null,
     completedEvents: 0,
@@ -781,7 +781,7 @@ test("archive status preserves legacy full replies but rejects malformed new fie
       {
         progress: {
           ...progress,
-          scope: "installation",
+          scope: "archive_worker_process",
           pendingEvents: 1,
           oldestPendingAt: "2026-02-30T00:00:00.000Z",
         },
@@ -790,7 +790,11 @@ test("archive status preserves legacy full replies but rejects malformed new fie
     [
       "invalid last failure calendar date",
       {
-        progress: { ...progress, scope: "installation", lastFailureAt: "2026-02-30T00:00:00.000Z" },
+        progress: {
+          ...progress,
+          scope: "archive_worker_process",
+          lastFailureAt: "2026-02-30T00:00:00.000Z",
+        },
       },
     ],
   ] as const) {
@@ -813,7 +817,7 @@ test("archive status preserves legacy full replies but rejects malformed new fie
     usedBytes: 100,
     progress: {
       ...progress,
-      scope: "installation",
+      scope: "archive_worker_process",
       pendingEvents: 1,
       oldestPendingAt: "2028-02-29T00:00:00.000Z",
       lastFailureAt: "2028-02-29T01:00:00.000Z",

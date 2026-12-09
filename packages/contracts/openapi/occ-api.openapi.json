@@ -17880,7 +17880,8 @@
                                           ]
                                         },
                                         "scope": {
-                                          "enum": ["installation", "archive_worker_process"]
+                                          "const": "archive_worker_process",
+                                          "type": "string"
                                         }
                                       },
                                       "required": [

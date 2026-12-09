@@ -17,7 +17,7 @@ export interface ArchiveAvailability {
 
 /** Measured summary supplied by the State archive job owner; unknown until a job exists. */
 export interface ArchiveProgress {
-  readonly scope: "installation" | "archive_worker_process";
+  readonly scope: "archive_worker_process";
   readonly pendingEvents: number;
   readonly oldestPendingAt: string | null;
   readonly completedEvents: number;

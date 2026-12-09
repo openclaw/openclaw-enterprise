@@ -172,7 +172,7 @@ const storageMonitoringResponse = Type.Object(
             progress: Type.Union([
               Type.Object(
                 {
-                  scope: Type.Enum(["installation", "archive_worker_process"]),
+                  scope: Type.Literal("archive_worker_process"),
                   pendingEvents: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
                   oldestPendingAt: Type.Union([Timestamp, Type.Null()]),
                   completedEvents: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),

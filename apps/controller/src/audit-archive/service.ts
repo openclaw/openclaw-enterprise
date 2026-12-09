@@ -40,7 +40,7 @@ function safeProgress(value: unknown): ArchiveProgress | null {
   }
   const v = value as Record<string, unknown>;
   if (
-    (v.scope !== "installation" && v.scope !== "archive_worker_process") ||
+    v.scope !== "archive_worker_process" ||
     !count(v.pendingEvents) ||
     !count(v.completedEvents) ||
     !timestamp(v.oldestPendingAt) ||
