@@ -169,8 +169,8 @@ separately requires screenshots and video.
 ## OpenShell Sandbox
 
 Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
-Gateway tool policy, model Source withdrawal, or Namespace bootstrap. The
-upstream outage case still requires the pre-cutover Credential Gateway.
+Gateway tool policy, model Source withdrawal, upstream outages, or Namespace
+bootstrap. The upstream outage case uses TokenService and the OpenShell Credential Proxy.
 
 <a id="external-chatgpt-authentication-boundary"></a>
 
@@ -223,7 +223,9 @@ with preparation `--selected-file` and execution `--file`. Both require
 `OCC_TEST_OPENSHELL_HARNESS=codex`,
 `OCC_TEST_OPENSHELL_MODEL_BASE_URL=https://api.openai.com/v1`,
 `OPENAI_API_KEY`, and `OCC_TEST_OPENAI_MODEL`.
-The case checks writes, frozen selection, and claim refusals. NVMe and node loss are separate.
+The case checks that managed OpenShell rejects an operator scratch claim before
+saving a revision. After removal of the binding, the same Agent deploys with its
+OpenShell-owned workspace. This is not scratch access, NVMe, or node-loss proof.
 
 The [prepared TokenService Git Agent lane](manual-tests.md) checks a model turn and scoped Git on the same Agent.
 
@@ -262,8 +264,9 @@ bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_T
 Full OpenShell lane preparation still requires a token for its dedicated PAT cases.
 The local helper retains its destination through resource preparation and reset.
 The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
-built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The historical
-upstream outage test accepts custom endpoints on a matching pre-cutover release.
+built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The upstream
+outage test also supports an approved custom HTTPS endpoint through a
+Namespace-scoped Static Template. Use a DNS host and a base path ending in `/v1`.
 Whole-lane CI preparation rejects endpoint overrides before setup.
 
 Both commands disable ServiceAccount token projection for the OpenShell Harness.

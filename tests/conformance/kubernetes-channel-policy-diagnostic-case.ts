@@ -209,6 +209,7 @@ export async function checkChannelPolicyDiagnostic() {
     const revisions = [historical, serving, revision];
     let activeRevisionId: string | undefined = serving.id;
     const unit = {
+      credentialSources: { markCredentialWithdrawalRevoked: async () => undefined },
       namespaces: { lockNamespace: async () => undefined },
       agents: {
         lockAgent: async () => ({ activeRevisionId }),

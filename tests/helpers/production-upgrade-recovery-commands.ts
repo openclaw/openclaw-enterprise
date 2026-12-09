@@ -1845,6 +1845,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           namespaceId: "ns_test",
           status: "active",
           name: "Mail triage",
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: "cs_00000000-0000-4000-8000-000000000001",
+          },
           configurationId: "cfg_agt_test",
           desiredRuntimeState: state.channelAgentStopped ? "stopped" : "running",
           activeRevisionId: state.channelAgentStopped ? null : (state.activeRevision ?? "rev_old"),
@@ -1912,7 +1916,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
                       id: "agt_test",
                       status: "active",
                       desiredRuntimeState: state.channelAgentStopped ? "stopped" : "running",
-                      executionMode: "embedded",
+                      executionMode: state.agentExecutionMode,
                       deploymentInProgress: false,
                       ...(state.channelAgentStopped
                         ? {}
@@ -2038,6 +2042,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         out({
           id: "agt_test",
           name: "Mail triage",
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: "cs_00000000-0000-4000-8000-000000000001",
+          },
           configurationId: "cfg_agt_test",
           activeRevisionId: state.activeRevision ?? "rev_old",
         });

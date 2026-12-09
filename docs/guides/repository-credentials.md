@@ -217,10 +217,12 @@ an ordinary draft, but cannot start guided provisioning. Other errors still
 block creation. Creation and deployment recheck Namespace repository policy: deploy refuses
 saved selections it no longer approves with `409 RESOURCE_CONFLICT`. See [repository discovery](../reference/console/repository-access.md#discover-and-select-repositories).
 
-For the CLI example, prepare the [Namespace](deploy/production-agents.md#prepare-each-namespace),
-[Dedicated Codex Configuration and model Secret](deploy/production-agents.md#configure-the-agent-runtime).
-Use the production environment, including `OCC_URL`, protected `OCC_SERVICE_KEY_FILE`,
-`NAMESPACE_ID`, `CONFIGURATION_ID`, `HARNESS_SECRET_ID` and Kubernetes context.
+This example gives the Harness a readable repository broker session token, so the
+deployment needs [development mode](../reference/agents/deployment.md#development-mode).
+Prepare the [Namespace](deploy/production-agents.md#prepare-each-namespace),
+[Dedicated Codex Configuration and model Source](deploy/production-agents.md#configure-the-agent-runtime).
+Keep the same environment, including `OCC_URL`, protected `OCC_SERVICE_KEY_FILE`,
+`NAMESPACE_ID`, `CONFIGURATION_ID`, `MODEL_SOURCE_ID` and Kubernetes context.
 Configure the gateway password for the TUI. Check that the Harness permits
 the workspace edits and Git commands. Arrange any required approvals.
 Return here before creating the Agent.
@@ -244,21 +246,15 @@ Do not repeat an uncertain write.
 
 ```bash
 export OCC_NAMESPACE="$NAMESPACE_ID"
-export CONFIGURATION_ID HARNESS_SECRET_ID NAMESPACE_ID
+export CONFIGURATION_ID MODEL_SOURCE_ID NAMESPACE_ID
 python3 - <<'PYTHON'
 import json, os
 body = {
     "name": "repository-agent",
     "configurationId": os.environ["CONFIGURATION_ID"],
     "executionMode": "dedicated",
-    "harnessAuth": {
-        "method": "api_key",
-        "source": {
-            "kind": "secret",
-            "namespaceId": os.environ["NAMESPACE_ID"],
-            "id": os.environ["HARNESS_SECRET_ID"],
-        },
-    },
+    "harnessAuth": {"method": "credential_source", "sourceId": os.environ["MODEL_SOURCE_ID"]},
+    "credentialSources": [{"sourceId": os.environ["MODEL_SOURCE_ID"]}],
     "repositoryAccess": {"defaultProfile": "git-write", "repositories": [{"repositoryRef": "application"}]},
 }
 with open("agent.json", "w") as output:
@@ -274,12 +270,12 @@ export AGENT_ID
 ```
 
 Repository access grants no model permissions. Check the
-[model Secret grant](deploy/production-agents.md#grant-the-agent-access-to-its-model-secret)
-and [transport credentials](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
-for your Installation. Return here before deploying.
+[model Source grant](deploy/production-agents.md#grant-the-agent-access-to-its-model-source)
+and [transport credentials](deploy/production-agents.md#prepare-transport-credentials-and-deploy).
+Return here before deploying.
 
 ```bash
-REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --output json)" &&
+REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --development --output json)" &&
 REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" &&
 export REVISION_ID
 ```

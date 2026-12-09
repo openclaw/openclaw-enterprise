@@ -228,7 +228,7 @@ OCE_STOCK_TENANT_ADMISSION="$(jq -c . "$OCC_INPUT_DIRECTORY/tenant.json")"
 export OCE_STOCK_TENANT_ADMISSION
 OCE_STOCK_ADMISSION_PINS="$(jq -c . "$OCC_INPUT_DIRECTORY/admission-pins.json")"
 export OCE_STOCK_ADMISSION_PINS
-env -u OCE_STOCK_ADMISSION_SET node deploy/runtime/strands-box/admission/render.mjs \
+env -u OCE_STOCK_ADMISSION_SET node deploy/runtime/strands-box/admission/render.ts \
   "$TENANT_NAMESPACE" "$COMPANION_IMAGE" "$CREATOR_SA" |
   jq -e '(.items[] | select(.kind == "ValidatingAdmissionPolicyBinding").spec.validationActions) += ["Audit"]' \
   > "$OCC_INPUT_DIRECTORY/guard.json"
@@ -245,7 +245,7 @@ OCE_STOCK_TENANT_ADMISSION="$(jq -c . "$SECURITY_INPUT_DIRECTORY/tenant.json")"
 export OCE_STOCK_TENANT_ADMISSION
 OCE_STOCK_ADMISSION_PINS="$(jq -c . "$SECURITY_INPUT_DIRECTORY/admission-pins.json")"
 export OCE_STOCK_ADMISSION_PINS
-OCE_STOCK_ADMISSION_SET=reserve node deploy/runtime/strands-box/admission/render.mjs \
+OCE_STOCK_ADMISSION_SET=reserve node deploy/runtime/strands-box/admission/render.ts \
   "$TENANT_NAMESPACE" "$COMPANION_IMAGE" "$CREATOR_SA" \
   > "$SECURITY_INPUT_DIRECTORY/reserve-guard.json"
 jq -e '
@@ -381,14 +381,14 @@ Only after all gates pass may the pinned operator switch `enforce` alone to
 `baseline` with fresh UID/resourceVersion tests, then read back the same UID,
 ownership, `restricted` audit/warn and `v1.36` versions.
 
-Run the [admission checker](../../../deploy/runtime/strands-box/admission/check.mjs)
+Run the [admission checker](../../../deploy/runtime/strands-box/admission/check.ts)
 through the same proxy with `FOREIGN_TEST_NAMESPACE` set to an existing,
 separate controlled namespace, saving each run privately.
 
 ```bash
 results="$(mktemp "$OCC_INPUT_DIRECTORY/baseline.XXXXXXXX")"
 export OCE_STOCK_CHECK_FOREIGN_TENANT="$FOREIGN_TEST_NAMESPACE"
-OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.mjs "$CREATOR_SA" \
+OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.ts "$CREATOR_SA" \
   < "$OCC_INPUT_DIRECTORY/admission-input/approved-deployment.json" > "$results"
 ```
 

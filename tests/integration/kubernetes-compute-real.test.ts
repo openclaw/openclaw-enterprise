@@ -23,7 +23,6 @@ import {
   type CreateAgentBody,
   type CreateConfigurationBody,
   type CreateNamespaceBody as CreateNamespaceBodySchema,
-  type CreateSecretBody,
   type CredentialSourceResponse,
   type CredentialWithdrawalResponse,
   type RegisterTokenServiceSourceBody,
@@ -32,10 +31,8 @@ import {
   type HarnessExecutionMode,
   type IAMAccessBindingListResponse,
   type NamespaceResponse,
-  type SecretResponse,
   type UpdateAgentBody,
   type UpdateConfigurationBody,
-  type UpdateSecretBody,
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
@@ -102,7 +99,7 @@ type ResourceByKind = {
 };
 type ResourcesByKind = { pods: Pod; deployments: Deployment };
 type AgentWithCredentials = AgentResponse["data"] & {
-  modelRef: SecretResponse["data"]["ref"] | CredentialSourceResponse["data"]["ref"];
+  modelRef: CredentialSourceResponse["data"]["ref"];
   modelDigest: string;
   gatewaySource?: CredentialSourceResponse["data"];
   gatewaySourceValue?: string;
@@ -123,12 +120,10 @@ type RequestPayload =
   | CreateNamespaceBody
   | CreateAgentBody
   | CreateConfigurationBody
-  | CreateSecretBody
   | RegisterTokenServiceSourceBody
   | UpdateTokenServiceSourceBody
   | UpdateAgentBody
   | UpdateConfigurationBody
-  | UpdateSecretBody
   | AgentRuntimeCredentialsBody;
 type WorkspaceFiles = Record<string, string>;
 type DnsAnswer = { address: string };
@@ -557,74 +552,6 @@ test(
       "the real worker must recover explicit namespace selection from PostgreSQL",
     );
 
-    // A real Kubernetes finalizer can hold an accepted delete. OCC must retain the immutable
-    // backend identity through the failure so an authorized retry can still settle its row.
-    const cleanupCollection = `/namespaces/${primaryNamespaceId}/secrets`;
-    const cleanupFixture = await request<SecretResponse>("POST", cleanupCollection, {
-      name: "held-delete-fixture",
-      value: `fixture-only-${randomUUID()}`,
-    });
-    assert.equal(cleanupFixture.status, 201, JSON.stringify(cleanupFixture.error));
-    assert.ok(cleanupFixture.data);
-    const cleanupId = cleanupFixture.data.id;
-    const cleanupPath = `${cleanupCollection}/${cleanupId}`;
-    const readCleanupRecord = () =>
-      state.read((view) => view.secrets.findSecret(primaryNamespaceId, cleanupId));
-    const cleanupRecord = await readCleanupRecord();
-    assert.ok(cleanupRecord);
-    const cleanupBackend = cleanupRecord.backendRef;
-    async function checkHeldDelete(
-      url: string,
-      namespace: string,
-      name: string,
-      check: (held: ResourceByKind["secret"]) => Promise<void>,
-    ) {
-      const remove = () =>
-        app.inject({
-          method: "DELETE",
-          url,
-          headers: {
-            ...authenticatedHeaders(session),
-            origin: authBaseURL,
-            host: new URL(authBaseURL).host,
-          },
-        });
-      const setFinalizers = (finalizers: string[]) =>
-        kubectl(
-          "patch",
-          "secret",
-          name,
-          "--namespace",
-          namespace,
-          "--type=merge",
-          "-p",
-          JSON.stringify({ metadata: { finalizers } }),
-        );
-      await setFinalizers(["openclaw.dev/test-hold-secret-deletion"]);
-      try {
-        assert.equal((await remove()).statusCode, 503);
-        const held = await resource("secret", name, namespace);
-        assert.ok(held.metadata.deletionTimestamp, "Kubernetes accepted the exact DELETE");
-        await check(held);
-      } finally {
-        await setFinalizers([]);
-      }
-      await waitFor("held test Secret to disappear", () => missing("secret", name, namespace));
-      assert.equal((await remove()).statusCode, 204);
-    }
-    await checkHeldDelete(
-      cleanupPath,
-      cleanupBackend.namespaceName,
-      cleanupBackend.name,
-      async (held) => {
-        assert.equal(held.metadata.uid, cleanupBackend.uid);
-        assert.deepEqual(await readCleanupRecord(), cleanupRecord);
-        assert.equal((await request("PATCH", cleanupPath, { value: randomUUID() })).status, 503);
-        await assert.rejects(apiDrivers.secretDriver.resolve(cleanupRecord), /being deleted/);
-      },
-    );
-    assert.equal(await readCleanupRecord(), undefined);
-
     // Static retirement must erase the usable value even while Kubernetes holds the object.
     const sourceCollection = `/namespaces/${primaryNamespaceId}/credential-sources`;
     sourcesRetired = false;
@@ -644,20 +571,47 @@ test(
       state.read((view) =>
         view.credentialSources.findCredentialSource(primaryNamespaceId, sourceId),
       );
-    await checkHeldDelete(
-      `${sourceCollection}/${sourceId}`,
-      installationSecretNamespace,
-      backing.metadata.name,
-      async (held) => {
-        assert.equal((await readSource())?.state, "deleting");
-        assert.ok(
-          Buffer.from(held.data.value!, "base64").toString() === JSON.stringify({ removed: true }),
-        );
-      },
+    const backingName = backing.metadata.name;
+    const setFinalizers = (finalizers: string[]) =>
+      kubectl(
+        "patch",
+        "secret",
+        backingName,
+        "--namespace",
+        installationSecretNamespace,
+        "--type=merge",
+        "-p",
+        JSON.stringify({ metadata: { finalizers } }),
+      );
+    const removeSource = () =>
+      app.inject({
+        method: "DELETE",
+        url: `${sourceCollection}/${sourceId}`,
+        headers: {
+          ...authenticatedHeaders(session),
+          origin: authBaseURL,
+          host: new URL(authBaseURL).host,
+        },
+      });
+    await setFinalizers(["openclaw.dev/test-hold-secret-deletion"]);
+    try {
+      assert.equal((await removeSource()).statusCode, 503);
+      const held = await resource("secret", backingName, installationSecretNamespace);
+      assert.ok(held.metadata.deletionTimestamp, "Kubernetes accepted the exact DELETE");
+      assert.equal((await readSource())?.state, "deleting");
+      assert.ok(
+        Buffer.from(held.data.value!, "base64").toString() === JSON.stringify({ removed: true }),
+      );
+    } finally {
+      await setFinalizers([]);
+    }
+    await waitFor("held test Secret to disappear", () =>
+      missing("secret", backingName, installationSecretNamespace),
     );
+    assert.equal((await removeSource()).statusCode, 204);
     assert.equal(await readSource(), undefined);
 
-    // Admission grants the Agent access to the exact Harness Secret and Gateway Source.
+    // Admission grants the Agent access to the exact model and Gateway Sources.
     // postgres-default-users.test.ts covers refusal when the caller lacks permission.
     async function assertDeployGrants(namespaceId: string, agent: AgentWithCredentials) {
       const bindings = await request<IAMAccessBindingListResponse>(
@@ -734,17 +688,11 @@ test(
       const agentRuntime = executionMode === "embedded" ? "openclaw" : "codex";
       const name = `${label} fixture model key`;
       const value = `fixture-only-${randomUUID()}`;
-      const credential =
-        executionMode === "embedded"
-          ? await request<CredentialSourceResponse>(
-              "POST",
-              `/namespaces/${namespaceId}/credential-sources`,
-              { name, type: "static", secret: value },
-            )
-          : await request<SecretResponse>("POST", `/namespaces/${namespaceId}/secrets`, {
-              name,
-              value,
-            });
+      const credential = await request<CredentialSourceResponse>(
+        "POST",
+        `/namespaces/${namespaceId}/credential-sources`,
+        { name, type: "static", secret: value },
+      );
       assert.equal(credential.status, 201, JSON.stringify(credential.error));
       assert.ok(credential.data);
       const modelRef = credential.data.ref;
@@ -820,7 +768,7 @@ test(
               workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
             }),
         executionMode,
-        ...topologyModelBindings(modelRef),
+        ...topologyModelBindings(modelRef.id),
       });
       assert.equal(created.status, 201, JSON.stringify(created.error));
       assert.ok(created.data);
@@ -884,6 +832,7 @@ test(
       const result = await request<AgentRevisionResponse>(
         "POST",
         `/namespaces/${namespaceId}/agents/${agentId}/deploy`,
+        { development: true },
       );
       assert.equal(result.status, 202, JSON.stringify(result.error));
       assert.ok(result.data);
@@ -911,21 +860,29 @@ test(
       );
     }
 
-    async function readyGatewayPod(
+    async function readyWorkloadPod(
       namespaceId: string,
       agentId: string,
       revisionId: string,
+      role: "agent" | "gateway",
+      replacedUid?: string,
     ): Promise<Pod> {
-      return waitFor(`Gateway ${agentId} revision ${revisionId} Pod`, async () =>
-        (await resources("pods", placementOf(namespaceId))).find(
-          ({ metadata, status }) =>
-            metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-            metadata.labels?.["openclaw.dev/agent"] === agentId &&
-            metadata.labels?.["openclaw.dev/revision"] === revisionId &&
-            status.conditions?.some(
-              ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-            ),
-        ),
+      return waitFor(
+        `Ready ${role} Pod for Agent ${agentId} revision ${revisionId}`,
+        async () =>
+          (await resources("pods", placementOf(namespaceId))).find(
+            ({ metadata, status }) =>
+              metadata.deletionTimestamp == null &&
+              metadata.uid !== replacedUid &&
+              metadata.labels?.["openclaw.dev/workload-role"] === role &&
+              metadata.labels?.["openclaw.dev/agent"] === agentId &&
+              metadata.labels?.["openclaw.dev/revision"] === revisionId &&
+              status.conditions?.some(
+                ({ type, status: conditionStatus }) =>
+                  type === "Ready" && conditionStatus === "True",
+              ),
+          ),
+        replacedUid === undefined ? undefined : 180_000,
       );
     }
     async function startupEnvironmentDigest(
@@ -1210,14 +1167,14 @@ test(
                 assert.equal(denied.trim(), "no", `${account} must not ${verb} ${resourceName}`);
               }
             }
-            const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+            const pod = await readyWorkloadPod(namespaceId, agent.id, candidate.id, "gateway");
             assert.equal(
               await startupEnvironmentDigest(namespaceId, pod, "GATEWAY_SENTINEL"),
               digest(agent.gatewaySourceValue!),
             );
           }
         } else {
-          const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+          const pod = await readyWorkloadPod(namespaceId, agent.id, candidate.id, "gateway");
           assert.equal(
             await startupEnvironmentDigest(namespaceId, pod, "OPENAI_API_KEY"),
             agent.modelDigest,
@@ -1257,7 +1214,12 @@ test(
     // A Source update does not change the running Gateway. Revoke the exact Agent grant
     // after admission, then prove the Worker cannot stage or mutate a replacement Gateway.
     const original = admitted[5];
-    const originalPod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id);
+    const originalPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      original.id,
+      "gateway",
+    );
     const originalGateway = await resource(
       "deployment",
       gatewayName(sourceBoundAgent.id),
@@ -1294,13 +1256,12 @@ test(
       placementOf(primaryNamespaceId),
       "--wait=false",
     );
-    const replacementPod = await waitFor(
-      "bare replacement of the Source-bound Gateway Pod",
-      async () => {
-        const pod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id);
-        return pod.metadata.uid !== originalPod.metadata.uid ? pod : undefined;
-      },
-      180_000,
+    const replacementPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      original.id,
+      "gateway",
+      originalPod.metadata.uid,
     );
     assert.equal(
       (await resource("secret", originalSourceRef.name!, placementOf(primaryNamespaceId))).metadata
@@ -1351,7 +1312,8 @@ test(
       original.id,
     );
     assert.equal(
-      (await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id)).metadata.uid,
+      (await readyWorkloadPod(primaryNamespaceId, sourceBoundAgent.id, original.id, "gateway"))
+        .metadata.uid,
       replacementPod.metadata.uid,
     );
 
@@ -1427,7 +1389,12 @@ test(
       newStage.metadata.annotations?.["openclaw.dev/gateway-source-versions"] ?? "{}",
     ).GATEWAY_SENTINEL;
     assert.ok(newVersion && newVersion !== originalVersion);
-    const newPod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id);
+    const newPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      redeployed.id,
+      "gateway",
+    );
     assert.equal(
       await startupEnvironmentDigest(primaryNamespaceId, newPod, "GATEWAY_SENTINEL"),
       digest(replacementValue),
@@ -1741,8 +1708,7 @@ test(
       {
         configurationId: embeddedDelete.configurationId,
         executionMode: "dedicated",
-        harnessAuth: separateTenant.harnessAuth,
-        credentialSources: [],
+        ...topologyModelBindings(separateTenant.modelRef.id),
       },
     );
     assert.equal(updatedEmbedded.status, 400, JSON.stringify(updatedEmbedded.error));
@@ -1773,11 +1739,6 @@ test(
     for (const name of embeddedCredentialSecrets) {
       assert.equal(await missing("secret", name, embeddedPlacement), true);
     }
-    const modelDeletion = await request(
-      "DELETE",
-      `/namespaces/${secondaryNamespaceId}/credential-sources/${embeddedDelete.modelRef.id}`,
-    );
-    assert.equal(modelDeletion.status, 204, JSON.stringify(modelDeletion.error));
     await assertReadyGateway(embeddedPlacement, separateTenant.id, secondaryNamespaceId);
     const adoptedWorkspace = await assertHarnessWorkspaceClaim(
       existingName,
@@ -1793,23 +1754,19 @@ test(
 
     const retainedFile = `stop-state-${randomUUID()}.txt`;
     const retainedValue = `retained-${randomUUID()}`;
-    const adoptedRevisionPod = await waitFor(
-      "adopted Agent revision Pod to become ready",
-      async () =>
-        (await resources("pods", existingName)).find(
-          ({ metadata, status }) =>
-            metadata.labels?.["openclaw.dev/agent"] === adoptedTenant.id &&
-            metadata.labels?.["openclaw.dev/revision"] === admitted[4].id &&
-            status.conditions?.some(
-              ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-            ),
-        ),
+    const adoptedRevisionPod = await readyWorkloadPod(
+      adoptedNamespaceId,
+      adoptedTenant.id,
+      admitted[4].id,
+      "agent",
     );
     await kubectl(
       "exec",
       adoptedRevisionPod.metadata.name,
       "--namespace",
       existingName,
+      "-c",
+      "agent",
       "--",
       "node",
       "-e",
@@ -1892,15 +1849,11 @@ test(
         restarted,
       );
     }
-    const restartedPod = await waitFor("redeployed Agent revision Pod to become ready", async () =>
-      (await resources("pods", existingName)).find(
-        ({ metadata, status }) =>
-          metadata.labels?.["openclaw.dev/agent"] === adoptedTenant.id &&
-          metadata.labels?.["openclaw.dev/revision"] === restarted.id &&
-          status.conditions?.some(
-            ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-          ),
-      ),
+    const restartedPod = await readyWorkloadPod(
+      adoptedNamespaceId,
+      adoptedTenant.id,
+      restarted.id,
+      "agent",
     );
     assert.equal(
       await kubectlRead(
@@ -1908,6 +1861,8 @@ test(
         restartedPod.metadata.name,
         "--namespace",
         existingName,
+        "-c",
+        "agent",
         "--",
         "node",
         "-e",
@@ -2066,7 +2021,8 @@ test(
     );
     assert.equal(pendingWithdrawal.state, "pending");
     assert.equal(
-      (await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id)).metadata.uid,
+      (await readyWorkloadPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id, "gateway"))
+        .metadata.uid,
       newPod.metadata.uid,
     );
     assert.equal(
@@ -2095,16 +2051,23 @@ test(
       },
     );
     assert.equal(confirmedWithdrawal.revisionId, redeployed.id);
-    const confirmation = await observerPool.query<{ actor_id: string; revision_id: string }>(
-      "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success' AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb",
-      [
-        primaryNamespaceId,
-        sourceBoundAgent.id,
-        redeployed.id,
-        JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
-      ],
-    );
-    assert.deepEqual(confirmation.rows, [
+    // Stop commits the revocation before the background writer delivers its audit event.
+    const confirmation = await waitFor("Gateway withdrawal audit delivery", async () => {
+      const { rows } = await observerPool.query<{ actor_id: string; revision_id: string }>(
+        `SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events
+         WHERE namespace_id=$1 AND resource_id=$2
+           AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'
+           AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb`,
+        [
+          primaryNamespaceId,
+          sourceBoundAgent.id,
+          redeployed.id,
+          JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
+        ],
+      );
+      return rows.length > 0 ? rows : undefined;
+    });
+    assert.deepEqual(confirmation, [
       { actor_id: pendingWithdrawal.requestedBy, revision_id: redeployed.id },
     ]);
     const survivingOwner = await request<CredentialSourceResponse>(
@@ -2115,35 +2078,13 @@ test(
     assert.equal(survivingOwner.status, 200, JSON.stringify(survivingOwner.error));
     assert.equal(survivingOwner.data?.id, sourceBoundAgent.gatewaySource!.id);
 
-    // A later run can reuse this database with a different private store.
-    const sourceAgentPath = `/namespaces/${primaryNamespaceId}/agents/${sourceBoundAgent.id}`;
-    const sourceAgentDeletion = await request("DELETE", sourceAgentPath);
-    assert.equal(sourceAgentDeletion.status, 202, JSON.stringify(sourceAgentDeletion.error));
-    await waitFor("Source-bound fixture Agent deletion", async () =>
-      (await request("GET", sourceAgentPath)).status === 404 ? true : undefined,
-    );
-    const sourceConfigurationDeletion = await request(
-      "DELETE",
-      `/namespaces/${primaryNamespaceId}/configurations/${sourceBoundAgent.configurationId}`,
-    );
-    assert.equal(
-      sourceConfigurationDeletion.status,
-      204,
-      JSON.stringify(sourceConfigurationDeletion.error),
-    );
-    const ownerDeletion = await request(
-      "DELETE",
-      `/namespaces/${primaryNamespaceId}/credential-sources/${sourceBoundAgent.gatewaySource!.id}`,
-    );
-    assert.equal(ownerDeletion.status, 204, JSON.stringify(ownerDeletion.error));
-    sourcesRetired = true;
-
     if (runtimeImage === undefined) {
-      // Block the fixture's native readiness using the retained workspace, then
-      // prove a failed candidate and recovery both keep the same volume and data.
+      // Queue the revision while the Worker is stopped so only that candidate fails
+      // readiness. It must write to the retained workspace before OCC retires its model copy.
       await worker.stop();
       delete lifecycle.worker;
       delete lifecycle.workerPool;
+      const failed = await deploy(primaryNamespaceId, first.id);
       await kubectl(
         "exec",
         `deployment/${revisionName(replacement)}`,
@@ -2154,9 +2095,8 @@ test(
         "--",
         "node",
         "-e",
-        "require('node:fs').writeFileSync('/home/node/workspace/.fixture-unready', 'blocked')",
+        `require('node:fs').writeFileSync('/home/node/workspace/.fixture-unready', ${JSON.stringify(revisionName(failed))})`,
       );
-      const failed = await deploy(primaryNamespaceId, first.id);
       await startWorker({ convergenceTimeoutMs: 20_000 });
       const failedWork = await waitFor(
         "replacement to fail native readiness",
@@ -2177,23 +2117,13 @@ test(
         first.id,
         replacementClaim.metadata.uid,
       );
-      await kubectl(
-        "exec",
-        `deployment/${revisionName(failed)}`,
-        "-n",
-        placement,
-        "-c",
-        "agent",
-        "--",
-        "node",
-        "-e",
-        "const fs=require('node:fs'); fs.writeFileSync('/home/node/workspace/failed-candidate.txt', 'preserved'); fs.unlinkSync('/home/node/workspace/.fixture-unready')",
+      assert.equal(await missing("deployment", revisionName(failed), placement), true);
+      assert.equal(
+        await missing("secret", `harness-secrets-${hash(first.id)}-${hash(failed.id)}`, placement),
+        true,
       );
       const recovered = await deploy(primaryNamespaceId, first.id);
       await waitForActive(primaryNamespaceId, first.id, recovered.id);
-      await waitFor("failed candidate to release its workspace", () =>
-        missing("deployment", revisionName(failed), placement),
-      );
       await assertHarnessWorkspaceClaim(
         placement,
         primaryNamespaceId,
@@ -2301,5 +2231,33 @@ test(
     );
     await resource("namespace", existingName);
     await assertReadyGateway(placement, second.id, primaryNamespaceId);
+
+    // Retire every remaining reader before dropping the private store. Each Agent
+    // has its own model Source, including the two Agents deleted above.
+    for (const agent of [sourceBoundAgent, first, second, separateTenant]) {
+      const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
+      const deletion = await request("DELETE", path);
+      assert.equal(deletion.status, 202, JSON.stringify(deletion.error));
+      await waitFor(`fixture Agent ${agent.id} deletion`, async () =>
+        (await request("GET", path)).status === 404 ? true : undefined,
+      );
+    }
+    const configurationDeletion = await request(
+      "DELETE",
+      `/namespaces/${primaryNamespaceId}/configurations/${sourceBoundAgent.configurationId}`,
+    );
+    assert.equal(configurationDeletion.status, 204, JSON.stringify(configurationDeletion.error));
+    const agents = [sourceBoundAgent, first, second, separateTenant, embeddedDelete, adoptedTenant];
+    for (const ref of [
+      sourceBoundAgent.gatewaySource!.ref,
+      ...agents.map((agent) => agent.modelRef),
+    ]) {
+      const deletion = await request(
+        "DELETE",
+        `/namespaces/${ref.namespaceId}/credential-sources/${ref.id}`,
+      );
+      assert.equal(deletion.status, 204, JSON.stringify(deletion.error));
+    }
+    sourcesRetired = true;
   },
 );
