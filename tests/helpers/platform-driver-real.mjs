@@ -310,33 +310,36 @@ export async function verifyPlatformDriver(t) {
     '",{headers:{Authorization:"Bearer "+require("fs").readFileSync(process.env.SERVICE_FILE,"utf8")}}).then(r=>r.text()).then(console.log)\'';
   assert.equal((await shell(pod, "agent", consume)).trim(), (await status()).last.receipt);
   t.diagnostic("Broker accepted the projected identity and Harness reached the protected service.");
-  const before = (await status()).last;
-  const chatCommand = `test -n "$SERVICE_FILE" || { echo PATH_UNSET; exit 1; }; test -s "$SERVICE_FILE" || { echo FILE_MISSING; exit 1; }; { printf "Authorization: Bearer "; cat "$SERVICE_FILE"; } | curl -fsS --max-time 5 -H @- ${url}`;
-  const turn = await f.normalGatewayTurn({
-    agent,
-    gatewayPassword: deployed.gatewayPassword,
-    prompt:
-      "Use the native Codex shell tool to run the exact read-only request below. It uses the credential configured for this protected test service. Use the configured limited proxy and no escalation. Return only the new service receipt or the exact failure marker and never display the file contents. " +
-      chatCommand,
-    expectedPatterns: [],
-  });
-  const last = (await status()).last;
-  const chatSucceeded =
-    last.receipt !== before.receipt &&
-    turn.includes(last.receipt) &&
-    last.agent === agent.id &&
-    last.uid === pod.metadata.uid;
-  if (chatSucceeded) {
-    t.diagnostic("Codex returned a fresh receipt from the protected service.");
-  }
-  if (!chatSucceeded) {
-    // Classify failure without retaining a model response or any credential.
-    const hints = turn.match(
-      /PATH_UNSET|FILE_MISSING|denied|restricted|network|sandbox|approval|missing|not found|undefined|401|403|model|authentication|provider|quota|failed|unavailable|refused|error|permission|timeout|environment|rate limit|credential|invalid|timed out|unknown/gi,
-    );
-    t.diagnostic("Chat did not return a fresh receipt: " + JSON.stringify(hints));
-  }
-  assert.ok(chatSucceeded, "Codex must return a new service receipt for this Agent and Pod.");
+  const verifyChat = async () => {
+    const before = (await status()).last;
+    const chatCommand = `test -n "$SERVICE_FILE" || { echo PATH_UNSET; exit 1; }; test -s "$SERVICE_FILE" || { echo FILE_MISSING; exit 1; }; { printf "Authorization: Bearer "; cat "$SERVICE_FILE"; } | curl -fsS --max-time 5 -H @- ${url}`;
+    const turn = await f.normalGatewayTurn({
+      agent,
+      gatewayPassword: deployed.gatewayPassword,
+      prompt:
+        "Use the native Codex shell tool to run the exact read-only request below. It uses the credential configured for this protected test service. Use the configured limited proxy and no escalation. Return only the new service receipt or the exact failure marker and never display the file contents. " +
+        chatCommand,
+      expectedPatterns: [],
+    });
+    const last = (await status()).last;
+    const chatSucceeded =
+      last.receipt !== before.receipt &&
+      turn.includes(last.receipt) &&
+      last.agent === agent.id &&
+      last.uid === pod.metadata.uid;
+    if (chatSucceeded) {
+      t.diagnostic("Codex returned a fresh receipt from the protected service.");
+    }
+    if (!chatSucceeded) {
+      // Classify failure without retaining a model response or any credential.
+      const hints = turn.match(
+        /PATH_UNSET|FILE_MISSING|denied|restricted|network|sandbox|approval|missing|not found|undefined|401|403|model|authentication|provider|quota|failed|unavailable|refused|error|permission|timeout|environment|rate limit|credential|invalid|timed out|unknown/gi,
+      );
+      t.diagnostic("Chat did not return a fresh receipt: " + JSON.stringify(hints));
+    }
+    assert.ok(chatSucceeded, "Codex must return a new service receipt for this Agent and Pod.");
+  };
+  await verifyChat();
   const ready = (p) => p?.status.conditions?.some((c) => c.type === "Ready" && c.status === "True");
   const running = async () => (await pods(agent))[0];
   const daemonState = (p) => p.status.initContainerStatuses.find((c) => c.name === daemon.name);
@@ -424,28 +427,63 @@ export async function verifyPlatformDriver(t) {
   assert.ok(!/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/.test(logs + JSON.stringify([stored.rows, f.events])));
   t.diagnostic("Verified rotation, denial, native probes and negative network controls.");
 
-  // A kubelet restart must not bypass an expired lease while the Worker is down.
-  await f.stopWorker();
-  await until(
-    "lease expiry",
-    async () => {
-      const p = await running();
-      return (
-        !ready(p) &&
-        (agentState(p).state.terminated ?? agentState(p).lastState?.terminated)?.exitCode === 125 &&
-        daemonState(p).lastState?.terminated?.exitCode === 125
-      );
-    },
-    210,
-  );
-  await until("restart refused", async () => daemonState(await running()).restartCount >= 3, 90);
-  assert.ok(!ready(await running()));
-  await writeFile(registrations[0].manifestPath, JSON.stringify({ version: 1 }));
+  await api("DELETE", path(sibling), undefined, 202);
+  await until("sibling cleanup", async () => !(await pods(sibling)).length);
   const late = { id: "late", manifestPath: registrations[1].manifestPath };
-  registrations.push(late);
-  await f.restartWorker(registrations);
+  let recoveryStarted;
+  const duringOutage = async () => {
+    const started = performance.now();
+    // The private Agent just lost deploy authority. Neither workload can
+    // depend on Worker heartbeats. Verify the unaffected Agent through Codex.
+    await delay(160000);
+    const healthy = await running();
+    assert.ok(ready(healthy));
+    assert.equal(healthy.metadata.uid, pod.metadata.uid);
+    assert.equal(agentState(healthy).containerID, agentState(pod).containerID);
+    await shell(healthy, daemon.name, "touch /run/tickets/stall");
+    await until("kubelet restarts daemon without Worker", async () => {
+      const current = await running();
+      return (
+        ready(current) && daemonState(current).restartCount > daemonState(healthy).restartCount
+      );
+    });
+    assert.equal((await running()).metadata.uid, pod.metadata.uid);
+    await verifyChat();
+    t.diagnostic(
+      "Worker offline for " +
+        Math.floor((performance.now() - started) / 1000) +
+        " seconds. Same Pod served Codex after sidecar restart.",
+    );
+    await writeFile(registrations[0].manifestPath, JSON.stringify({ version: 1 }));
+    registrations.push(late);
+    recoveryStarted = new Date();
+  };
+  await verifyImports({
+    create,
+    f,
+    api,
+    path,
+    select,
+    pods,
+    shell,
+    until,
+    registrations,
+    duringOutage,
+  });
   await until("existing Namespace setup", async () => (await readyIds()).includes(late.id));
-  await until("frozen contribution recovery", async () => ready(await running()), 300);
+  // Readiness alone cannot prove that the restarted Worker rechecked the
+  // frozen manifest and copies after the source ConfigMap was removed.
+  await until(
+    "frozen revision maintenance",
+    async () =>
+      (
+        await f.pool.query(
+          "SELECT 1 FROM occ.controller_work WHERE revision_id=$1 AND completed_at>$2 AND state='succeeded' AND reason_code='REVISION_ALREADY_ACTIVE'",
+          [deployed.revision.id, recoveryStarted],
+        )
+      ).rows.length,
+  );
+  assert.equal((await running()).metadata.uid, pod.metadata.uid);
   assert.equal(
     (await shell(await running(), "agent", consume)).trim(),
     (await status()).last.receipt,
@@ -463,13 +501,23 @@ export async function verifyPlatformDriver(t) {
     ["data", "test-credentials"],
   );
   assert.ok(audit.rows.every((e) => e.actor_id));
-  t.diagnostic("Lease blocked restart, frozen inputs recovered, and detach removed access.");
-  await api("DELETE", path(sibling), undefined, 202);
-  await until("sibling cleanup", async () => !(await pods(sibling)).length);
-  await verifyImports({ create, f, api, path, select, pods, shell, until, registrations });
+  t.diagnostic(
+    "Only the revoked workload drained. Frozen inputs survived and detach removed access.",
+  );
 }
 
-async function verifyImports({ create, f, api, path, select, pods, shell, until, registrations }) {
+async function verifyImports({
+  create,
+  f,
+  api,
+  path,
+  select,
+  pods,
+  shell,
+  until,
+  registrations,
+  duringOutage,
+}) {
   const a = await create("private");
   await select(a, ["imported"]);
   const credential = path(a) + "/platform-drivers/imported/credential";
@@ -607,6 +655,10 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
   await api("DELETE", credential, { expectedVersion: version }, 409);
   assert.ok(deployBinding);
   await api("DELETE", iam + "/access-bindings/" + deployBinding, undefined, 204);
+  await duringOutage();
+  const retained = (await pods(a))[0];
+  assert.equal(retained.metadata.uid, pod.metadata.uid);
+  assert.ok(retained.status.conditions.some((c) => c.type === "Ready" && c.status === "True"));
   // Loss of deploy authority withdraws a serving revision while its assignment
   // is current. A missing hook owner blocks only release completion.
   // Restore it on a fresh Worker and let the durable cleanup retry.
@@ -621,6 +673,7 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
         )
       ).rows.length,
   );
+  assert.equal((await pods(a)).length, 0);
   assert.deepEqual(await api("GET", credential), rotated);
   await api("DELETE", credential, { expectedVersion: rotated.version });
   await select(a, []);
@@ -666,6 +719,7 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
   assert.ok(!copies.includes("/platform-"));
   await f.stopWorker();
   await f.restartWorker();
+  await verifyStaleCandidate(f, a, api, path, pods);
   await api("DELETE", path(a), undefined, 202);
   await until(
     "private Agent deletion",
@@ -729,4 +783,68 @@ async function verifyImportRecovery(f, api, path) {
   } finally {
     await f.kubectl("delete", "quota", "hold-import", "-n", f.platformNamespace);
   }
+}
+
+// Recover the last claim after a real unready Pod and private copy exist.
+// Only the queue clock is advanced, after the Worker has stopped.
+async function verifyStaleCandidate(f, a, api, path, pods) {
+  const { PostgresWorkQueue } = await import("../../packages/occ/src/index.ts");
+  const { expireWorkLease, deferWork } = await import("./postgres-worker-revision-queue.ts");
+  const revision = await api("POST", path(a) + "/deploy", { development: true }, 202);
+  await until("stale candidate placed", async () =>
+    (await pods(a)).some((p) => p.metadata.labels["openclaw.dev/revision"] === revision.id),
+  );
+  await f.stopWorker();
+  const key = "agent_revision:" + revision.id + ":reconcile";
+  const {
+    rows: [work],
+  } = await f.pool.query(
+    "SELECT state,attempt_count FROM occ.controller_work WHERE idempotency_key=$1",
+    [key],
+  );
+  const queue = new PostgresWorkQueue(f.pool, {
+    maxAttempts: work.attempt_count + (work.state === "queued" ? 1 : 0),
+  });
+  if (work.state === "queued") {
+    await deferWork(f.pool, key, "-1 hour");
+    assert.equal((await queue.claim()).idempotencyKey, key);
+  } else {
+    assert.equal(work.state, "claimed");
+  }
+  await expireWorkLease(f.pool, { key, state: "claimed" });
+  const result = await queue.recoverStale();
+  assert.ok(result.failed.some((w) => w.idempotencyKey === key));
+  const {
+    rows: [release],
+  } = await f.pool.query(
+    "SELECT state FROM occ.controller_work WHERE revision_id=$1 AND agent_target='credentials_withdrawn'",
+    [revision.id],
+  );
+  assert.equal(release?.state, "queued");
+  await f.restartWorker();
+  await until(
+    "stale candidate release",
+    async () =>
+      (
+        await f.pool.query(
+          "SELECT 1 FROM occ.agents WHERE id=$1 AND (platform_state->'cleaned') ? $2",
+          [a.id, revision.id],
+        )
+      ).rows.length,
+  );
+  assert.equal((await pods(a)).length, 0);
+  assert.ok(
+    !(
+      await f.kubectl(
+        "get",
+        "secrets",
+        "-n",
+        f.tenantNamespace,
+        "-l",
+        "openclaw.dev/revision=" + revision.id,
+        "-o",
+        "name",
+      )
+    ).includes("/platform-"),
+  );
 }

@@ -1,8 +1,4 @@
-import {
-  KubernetesPlatformSandbox,
-  platformResource,
-  projectedDeadline,
-} from "../../platform/sandbox.ts";
+import { KubernetesPlatformSandbox, platformResource } from "../../platform/sandbox.ts";
 import { checkConsumer, digest as platformDigest } from "../../platform/manifest.ts";
 import type { PlatformSnapshot } from "@openclaw-enterprise/contracts";
 import {
@@ -7413,6 +7409,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (!this.options.runtime || this.sandboxDriver || this.options.executionCluster) {
       throw new ConfigurationFailure("Platform Drivers require a native single-cluster Harness.");
     }
+    if (
+      this.lifecycle.contributesLaunchEnvironment &&
+      inputs.some((i) => i.manifest.harness?.env?.length)
+    ) {
+      // A start hook can choose names at launch. Calling it during admission
+      // would duplicate its effects and still could not pin its output.
+      throw new ConfigurationFailure(
+        "A workload start hook can conflict with Platform Harness variables.",
+      );
+    }
     const modelVariable = harnessModelAuthentication(revision.configuration).environmentName;
     // Use the same reserved names as workload hooks and the native mount
     // owners. Conditional setup paths stay reserved across repair.
@@ -7624,30 +7630,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
         namespace,
       );
     }
-    const current = await this.getOwned("ConfigMap", name, namespace, owner);
-    const expires = await context.authorizePlatform();
-    if (!Number.isSafeInteger(expires) || expires > Date.now() + 150000 || expires <= Date.now()) {
-      throw new ConfigurationFailure("Platform execution lease unavailable.");
-    }
-    const body = {
-      ...this.manifest("v1", "ConfigMap", name, owner, namespace),
-      data: { expires: projectedDeadline(expires) + "\n" },
-    };
-    if (current) {
-      body.metadata.resourceVersion = required(
-        current.metadata.resourceVersion,
-        "lease resource version",
-      );
-      await this.request(
-        () => clients.core.replaceNamespacedConfigMap({ namespace: namespace.name, name, body }),
-        { mutating: true },
-      );
-    } else {
-      await this.request(
-        () => clients.core.createNamespacedConfigMap({ namespace: namespace.name, body }),
-        { mutating: true },
-      );
-    }
+    // Permission to launch is independent of kubelet probes and restarts.
+    await context.authorizePlatform();
   }
 
   async prepareRevision(
@@ -10471,7 +10455,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (revision.platform?.length) {
       const owner = this.harnessOwnership(revision);
       const name = platformResource(revision.id);
-      await this.deleteOwnedNamespacedResource("ConfigMap", name, owner, namespace);
       await this.deleteOwnedNamespacedResource("NetworkPolicy", name, owner, namespace);
       for (const frozen of [...revision.platform].reverse()) {
         if (frozen.file) {

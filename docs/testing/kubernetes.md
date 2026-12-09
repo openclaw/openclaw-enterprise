@@ -159,7 +159,7 @@ OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
 node --test tests/integration/qa-matrix-real.test.mjs
 ```
 
-Require token rotation, lease expiry and a fresh service receipt through Codex.
+Verify rotation, outage recovery and fresh Codex service receipts.
 
 ### Run the real-runtime suite directly
 

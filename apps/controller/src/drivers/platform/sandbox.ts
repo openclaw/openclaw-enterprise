@@ -35,47 +35,8 @@ function denied(): never {
   throw new Error("Platform contribution exceeds Installation policy or cannot be isolated.");
 }
 
-// Reserve the maximum relative Worker/node clock error and one supervisor
-// poll. Even a node five seconds behind cannot extend the 150-second grant.
-const maxClockSkewMs = 5000;
-const pollMs = 250;
-
-export function projectedDeadline(expires: number) {
-  return Math.floor((expires - maxClockSkewMs - pollMs) / 1000);
-}
-
-// PID 1 exits on lease expiry, destroying the private PID namespace. Every start
-// checks the projected absolute deadline again. Probes cannot extend this deadline.
-const supervisor = `import ctypes, os, signal, sys, time
-# PR_SET_DUMPABLE prevents same-UID ptrace and /proc memory access.
-if os.getpid() != 1 or ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:
-    os._exit(125)
-def check():
-    try:
-        with open("/run/oce-platform-lease/expires", "rb") as f:
-            deadline = int(f.read(32))
-        if not 0 < deadline - time.time() <= 150:
-            os._exit(125)
-    except Exception:
-        os._exit(125)
-check()
-child = os.fork()
-if child == 0:
-    os.execvp(sys.argv[1], sys.argv[1:])
-signal.signal(signal.SIGTERM, lambda sig, frame: os.kill(child, sig))
-while True:
-    check()
-    pid, status = os.waitpid(-1, os.WNOHANG)
-    if pid == child:
-        os._exit(os.waitstatus_to_exitcode(status) % 256)
-    if pid == 0:
-        time.sleep(${pollMs / 1000})
-`;
-
 type Container = {
   name: string;
-  command?: string[];
-  args?: string[];
   env?: { name: string; value: string }[];
   volumeMounts?: { name: string; mountPath: string; readOnly?: boolean }[];
 };
@@ -247,8 +208,6 @@ export class KubernetesPlatformSandbox implements SandboxDriver {
             ...c,
             name: scoped(c.name),
             env,
-            command: [...c.command],
-            args: [...(c.args ?? [])],
             volumeMounts: mounts(c),
             resources: c.resources ?? { limits: { cpu: "250m", memory: "128Mi" } },
             securityContext: {
@@ -273,18 +232,6 @@ export class KubernetesPlatformSandbox implements SandboxDriver {
       }
     }
     checkConsumer({ env: agent.env ?? [] });
-    volumes.push({ name: "platform-lease", configMap: { name: platformResource(revision.id) } });
-    for (const c of [agent, ...init, ...daemons]) {
-      if (!c.command?.length) {
-        denied();
-      }
-      (c.volumeMounts ??= []).push({
-        name: "platform-lease",
-        mountPath: "/run/oce-platform-lease",
-        readOnly: true,
-      });
-      c.command = ["/usr/bin/python3", "-I", "-S", "-c", supervisor, ...c.command];
-    }
     pod.initContainers = [...(pod.initContainers ?? []), ...init, ...daemons];
   }
 

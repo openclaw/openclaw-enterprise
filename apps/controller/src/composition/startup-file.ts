@@ -1,4 +1,4 @@
-import { FORBIDDEN_SECRET_VALUE } from "../drivers/inline-credential.ts";
+import { containsInlineCredential } from "../drivers/inline-credential.ts";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
@@ -31,7 +31,7 @@ function safe(value: unknown, path: string): void {
   if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
     throw new Error(`${path} must be a safe integer.`);
   }
-  if (typeof value === "string" && FORBIDDEN_SECRET_VALUE.test(value)) {
+  if (typeof value === "string" && containsInlineCredential(value)) {
     throw new Error(`${path} must not contain a plaintext credential.`);
   }
   if (Array.isArray(value)) {

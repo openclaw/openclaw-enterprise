@@ -1,4 +1,4 @@
-import { FORBIDDEN_SECRET_VALUE } from "../inline-credential.ts";
+import { containsInlineCredential } from "../inline-credential.ts";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync, constants } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -55,7 +55,7 @@ const consumer = {
 const container = {
   name,
   image: Type.String({ pattern: "^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$", maxLength: 320 }),
-  command,
+  command: Type.Optional(command),
   args: list(text, 64),
   ...consumer,
   resources: Type.Optional(
@@ -143,7 +143,7 @@ function checkVariable(name: string) {
 
 export function validateManifest(input: unknown): PlatformManifest {
   requireValid(Check(schema, input));
-  requireValid(!FORBIDDEN_SECRET_VALUE.test(JSON.stringify(input)));
+  requireValid(!containsInlineCredential(input));
   const manifest = input as PlatformManifest;
   const sidecars = manifest.sidecars ?? [];
   const processes = [...(manifest.initContainers ?? []), ...sidecars];
@@ -153,7 +153,7 @@ export function validateManifest(input: unknown): PlatformManifest {
   distinct(processes.map((p) => p.name));
   for (const process of processes) {
     requireValid(
-      process.command?.[0] &&
+      (process.command === undefined || process.command[0]) &&
         (process.startupProbe?.successThreshold ?? 1) === 1 &&
         (process.livenessProbe?.successThreshold ?? 1) === 1,
     );

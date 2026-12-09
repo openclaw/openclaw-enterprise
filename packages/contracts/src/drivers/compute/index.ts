@@ -61,7 +61,7 @@ interface StartupCredential {
 }
 
 export interface ComputeRevisionContext {
-  readonly authorizePlatform?: () => Promise<number>;
+  readonly authorizePlatform?: () => Promise<void>;
   readonly platformFile?: (id: string) => Promise<string>;
   readonly platform?: readonly import("../platform/index.ts").RuntimeContribution[];
   /** One authorized static model value for the Dedicated Harness reader only. */

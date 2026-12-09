@@ -54,7 +54,7 @@ the credential upstream if access must end immediately.
 An administrator can import a [private Platform file](../reference/drivers/platform.md#private-files)
 for one Agent and registration. Only the named sidecar receives the file.
 Harness tools can copy credentials that it publishes to shared memory.
-Development mode and the execution lease apply to this exception.
+This exception requires development mode. Worker outages can delay revocation.
 
 Agent workloads need no Kubernetes permission to read the store. Protect the
 Worker and restrict workload managers on each target. Anyone who can change a

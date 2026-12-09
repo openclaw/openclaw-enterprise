@@ -70,7 +70,9 @@ sequenceDiagram
     D-->>W: Return contribution
     W->>C: Start and check the Harness
     alt Authority still valid
-        W->>C: Renew execution lease
+        W->>C: Reconcile the approved revision
+    else Check unavailable
+        W->>W: Retry without replacing the serving revision
     else Withdrawn
         W->>C: Stop consumers and remove copies
         W->>D: Clean up the revision
@@ -126,8 +128,11 @@ without removing assignments. A revision reports IDs in Installation order.
 ### Processes and access
 
 - List digest-pinned images in `platformPolicy.images`. Each process needs a
-  `name`, `image` and explicit `command`. Optional fields include `args`,
+  `name` and `image`. Omit `command` to use the image entrypoint. Optional fields include `args`,
   non-secret `env`, `volumeMounts` and CPU and memory `resources.limits`.
+- If another Driver has a workload start hook, omit Harness environment
+  variables. The hook can choose names only at launch. Admission refuses the
+  combination before replacement. Read-only mounts remain available.
 - One-time `initContainers` complete before `sidecars`. Sidecars use native
   restartable init containers and optional exec startup, readiness and liveness
   probes. The Harness reads directory mounts. A writable volume must be an
@@ -190,22 +195,23 @@ data-only manifest. Shared files can contain copyable credentials. A copied
 credential can remain valid after withdrawal. Embedded and provider-managed
 Harnesses are unsupported.
 
-Every selected process image must include Linux `/usr/bin/python3` with
-`ctypes`. The supervisor runs as PID 1 in a private process namespace.
-The Worker rechecks authority at 60-second intervals during healthy operation.
-Keep the node and Worker clocks within five seconds of each other. Compute
-subtracts five seconds and one 250 ms poll interval from the 150-second grant,
-then rounds down to a whole second. The supervisor checks at startup and on
-each poll. Expiry stops execution. Renewal requires current authority.
-Outages can delay cleanup.
+OCC checks authority at deployment. The Worker rechecks before stopping a
+predecessor, projecting private data, activating or repairing a revision.
+An unavailable authority check defers the operation. Approved Pods keep
+running, and Kubernetes can restart containers while the Worker is offline.
+
+During healthy reconciliation the Worker checks active revisions every
+60 seconds. A confirmed denial permanently withdraws that revision.
+A Worker outage can delay revocation and cleanup until reconciliation resumes.
+Credential expiry remains independent.
 
 ## Troubleshooting
 
-| Symptom            | Check                                                            | Recovery and expected result                                             |
-| ------------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Deployment refused | Readiness, allowlists, ConfigMap identity and assignment version | Correct the input and deploy a new revision.                             |
-| Process exits 125  | Worker health, clock and lease projection                        | Restore authority checks. A withdrawn revision needs redeployment.       |
-| Sidecar unready    | Broker status and probes                                         | Restore issuance and check Pod readiness. Never print the token or file. |
+| Symptom             | Check                                                            | Recovery and expected result                                             |
+| ------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Deployment refused  | Readiness, allowlists, ConfigMap identity and assignment version | Correct the input and deploy a new revision.                             |
+| Replacement pending | Worker health and IAM availability                               | Restore authority checks. Redeploy after confirmed withdrawal.           |
+| Sidecar unready     | Broker status and probes                                         | Restore issuance and check Pod readiness. Never print the token or file. |
 
 ## Implementations
 

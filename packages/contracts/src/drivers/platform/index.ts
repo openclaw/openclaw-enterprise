@@ -74,7 +74,7 @@ export interface PlatformProbe {
 export interface PlatformContainer extends PlatformConsumer {
   readonly name: string;
   readonly image: string;
-  readonly command: readonly string[];
+  readonly command?: readonly string[];
   readonly args?: readonly string[];
   readonly resources?: { readonly limits: { readonly cpu: string; readonly memory: string } };
   readonly startupProbe?: PlatformProbe;

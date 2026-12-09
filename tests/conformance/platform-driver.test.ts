@@ -1,3 +1,7 @@
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { startupConfiguration } from "../../apps/controller/src/composition/startup-file.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,10 +12,7 @@ import {
   KubernetesManifestPlatformDriver,
   validateManifest,
 } from "../../apps/controller/src/drivers/platform/manifest.ts";
-import {
-  KubernetesPlatformSandbox,
-  projectedDeadline,
-} from "../../apps/controller/src/drivers/platform/sandbox.ts";
+import { KubernetesPlatformSandbox } from "../../apps/controller/src/drivers/platform/sandbox.ts";
 
 const image = "registry.test/reader@sha256:" + "a".repeat(64);
 const identity = {
@@ -133,14 +134,83 @@ test("combined Harness inputs and targets must fit the Installation ceiling", ()
   );
 });
 
-test("a fresh lease admits bounded skew without extending execution past 150 seconds", () => {
-  for (const fraction of [0, 999]) {
-    const workerNow = 1000000 + fraction;
-    const projected = projectedDeadline(workerNow + 150000) * 1000;
-    for (const offset of [-5000, 0, 5000]) {
-      const remaining = projected - (workerNow + offset);
-      assert.ok(remaining > 120000, "two healthy checks fit before expiry");
-      assert.ok(remaining + 250 <= 150000, "the next supervisor poll fits inside the grant");
-    }
+test("both configuration readers reject credentials in decoded nested values", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "platform-values-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const manifestPath = join(dir, "manifest");
+  const startupPath = join(dir, "startup");
+  const loadStartup = () =>
+    startupConfiguration(
+      { mode: "production", environment: { OCC_CONFIG_PATH: startupPath } },
+      true,
+    );
+  const loadManifest = () => new KubernetesManifestPlatformDriver({ id: "reports", manifestPath });
+  const write = (value: string) => {
+    writeFileSync(
+      startupPath,
+      JSON.stringify({ drivers: { compute: { configuration: { labels: [value] } } } }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ version: 1, sidecars: [{ name: "reader", image, args: [value] }] }),
+      { mode: 0o600 },
+    );
+  };
+  for (const space of ["\t", "\n"]) {
+    write("Bearer" + space + "synthetic");
+    await assert.rejects(loadStartup(), /must not contain a plaintext credential/);
+    assert.throws(loadManifest, /Cannot load Platform manifest for reports/);
   }
+  const benign = "first line\nsecond line";
+  write(benign);
+  await loadStartup();
+  assert.deepEqual(loadManifest().manifest.sidecars?.[0]?.args, [benign]);
+});
+
+test("Compute refuses unknown hook variable collisions before invoking the hook", () => {
+  const options = createInstallationDriverConfiguration().drivers.compute.configuration;
+  const driver = new KubernetesComputeDriver(options, {
+    lifecycleDrivers: [
+      {
+        id: "custom",
+        capability: "configuration",
+        implementation: "custom",
+        computeLifecycleHooks: {
+          async beforeWorkloadStart() {
+            assert.fail("Admission cannot run workload start effects.");
+          },
+        },
+      },
+    ],
+  });
+  const base = { ...dedicated, configuration: createHarnessConfiguration("codex", "gpt-6-astra") };
+  const registration = { id: "reports", manifestPath: "/etc/reports.yaml" };
+  const pin = {
+    id: registration.id,
+    registration,
+    digest: "",
+    configMaps: [],
+    implementation: "kubernetes-manifest-v1",
+  };
+  const manifest = validateManifest({
+    version: 1,
+    harness: { env: [{ name: "SERVICE_FILE", value: "/run/reports/data" }] },
+  });
+  const revision = { ...base, platform: [{ ...pin, manifest }] };
+  assert.throws(() => driver.validatePlatform(revision), /workload start hook/);
+  new KubernetesComputeDriver(options).validatePlatform(revision);
+  driver.validatePlatform({
+    ...base,
+    platform: [
+      {
+        ...pin,
+        manifest: validateManifest({
+          version: 1,
+          volumes: [{ name: "data", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }],
+          harness: { volumeMounts: [{ name: "data", mountPath: "/run/reports", readOnly: true }] },
+        }),
+      },
+    ],
+  });
 });

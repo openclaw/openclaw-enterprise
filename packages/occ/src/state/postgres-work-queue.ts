@@ -260,6 +260,14 @@ function withdrawnStandingMaintenanceSql(source: string): string {
     AND ${repositoryWithdrawalStateSql(source)} = 'expiry')`;
 }
 
+// Release-only work must remain claimable even if the final attempt crashes.
+function durableCleanupSql(alias: string): string {
+  return `(${repositoryCleanupSql(alias)} OR
+    (${alias}.agent_target IS NOT DISTINCT FROM '${CREDENTIAL_WITHDRAWAL_TARGET}'
+      AND starts_with(${alias}.idempotency_key, 'agent_revision:' || ${alias}.revision_id ||
+        ':reconcile:${CREDENTIAL_WITHDRAWAL_TARGET}:platform-')))`;
+}
+
 export function repositoryCleanupSql(alias: string): string {
   return `(${alias}.namespace_target IS NULL AND ${alias}.agent_target IS NULL
     AND (
@@ -495,7 +503,7 @@ function continuingMaintenanceSql(
       ORDER BY namespace.id
       FOR UPDATE OF namespace
     ), continuing_agents AS MATERIALIZED (
-      SELECT agent.namespace_id, agent.id, agent.active_revision_id, agent.desired_runtime_state
+      SELECT agent.namespace_id, agent.id, agent.active_revision_id, agent.desired_runtime_state,agent.platform_state
       FROM occ.agents AS agent
       WHERE (agent.namespace_id, agent.id) IN (
         SELECT namespace_id, agent_id FROM continuing_sources
@@ -523,6 +531,40 @@ function continuingMaintenanceSql(
           ${withdrawnStandingMaintenanceSql("source")})
     ),`;
 }
+
+// The original deployment can exhaust its budget outside Worker finalization.
+// continuing_agents holds the exact owner lock. Record withdrawal and release
+// in the same statement as failure, never for the published revision.
+const RECOVER_PLATFORM_CANDIDATES_SQL = `
+  failed_platform_candidates AS MATERIALIZED (
+    SELECT work.namespace_id, work.agent_id, work.revision_id, work.actor_id
+    FROM transitioned work
+    JOIN continuing_agents owner ON owner.id=work.agent_id AND owner.namespace_id=work.namespace_id
+    JOIN occ.agent_revisions rev ON rev.namespace_id=work.namespace_id
+      AND rev.agent_id=work.agent_id AND rev.id=work.revision_id
+    WHERE work.state='failed_permanent' AND rev.platform <> '[]'::jsonb
+      AND work.idempotency_key='agent_revision:' || rev.id || ':reconcile'
+      AND owner.active_revision_id IS DISTINCT FROM rev.id
+      AND NOT ((owner.platform_state->'withdrawn') ? rev.id)
+      AND NOT ((owner.platform_state->'cleaned') ? rev.id)
+  ), withdrawn_platform_agents AS (
+    UPDATE occ.agents a SET platform_state=jsonb_set(a.platform_state,'{withdrawn}',
+      (a.platform_state->'withdrawn') || failed.ids)
+    FROM (SELECT namespace_id,agent_id,jsonb_agg(revision_id) AS ids
+          FROM failed_platform_candidates GROUP BY namespace_id,agent_id) failed
+    WHERE a.namespace_id=failed.namespace_id AND a.id=failed.agent_id
+    RETURNING a.namespace_id,a.id
+  ), platform_releases AS (
+    INSERT INTO occ.controller_work
+      (idempotency_key,namespace_id,agent_id,revision_id,actor_id,agent_target,state,
+       available_at,attempt_count,created_at,updated_at)
+    SELECT 'agent_revision:' || c.revision_id || ':reconcile:${CREDENTIAL_WITHDRAWAL_TARGET}:platform-recovery',
+      c.namespace_id,c.agent_id,c.revision_id,c.actor_id,'${CREDENTIAL_WITHDRAWAL_TARGET}',
+      'queued',clock_timestamp(),0,clock_timestamp(),clock_timestamp()
+    FROM failed_platform_candidates c JOIN withdrawn_platform_agents a
+      ON a.namespace_id=c.namespace_id AND a.id=c.agent_id
+    ON CONFLICT (idempotency_key) DO NOTHING
+  ),`;
 
 // Enqueue the next maintenance bucket for each continued item, deferred by the
 // maximum retry backoff (`delayParameter`, in milliseconds). The worker derives
@@ -1158,7 +1200,7 @@ export class PostgresWorkQueue {
     const recordAudit = input.recordAudit ?? this.controlPlaneAuditEnabled;
     const transition = `UPDATE occ.controller_work AS work
       SET state = 'claimed',
-          attempt_count = CASE WHEN ${repositoryCleanupSql("work")}
+          attempt_count = CASE WHEN ${durableCleanupSql("work")}
             THEN LEAST(work.attempt_count::bigint + 1, $2::integer)::integer
             ELSE work.attempt_count + 1 END,
           claim_token = $1::uuid,
@@ -1576,7 +1618,7 @@ export class PostgresWorkQueue {
     validateClaim(claim);
     const failureCode = safeFailureCode(failure.code);
     const jitter = this.nextRandom();
-    const exhausted = `(attempt_count >= $5::integer AND NOT ${repositoryCleanupSql("work")})`;
+    const exhausted = `(attempt_count >= $5::integer AND NOT ${durableCleanupSql("work")})`;
     const retried = await this.client.query(
       `WITH transitioned AS (
          UPDATE occ.controller_work AS work
@@ -1851,7 +1893,7 @@ export class PostgresWorkQueue {
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_refused_stops)";
     const predecessorStop =
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)";
-    const exhaustedClaim = `(work.attempt_count >= $2::integer AND NOT ${repositoryCleanupSql("work")} AND NOT ${recovering} AND NOT ${refusedStop} AND NOT ${predecessorStop})`;
+    const exhaustedClaim = `(work.attempt_count >= $2::integer AND NOT ${durableCleanupSql("work")} AND NOT ${recovering} AND NOT ${refusedStop} AND NOT ${predecessorStop})`;
     const driver = this.stagedRetirementDriver;
     if (driver !== undefined) {
       // Acquire Namespace and Agent FOR UPDATE locks in a first statement inside an explicit
@@ -1881,7 +1923,7 @@ export class PostgresWorkQueue {
                FROM occ.controller_work AS work
                WHERE work.state = 'queued'
                  AND work.attempt_count >= $2::integer
-                 AND NOT ${repositoryCleanupSql("work")}
+                 AND NOT ${durableCleanupSql("work")}
                  ${this.namespaceFilter("work")}
                ORDER BY work.available_at, work.created_at, work.idempotency_key
                FOR UPDATE SKIP LOCKED
@@ -1980,7 +2022,7 @@ export class PostgresWorkQueue {
                        FROM candidates
                        WHERE work.idempotency_key = candidates.idempotency_key
                        RETURNING work.*, ${provisioningAuditAgentSql("work")}
-                     ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
+                     ), ${RECOVER_PLATFORM_CANDIDATES_SQL} ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
                      ${transferRepositoryCleanupSql(
                        CONTINUING_MAINTENANCE_SOURCE_SQL,
                        "true",
@@ -2049,7 +2091,7 @@ export class PostgresWorkQueue {
                        FROM candidates
                        WHERE work.idempotency_key = candidates.idempotency_key
                        RETURNING work.*, ${provisioningAuditAgentSql("work")}
-                     ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
+                     ), ${RECOVER_PLATFORM_CANDIDATES_SQL} ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
                      ${transferRepositoryCleanupSql(
                        CONTINUING_MAINTENANCE_SOURCE_SQL,
                        "true",
@@ -2166,7 +2208,7 @@ export class PostgresWorkQueue {
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
          RETURNING work.*, ${provisioningAuditAgentSql("work")}
-       ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
+       ), ${RECOVER_PLATFORM_CANDIDATES_SQL} ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql({
@@ -2200,7 +2242,7 @@ export class PostgresWorkQueue {
          FROM occ.controller_work AS work
          WHERE state = 'queued'
            AND attempt_count >= $2::integer
-           AND NOT ${repositoryCleanupSql("work")}
+           AND NOT ${durableCleanupSql("work")}
            ${this.namespaceFilter()}
          ORDER BY available_at, created_at, idempotency_key
          FOR UPDATE SKIP LOCKED
@@ -2223,7 +2265,7 @@ export class PostgresWorkQueue {
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
          RETURNING work.*, ${provisioningAuditAgentSql("work")}
-       ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
+       ), ${RECOVER_PLATFORM_CANDIDATES_SQL} ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql({
@@ -2308,7 +2350,7 @@ export class PostgresWorkQueue {
   private claimablePredicate(maxAttempts: string): string {
     return `work.state = 'queued'
                AND work.available_at <= clock_timestamp()
-               AND (work.attempt_count < ${maxAttempts}::integer OR ${repositoryCleanupSql("work")})
+               AND (work.attempt_count < ${maxAttempts}::integer OR ${durableCleanupSql("work")})
                ${this.namespaceFilter("work")}
                AND NOT EXISTS (
                  SELECT 1
