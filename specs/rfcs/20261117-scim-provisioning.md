@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: caseysilver-oai
 ---
 
@@ -8,7 +8,7 @@ author: caseysilver-oai
 
 - **ID:** RFC-20261117-scim-provisioning
 - **Created:** 2026-11-17
-- **Last updated:** 2026-12-08
+- **Last updated:** 2026-12-09
 - **RFC PR:** [#6520](https://github.com/openclaw/openclaw-enterprise/pull/6520)
 - **Implementation plan:** [SCIM provisioning](../plans/20261117-scim-provisioning.md)
 - **Related:** [RFC-0032](https://github.com/openclaw/openclaw-enterprise/blob/97db98be9a0317b98897e2a98d2cda8cc24159bd/specs/rfcs/0032-oidc-account-enrollment.md), [identity provider mapping proposal](https://github.com/openclaw/openclaw-enterprise/pull/4207)
@@ -132,7 +132,9 @@ The [implementation plan](../plans/20261117-scim-provisioning.md#acceptance-crit
 
 ## Delivery and verification
 
-Deliver v0 (AC-1 through AC-6) and v1 (AC-7 through AC-10) as independently reviewed milestones and focused PRs merged in dependency order. Schema migration and recovery testing precede enablement; v1 also requires consistent capability configuration across replicas. v0 includes automatic matching of eligible existing accounts. Verify that disabling SCIM restores the configured OIDC enrollment rules without allowing deactivated or deleted directory users to regain access through sign-in.
+The RFC called for separate PRs for Users (v0, AC-1 through AC-6) and Groups (v1, AC-7 through AC-10). [#7927](https://github.com/openclaw/openclaw-enterprise/pull/7927) implemented both milestones, including direct memberships. The [delivery record](../plans/20261117-scim-provisioning.md#delivery-record) lists the remaining checks.
+
+Schema migration and recovery testing precede enablement; v1 also requires consistent capability configuration across replicas. v0 includes automatic matching of eligible existing accounts. Verify that disabling SCIM restores the configured OIDC enrollment rules without allowing deactivated or deleted directory users to regain access through sign-in.
 
 ## Unresolved questions
 
