@@ -75,9 +75,9 @@ tenant_kubectl create rolebinding openclaw-enterprise-worker \
   --clusterrole="$RELEASE-openclaw-tenant-worker" --serviceaccount="$WORKER_SA"
 ```
 
-The Secret role also grants Deployment list access for credential preflight,
-Pod read/proxy access for diagnostics, and HTTPRoute `get` for
-[Agent browser access](../../reference/drivers/kubernetes-compute/gateway-authentication.md#occ-browser-delegation);
+The Secret role also grants Deployment list access for credential preflight and
+Pod read/proxy access for diagnostics. With `agentNativeAdmin.enabled`, it grants
+HTTPRoute `get` for [Agent browser access](../../reference/drivers/kubernetes-compute/gateway-authentication.md#occ-browser-delegation);
 without it, browser access returns `503`. With `agentRuntimeLogs.enabled` (default),
 it grants `pods/log get` and `events get,list` for [Agent logs](../topics/agent-logs.md).
 Custom roles need the same rules; missing log grants return `503 RUNTIME_LOGS_CLUSTER_RBAC`.

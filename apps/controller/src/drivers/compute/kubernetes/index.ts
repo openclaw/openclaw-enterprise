@@ -3109,6 +3109,9 @@ function verifiedKubernetesNamespace(
   return { name, external };
 }
 
+// Keeps the route diagnostic apart from the browser credential failure in operator logs.
+class BrowserRouteUnavailableError extends DependencyUnavailableError {}
+
 class InactiveKubernetesNamespace extends OwnershipFailure {
   readonly namespaceName: string;
 
@@ -5753,17 +5756,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           gatewayNamespace,
           false,
         );
-        // The active pointer precedes activation, and an activation that never completes
-        // leaves the route without these rules. The endpoint would answer 404 until then.
-        const route = await this.getOwned(
-          "HTTPRoute",
-          this.gatewayRouteName(revision.agentId),
-          gatewayNamespace,
-          { namespaceId: revision.namespaceId, agentId: revision.agentId },
-        );
-        if (!this.browserRulesPublished(route, revision)) {
-          throw new DependencyUnavailableError("The Agent browser route is unpublished.");
-        }
+        await this.requireBrowserRulesPublished(revision, gatewayNamespace);
         const identity = createHash("sha256")
           .update(
             JSON.stringify([
@@ -5783,10 +5776,36 @@ export class KubernetesComputeDriver implements ComputeDriver {
               input.mode === "admin" ? "operator.admin" : "operator.sessions.write",
           },
         };
-      } catch {
+      } catch (error) {
+        if (error instanceof BrowserRouteUnavailableError) {
+          throw error;
+        }
         throw new DependencyUnavailableError("The Agent browser credential is unavailable.");
       }
     });
+  }
+
+  // The active pointer precedes activation, and an activation that never completes leaves the
+  // route without the browser rules. The endpoint would answer 404 until then.
+  private async requireBrowserRulesPublished(
+    revision: AgentRevision,
+    gatewayNamespace: KubernetesNamespaceAddress,
+  ): Promise<void> {
+    let route: ManagedKubernetesObject<"HTTPRoute"> | undefined;
+    try {
+      route = await this.getOwned(
+        "HTTPRoute",
+        this.gatewayRouteName(revision.agentId),
+        gatewayNamespace,
+        { namespaceId: revision.namespaceId, agentId: revision.agentId },
+      );
+    } catch {
+      // Kubernetes failures can carry private API details. Keep the diagnostic fixed.
+      throw new BrowserRouteUnavailableError("The Agent browser route is unreadable.");
+    }
+    if (!this.browserRulesPublished(route, revision)) {
+      throw new BrowserRouteUnavailableError("The Agent browser route is unpublished.");
+    }
   }
 
   private getGatewayBrowserEndpoint(revision: AgentRevision): string | undefined {

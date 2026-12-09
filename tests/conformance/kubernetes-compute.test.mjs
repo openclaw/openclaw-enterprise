@@ -2668,7 +2668,11 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
       { installationId: "installation-a", principalId: "principal-a", mode: "admin" },
       AbortSignal.timeout(1000),
     );
-  await assert.rejects(browserRequest(), { name: "DependencyUnavailableError" });
+  // The fixed message names the route, so operator logs do not point at the credential.
+  await assert.rejects(browserRequest(), {
+    name: "DependencyUnavailableError",
+    message: "The Agent browser route is unpublished.",
+  });
   await driver.activateRevision(revision, context);
   assert.equal((await browserRequest()).endpoint, driver.getGatewayBrowserEndpoint(revision));
   assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
