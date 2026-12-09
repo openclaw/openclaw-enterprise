@@ -1,8 +1,10 @@
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { posix } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   importedMcpInstall,
@@ -20,6 +22,7 @@ import {
   type DeploymentCredentialBinding,
   type DeploymentRequestMatch,
   type HarnessWorkloadRequirements,
+  type ImportedPluginSkill,
   type PluginDesiredSelection,
   type PluginDesiredState,
   type RevisionHarnessDescriptor,
@@ -40,8 +43,10 @@ import {
   type DedicatedDeployFixture,
 } from "./kubernetes-dedicated-deploy-fixture.ts";
 import {
+  commandStrings,
   containerEnv,
   renderedRecord,
+  renderedRecords,
   templateContainer,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
@@ -72,7 +77,12 @@ function releaseSettings(install: ManagedInstall) {
 }
 
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
-  await checkImportedSelection(createFixture);
+  const mcpMounts = await checkImportedSelection(createFixture, []);
+  const mixedMounts = await checkImportedSelection(createFixture, [
+    inventorySkill("inventory-count", "Quantité disponible — 42\n"),
+    inventorySkill("inventory-order", "発注数 — 17\n"),
+  ]);
+  assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
   for (const enabled of [true, false]) {
     await checkSelection(createFixture, managedGoogleInstall, { enabled });
   }
@@ -335,12 +345,30 @@ export function managedSandbox(
   };
 }
 
-async function checkImportedSelection(createFixture: CreateFixture) {
+function inventorySkill(name: string, example: string): ImportedPluginSkill {
+  const file = (path: string, text: string) => ({
+    path,
+    contentBase64: Buffer.from(text).toString("base64"),
+    executable: false,
+  });
+  return {
+    name,
+    files: [
+      file("SKILL.md", `---\nname: ${name}\ndescription: Read the inventory example.\n---\n`),
+      file("references/examples/item.md", example),
+    ],
+  };
+}
+
+async function checkImportedSelection(
+  createFixture: CreateFixture,
+  skills: readonly ImportedPluginSkill[],
+) {
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
   const content = {
     format: "claude" as const,
     name: "Inventory",
-    skills: [],
+    skills,
     mcpServers: [server],
     unsupported: [],
   };
@@ -386,6 +414,7 @@ async function checkImportedSelection(createFixture: CreateFixture) {
   fixture.markReady(fixture.gatewayName);
   await fixture.prepare();
   assert.ok(worker, "expected the staged worker to receive the imported MCP selection");
+  assert.deepEqual(worker.files, []);
   const workerEnv = worker.environment.find(({ name }) => name === "OPENCLAW_MANAGED_PLUGIN_JSON");
   assert.ok(workerEnv && "value" in workerEnv && workerEnv.value);
   const [runtimeServer] = JSON.parse(workerEnv.value);
@@ -407,7 +436,7 @@ async function checkImportedSelection(createFixture: CreateFixture) {
   const [mountedPath, manifest] = mountedRuntime(fixture, pod, container);
   const files: [string, string][] = [
     [mountedPath, manifest],
-    ["/run/oce/imported-plugins/release.json", JSON.stringify({ ids: [id], hasSkills: false })],
+    await prepareImportedRelease(fixture, pod, container, skills),
   ];
   for (const name of ["openclaw.plugin.json", "package.json", "index.mjs"]) {
     const file = new URL(`../../deploy/runtime/managed-mcp-policy/${name}`, import.meta.url);
@@ -423,10 +452,80 @@ async function checkImportedSelection(createFixture: CreateFixture) {
       OPENCLAW_PLUGIN_RUNTIME_MANIFEST: mountedPath,
     },
   });
-  assert.deepEqual(policyConfiguration(launchedConfiguration(launched.files)), {
+  const config = launchedConfiguration(launched.files);
+  assert.deepEqual(policyConfiguration(config), {
     nodeId: "inventory-worker",
     servers: { oce_mcp_inventory: { inventory_read: "allow", inventory_update: "ask" } },
   });
+  const extraDirs = asRecord(asRecord(config.skills)?.load)?.extraDirs;
+  assert.deepEqual(extraDirs ?? [], skills.length ? ["/run/oce/imported-plugins/skills"] : []);
+  return worker.workspaceMounts;
+}
+
+async function prepareImportedRelease(
+  fixture: DedicatedDeployFixture,
+  pod: Record<string, unknown>,
+  container: Record<string, unknown>,
+  skills: readonly ImportedPluginSkill[],
+): Promise<[string, string]> {
+  const init = renderedRecords(pod.initContainers, "init container").find(
+    ({ name }) => name === "prepare-imported-plugins",
+  );
+  assert.ok(init);
+  const [source, target, ids] = commandStrings(init.args);
+  assert.ok(source && target && ids);
+  const mounts = renderedRecords(init.volumeMounts, "init mount");
+  const volumes = renderedRecords(pod.volumes, "Pod volume");
+  const inputMount = mounts.find(({ mountPath }) => mountPath === source);
+  const outputMount = mounts.find(({ mountPath }) => mountPath === target);
+  assert.ok(inputMount && outputMount);
+  assert.notEqual(outputMount.readOnly, true);
+  const input = volumes.find(({ name }) => name === inputMount.name);
+  const output = volumes.find(({ name }) => name === outputMount.name);
+  assert.ok(output?.emptyDir);
+  assert.partialDeepStrictEqual(container.volumeMounts, [
+    { name: outputMount.name, mountPath: target, readOnly: true },
+  ]);
+
+  // Rebuild a fresh Pod's emptyDir solely from the ConfigMaps named in its volume projection.
+  const root = await mkdtemp(join(tmpdir(), "oce-imported-release-"));
+  try {
+    const chunks = join(root, "chunks");
+    const material = join(root, "material");
+    await mkdir(chunks);
+    await mkdir(material);
+    const sources = renderedRecords(asRecord(input?.projected)?.sources, "projected source");
+    for (const source of sources) {
+      const map = renderedRecord(source.configMap, "chunk ConfigMap");
+      assert.ok(typeof map.name === "string");
+      const data = renderedRecord(fixture.read("ConfigMap", map.name).data, "chunk data");
+      for (const { key, path } of renderedRecords(map.items, "projected item")) {
+        assert.ok(typeof key === "string" && typeof path === "string");
+        assert.match(path, /^chunk-\d+$/);
+        const content = data[key];
+        assert.ok(typeof content === "string");
+        await writeFile(join(chunks, path), content, { flag: "wx" });
+      }
+    }
+    const command = commandStrings(init.command);
+    assert.equal(command[0], "node");
+    const result = spawnSync(process.execPath, [...command.slice(1), chunks, material, ids], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    for (const skill of skills) {
+      for (const file of skill.files) {
+        const path = join(material, "skills", skill.name, file.path);
+        assert.deepEqual(await readFile(path), Buffer.from(file.contentBase64, "base64"));
+      }
+    }
+    return [
+      posix.join(target, "release.json"),
+      await readFile(join(material, "release.json"), "utf8"),
+    ];
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }
 
 async function checkSelection(
