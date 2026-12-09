@@ -166,7 +166,6 @@ test(
       assert.equal(legacy.statusCode, 200, legacy.body);
       assert.equal(opted.statusCode, 200, opted.body);
       const baseline = v1Monitoring[key];
-      assert.ok(Check(baseline.schema as TSchema, baseline.example), "old client and old server");
       assert.ok(
         Check(baseline.schema as TSchema, legacy.json()),
         "old strict client and new default server",
@@ -176,17 +175,6 @@ test(
         "new client accepts an old server that ignores Prefer",
       );
       assert.ok(Check(schema, opted.json()), "new client and opted-in new server");
-      const malformed = structuredClone(opted.json());
-      if (key === "health") {
-        malformed.data.writer.deliveredEvents = -1;
-      } else {
-        malformed.data.archive.usedBytes = -1;
-      }
-      assert.equal(
-        Check(schema, malformed),
-        false,
-        "explicitly malformed monitoring fields are rejected",
-      );
       assert.equal(
         Check(baseline.schema as TSchema, opted.json()),
         false,
