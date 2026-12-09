@@ -21,7 +21,7 @@ import "./plugin-driver-codex-catalog-reader-cases.ts";
 import "./plugin-driver-codex-configuration-cases.ts";
 import "./plugin-driver-marketplace-cases.ts";
 
-test("direct MCP imports retain one fixed server with stable identity across previews and Drivers", async () => {
+test("direct MCP imports retain one fixed server with stable identity across previews", async () => {
   const driver = new OCCPluginDriver();
   const release = await driver.inspectMcpUrl("https://notes.example.org");
   assert.equal(release.format, "mcp-url");
@@ -33,7 +33,7 @@ test("direct MCP imports retain one fixed server with stable identity across pre
   assert.ok(server);
   assert.equal(server.url, "https://notes.example.org/");
   assert.equal(server.bearerEnv, undefined);
-  assert.deepEqual(await new CodexPluginDriver().inspectMcpUrl(server.url), release);
+  assert.deepEqual(await driver.inspectMcpUrl(server.url), release);
   const named = await driver.inspectMcpUrl(server.url, "Team notes");
   assert.equal(named.name, "Team notes");
   assert.notEqual(named.digest, release.digest);

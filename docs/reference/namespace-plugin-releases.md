@@ -30,7 +30,7 @@ A published release retains `SKILL.md`, supporting files, and executable modes. 
 
 ## Release selection
 
-The Agent selects a published digest. Direct URL import creates a Namespace release.
+The Agent selects a published digest. Direct URL import requires the OpenClaw Plugin Driver and creates a Namespace release.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
 Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and the

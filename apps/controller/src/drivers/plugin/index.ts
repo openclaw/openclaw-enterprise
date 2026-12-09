@@ -361,7 +361,6 @@ function notImplemented(operation: string, message: string): NotImplementedError
 }
 
 class BundledPluginDriverBase {
-  readonly inspectMcpUrl = inspectMcpUrl;
   readonly capability = "plugin" as const;
   readonly id: string;
   readonly implementation: string;
@@ -447,6 +446,7 @@ function validateImportedSkills(
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
+  readonly inspectMcpUrl = inspectMcpUrl;
   readonly discoveryCredential = "none" as const;
   readonly credentials = managedPluginCredentials(this);
 
