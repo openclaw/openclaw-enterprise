@@ -496,7 +496,13 @@ test("HTTP chat interrupts a retiring Gateway before its replacement becomes act
   const forwarded = Promise.withResolvers<void>();
   const shutdown = Promise.withResolvers<string>();
   t.after(() => shutdown.resolve(""));
+  const completed =
+    'data: {"id":"completion-2","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n';
+  let servingReplacement = false;
   const { f, agent, revision, post } = await streamingChatFixture(t, () => {
+    if (servingReplacement) {
+      return completed;
+    }
     forwarded.resolve();
     return shutdown.promise;
   });
@@ -517,7 +523,10 @@ test("HTTP chat interrupts a retiring Gateway before its replacement becomes act
   await assert.rejects(response, { code: "ECONNRESET" });
   assert.equal((await post()).status, 503);
   await f.activateRevision(agent.namespaceId, agent.id, candidate.id, revision.id);
-  assert.equal((await post()).status, 200);
+  servingReplacement = true;
+  const resumed = await post();
+  assert.equal(resumed.status, 200);
+  assert.equal(await resumed.text(), completed);
 });
 
 test("HTTP chat streaming distinguishes SSE error frames from truncated streams", async (t) => {
