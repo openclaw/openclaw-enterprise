@@ -105,10 +105,8 @@ func Up(ctx context.Context, opts Options) (result error) {
 	state := &developmentState{Repository: opts.Repository, Version: 3, ComputeDriver: "kubernetes", SandboxDriver: sandboxDriver, ComposeProject: r.setting("OCC_DEVELOPMENT_COMPOSE_PROJECT", "openclaw-enterprise-development-kubernetes"), Cluster: r.setting("OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "occ-dev-"+strings.ToLower(rand.Text()[:10])), directory: directory, KeyPath: opts.KeyOutput, KeyOwned: opts.KeyOutput == ""}
 	state.SandboxNetworkPolicies = networkPolicies
 	state.SandboxNetworkPolicyCeiling = ceiling
-	var external *externalOpenShell
 	if sandboxDriver == "openshell" {
-		var err error
-		external, err = selectExternalOpenShell(r.env, state.ProtectedEgress)
+		external, err := selectExternalOpenShell(r.env, state.ProtectedEgress)
 		if err != nil {
 			return err
 		}
@@ -121,9 +119,8 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if external != nil {
 			return fmt.Errorf("an external OpenShell gateway requires the Kubernetes-only control plane: unset OCC_DEVELOPMENT_CONTROL_PLANE or clear the OCC_DEVELOPMENT_OPENSHELL_* selection")
 		}
-		state.openShellExternal = external
 	}
-	if external == nil {
+	{
 		browserPort, err := positiveSetting(r, "OCC_DEVELOPMENT_BROWSER_PORT", 8443, 65535)
 		if err != nil {
 			return err
