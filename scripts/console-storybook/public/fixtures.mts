@@ -976,7 +976,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           return response({
             ...scenario.pluginCapabilities,
             discoveryCredential: scenario.pluginDiscoveryCredential ?? "required",
-            ...(scenario.pluginDiscoveryCredential === "none"
+            ...(scenario.pluginDiscoveryCredential === "none" && scenario.harnessId === "openclaw"
               ? {}
               : scenario.auth === "oauth"
                 ? { hostedCredential: "codex_account" }

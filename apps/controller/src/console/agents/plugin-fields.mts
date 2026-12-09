@@ -53,6 +53,7 @@ export type PluginFieldCatalog = (
   pageNumber?: number;
   hasPrevious?: boolean;
   canLoad?: boolean;
+  namespaceSkills?: boolean;
   checkingCapabilities?: boolean;
   reloadRequired?: boolean;
   access?: "denied" | "checking" | "deleting";
@@ -1414,16 +1415,7 @@ export function createPluginFields({
     );
     for (const id of Object.keys(values ?? {})) {
       if (!entries.has(id)) {
-        // Configured can open before discovery finishes or after a catalog refusal.
-        const skillOnly =
-          id.startsWith("occ-import:") &&
-          capabilities?.driver?.implementation === "occ/codex-plugin";
-        entries.set(id, {
-          id,
-          name: id,
-          tools: null,
-          ...(skillOnly && { policyScope: "enablement_only" as const }),
-        });
+        entries.set(id, { id, name: id, tools: null });
       }
     }
     const availableIds = new Set(
@@ -1725,7 +1717,11 @@ export function createPluginFields({
           }
         }
       }
+      const codex =
+        catalog?.namespaceSkills || capabilities?.driver?.implementation === "occ/codex-plugin";
+      // Configured can open before discovery finishes or after a catalog refusal.
       const enablementOnly =
+        (codex && entry.id.startsWith("occ-import:")) ||
         entry.policyScope === "enablement_only" ||
         capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
       if (selected) {
@@ -1906,8 +1902,24 @@ export function createPluginFields({
             all[entry.id] = { enabled: true };
           }),
         );
+        // A raw JSON edit can change the draft while the saved Agent's catalog stays open.
+        const mixedCodexSelection =
+          codex &&
+          Object.keys(values).some(
+            (id) => id.startsWith("occ-import:") !== entry.id.startsWith("occ-import:"),
+          );
+        if (mixedCodexSelection) {
+          details.append(
+            element(
+              "p",
+              { className: "hint" },
+              "Remove the existing selections before switching between imported skills and native Codex plugins.",
+            ),
+          );
+        }
         add.dataset.policyUnsupported = String(
-          !capabilities ||
+          mixedCodexSelection ||
+            !capabilities ||
             entry.available === false ||
             (entry.remoteId &&
               entry.tools === null &&

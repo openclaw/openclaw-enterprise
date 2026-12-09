@@ -144,7 +144,7 @@ const PLUGINS_READ_ONLY =
   "These are the version draft's plugin selections, read-only with your access. The next deployment uses them as saved.";
 
 export const API_KEY_PLUGIN_MESSAGE =
-  "This Agent uses an API key. It can use imported skills. Hosted plugins require a ChatGPT login under Credentials.";
+  "Codex plugins need a ChatGPT login. This Agent uses an API key, so each selected plugin is disabled when it deploys (PLUGIN_AUTH_REQUIRED). Change its Harness authentication under Credentials to use plugins.";
 
 // The policy capabilities read authorizes Agent update on the Agent.
 const PLUGIN_CAPABILITIES_NEED = {
@@ -154,7 +154,7 @@ const PLUGIN_CAPABILITIES_NEED = {
 
 const PLUGIN_WARNING_EXPLANATIONS = Object.freeze({
   PLUGIN_AUTH_REQUIRED:
-    "was disabled for this startup because it is not authenticated: hosted Codex plugins require a ChatGPT login, and some also need their app connected to that account.",
+    "was disabled for this startup because it is not authenticated: Codex plugins need a ChatGPT login rather than an API key, and some also need their app connected to that account.",
   PLUGIN_INSTALL_FAILED:
     "was disabled for this startup because it could not be installed. Check the Agent's runtime logs.",
 });
@@ -273,6 +273,9 @@ export function renderAgentPlugins(
   const codex = harnessId === "codex";
   // The saved capabilities already resolve the OpenClaw Harness, including the default.
   let openClawDriver = false;
+  // OCC resolves the saved Agent's catalog. Codex can use the Namespace catalog
+  // even when this Installation has no native Codex Plugin Driver.
+  const namespaceSkills = () => codex && openClawDriver;
   const apiKeyAuth = () => codex && initialCapabilities?.hostedCredential === "api_key";
   const hasCodexAccount = () => initialCapabilities?.hostedCredential === "codex_account";
   const sourceNotice = statusBlock(
@@ -459,11 +462,11 @@ export function renderAgentPlugins(
       (openClawDriver
         ? agent.executionMode === "dedicated" && catalogCredential === "none"
         : codex &&
-          agent.executionMode === "dedicated" &&
+          !apiKeyAuth() &&
           (catalogCredential === "none" ||
-            (catalogCredential === "required" && (hasCodexAccount() || apiKeyAuth())))),
-    importedSkillsOnly: apiKeyAuth,
-    canPrefetch: () => openClawDriver || hasCodexAccount(),
+            (catalogCredential === "required" && hasCodexAccount()))),
+    namespaceSkills,
+    canPrefetch: () => !namespaceSkills() && (openClawDriver || hasCodexAccount()),
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
@@ -476,7 +479,10 @@ export function renderAgentPlugins(
             ? "Plugin browsing needs the plugin capabilities, which could not be read. Refresh this page, or edit existing plugin selections."
             : catalogCapabilityError === "missing" || !codex || openClawDriver
               ? "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections."
-              : "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source.",
+              : // Only the Codex Plugin Driver's catalog depends on Codex auth (finding 2791).
+                apiKeyAuth()
+                ? "Plugin browsing is unavailable with API-key authentication."
+                : "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source.",
     saveHint: "Changes are saved when you choose Save plugin selections.",
     deniedMessage:
       "Check Agent edit access. Hosted browsing also requires that both you and this Agent can use its bound credential. Saved selections can still be edited.",
@@ -822,10 +828,13 @@ export function renderAgentPlugins(
           catalogCredential = capabilities.discoveryCredential;
           openClawDriver = capabilities.driver?.implementation === "occ/openclaw-plugin";
           catalogCapabilityChecked = true;
-          if (openClawDriver) {
+          if (openClawDriver && !codex) {
             showNamespaceImport(discovery.fields.section);
           }
-          sourceNotice.hidden = !hasCodexAccount();
+          sourceNotice.hidden = namespaceSkills() || !hasCodexAccount();
+          apiKeyNotice.textContent = namespaceSkills()
+            ? "This Agent uses an API key. It can use imported skills. Hosted plugins require a ChatGPT login under Credentials."
+            : API_KEY_PLUGIN_MESSAGE;
           apiKeyNotice.hidden = !apiKeyAuth();
           discovery.fields.setCapabilities(capabilities);
           discovery.update();

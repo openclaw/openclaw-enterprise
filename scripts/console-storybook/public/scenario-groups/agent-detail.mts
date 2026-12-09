@@ -22,6 +22,7 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
+  importedSkillCapabilities,
   importedSkillDiscovery,
   pluginCapabilities,
   pluginDiscovery,
@@ -424,7 +425,8 @@ export function createAgentDetailScenarios({
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
-        pluginCapabilities,
+        pluginCapabilities: importedSkillCapabilities,
+        pluginDiscoveryCredential: "none",
         pluginDiscovery: importedSkillDiscovery,
         actions: [click("Configure plugins")],
         description:

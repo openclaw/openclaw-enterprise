@@ -32,6 +32,7 @@ import {
   type ConfigurationWire,
   AgentResponse,
   CredentialSourceResponse,
+  PluginPackagePreviewResponse,
   PresetResponse,
   PresetListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
@@ -52,6 +53,7 @@ import {
 } from "../helpers/console-app.mjs";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { consoleStorage } from "../helpers/console-storage.ts";
+import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
@@ -1075,6 +1077,52 @@ test("Runtime-auth Presets are refused before anything is saved where Compute re
   });
 });
 
+test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
+  const namespace = await fixture.createNamespace("Codex skill browsing", { ready: true });
+  const compute = createTestKubernetesComputeDriver("compute-codex-skill-browsing");
+  fixture.controller.registerDriver(compute);
+  fixture.controller.selectDriver("compute", compute.id);
+  const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
+  const releases = `/namespaces/${namespace.id}/plugin-releases`;
+  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
+  const { digest, archiveSha256 } = fixture.fixtureResponse(
+    preview,
+    200,
+    PluginPackagePreviewResponse,
+    "preview skill",
+  ).data;
+  const publish = await fixture.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(publish.status, 200, JSON.stringify(publish.body));
+
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+  assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
+  await openCreateTab(page, "plugins");
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    ["occ-import:" + digest]: { enabled: true },
+  });
+  const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
+  assert.deepEqual(
+    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
+    [{ harnessId: "codex", catalog: "namespace" }],
+  );
+  assert.deepEqual(pathRequests(requests, "POST", catalogPath + "/details"), []);
+});
+
 test("Create Agent browses the Codex catalog and discards its selections when switching to OpenClaw", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
@@ -1105,7 +1153,7 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  // A credential-free catalog can contain recorded hosted Apps. API keys see only imported skills.
+  // With both Drivers installed, API keys browse only the Namespace catalog.
   assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -1115,7 +1163,7 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   assert.equal(await dialog.getByRole("button", { name: "Linear", exact: true }).count(), 0);
   assert.deepEqual(
     pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{ harnessId: "codex" }],
+    [{ harnessId: "codex", catalog: "namespace" }],
   );
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
 
@@ -1127,7 +1175,7 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await linear.waitFor();
   assert.deepEqual(
     pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{ harnessId: "codex" }, { harnessId: "codex" }],
+    [{ harnessId: "codex", catalog: "namespace" }, { harnessId: "codex" }],
   );
   await linear.click();
   await dialog.getByRole("button", { name: "Add Linear", exact: true }).click();
@@ -1144,7 +1192,11 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await page.getByLabel("Authentication method").selectOption("api_key");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  await dialog.getByText("No plugins were returned.").waitFor();
+  // Keep the native selection editable. It cannot be mixed with Namespace skills.
+  await dialog.getByRole("button", { name: "Available plugins", exact: true }).click();
+  await dialog.getByText(/Codex plugins need a ChatGPT login/).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
+  assert.equal(pathRequests(requests, "POST", catalogPath).length, 2);
   assert.equal(await linear.count(), 0);
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
     "codex-plugin:linear@openai-curated-remote": { enabled: true },

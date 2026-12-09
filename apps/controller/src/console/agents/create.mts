@@ -1879,14 +1879,39 @@ function renderAgentForm(
     { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
   let pluginHarness = harness.value;
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
+  let pluginCatalog: NonNullable<InstallationCapabilities["pluginCatalogs"]>[number] | undefined;
   const apiKeyCodex = () =>
     harness.value === "codex" && (binding?.method ?? authMethod.value) === "api_key";
-  function discoveryCredential() {
-    if (catalogUnavailable) {
-      return null;
+  function catalogForDraft() {
+    const catalogs = installationCapabilities?.pluginCatalogs;
+    const native = catalogs?.find(({ harnessId }) => harnessId === harness.value);
+    if (harness.value !== "codex" || mode.value !== "dedicated") {
+      return native;
     }
-    if (apiKeyCodex()) {
-      return mode.value === "dedicated" && pluginDiscoveryCredential !== null ? {} : null;
+    // Preserve the catalog that owns existing selections, including disabled ones.
+    const draft = jsonObjectDiagnostic(plugins.value);
+    if (draft.kind !== "valid") {
+      return pluginCatalog;
+    }
+    const ids = Object.keys(draft.value);
+    const imported = ids.some((id) => id.startsWith("occ-import:"));
+    if (ids.some((id) => !id.startsWith("occ-import:"))) {
+      return imported ? undefined : native;
+    }
+    if (!imported && !apiKeyCodex() && native?.pluginDiscovery) {
+      return native;
+    }
+    const namespace = catalogs?.find(
+      ({ pluginPolicies }) => pluginPolicies.driver.implementation === "occ/openclaw-plugin",
+    );
+    return namespace ?? (imported ? undefined : native);
+  }
+  const namespaceSkills = () =>
+    harness.value === "codex" &&
+    pluginCatalog?.pluginPolicies.driver.implementation === "occ/openclaw-plugin";
+  function discoveryCredential() {
+    if (catalogUnavailable || (apiKeyCodex() && !namespaceSkills())) {
+      return null;
     }
     if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
       return {};
@@ -1975,9 +2000,9 @@ function renderAgentForm(
     context,
     input: plugins,
     canDiscover: () => Boolean(discoveryCredential()),
-    importedSkillsOnly: apiKeyCodex,
+    namespaceSkills,
     canPrefetch: () =>
-      !apiKeyCodex() && pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
+      !namespaceSkills() && pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
@@ -1995,9 +2020,7 @@ function renderAgentForm(
         : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
-      const policies = installationCapabilities?.pluginCatalogs?.find(
-        (candidate) => candidate.harnessId === harness.value,
-      )?.pluginPolicies;
+      const policies = pluginCatalog?.pluginPolicies;
       pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
     },
     renderAccountConnection: (slot, stage) =>
@@ -2007,7 +2030,7 @@ function renderAgentForm(
         return "This Installation has no plugin catalog for the selected Harness.";
       }
       return apiKeyCodex()
-        ? "Imported skills require dedicated Codex. Hosted plugins require a ChatGPT login."
+        ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
         : pluginDiscoveryCredential === "none"
           ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
           : "For hosted plugin discovery, complete ChatGPT sign-in or choose Service Accounts and save the token as a Credential Source.";
@@ -2027,11 +2050,9 @@ function renderAgentForm(
   plugins.after(pluginsError.node);
   function applyPluginCapabilities() {
     const capabilities = installationCapabilities;
-    const catalog = capabilities?.pluginCatalogs?.find(
-      (candidate) => candidate.harnessId === harness.value,
-    );
-    const policies = catalog?.pluginPolicies;
-    const discovery = catalog?.pluginDiscovery;
+    pluginCatalog = catalogForDraft();
+    const policies = pluginCatalog?.pluginPolicies;
+    const discovery = pluginCatalog?.pluginDiscovery;
     catalogUnavailable = capabilities !== undefined && discovery === undefined;
     pluginDiscoveryCredential = discovery?.credential ?? (catalogUnavailable ? null : "required");
     pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
@@ -2046,15 +2067,23 @@ function renderAgentForm(
     }
   }
   function resetPluginDiscovery() {
-    if (pluginHarness !== harness.value) {
+    const changedHarness = pluginHarness !== harness.value;
+    if (changedHarness) {
       pluginHarness = harness.value;
       plugins.value = "{}";
       pluginsError.clear();
+    }
+    if (changedHarness || pluginCatalog !== catalogForDraft()) {
       pluginSlots = [];
       applyPluginCapabilities();
     }
     pluginDiscovery.reset();
   }
+  plugins.addEventListener("input", () => {
+    if (pluginCatalog !== catalogForDraft()) {
+      resetPluginDiscovery();
+    }
+  });
   apiKey.addEventListener("input", updatePatEnrollment);
   name.addEventListener("input", updatePatEnrollment);
   for (const control of [nativeProvider, authMethod, harness]) {

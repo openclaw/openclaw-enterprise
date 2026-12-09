@@ -29,7 +29,7 @@ type Message = string | (() => string);
 const managedAccessAdvice =
   "Tool discovery requires Agent edit access and permission to use the selected credential. Choose Recheck access.";
 
-type CatalogRequest = { cursor?: string; q?: string } | { pluginId: string };
+type CatalogRequest = { catalog?: "namespace"; cursor?: string; q?: string } | { pluginId: string };
 type DiscoveryRetryAction = "Load plugins" | "Load tools" | "Retry tools";
 type DiscoveryEntry = CatalogEntry & { retryAfterConflict?: true | undefined };
 
@@ -40,7 +40,7 @@ interface PluginDiscoveryOptions extends Pick<
   context: PluginDiscoveryContext;
   canDiscover(): boolean;
   canPrefetch?(): boolean;
-  importedSkillsOnly?(): boolean;
+  namespaceSkills?(): boolean;
   isCheckingCapabilities?(): boolean;
   isPending(): boolean;
   unavailableMessage: Message;
@@ -101,7 +101,7 @@ export function createPluginDiscovery({
   input,
   canDiscover,
   canPrefetch = () => false,
-  importedSkillsOnly = () => false,
+  namespaceSkills = () => false,
   isCheckingCapabilities = () => false,
   isPending,
   unavailableMessage,
@@ -163,8 +163,8 @@ export function createPluginDiscovery({
     const available = canLoad();
     const statusMessage = !available
       ? unavailableMessage
-      : importedSkillsOnly()
-        ? "Load imported skills from this Namespace. Hosted plugins require a ChatGPT login."
+      : namespaceSkills()
+        ? "Load imported skills from this Namespace."
         : availableMessage;
     return {
       ...catalog,
@@ -173,6 +173,7 @@ export function createPluginDiscovery({
       pageNumber: pageIndex + 1,
       hasPrevious: pageIndex > 0,
       canLoad: available,
+      namespaceSkills: namespaceSkills(),
       accountsAvailable: !!savedAgent || catalogAccountsAvailable,
       // Keep the check with its availability result during a policy-only redraw.
       checkingCapabilities: isCheckingCapabilities(),
@@ -431,11 +432,12 @@ export function createPluginDiscovery({
     catalog = { ...catalog, status: "loading" };
     render();
     try {
-      const result = (await context.request(catalogPath, {
+      const page = (await context.request(catalogPath, {
         method: "POST",
         readOnly: true,
         signal: requests.signal,
         body: requestBody({
+          ...(namespaceSkills() && { catalog: "namespace" as const }),
           ...(cursor ? { cursor } : {}),
           ...(query ? { q: query } : {}),
         }),
@@ -443,14 +445,6 @@ export function createPluginDiscovery({
       if (!context.isCurrent() || active !== generation) {
         return;
       }
-      // The credential-free curated catalog can include hosted apps. Namespace releases
-      // appear on its first page and only their skills are available to API-key Codex.
-      const page: PluginCatalogPage = importedSkillsOnly()
-        ? {
-            plugins: result.plugins.filter(({ id }) => id.startsWith("occ-import:")),
-            nextCursor: null,
-          }
-        : result;
       for (const entry of page.plugins) {
         entries.set(entry.id, entry);
       }
@@ -480,13 +474,7 @@ export function createPluginDiscovery({
       catalog = {
         ...catalog,
         status: "error",
-        message:
-          importedSkillsOnly() && error.code === "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED"
-            ? withRequestId(
-                "No imported skills are available to this Agent. Hosted plugins require a ChatGPT login.",
-                error.requestId,
-              )
-            : discoveryError(error, deniedMessage, unsupportedMessage, "Load plugins"),
+        message: discoveryError(error, deniedMessage, unsupportedMessage, "Load plugins"),
       };
     } finally {
       if (context.isCurrent() && active === generation) {

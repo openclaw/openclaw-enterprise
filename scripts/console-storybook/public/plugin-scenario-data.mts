@@ -174,6 +174,14 @@ export const pluginSelectionState = {
 
 export const pluginSelections = JSON.stringify(pluginSelectionState, null, 2);
 
+export const importedSkillCapabilities = {
+  driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+  approvers: { agent: true, plugin: true, tools: true },
+  toolDefaults: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
+  tools: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
+  driverPolicySchema: { type: "object", properties: {} },
+} satisfies NonNullable<PluginFieldsOptions["capabilities"]>;
+
 export const importedSkillDiscovery = {
   pages: {
     initial: {

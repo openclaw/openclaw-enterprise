@@ -11,6 +11,7 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  importedSkillCapabilities,
   importedSkillDiscovery,
   pluginCapabilities,
   pluginDiscovery,
@@ -597,7 +598,8 @@ export const createAgentFormScenarios = {
     group: "Pages/Create Agent",
     name: "Imported skills with an API key",
     path: create,
-    pluginCapabilities,
+    pluginCapabilities: importedSkillCapabilities,
+    pluginDiscoveryCredential: "none",
     pluginDiscovery: importedSkillDiscovery,
     actions: [...form, click("Configure plugins")],
     description: "Load this Namespace's published skills while keeping API-key authentication.",

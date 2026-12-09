@@ -857,7 +857,7 @@ async function savedCodexPluginFixture(
   native.selectDriver("token_service", tokens.id);
   const driver = new CodexPluginDriver();
   if (preset === "openai") {
-    native.installPluginDrivers([new OCCPluginDriver(), driver]);
+    native.installPluginDrivers([new OCCPluginDriver()]);
   } else {
     native.registerDriver(driver);
     native.selectDriver("plugin", driver.id);
@@ -941,7 +941,7 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   const load = dialog.getByRole("button", { name: "Load plugins", exact: true });
-  await dialog.getByText(/No imported skills are available/).waitFor();
+  await dialog.getByText("No plugins were returned.").waitFor();
 
   const archiveBase64 = await importedPluginPackage(t, "readable marker", { executable: false });
   const releases = `/namespaces/${namespace.id}/plugin-releases`;
@@ -954,6 +954,24 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   assert.equal(published.status, 200, JSON.stringify(published.body));
   await discoveryResponse(page, catalogUrl, () => load.click());
   const title = "import-probe 1.0.0 (" + text(digest).slice(0, 12) + ")";
+  // Edited JSON can differ from the saved Agent whose capabilities selected this catalog.
+  const done = dialog.getByRole("button", { name: "Done", exact: true });
+  const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
+  await done.click();
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  const editor = page.getByLabel("Plugin selections JSON", { exact: true });
+  await editor.fill(
+    JSON.stringify({ "codex-plugin:linear@openai-curated-remote": { enabled: false } }),
+  );
+  await configure.click();
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  assert.equal(
+    await dialog.getByRole("button", { name: "Add " + title, exact: true }).isDisabled(),
+    true,
+  );
+  await done.click();
+  await editor.fill("{}");
+  await configure.click();
   await dialog.getByRole("button", { name: title, exact: true }).click();
   await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
   assert.equal(await dialog.getByLabel("Filter tools").count(), 0);
@@ -966,7 +984,7 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   });
   assert.deepEqual(
     pathRequests(requests, "POST", `${path}/plugins`).map(({ body }) => body),
-    [{}, {}],
+    [{ catalog: "namespace" }, { catalog: "namespace" }],
   );
   // A saved release must stay enablement-only while the catalog is still in flight.
   const catalog = await holdRequests(t, page, `**${path}/plugins`, { method: "POST" });
