@@ -208,7 +208,7 @@ The writer reports one code in `archive.progress.reasonCode` and in `audit.archi
 | `AUDIT_ARCHIVE_FULL`             | The volume is below its reserve. Removal continues; new publication waits. Add space.                    |
 | `AUDIT_ARCHIVE_UNAVAILABLE`      | The volume is missing, read-only or unreachable. Check the claim, Pod events and permissions.            |
 | `AUDIT_ARCHIVE_WRITER_ROLE`      | The database credential is not the isolated writer role. Fix the role as described above.                |
-| `AUDIT_ARCHIVE_VOLUME_MISMATCH`  | The volume is empty or names another Installation or volume. Mount the volume this Installation created. |
+| `AUDIT_ARCHIVE_VOLUME_MISMATCH`  | The volume has no identity file, or another archive's. Mount the volume this Installation created.       |
 | `AUDIT_ARCHIVE_LOCATION_CHANGED` | `auditArchive.locationId` differs from the recorded location. Restore the original value.                |
 | `AUDIT_ARCHIVE_SEGMENT_CORRUPT`  | A written segment did not read back equal to its source rows. Check the volume; the writer retries.      |
 | `AUDIT_ARCHIVE_FAILED`           | Any other failure. The writer retries on its next pass; check the writer's logs and PostgreSQL access.   |

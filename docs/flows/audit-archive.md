@@ -50,7 +50,7 @@ Before the worker starts, `apps/controller/src/audit-archive/volume.ts:removeArc
 
 `PostgresAuditArchiveWorker.runOnce` runs every 30 seconds, or at once when the previous pass ran out of time. It refuses a database role other than an isolated `occ_archive_writer` with `AUDIT_ARCHIVE_WRITER_ROLE`. It then takes a PostgreSQL advisory lease, so only one writer works at a time, and loads the single row of `occ.audit_archive_state`.
 
-A configured location ID that differs from the recorded one is refused with `AUDIT_ARCHIVE_LOCATION_CHANGED`. A missing, read-only or unreachable volume reports `AUDIT_ARCHIVE_UNAVAILABLE` and the pass ends. On first use the writer writes `volume-identity.json`, which names the Installation, location and volume. Every later pass reads it back. A volume without that file, or one that names another Installation or volume, is refused with `AUDIT_ARCHIVE_VOLUME_MISMATCH`.
+A configured location ID that differs from the recorded one is refused with `AUDIT_ARCHIVE_LOCATION_CHANGED`. A missing, read-only or unreachable volume reports `AUDIT_ARCHIVE_UNAVAILABLE` and the pass ends. On first use the writer writes `volume-identity.json`, which names the Installation, location and volume. Every later pass reads it back. A volume without that file, or one that names another Installation or volume, is refused with `AUDIT_ARCHIVE_VOLUME_MISMATCH`. First use is refused in the same way when the volume already holds segments.
 
 ### 2. Removal comes first
 
