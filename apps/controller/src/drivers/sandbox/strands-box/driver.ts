@@ -381,6 +381,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       namespace,
       labels: { [MANAGED]: sha256Hex(this.id, 20), [OWNER]: namespaceId },
       client,
+      isStockNamespace,
       verifyNamespace: (sig: AbortSignal) =>
         isStockNamespace ? this.verifyStagedNamespace(namespaceId, client, sig) : Promise.resolve(),
     };
@@ -585,6 +586,16 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       client: api(context),
       verifyNamespace: () =>
         this.verifyStagedNamespace(context.namespace.id, api(context), context.signal),
+      verifyTarget: async () => {
+        if (!this.stockNamespace) {
+          return;
+        }
+        await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+        const live = await livePod(this.id, context, current.targetRef.sandboxId);
+        if (live.metadata.uid !== pod.metadata.uid || live.metadata.name !== pod.metadata.name) {
+          throw new Error("A replacement Pod cannot inherit Box credentials.");
+        }
+      },
       configuration: current,
       serving: report.state === "serving" && podReady(pod),
       hash: config.metadata?.annotations?.[HASH],
@@ -728,10 +739,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         throw new DependencyUnavailableError("The Box release requires current Worker authority.");
       }
       const create = requireGuardedCreate(api(context));
-      // Finish the Kubernetes read before the Worker takes its handoff locks.
+      // Finish the Kubernetes reads before the Worker takes its handoff locks.
       // Its callback must start the write synchronously while authority is current.
       await create(resource, async (send) => {
-        await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+        await target.verifyTarget();
         return dispatch(() => {
           context.signal.throwIfAborted();
           requireOwner();

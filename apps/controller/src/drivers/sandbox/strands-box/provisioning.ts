@@ -622,6 +622,7 @@ export async function provisionHarnessResources(
     let current = await read(context, resource);
     let created = false;
     if (!current) {
+      await verifyBeforeWrite?.(context);
       try {
         current = await api(context).create(networkPolicyToSdk(resource));
         created = true;

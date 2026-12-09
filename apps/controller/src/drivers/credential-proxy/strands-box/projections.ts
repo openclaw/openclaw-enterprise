@@ -424,7 +424,7 @@ export async function createMaterial(
       };
       let outcome: Awaited<ReturnType<typeof guarded>>;
       try {
-        await target.verifyNamespace();
+        await target.verifyTarget();
         outcome = await dispatch(guarded);
       } catch (error) {
         refused = { error };

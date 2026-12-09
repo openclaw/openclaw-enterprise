@@ -667,6 +667,15 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         return;
       }
       const data = projectionData("tokens.json", { tokens: { ...tokens, [source.id]: next } });
+      // Resolving a rotating credential can outlive the Pod. Check the listener
+      // and Pod again before committing material to the guarded Namespace.
+      if (scope.isStockNamespace) {
+        const current = await this.sandbox.renewalPod(source.namespaceId, copy, signal);
+        assertDeliveryActive(signal, isSettled);
+        if (current.podUid !== target.podUid || current.podName !== target.podName) {
+          throw new DependencyUnavailableError("The original Box Pod cannot receive this renewal.");
+        }
+      }
       if (existing) {
         const resourceVersion = existing.metadata?.resourceVersion;
         if (!resourceVersion) {

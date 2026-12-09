@@ -223,6 +223,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     pods,
     key,
     create,
+    creates,
+    hooks,
   } = createStrandsBoxKubernetesStore({
     guardedCreate: true,
     onDuplicateCreate: "assert",
@@ -314,6 +316,28 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       }
     },
   );
+  await t.test("provisioning stops on Namespace drift after the ConfigMap create", async (t) => {
+    const before = creates.length;
+    const drifted = structuredClone(commissioned);
+    drifted.metadata!.labels!["pod-security.kubernetes.io/enforce"] = "privileged";
+    // Change admission during the Service lookup, after the ConfigMap was committed.
+    hooks.afterReadSnapshot = (id) => {
+      if (id === `Service/${name}` && resources.has(`ConfigMap/${name}`)) {
+        resources.set(key(commissioned), drifted);
+      }
+    };
+    t.after(() => {
+      hooks.afterReadSnapshot = undefined;
+      resources.set(key(commissioned), commissioned);
+    });
+    await assert.rejects(
+      driver.provisionStagedHarness(context),
+      (error: unknown) =>
+        error instanceof OwnershipFailure && /Stock tenant identity/.test(error.message),
+    );
+    assert.deepEqual(creates.slice(before), [`ConfigMap/${name}`]);
+  });
+  // With admission restored, resume from the already prepared ConfigMap.
   const targetRef = await driver.provisionStagedHarness(context);
   const expected = { targetRef, configurationId };
   const { sandboxId } = targetRef;
@@ -664,7 +688,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       });
     }
   }
-  async function checkNamespaceDrift(resourceKey: string, run: () => Promise<unknown>) {
+  async function checkTargetDrift(resourceKey: string, run: () => Promise<unknown>) {
     for (const change of ["UID", "Pod Security label", "disappearance"]) {
       await t.test(
         `${resourceKey.split("/")[0]} refuses Namespace ${change} drift during SDK preparation`,
@@ -704,6 +728,45 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         },
       );
     }
+    for (const drift of ["replacement", "missing"]) {
+      await t.test(
+        `${resourceKey.split("/")[0]} refuses Pod ${drift} during SDK preparation`,
+        async (t) => {
+          const original = pods.slice();
+          const before = pairedWrites;
+          const beforeNudge = nudges.length;
+          let changed = false;
+          t.after(() => {
+            pods.splice(0, pods.length, ...original);
+            resources.delete(resourceKey);
+            nudges.splice(beforeNudge);
+          });
+          t.mock.method(
+            kubernetes,
+            "createAtDispatch",
+            (ref: KubernetesObject, dispatch: typeof allowStagedWrite) => {
+              assert.equal(key(ref), resourceKey);
+              assert.equal(pods.length, 1);
+              assert.equal(pods[0]?.metadata?.uid, podUid);
+              const replacement = structuredClone(pod);
+              replacement.metadata.uid = randomUUID();
+              pods.splice(0, pods.length, ...(drift === "missing" ? [] : [replacement]));
+              changed = true;
+              return dispatch(async () => kubernetes.create(ref));
+            },
+          );
+          assert.equal(resources.has(resourceKey), false);
+          await assert.rejects(
+            run(),
+            drift === "missing" ? /Awaiting the first Strands execution Pod/ : /replacement Pod/,
+          );
+          assert.equal(changed, true);
+          assert.equal(pairedWrites, before);
+          assert.equal(resources.has(resourceKey), false);
+          assert.equal(nudges.length, beforeNudge);
+        },
+      );
+    }
   }
   await t.test("new material refuses a create-only client", async (t) => {
     removeGuardedCreate(t);
@@ -717,7 +780,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await checkDispatch(materialKey, (signal) =>
     proxy.configureDeployment({ ...context, signal }, push),
   );
-  await checkNamespaceDrift(materialKey, () => proxy.configureDeployment(context, push));
+  await checkTargetDrift(materialKey, () => proxy.configureDeployment(context, push));
   // Only the one CREATE that succeeded nudges the kubelet, after the Secret exists.
   assert.deepEqual(nudges.splice(0), ["material:true"]);
   for (const stage of ["SDK preparation", "synchronous transport refusal"]) {
@@ -945,7 +1008,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     driver.activateStagedHarness({ ...context, dispatchStagedWrite }),
   );
   await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
-  await checkNamespaceDrift(releaseKey, () => driver.activateStagedHarness(context));
+  await checkTargetDrift(releaseKey, () => driver.activateStagedHarness(context));
   assert.deepEqual(nudges.splice(0), ["release:true"]);
   await t.test("nudgeLauncher skips Pod patch when guarded Namespace drifts", async (t) => {
     const drifted = structuredClone(commissioned);
@@ -2191,6 +2254,45 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     namespaceId,
     id: secondRotatingSourceId,
   };
+  async function checkRenewalPod(operation: "create" | "patch") {
+    for (const change of ["replacement", "disappearance"]) {
+      await t.test(`-refresh ${operation} refuses Pod ${change} during resolution`, async (t) => {
+        const original = pods.slice();
+        const before = structuredClone(resources.get(refreshKey));
+        assert.equal(before !== undefined, operation === "patch");
+        t.after(() => {
+          pods.splice(0, pods.length, ...original);
+          if (before) {
+            resources.set(refreshKey, before);
+          } else {
+            resources.delete(refreshKey);
+          }
+        });
+        let resolved = 0;
+        const attempt = proxy.notifyCredentialUpdated(
+          { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+          async () => {
+            resolved += 1;
+            const replacement = structuredClone(pod);
+            replacement.metadata.uid = randomUUID();
+            pods.splice(0, pods.length, ...(change === "replacement" ? [replacement] : []));
+            return { credential: randomUUID(), version: randomUUID(), expiresAt: sourceExpiry };
+          },
+          context.signal,
+        );
+        const result = await attempt.then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        assert.equal(resolved, 1);
+        assert.ok(isDeepStrictEqual(before, resources.get(refreshKey)), "refresh Secret changed");
+        assert.ok(
+          result instanceof Error && /original Box Pod cannot receive/.test(result.message),
+        );
+      });
+    }
+  }
+  await checkRenewalPod("create");
   await t.test(
     "-refresh create refuses Namespace drift before resolve without minting",
     async (t) => {
@@ -2290,6 +2392,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   });
   await expectCredentials(afterConcurrentCreate.tokens[repoSourceId].value);
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  await checkRenewalPod("patch");
   await t.test(
     "-refresh patch refuses Namespace drift between resolve and Secret patch",
     async (t) => {
