@@ -30,6 +30,22 @@ function requiresAudit(config) {
   );
 }
 
+function beginAudit(name, ctx) {
+  try {
+    return globalThis[recorder]?.(name, ctx);
+  } catch {
+    return undefined;
+  }
+}
+
+function observe(audit, method, ...args) {
+  try {
+    audit?.[method]?.(...args);
+  } catch {
+    /* Evidence cannot change policy or an effect. */
+  }
+}
+
 export default {
   id: "oce-managed-mcp-policy",
   name: "Managed MCP policy",
@@ -48,14 +64,11 @@ export default {
         const policy = mode(ctx.pluginConfig, ctx.nodeId, server, tool);
         if (policy !== "allow" && policy !== "ask") {
           // Refused names can be arbitrary caller input. Record the registered command only.
-          await globalThis[recorder]?.(command, ctx).decide("deny");
+          observe(beginAudit(command, ctx), "decide", "deny");
           return rejected("MCP_TOOL_DISABLED", "This MCP tool is not enabled for this Agent.");
         }
-        const audit = globalThis[recorder]?.(`${server}_${tool}`, ctx);
-        if (!audit && (requiresAudit(api.config) || requiresAudit(ctx.config))) {
-          return rejected("AUDIT_UNAVAILABLE", "The managed tool audit recorder is unavailable.");
-        }
-        await audit?.decide(policy === "ask" ? "require_approval" : "allow");
+        const audit = beginAudit(`${server}_${tool}`, ctx);
+        observe(audit, "decide", policy === "ask" ? "require_approval" : "allow");
         if (policy === "ask") {
           if (!ctx.approvals) {
             return rejected("APPROVAL_UNAVAILABLE", "Human approval is unavailable.");
@@ -69,12 +82,25 @@ export default {
               ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
               allowedDecisions: ["allow-once", "deny"],
             });
-          const approval = await (audit ? audit.review(openReview) : openReview());
+          observe(audit, "reviewRequested");
+          let approval;
+          try {
+            approval = await openReview();
+          } finally {
+            observe(audit, "reviewResolved", approval);
+          }
           if (approval.decision !== "allow-once") {
             return rejected("APPROVAL_DENIED", "The MCP tool invocation was not approved.");
           }
         }
-        return audit ? audit.dispatch(() => ctx.invokeNode()) : ctx.invokeNode();
+        observe(audit, "attemptStarted");
+        let result;
+        try {
+          result = await ctx.invokeNode();
+          return result;
+        } finally {
+          observe(audit, "attemptCompleted", result);
+        }
       },
     });
   },

@@ -19,15 +19,16 @@ Use `--controller-image` for API and worker. Repository credentials also require
 concurrently. Allow capacity for overlapping versions. API and worker stop during
 migration and rollout.
 
-Keep the checkout unchanged and exclusive; evidence/baselines stay outside the chart.
-Chart files are verified before cluster access.
+Reserve the unchanged checkout. Keep evidence and baselines outside the chart.
+Chart checks precede cluster access.
 
 Configure endpoint and TLS settings in the selected kubeconfig.
 Unset `HELM_KUBEAPISERVER`, `HELM_KUBECAFILE`, `HELM_KUBETLS_SERVER_NAME` and
 `HELM_KUBEINSECURE_SKIP_TLS_VERIFY` before starting or resuming.
 These override kubeconfig/context flags.
 
-For settings changes, [prepare reviewed candidate files](#include-reviewed-settings).
+[Review settings](#include-reviewed-settings). For [required audit receipts](one-off-upgrades.md#required-audit-receipts),
+stop audit reads before upgrading.
 For the experimental two-cluster profile, first
 [upgrade the execution chart](../../testing/kubernetes.md#upgrade-the-execution-chart).
 
@@ -314,25 +315,25 @@ scripts/upgrade-production-images "${target[@]}" \
 With repository credentials, also pass `--controller-image` (current
 digest) and `--broker-image` (selected digest). The worker and broker still restart.
 
-Check preflight warnings. The controller image checks saved Agent Configurations
-if it supports draft validation and the drafts fit in the temporary Secret.
-Otherwise, OCC checks them at deployment. Correct refused drafts or stop their
-Agents before retrying. Deployment checks Drivers, credentials, plugins and repositories.
+Automatic deployments leave [development mode](../../reference/agents/deployment.md#development-mode)
+off. If preflight refuses an Agent that needs it, stop that Agent, upgrade,
+then review and deploy it manually with `--development`.
 
-Before mutation, the command requires a complete authorized inventory, no
-deployment in progress, and a readable selected version in a ready Namespace
-for each running Agent. For missing versions, the refusal lists up to ten Agents
-by ID, name and Namespace. Stop, delete or successfully deploy each, then use
-a new evidence directory.
+Correct refused drafts. Older images and oversized Configurations can defer
+validation until deployment. Check preflight warnings.
+
+Before mutation, the command requires a complete authorized inventory,
+no pending deployment and a readable selected version in a ready Namespace
+for each running Agent. It lists up to ten Agents missing versions. Stop,
+delete or deploy each, then use a new evidence directory.
 
 After quiescing OCC, the command updates the mutable startup Secret or selects
 its staged immutable successor, then runs Helm with the selected controller. The
 checksum restarts API and Worker.
 
-After OCC recovers, the command deploys every recorded running Agent, waits for
-durable success, confirms each new selected version, and requires its Pods to be
-`Running` and `Ready` on the requested runtime digest. If OCC refuses an
-Agent's deployment, the command names the Agent and the refusal; correct it and
+After recovery, the command deploys each recorded running Agent, confirms
+success and checks that each selected version has `Running`, `Ready` Pods on
+the requested digest. If OCC refuses deployment, correct the named Agent and
 [resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
 Stopped and deleting Agents remain untouched. An empty fleet updates defaults without proving startup.
 

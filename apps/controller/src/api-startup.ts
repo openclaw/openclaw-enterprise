@@ -15,14 +15,16 @@ import {
   type HumanLoginConfiguration,
 } from "./auth/index.ts";
 import { readFile } from "node:fs/promises";
+import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import { isIP } from "node:net";
-import { closeResources } from "./composition/close-resources.ts";
+import { closeDriverResources } from "./composition/close-resources.ts";
 import { ConsoleThemeError, loadConsoleTheme } from "./composition/console-theme.ts";
 import {
   CHART_RUNTIME_AUDIT_TLS_DIRECTORY,
   OpenShellAuditPoolSizeError,
   chartRuntimeAudit,
-  controlPlaneAuditEnabled,
+  apiAuditSettings,
+  resolveAuditContentSecret,
 } from "./composition/control-plane-audit.ts";
 import {
   loadInstallationConfiguration,
@@ -59,10 +61,12 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly poolMax?: number;
   readonly gatewayApiKeyPath?: string;
   readonly authSecret: string;
+  readonly auditContentSecret: AuditContentSecret;
   readonly authBaseURL: string;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
+  readonly requireDisclosureReceipt: boolean;
 };
 
 type ApiSettings = SharedApiSettings &
@@ -90,6 +94,9 @@ function startupFailureCode(error: unknown): string {
   }
   if (/OCC_AUTH_SECRET/.test(message)) {
     return "AUTH_SECRET_INVALID";
+  }
+  if (/OCC_AUDIT_CONTENT_(?:PREVIOUS_SECRETS|SECRET)/.test(message)) {
+    return "AUDIT_CONTENT_SECRET_INVALID";
   }
   if (
     /OCC_AUTH_BASE_URL|OCC_AUTH_COOKIE_DOMAIN|OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN|OCC_AGENT_NATIVE_ADMIN_DOMAIN|Shared session cookies|Console and Agent hostnames|loopback host|loopback HTTP\(S\) URL/.test(
@@ -272,7 +279,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
   }
 
   const nativeAdminEnabled = optionalBooleanEnvironment(env, "OCC_AGENT_NATIVE_ADMIN_ENABLED");
-  const auditEnabled = controlPlaneAuditEnabled(mode, env.OCC_CONTROL_PLANE_AUDIT_ENABLED);
+  const audit = apiAuditSettings(mode, env);
   // Default on: the routes are IAM-gated and audited; the chart value turns them off.
   const agentRuntimeLogsEnabled =
     env.OCC_AGENT_RUNTIME_LOGS_ENABLED === undefined ||
@@ -329,17 +336,19 @@ function configuration(env: ApiEnvironment): ApiSettings {
           "openclaw-development-auth-secret-minimum-32-bytes",
         );
   validateAuthSecret(authSecret);
+  const auditContentSecret = resolveAuditContentSecret(env, authSecret);
   const settings: SharedApiSettings = {
     port,
     ...(databaseUrl === undefined ? {} : { databaseUrl }),
     ...(poolMax === undefined ? {} : { poolMax }),
     authSecret,
+    auditContentSecret,
     authBaseURL,
     ...humanLogin,
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),
     nativeAdmin,
     agentRuntimeLogsEnabled,
-    controlPlaneAuditEnabled: auditEnabled,
+    ...audit,
   };
   if (listener.mode === "production") {
     return Object.freeze({
@@ -416,14 +425,11 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   });
   const privateGatewayRuntimeAudit = drivers?.privateGatewayRuntimeAudit === true;
   let app: Awaited<ReturnType<typeof composeProduction>>;
-  // Composition owns cleanup once it returns an app. InstalledDriver.close is idempotent.
+  // Startup and composition can both unwind. Driver and Gateway close are idempotent.
   await using _startupCleanup = {
     async [Symbol.asyncDispose]() {
       if (app === undefined) {
-        await closeResources(
-          drivers?.credentialDeliveryRegistration,
-          drivers?.sandboxRegistration,
-        ).catch(() => undefined);
+        await closeDriverResources(drivers).catch(() => undefined);
       }
     },
   };

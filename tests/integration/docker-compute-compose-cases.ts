@@ -787,7 +787,7 @@ async function assertHarnessAuthRefusal(
   );
 
   const deploy = refusal(
-    await request("POST", `${agentPath}/deploy`),
+    await request("POST", `${agentPath}/deploy`, { development: true }),
     409,
     "RESOURCE_CONFLICT",
     `${mode} deployment without a Harness authentication binding`,

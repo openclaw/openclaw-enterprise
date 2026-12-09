@@ -173,7 +173,8 @@ const reviewedImports: ReviewedModules = {
       "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",
     ],
-    "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],
+    // Pure AbortSignal race helper for bounding delivery notifications; no I/O or authority.
+    "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString", "raceAbortSignal"],
   },
   // Token Service compares complete admissions. Provider I/O remains in the existing adapter.
   "backends/token-service/custody.ts": { "node:util": ["isDeepStrictEqual"] },

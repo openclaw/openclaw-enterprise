@@ -73,6 +73,7 @@ for (const setupMode of executionModes) {
         id: `rev-workspace-${randomUUID()}`,
         namespaceId: namespace.id,
         agentId,
+        development: true,
         revision: 1,
         configurationId: `cfg-workspace-${randomUUID()}`,
         configurationKind: "agent",

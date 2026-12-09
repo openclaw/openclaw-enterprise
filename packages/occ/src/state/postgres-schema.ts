@@ -59,7 +59,6 @@ const identifierPatterns = {
   serviceAccount: "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   agent: "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   revision: "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-  secret: "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   deviceAuthorizationSession:
     "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   credentialSource: "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -121,11 +120,16 @@ export const namespaces = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     participantsRan: boolean("participants_ran").notNull().default(false),
+    cleanupOwner: text("cleanup_owner"),
   },
   (table) => [
     uniqueIndex("namespaces_existing_namespace_unique")
       .on(table.existingNamespace)
       .where(sql`${table.existingNamespace} IS NOT NULL AND ${table.deletedAt} IS NULL`),
+    check(
+      "namespaces_cleanup_owner_valid",
+      sql`${table.cleanupOwner} IS NULL OR (${table.participantsRan} AND ${table.cleanupOwner} ~ '^[0-9a-f]{64}$')`,
+    ),
     check("namespaces_id_format", sql`${table.id} ~ ${identifierPatterns.namespace}`),
     check(
       "namespaces_status_valid",
@@ -320,9 +324,6 @@ export const agents = occSchema.table(
     repositoryAccess: jsonb("repository_access").$type<RepositoryAccess>(),
     servicePrincipalId: text("service_principal_id").notNull(),
     harnessAuth: jsonb("harness_auth").$type<HarnessAuthBinding>(),
-    harnessAuthSecretId: text("harness_auth_secret_id").generatedAlwaysAs(
-      sql`CASE WHEN harness_auth #>> '{source,kind}' = 'secret' THEN harness_auth #>> '{source,id}' END`,
-    ),
     harnessAuthServiceAccountId: text("harness_auth_service_account_id").generatedAlwaysAs(
       sql`CASE WHEN harness_auth #>> '{source,kind}' = 'service_account' THEN harness_auth #>> '{source,id}' END`,
     ),
@@ -420,13 +421,6 @@ export const agents = occSchema.table(
       sql`${table.harnessAuth} IS NULL OR occ.harness_auth_is_valid(${table.harnessAuth}, ${table.namespaceId}, false)`,
     ),
     foreignKey({
-      name: "agents_harness_auth_secret_owner",
-      columns: [table.namespaceId, table.harnessAuthSecretId],
-      foreignColumns: [secrets.namespaceId, secrets.id],
-    })
-      .onUpdate("restrict")
-      .onDelete("restrict"),
-    foreignKey({
       name: "agents_harness_auth_service_account_owner",
       columns: [table.namespaceId, table.harnessAuthServiceAccountId],
       foreignColumns: [serviceAccounts.namespaceId, serviceAccounts.id],
@@ -487,57 +481,6 @@ export const workspaceSetups = occSchema.table(
   ],
 );
 
-export const secrets = occSchema.table(
-  "secrets",
-  {
-    id: text("id").primaryKey(),
-    namespaceId: text("namespace_id")
-      .notNull()
-      .references(() => namespaces.id, { onDelete: "restrict", onUpdate: "restrict" }),
-    name: collatedText("name").notNull(),
-    driverId: text("driver_id").notNull(),
-    backendNamespaceName: text("backend_namespace_name").notNull(),
-    backendName: text("backend_name").notNull(),
-    backendKey: text("backend_key").notNull(),
-    backendUid: text("backend_uid").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    unique("secrets_namespace_id_id_unique").on(table.namespaceId, table.id),
-    unique("secrets_namespace_id_name_unique").on(table.namespaceId, table.name),
-    check("secrets_id_format", sql`${table.id} ~ ${identifierPatterns.secret}`),
-    check("secrets_name_length", sql`char_length(${table.name}) BETWEEN 1 AND 200`),
-    check(
-      "secrets_name_normalized",
-      sql`${table.name} = btrim(${table.name}) AND ${table.name} !~ '[[:cntrl:]]'`,
-    ),
-    check(
-      "secrets_driver_id_valid",
-      sql`char_length(${table.driverId}) BETWEEN 1 AND 200 AND ${table.driverId} = btrim(${table.driverId})`,
-    ),
-    check(
-      "secrets_backend_namespace_name_valid",
-      sql`char_length(${table.backendNamespaceName}) BETWEEN 1 AND 63
-        AND ${table.backendNamespaceName} ~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'`,
-    ),
-    check(
-      "secrets_backend_name_valid",
-      sql`char_length(${table.backendName}) BETWEEN 1 AND 253
-        AND ${table.backendName} ~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'`,
-    ),
-    check(
-      "secrets_backend_key_valid",
-      sql`char_length(${table.backendKey}) BETWEEN 1 AND 253
-        AND ${table.backendKey} ~ '^[-._a-zA-Z0-9]+$'
-        AND ${table.backendKey} NOT IN ('.', '..')`,
-    ),
-    check(
-      "secrets_backend_uid_valid",
-      sql`${table.backendUid} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`,
-    ),
-  ],
-);
-
 export const credentialSources = occSchema.table(
   "credential_sources",
   {
@@ -588,15 +531,6 @@ export const credentialSources = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    check(
-      "credential_sources_egress_valid",
-      sql`CASE WHEN ${table.type} = 'credential-free-repository-metadata' THEN
-      ${table.config}->'authority' = '"execution"'::jsonb
-      AND ${table.config}->'agent_id' = ${table.egress} #> '{grant,isolationId}' AND ${table.config}->'origin' = ${table.egress}->'origin'
-      AND ${table.config}->'repository_id' = ${table.egress} #> '{grant,repositoryId}' AND ${table.config}->'repository' = ${table.egress} #> '{grant,repository}'
-      AND occ.credential_free_metadata_source_is_valid(${table.egress}, ${table.namespaceId}, ${table.id})
-    ELSE ${table.egress} IS NULL OR occ.egress_source_is_valid(${table.egress}, ${table.namespaceId}, ${table.id}) END IS TRUE`,
-    ),
     unique("credential_sources_namespace_id_id_unique").on(table.namespaceId, table.id),
     unique("credential_sources_namespace_id_name_unique").on(table.namespaceId, table.name),
     check(
@@ -635,7 +569,7 @@ export const credentialSources = occSchema.table(
       .onUpdate("restrict"),
     check(
       "credential_sources_owner_capability_valid",
-      sql`CASE WHEN ${table.ownerCapability}='token_service' THEN ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND (${table.type}<>'static' OR ${table.state} IN ('ready','deleting')) ELSE ${table.driverId} IS NOT NULL AND ${table.tokenServiceInstanceId} IS NULL AND ${table.connectionTemplateId} IS NULL AND ${table.ownerCapability}='credential_proxy' AND ${table.egress} IS NOT NULL END IS TRUE`,
+      sql`${table.ownerCapability}='token_service' AND ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND (${table.type}<>'static' OR ${table.state} IN ('ready','deleting'))`,
     ),
     check(
       "credential_sources_backend_ref_valid",
@@ -719,38 +653,6 @@ export const agentCredentialSources = occSchema.table(
   ],
 );
 
-export const credentialSourceSecrets = occSchema.table(
-  "credential_source_secrets",
-  {
-    namespaceId: text("namespace_id").notNull(),
-    credentialSourceId: text("credential_source_id").notNull(),
-    field: collatedText("field").notNull(),
-    secretId: text("secret_id").notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      name: "credential_source_secrets_pkey",
-      columns: [table.credentialSourceId, table.field],
-    }),
-    foreignKey({
-      name: "credential_source_secrets_source_owner",
-      columns: [table.namespaceId, table.credentialSourceId],
-      foreignColumns: [credentialSources.namespaceId, credentialSources.id],
-    })
-      .onUpdate("restrict")
-      .onDelete("cascade"),
-    foreignKey({
-      name: "credential_source_secrets_secret_owner",
-      columns: [table.namespaceId, table.secretId],
-      foreignColumns: [secrets.namespaceId, secrets.id],
-    })
-      .onUpdate("restrict")
-      .onDelete("restrict"),
-    check("credential_source_secrets_field_format", sql`${table.field} ~ '^[a-z][a-z0-9_]{0,63}$'`),
-    index("credential_source_secrets_secret_idx").on(table.namespaceId, table.secretId),
-  ],
-);
-
 export const credentialWithdrawals = occSchema.table(
   "credential_withdrawals",
   {
@@ -809,6 +711,7 @@ export const agentRevisions = occSchema.table(
     agentId: text("agent_id").notNull(),
     revisionNumber: bigint("revision_number", { mode: "number" }).notNull(),
     backendId: text("backend_id"),
+    development: boolean("development").notNull().default(false),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
@@ -932,6 +835,7 @@ export const agentRevisions = occSchema.table(
             AND ${table.admittedSpec} #> '{execution_admission,version}' = '8'::jsonb
             AND NOT (${table.admittedSpec} ? 'egress_plan')
             AND NOT ((${table.admittedSpec}->'harness_auth') ? 'protectedExecutionVersion')
+            AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup')
             AND occ.standalone_credential_deployment_is_valid(${table.admittedSpec}, ${table.namespaceId}))
         )
         AND (${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone' OR (
@@ -940,8 +844,12 @@ export const agentRevisions = occSchema.table(
             (NOT ((${table.admittedSpec}->'harness_auth') ? 'tokenServiceInstanceId')
               AND NOT COALESCE(jsonb_path_exists(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false))
             OR (${table.admittedSpec} #>> '{execution_admission,mode}' = 'unprotected'
-              AND ${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
-              AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+              AND ((${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
+                  AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+                  AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup'))
+                OR (${table.admittedSpec} #>> '{harness,id}' = 'codex'
+                  AND ${table.admittedSpec} #>> '{harness,mode}' = 'dedicated'
+                  AND (${table.admittedSpec}->'harness_auth') ? 'startup'))
               AND ${table.admittedSpec} #>> '{harness_auth,method}' = 'credential_source'
               AND ${table.admittedSpec} #>> '{harness_auth,sourceType}' = 'static'
               AND jsonb_typeof(${table.admittedSpec} #> '{harness_auth,tokenServiceInstanceId}') = 'string'
@@ -1414,11 +1322,11 @@ export const iamRestrictions = occSchema.table(
   (table) => [
     check(
       "iam_restrictions_action_valid",
-      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins', 'read_audit_content')`,
+      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins', 'read_audit_content', 'delete_audit')`,
     ),
     check(
       "iam_restrictions_resource_kind_valid",
-      sql`${table.resourceKind} IN ('installation', 'namespace', 'configuration', 'preset', 'service_account', 'secret', 'credential_source', 'sandbox_policy', 'agent', 'agent_revision')`,
+      sql`${table.resourceKind} IN ('installation', 'namespace', 'configuration', 'preset', 'service_account', 'credential_source', 'sandbox_policy', 'agent', 'agent_revision')`,
     ),
     check("iam_restrictions_effect_deny", sql`${table.effect} = 'deny'`),
     check(
@@ -1542,6 +1450,7 @@ export const auditEvents = occSchema.table(
     details: jsonb("details").$type<Record<string, unknown>>(),
   },
   (table) => [
+    index("audit_events_retention_idx").on(table.occurredAt, table.id),
     index("audit_events_work_attempt_idx")
       .on(sql`(${table.details}->>'workId')`, table.occurredAt.desc(), table.id.desc())
       .where(
@@ -1617,6 +1526,165 @@ export const auditEvents = occSchema.table(
     check(
       "audit_events_details_object",
       sql`${table.details} IS NULL OR jsonb_typeof(${table.details}) = 'object'`,
+    ),
+  ],
+);
+
+export const installationAuditCapturePolicy = occSchema.table(
+  "installation_audit_capture_policy",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    version: uuid("version").notNull(),
+    enabled: boolean("enabled").notNull(),
+    allowNamespaceOverride: boolean("allow_namespace_override").notNull(),
+    allowAuditDeletion: boolean("allow_audit_deletion").notNull(),
+    contentRetentionDays: integer("content_retention_days"),
+    maxItemBytes: integer("max_item_bytes"),
+    capacityBytes: bigint("capacity_bytes", { mode: "number" }),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    check(
+      "installation_audit_capture_bounds",
+      sql`(NOT ${t.enabled} AND ${t.contentRetentionDays} IS NULL AND ${t.maxItemBytes} IS NULL AND ${t.capacityBytes} IS NULL) OR (${t.enabled} AND ${t.contentRetentionDays} IS NOT NULL AND ${t.maxItemBytes} IS NOT NULL AND ${t.capacityBytes} IS NOT NULL AND ${t.contentRetentionDays} BETWEEN 1 AND 3652424 AND ${t.maxItemBytes} BETWEEN 1 AND 8388608 AND ${t.capacityBytes} BETWEEN ${t.maxItemBytes} + 28 AND 9007199254740991 AND ${t.updatedAt} + make_interval(days => ${t.contentRetentionDays}) < '10000-01-01'::timestamptz)`,
+    ),
+    check("installation_audit_capture_time", sql`isfinite(${t.updatedAt})`),
+  ],
+);
+
+export const namespaceAuditCapturePolicy = occSchema.table("namespace_audit_capture_policy", {
+  namespaceId: text("namespace_id")
+    .primaryKey()
+    .references(() => namespaces.id, { onDelete: "cascade" }),
+  installationId: text("installation_id")
+    .notNull()
+    .references(() => installation.id),
+  version: uuid("version").notNull(),
+  enabled: boolean("enabled").notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .default(sql`clock_timestamp()`),
+});
+
+export const auditContentUsage = occSchema.table(
+  "audit_content_usage",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    usedBytes: bigint("used_bytes", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [check("audit_content_usage_used_bytes_check", sql`${t.usedBytes} >= 0`)],
+);
+
+export const auditContentDescriptors = occSchema.table(
+  "audit_content_descriptors",
+  {
+    eventId: text("event_id")
+      .notNull()
+      .references(() => auditEvents.id),
+    ordinal: smallint("ordinal").notNull(),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    kind: text("kind").notNull(),
+    originalStatus: text("original_status").notNull(),
+    policyVersion: text("policy_version").notNull(),
+    ref: uuid("ref").unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    removalReason: text("removal_reason"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.eventId, t.ordinal] }),
+    index("audit_content_descriptors_expiry_idx")
+      .on(t.expiresAt, t.eventId, t.ordinal)
+      .where(sql`${t.ref} IS NOT NULL AND ${t.removedAt} IS NULL`),
+    check("audit_content_descriptors_ordinal_check", sql`${t.ordinal} BETWEEN 0 AND 15`),
+    check(
+      "audit_content_descriptors_kind_check",
+      sql`${t.kind} IN ('message_input','message_output','http_message_list','model_request','model_response','model_error','tool_arguments','tool_result','review_explanation','channel_message_edit','attachment_details')`,
+    ),
+    check(
+      "audit_content_descriptors_original_status_check",
+      sql`${t.originalStatus} IN ('captured','truncated','redacted','disabled','unavailable')`,
+    ),
+    check(
+      "audit_content_descriptors_policy_version_check",
+      sql`length(${t.policyVersion}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      "audit_content_descriptors_removal_reason_check",
+      sql`${t.removalReason} IN ('expired','deleted')`,
+    ),
+    check(
+      "audit_content_descriptor_reference",
+      sql`(${t.originalStatus} IN ('captured','truncated') AND ${t.ref} IS NOT NULL AND ${t.expiresAt} IS NOT NULL) OR (${t.originalStatus} = 'redacted' AND ((${t.ref} IS NULL AND ${t.expiresAt} IS NULL) OR (${t.ref} IS NOT NULL AND ${t.expiresAt} IS NOT NULL))) OR (${t.originalStatus} IN ('disabled','unavailable') AND ${t.ref} IS NULL AND ${t.expiresAt} IS NULL)`,
+    ),
+    check(
+      "audit_content_descriptor_removal",
+      sql`(${t.removedAt} IS NULL) = (${t.removalReason} IS NULL)`,
+    ),
+    check(
+      "audit_content_descriptor_expiry",
+      sql`${t.expiresAt} IS NULL OR (isfinite(${t.expiresAt}) AND ${t.expiresAt} < '10000-01-01'::timestamptz)`,
+    ),
+  ],
+);
+
+export const auditContentPayloads = occSchema.table(
+  "audit_content_payloads",
+  {
+    ref: uuid("ref")
+      .primaryKey()
+      .references(() => auditContentDescriptors.ref),
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => installation.id),
+    keyId: text("key_id").notNull(),
+    mediaType: text("media_type").notNull(),
+    sealed: customType<{ data: Buffer }>({ dataType: () => "bytea" })("sealed").notNull(),
+    storedBytes: integer("stored_bytes").generatedAlwaysAs(sql`octet_length(sealed)`),
+  },
+  (t) => [
+    check("audit_content_payloads_key_id_check", sql`length(${t.keyId}) BETWEEN 1 AND 100`),
+    check(
+      "audit_content_payloads_media_type_check",
+      sql`${t.mediaType} IN ('text/plain','application/json')`,
+    ),
+    check(
+      "audit_content_payloads_sealed_check",
+      sql`octet_length(${t.sealed}) BETWEEN 28 AND 8388636`,
+    ),
+  ],
+);
+
+export const auditMetadataRetentionPolicy = occSchema.table(
+  "audit_metadata_retention_policy",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    version: uuid("version").notNull(),
+    retentionDays: integer("retention_days").notNull(),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    check(
+      "audit_metadata_retention_policy_retention_days_check",
+      sql`${t.retentionDays} BETWEEN 1 AND 3652424`,
+    ),
+    check(
+      "audit_metadata_retention_time",
+      sql`isfinite(${t.updatedAt}) AND ${t.updatedAt} + make_interval(days => ${t.retentionDays}) < '10000-01-01'::timestamptz`,
     ),
   ],
 );
@@ -1826,6 +1894,115 @@ export const controllerWork = occSchema.table(
     uniqueIndex("controller_work_one_claim_per_resource")
       .on(sql`COALESCE(${table.agentId}, ${table.namespaceId})`)
       .where(sql`${table.state} = 'claimed'`),
+  ],
+);
+
+export const deletedAgents = occSchema.table(
+  "deleted_agents",
+  {
+    agentId: text("agent_id").primaryKey(),
+    namespaceId: text("namespace_id").notNull(),
+    name: text("name").notNull(),
+    deletedByActorId: text("deleted_by_actor_id").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull(),
+    auditDisposition: text("audit_disposition").notNull().default("keep"),
+    auditHistoryCoverage: text("audit_history_coverage").notNull().default("complete"),
+  },
+  (table) => [
+    index("deleted_agents_namespace_time_idx").on(
+      table.namespaceId,
+      table.deletedAt.desc(),
+      table.agentId,
+    ),
+    check(
+      "deleted_agents_audit_disposition_check",
+      sql`${table.auditDisposition} IN ('keep','delete_requested','deleted')`,
+    ),
+    check(
+      "deleted_agent_audit_history_coverage",
+      sql`${table.auditHistoryCoverage} IN ('complete','legacy_incomplete')`,
+    ),
+  ],
+);
+
+export const deletedAgentRevisions = occSchema.table(
+  "deleted_agent_revisions",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    revisionId: text("revision_id").primaryKey(),
+  },
+  (table) => [
+    foreignKey({
+      name: "deleted_agent_revision_owner",
+      columns: [table.agentId],
+      foreignColumns: [deletedAgents.agentId],
+    }),
+    index("deleted_agent_revisions_owner_idx").on(
+      table.namespaceId,
+      table.agentId,
+      table.revisionId,
+    ),
+    check("deleted_agent_revision_id", sql`${table.revisionId} ~ '^rev_[0-9a-f-]{36}$'`),
+  ],
+);
+
+export const agentAuditDeletionJobs = occSchema.table(
+  "agent_audit_deletion_jobs",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id")
+      .primaryKey()
+      .references(() => deletedAgents.agentId),
+    requestedBy: text("requested_by").notNull(),
+    policyVersion: uuid("policy_version").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    blockedReason: text("blocked_reason"),
+    previouslyReportedCompletedAt: timestamp("previously_reported_completed_at", {
+      withTimezone: true,
+    }),
+  },
+  (table) => [
+    check(
+      "agent_audit_deletion_jobs_check",
+      sql`${table.completedAt} IS NULL OR ${table.completedAt} >= ${table.requestedAt}`,
+    ),
+    check(
+      "audit_deletion_job_blocked_reason",
+      sql`${table.blockedReason} IS NULL OR ${table.blockedReason} = 'LEGACY_HISTORY_INCOMPLETE'`,
+    ),
+    index("agent_audit_deletion_jobs_due_idx")
+      .on(table.nextAttemptAt, table.requestedAt, table.agentId)
+      .where(sql`${table.completedAt} IS NULL AND ${table.blockedReason} IS NULL`),
+  ],
+);
+
+export const controllerWorkProgress = occSchema.table(
+  "controller_work_progress",
+  {
+    id: text("id").primaryKey(),
+    workId: text("work_id")
+      .notNull()
+      .references(() => controllerWork.idempotencyKey, { onDelete: "cascade" }),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    reasonCode: text("reason_code").notNull(),
+    outcome: text("outcome").notNull(),
+    refusal: text("refusal"),
+    candidateNotStarted: boolean("candidate_not_started").notNull().default(false),
+    stopYielded: boolean("stop_yielded").notNull().default(false),
+  },
+  (table) => [
+    index("controller_work_progress_latest_idx").on(
+      table.workId,
+      table.occurredAt.desc(),
+      table.id.desc(),
+    ),
   ],
 );
 

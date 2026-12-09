@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-07
-last_updated_session: authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14
+updated: 2026-12-08
+last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
 ---
 
 # Production image upgrade flow
@@ -188,8 +188,11 @@ Job and Pod identities around log retrieval and rejects NUL bytes.
 
 Kubernetes Compute uses the Pod service account and refuses single-cluster
 [split-layout Gateway storage](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
-When available, the image checks Installation names and recorded drafts. Older
-images or gzipped inputs over 1 MiB warn and defer draft checks to deployment.
+Automatic deployment leaves [development mode](../reference/agents/deployment.md#development-mode)
+off. The candidate checks each workload with its selected Sandbox before
+Stop. A refusal requires manual deployment after upgrade. If full drafts
+exceed the 1 MiB Secret limit, preflight omits Configuration values. If even
+the delivery inputs cannot fit, the upgrade stops.
 
 Two-cluster Jobs check API Pod, proxy and optional log/Event access, and Worker
 Pod patch and Job get, create and delete access. Missing grants require the
@@ -394,6 +397,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
 
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
