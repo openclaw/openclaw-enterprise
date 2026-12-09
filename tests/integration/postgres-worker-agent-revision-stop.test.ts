@@ -338,6 +338,7 @@ test(
     const targetRevision = await fixture.revision(owner, 1);
     const siblingRevision = await fixture.revision(sibling, 1);
     const stoppedRevisions: string[] = [];
+    const events: WorkerEvent[] = [];
     let failStopOnce = true;
     const scenario: { failedCandidate?: AgentRevision & WorkIdentity } = {};
     await fixture.start(
@@ -376,7 +377,7 @@ test(
           stoppedRevisions.push(revision.id);
         },
       },
-      { convergenceTimeoutMs: 50 },
+      { convergenceTimeoutMs: 50, emit: (event) => events.push(checkedWorkerEvent(event)) },
     );
     await Promise.all([
       fixture.work(targetRevision, "succeeded"),
@@ -440,6 +441,9 @@ test(
       targetRevision.id,
       failedCandidate.id,
     ]);
+    // The observer can see the Work commit before the worker queues its audit events.
+    // Wait for the repeated stop to finish enqueueing before checking delivery.
+    await completedPasses(events, repeatedStop);
     await fixture.waitForAudit();
     const audit = await fixture.observerPool.query(
       `SELECT action, resource_id, details->>'reasonCode' AS reason_code
@@ -927,6 +931,7 @@ for (const change of ["redeploy", "deletion"]) {
         assert.equal(current.desiredRuntimeState, "running");
         assert.equal(current.activeRevisionId, redeployed.id);
         assert.equal(record.calls, 1, "the superseded stop is not repeated");
+        await completedPasses(events, stop);
         assert.deepEqual(await stopAudit(fixture, owner), ["STOP_SUPERSEDED"]);
       } else {
         await fixture.requestDeletion(owner);
@@ -3866,7 +3871,10 @@ revisionTest(
         return fixture.compute.stopRevision(revision);
       },
     };
-    await fixture.start(compute);
+    const events: WorkerEvent[] = [];
+    const emit: NonNullable<ControllerWorkerOptions["emit"]> = (event) =>
+      events.push(checkedWorkerEvent(event));
+    await fixture.start(compute, { emit });
     let stop: Awaited<ReturnType<Fixture["requestStop"]>> | undefined;
     try {
       await waitFor("candidate activation to start", async () =>
@@ -3875,7 +3883,7 @@ revisionTest(
       // A second worker stands in for another controller replica: the first is busy activating,
       // and only the one-claim-per-Agent rule (the claim query skips an Agent with claimed work,
       // backed by controller_work_one_claim_per_resource) keeps this one from taking the stop.
-      await fixture.start(compute, { pool: fixture.createWorkerPool() });
+      await fixture.start(compute, { pool: fixture.createWorkerPool(), emit });
       stop = await fixture.requestStop(owner);
       // Claimed in queue order, the sibling's later stop finishing shows the second worker has
       // passed over the owner's stop while the revision work held its claim.
@@ -3901,6 +3909,7 @@ revisionTest(
     assert.equal(stopped.desiredRuntimeState, "stopped");
     assert.equal(stopped.activeRevisionId, undefined);
     assert.deepEqual(stoppedRevisions, [[candidate.id, "succeeded"]]);
+    await completedPasses(events, stop);
     assert.deepEqual(await stopAudit(fixture, owner), ["AGENT_STOPPED"]);
   },
 );
@@ -3939,7 +3948,9 @@ revisionTest(
     };
     assert.equal(compute.requiresStoppedPredecessors, undefined, "replacement is non-exclusive");
     try {
+      const events: WorkerEvent[] = [];
       await fixture.start(compute, {
+        emit: (event) => events.push(checkedWorkerEvent(event)),
         transformDrivers: (drivers) => {
           const createIAMDriver = drivers.createIAMDriver;
           return {
@@ -3983,6 +3994,7 @@ revisionTest(
       await removeAccessBindings(fixture, replacementActor);
       releaseStopAuthorization.resolve();
       await fixture.work(stop, "succeeded");
+      await completedPasses(events, stop);
       assert.deepEqual(await stopAudit(fixture, owner), ["STOP_SUPERSEDED"]);
       await fixture.work(second, "failed_permanent");
       assert.equal(
