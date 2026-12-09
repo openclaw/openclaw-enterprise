@@ -103,9 +103,10 @@ OCC attempts to record these reads. An authorized read can succeed even if audit
 Installation administrators hold Agent `administer`, which also reaches Gateway
 log text in the [native admin UI](../../reference/agent-native-admin.md). To
 delegate log reading, bind a Namespace Role with Agent `read_logs` and `read` to
-the exact Agent (every version). Opening the Agent in the console needs Namespace `read` (otherwise it shows "Namespace unavailable"). Runtime
-status needs `read` bound to each Agent revision by ID; without it, the console
-does not read status. A `read_logs` Restriction blocks log text, even for
+the exact Agent (every version). Opening the Agent in the console needs Namespace `read` (otherwise it shows "Namespace unavailable"). For runtime
+status, include `operate` on the Agent and `read` on `agent_revision` in the
+[same Role](iam.md#let-a-person-run-an-existing-agent). With Native IAM,
+that binding covers future revisions too. A `read_logs` Restriction blocks log text, even for
 administrators. Without `operate`, the Logs tab has no runtime strip or Pod
 picker; it reads each source's current Pod and says when one is missing. A status
 refusal names only the grant the console knows is missing. Service principals use

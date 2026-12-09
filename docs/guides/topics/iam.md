@@ -266,8 +266,8 @@ Exact Namespace bindings cannot grant collection-level `create`. For a person
 who will run an existing Agent, have someone with the required create
 permissions prepare the Agent, Configuration, and Credential Sources. To let the person
 edit, deploy, stop, and inspect it, keep the Namespace `read` binding from
-[Add a person](#add-a-person), create one Role with all of these permissions,
-and bind it to each target:
+[Add a person](#add-a-person). Create one Role with the permissions below and
+bind it to each target in the first column.
 
 | Target                             | Permissions                                                  |
 | ---------------------------------- | ------------------------------------------------------------ |
@@ -275,17 +275,23 @@ and bind it to each target:
 | Its Configuration                  | `read`, `update`                                             |
 | Each Source it binds               | `read`, `operate`                                            |
 | Each Preset the Configuration uses | `read`                                                       |
-| Each AgentRevision                 | `read`                                                       |
 | Its SandboxPolicy                  | `read`                                                       |
 
-A binding applies only the Role's permissions for its target's kind. Deploying
-needs `operate` on each Source the Agent binds, also for a
-person without `update`. Omit `delete` if this Role should not permit Agent
-removal. Bind each new Agent revision after it is deployed, or the person cannot
-see its status; see
-[Agent revisions](agent-revisions.md). Source reads return metadata.
+Include `read` for `agent_revision` in the same Role. With Native IAM, the
+exact Agent binding then covers deployment status and
+[version history](agent-revisions.md) for existing and future revisions.
+Agent `read` alone does not grant revision access. To share only one revision,
+omit `agent_revision` from this Role and bind a separate Role with
+`agent_revision` `read` to that revision's ID.
+
 The SandboxPolicy ID is `sbp_` followed by the UUID part of the Agent ID.
-`occ agent policy get` and `occ agent policy recommendations` need its `read`.
+Use its exact binding for policy access in the console. The commands
+`occ agent policy get` and `occ agent policy recommendations` also require
+`sandbox_policy` `read`.
+
+Omit `delete` if the person should not remove the Agent. Source reads return
+metadata. Deploying needs `operate` on each bound Source even if the person
+cannot update it.
 
 The console has no form for these grants. **Share Agent** on the Agent's
 **Access** tab grants full [native administration](../console/agent-sharing.md)
