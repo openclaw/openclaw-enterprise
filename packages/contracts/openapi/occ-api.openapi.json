@@ -352,6 +352,165 @@
         "title": "RegisterTokenServiceSourceBody",
         "type": "object"
       },
+      "ScimAdministrationError": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "additionalProperties": false,
+            "properties": {
+              "code": { "type": "string" },
+              "details": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "anyOf": [
+                        { "const": "REQUIRED", "type": "string" },
+                        { "const": "UNKNOWN_FIELD", "type": "string" },
+                        { "const": "INVALID_TYPE", "type": "string" },
+                        { "const": "INVALID_FORMAT", "type": "string" },
+                        { "const": "INVALID_VALUE", "type": "string" },
+                        { "const": "TOO_LONG", "type": "string" },
+                        { "const": "TOO_DEEP", "type": "string" },
+                        { "const": "INVALID_RANGE", "type": "string" },
+                        { "const": "OUTSIDE_CEILING", "type": "string" }
+                      ]
+                    },
+                    "message": { "maxLength": 512, "type": "string" },
+                    "path": {
+                      "maxLength": 512,
+                      "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["path", "code"],
+                  "type": "object"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
+              "message": { "type": "string" }
+            },
+            "required": ["code", "message"],
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": false,
+            "properties": { "requestId": { "type": "string" } },
+            "required": ["requestId"],
+            "type": "object"
+          }
+        },
+        "required": ["error", "meta"],
+        "title": "ScimAdministrationError",
+        "type": "object"
+      },
+      "ScimConfigurationStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "availability": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": { "available": { "const": true, "type": "boolean" } },
+                "required": ["available"],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "available": { "const": false, "type": "boolean" },
+                  "reason": {
+                    "anyOf": [
+                      { "const": "missing_oidc", "type": "string" },
+                      { "const": "missing_recovery", "type": "string" },
+                      { "const": "missing_source", "type": "string" },
+                      { "const": "provider_mismatch", "type": "string" }
+                    ]
+                  }
+                },
+                "required": ["available", "reason"],
+                "type": "object"
+              }
+            ]
+          },
+          "baseUrl": { "type": "string" },
+          "capabilities": {
+            "additionalProperties": false,
+            "properties": {
+              "groups": { "type": "boolean" },
+              "users": { "const": true, "type": "boolean" }
+            },
+            "required": ["users", "groups"],
+            "type": "object"
+          },
+          "configured": { "type": "boolean" },
+          "enabled": { "type": "boolean" },
+          "lastOperation": {
+            "anyOf": [
+              { "type": "null" },
+              { "const": "enable", "type": "string" },
+              { "const": "disable", "type": "string" },
+              { "const": "issue", "type": "string" },
+              { "const": "rotate", "type": "string" },
+              { "const": "revoke", "type": "string" },
+              { "const": "groups.enable", "type": "string" },
+              { "const": "groups.disable", "type": "string" }
+            ]
+          },
+          "oidc": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "clientId": { "type": "string" },
+                  "displayName": { "type": "string" },
+                  "enrollment": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "assignGroups": { "type": "boolean" },
+                      "createAccount": { "type": "boolean" }
+                    },
+                    "required": ["createAccount", "assignGroups"],
+                    "type": "object"
+                  },
+                  "issuer": { "type": "string" }
+                },
+                "required": ["displayName", "issuer", "clientId", "enrollment"],
+                "type": "object"
+              },
+              { "type": "null" }
+            ]
+          },
+          "providerId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "sourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "token": {
+            "additionalProperties": false,
+            "properties": {
+              "active": { "type": "boolean" },
+              "generation": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+            },
+            "required": ["active", "generation"],
+            "type": "object"
+          },
+          "version": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+        },
+        "required": [
+          "configured",
+          "enabled",
+          "lastOperation",
+          "version",
+          "sourceId",
+          "providerId",
+          "baseUrl",
+          "oidc",
+          "token",
+          "capabilities",
+          "availability"
+        ],
+        "title": "ScimConfigurationStatus",
+        "type": "object"
+      },
       "UpdateTokenServiceSourceBody": {
         "additionalProperties": false,
         "description": "Update a managed static Source through its persisted owner. Supply at least one of config or secret. Omitted fields retain their values. An effective provider_preset change or removal combined with replacement credential material returns 409 RESOURCE_CONFLICT. Repeating the current preset with replacement material is allowed.",
@@ -10231,6 +10390,1211 @@
         },
         "security": [{ "sessionCookie": [] }],
         "summary": "Move the recovery designation to another Installation administrator",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim": {
+      "get": {
+        "description": "Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.",
+        "operationId": "getScimConfiguration",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "availability": { "available": true },
+                        "baseUrl": "https://control.example.com/scim/v2",
+                        "capabilities": { "groups": false, "users": true },
+                        "configured": true,
+                        "enabled": true,
+                        "lastOperation": "issue",
+                        "oidc": {
+                          "clientId": "example-client",
+                          "displayName": "Example identity provider",
+                          "enrollment": { "assignGroups": true, "createAccount": true },
+                          "issuer": "https://identity.example.com"
+                        },
+                        "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "sourceId": "directory",
+                        "token": { "active": true, "generation": 1 },
+                        "version": 2
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": { "$ref": "#/components/schemas/ScimConfigurationStatus" },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Inspect SCIM configuration and prerequisites",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim/disable": {
+      "post": {
+        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "operationId": "disableScim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "expectedVersion": 3 } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                },
+                "required": ["expectedVersion"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "status": {
+                          "availability": { "available": true },
+                          "baseUrl": "https://control.example.com/scim/v2",
+                          "capabilities": { "groups": false, "users": true },
+                          "configured": true,
+                          "enabled": false,
+                          "lastOperation": "disable",
+                          "oidc": {
+                            "clientId": "example-client",
+                            "displayName": "Example identity provider",
+                            "enrollment": { "assignGroups": true, "createAccount": true },
+                            "issuer": "https://identity.example.com"
+                          },
+                          "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "sourceId": "directory",
+                          "token": { "active": false, "generation": 3 },
+                          "version": 4
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "status": { "$ref": "#/components/schemas/ScimConfigurationStatus" }
+                      },
+                      "required": ["status"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Disable SCIM and resume the configured OIDC sign-in enrollment rules",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim/enable": {
+      "post": {
+        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "operationId": "enableScim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "expectedVersion": 0 } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                },
+                "required": ["expectedVersion"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "status": {
+                          "availability": { "available": true },
+                          "baseUrl": "https://control.example.com/scim/v2",
+                          "capabilities": { "groups": false, "users": true },
+                          "configured": true,
+                          "enabled": true,
+                          "lastOperation": "enable",
+                          "oidc": {
+                            "clientId": "example-client",
+                            "displayName": "Example identity provider",
+                            "enrollment": { "assignGroups": true, "createAccount": true },
+                            "issuer": "https://identity.example.com"
+                          },
+                          "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "sourceId": "directory",
+                          "token": { "active": false, "generation": 0 },
+                          "version": 1
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "status": { "$ref": "#/components/schemas/ScimConfigurationStatus" }
+                      },
+                      "required": ["status"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Enable SCIM provisioning",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim/groups/disable": {
+      "post": {
+        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "operationId": "disableScimGroups",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "expectedVersion": 3 } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                },
+                "required": ["expectedVersion"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "status": {
+                          "availability": { "available": true },
+                          "baseUrl": "https://control.example.com/scim/v2",
+                          "capabilities": { "groups": false, "users": true },
+                          "configured": true,
+                          "enabled": true,
+                          "lastOperation": "groups.disable",
+                          "oidc": {
+                            "clientId": "example-client",
+                            "displayName": "Example identity provider",
+                            "enrollment": { "assignGroups": true, "createAccount": true },
+                            "issuer": "https://identity.example.com"
+                          },
+                          "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "sourceId": "directory",
+                          "token": { "active": true, "generation": 1 },
+                          "version": 4
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "status": { "$ref": "#/components/schemas/ScimConfigurationStatus" }
+                      },
+                      "required": ["status"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Pause group synchronization and retain memberships",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim/groups/enable": {
+      "post": {
+        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "operationId": "enableScimGroups",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "expectedVersion": 2 } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                },
+                "required": ["expectedVersion"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "status": {
+                          "availability": { "available": true },
+                          "baseUrl": "https://control.example.com/scim/v2",
+                          "capabilities": { "groups": true, "users": true },
+                          "configured": true,
+                          "enabled": true,
+                          "lastOperation": "groups.enable",
+                          "oidc": {
+                            "clientId": "example-client",
+                            "displayName": "Example identity provider",
+                            "enrollment": { "assignGroups": true, "createAccount": true },
+                            "issuer": "https://identity.example.com"
+                          },
+                          "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "sourceId": "directory",
+                          "token": { "active": true, "generation": 1 },
+                          "version": 3
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "status": { "$ref": "#/components/schemas/ScimConfigurationStatus" }
+                      },
+                      "required": ["status"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Enable directory group synchronization",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim/token/issue": {
+      "post": {
+        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "operationId": "issueScimToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "expectedVersion": 1 } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                },
+                "required": ["expectedVersion"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "bearer": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                        "status": {
+                          "availability": { "available": true },
+                          "baseUrl": "https://control.example.com/scim/v2",
+                          "capabilities": { "groups": false, "users": true },
+                          "configured": true,
+                          "enabled": true,
+                          "lastOperation": "issue",
+                          "oidc": {
+                            "clientId": "example-client",
+                            "displayName": "Example identity provider",
+                            "enrollment": { "assignGroups": true, "createAccount": true },
+                            "issuer": "https://identity.example.com"
+                          },
+                          "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "sourceId": "directory",
+                          "token": { "active": true, "generation": 1 },
+                          "version": 2
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bearer": { "pattern": "^[A-Za-z0-9_-]{43}$", "type": "string" },
+                        "status": { "$ref": "#/components/schemas/ScimConfigurationStatus" }
+                      },
+                      "required": ["status", "bearer"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Issue the first SCIM bearer token",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim/token/revoke": {
+      "post": {
+        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "operationId": "revokeScimToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "expectedVersion": 2 } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                },
+                "required": ["expectedVersion"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "status": {
+                          "availability": { "available": true },
+                          "baseUrl": "https://control.example.com/scim/v2",
+                          "capabilities": { "groups": false, "users": true },
+                          "configured": true,
+                          "enabled": true,
+                          "lastOperation": "revoke",
+                          "oidc": {
+                            "clientId": "example-client",
+                            "displayName": "Example identity provider",
+                            "enrollment": { "assignGroups": true, "createAccount": true },
+                            "issuer": "https://identity.example.com"
+                          },
+                          "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "sourceId": "directory",
+                          "token": { "active": false, "generation": 2 },
+                          "version": 3
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "status": { "$ref": "#/components/schemas/ScimConfigurationStatus" }
+                      },
+                      "required": ["status"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Revoke the SCIM bearer token",
+        "tags": ["Authentication"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/api/auth/scim/token/rotate": {
+      "post": {
+        "description": "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "operationId": "rotateScimToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "expectedVersion": 2 } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                },
+                "required": ["expectedVersion"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "bearer": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+                        "status": {
+                          "availability": { "available": true },
+                          "baseUrl": "https://control.example.com/scim/v2",
+                          "capabilities": { "groups": false, "users": true },
+                          "configured": true,
+                          "enabled": true,
+                          "lastOperation": "rotate",
+                          "oidc": {
+                            "clientId": "example-client",
+                            "displayName": "Example identity provider",
+                            "enrollment": { "assignGroups": true, "createAccount": true },
+                            "issuer": "https://identity.example.com"
+                          },
+                          "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "sourceId": "directory",
+                          "token": { "active": true, "generation": 2 },
+                          "version": 3
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "description": "OK",
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bearer": { "pattern": "^[A-Za-z0-9_-]{43}$", "type": "string" },
+                        "status": { "$ref": "#/components/schemas/ScimConfigurationStatus" }
+                      },
+                      "required": ["status", "bearer"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": { "requestId": { "type": "string" } },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/ScimAdministrationError" }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [{ "sessionCookie": [] }, { "serviceApiKey": [] }],
+        "summary": "Rotate the SCIM bearer token",
         "tags": ["Authentication"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -41590,7 +42954,7 @@
                               "type": "string"
                             },
                             "repositoryNetworkPolicy": {
-                              "description": "Saved repository grants. An empty array denies all repositories.",
+                              "description": "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
                               "items": {
                                 "additionalProperties": false,
                                 "properties": {
@@ -41945,7 +43309,7 @@
                   },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 1, "type": "integer" },
                   "repositoryNetworkPolicy": {
-                    "description": "Omit to preserve the saved legacy grants. Send empty arrays for both fields to withdraw all saved grants. Withdrawal requires SandboxPolicy read permission and records deny-all.",
+                    "description": "Omit this field to keep the saved legacy grants. To withdraw them, send empty arrays for additions and repositoryNetworkPolicy. Withdrawal requires SandboxPolicy read permission and saves an empty list.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -41993,7 +43357,7 @@
                   },
                   "resetLegacyRepositoryPolicy": {
                     "const": true,
-                    "description": "With an empty repositoryNetworkPolicy list and unchanged network additions, remove a saved deny-all record. The Agent must be stopped, with no unfinished deployment or Stop and no saved Repository selections.",
+                    "description": "Remove the saved empty legacy list. Send an empty repositoryNetworkPolicy and keep additions unchanged. Reset requires SandboxPolicy read permission. The Agent must be stopped with no selected revision, unfinished deployment, pending Stop or saved repository selections. If a Stop was requested, the latest one must have succeeded.",
                     "type": "boolean"
                   }
                 },
@@ -42155,7 +43519,7 @@
                           "type": "string"
                         },
                         "repositoryNetworkPolicy": {
-                          "description": "Saved repository grants. An empty array denies all repositories.",
+                          "description": "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -42620,7 +43984,7 @@
                           "type": "string"
                         },
                         "repositoryNetworkPolicy": {
-                          "description": "Saved repository grants. An empty array denies all repositories.",
+                          "description": "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {

@@ -303,37 +303,56 @@ test(
       }
       adminHeaders = await signedInHeaders(app, origin, admin, address());
     });
-    await t.test("email policy changes invalidate pending login attempts", async () => {
-      const start = await app.inject({
-        method: "POST",
-        url: "/api/auth/providers/oidc/start",
-        headers: { origin },
-        remoteAddress: address(),
-      });
-      assert.equal(start.statusCode, 200);
-      const url = start.json().data.url;
-      const code = idp.authorize(url, {
-        subject: "email-policy-stale",
-        claims: { groups: "members", email: "stale-policy@example.test", email_verified: true },
-      });
-      const before = await authRowCounts(pool);
-      await app.close();
-      app = await composeApp({
-        ...settings,
-        OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify({
-          ...policy,
-          createAccount: { ...policy.createAccount, requireVerifiedEmail: false },
-        }),
-      });
-      const callback = await app.inject({
-        url: `/api/auth/providers/oidc/callback?state=${new URL(url).searchParams.get("state")}&code=${code}`,
-        headers: { cookie: cookieHeaderFromSetCookie(start.headers["set-cookie"]) },
-        remoteAddress: address(),
-      });
-      assert.match(callback.headers.location ?? "", /authError=oidc/);
-      assert.deepEqual(await authRowCounts(pool), before);
-      await app.close();
-      app = await composeApp({ ...settings, OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(policy) });
+    await t.test("email policy and scope changes invalidate pending login attempts", async () => {
+      const changes: { name: string; environment: Record<string, string> }[] = [
+        {
+          name: "email-policy",
+          environment: {
+            OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify({
+              ...policy,
+              createAccount: { ...policy.createAccount, requireVerifiedEmail: false },
+            }),
+          },
+        },
+        {
+          name: "scope-setting",
+          environment: {
+            OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(policy),
+            OCC_AUTH_OIDC_SCOPES: "openid email",
+          },
+        },
+      ];
+      // A changed policy or scope setting cannot reinterpret a code issued for prior configuration.
+      for (const change of changes) {
+        const start = await app.inject({
+          method: "POST",
+          url: "/api/auth/providers/oidc/start",
+          headers: { origin },
+          remoteAddress: address(),
+        });
+        assert.equal(start.statusCode, 200);
+        const url = start.json().data.url;
+        const code = idp.authorize(url, {
+          subject: `${change.name}-stale`,
+          claims: {
+            groups: "members",
+            email: `stale-${change.name}@example.test`,
+            email_verified: true,
+          },
+        });
+        const before = await authRowCounts(pool);
+        await app.close();
+        app = await composeApp({ ...settings, ...change.environment });
+        const callback = await app.inject({
+          url: `/api/auth/providers/oidc/callback?state=${new URL(url).searchParams.get("state")}&code=${code}`,
+          headers: { cookie: cookieHeaderFromSetCookie(start.headers["set-cookie"]) },
+          remoteAddress: address(),
+        });
+        assert.match(callback.headers.location ?? "", /authError=oidc/, change.name);
+        assert.deepEqual(await authRowCounts(pool), before, change.name);
+        await app.close();
+        app = await composeApp({ ...settings, OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(policy) });
+      }
       adminHeaders = await signedInHeaders(app, origin, admin, address());
     });
     await t.test("disabled linked accounts remain disabled", async () => {

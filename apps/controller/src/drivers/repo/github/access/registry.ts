@@ -620,11 +620,8 @@ export function githubRepositoryMetadataRequest(
   } satisfies DeploymentRequestMatch;
 }
 
-/** The exact request used by stock gh for publication in an authorized repository. */
-export function githubPullRequestCreationRequest(
-  repository: string,
-  caller: GitHubRequestSubject = { binary: "/usr/local/bin/gh" },
-) {
+/** The Sandbox selects the caller for publication in an authorized repository. */
+export function githubPullRequestCreationRequest(repository: string, caller: GitHubRequestSubject) {
   return {
     ...caller,
     host: "api.github.com",
