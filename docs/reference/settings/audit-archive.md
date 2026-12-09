@@ -10,7 +10,6 @@ collection unchanged. Publication is a second opt-in and retains PostgreSQL orig
 | `auditArchive.enabled`                        | `false`                      | Start the archive service and report its availability to administrators.                                                |
 | `auditArchive.size`                           | `10Gi`                       | Initial storage request. Choose a size before provisioning. The chart cannot resize the claim.                          |
 | `auditArchive.storageClass`                   | empty                        | Use the cluster default, a named class, or `-` for no class.                                                            |
-| `auditArchive.existingClaim`                  | empty                        | Mount an existing private claim without creating one.                                                                   |
 | `auditArchive.locationId`                     | `primary`                    | Stable internal directory identifier. Keep it with the disk.                                                            |
 | `auditArchive.publication.enabled`            | `false`                      | Enable the State publisher with a separate, limited database credential.                                                |
 | `auditArchive.publication.paused`             | `false`                      | Stop new publication; the writer keeps removing deleted events from the volume. Requires publication to remain enabled. |
@@ -21,82 +20,70 @@ collection unchanged. Publication is a second opt-in and retains PostgreSQL orig
 
 ## Choose and keep a disk
 
-By default Kubernetes creates `archive-openclaw-enterprise-audit-archive-0` from
-the StatefulSet's `ReadWriteOnce` claim template. For storage-only installations, disabling storage, uninstalling,
-or rolling back to a revision without the StatefulSet retires the writer and
-retains this claim. Re-enable with the same release, namespace, location ID,
-size and class. Keep a defaulted class omitted, even if the claim now lists a
-named class. For an operator-owned claim, supply the same `existingClaim`
-every time. Use a dedicated filesystem that supports file locks, hard links,
-directory sync and writes by UID and GID 1000.
+Kubernetes creates `archive-openclaw-enterprise-audit-archive-0` from the
+StatefulSet's `ReadWriteOnce` claim template. For storage-only installations,
+disabling storage, uninstalling, or rolling back to a revision without the
+StatefulSet retires the writer and retains this claim. Re-enabling in the same release and namespace reattaches it.
+To bring your own volume, create a claim with that name in the release
+namespace before you enable the archive. Use a dedicated filesystem that
+supports hard links, directory sync and writes by UID and GID 1000.
 
-Helm checks live ownership and refuses conflicting selections when it can query
-the cluster. Offline templates and Argo CD cannot inspect
-cluster state. Verify retained claim names, UIDs and backing volumes before syncing,
-rolling back or reinstalling. Preserve any claim that has ever held data.
-Kubernetes can provision a new, empty disk if a template claim is removed.
-
-The writer takes an exclusive filesystem lock and records the release, namespace,
-claim and location in `archive-identity.json` on first use. A different identity
-or an unrecognized nonempty disk leaves the writer unavailable. Preserve the
-disk and reconcile its provenance before retrying. The reader mounts it read-only.
-The coordinated upgrader records the first observed claim UID and volume binding
-and checks them across retries and rollback. It cannot detect a replacement that
-predates the first observation. Back up the claim separately from PostgreSQL.
+Apart from the publication guard below, the chart reads no cluster state, so
+`helm template` and Argo CD render the same objects as Helm. Under Argo CD, the AppProject must permit
+`apps/StatefulSet`. Preserve any claim that has ever held data: if it is
+removed, Kubernetes provisions a new, empty disk. Back up the claim separately
+from PostgreSQL. The coordinated upgrader treats `auditArchive` as a protected
+setting, so turn the archive on or off with `helm upgrade` and keep its values
+unchanged in coordinated upgrades.
 
 ## Expand a bound claim
 
 Back up the disk and check that its StorageClass allows expansion and the driver
-supports it. Increase the storage request on the bound PVC directly. Keep
-`auditArchive.size` and `auditArchive.storageClass` unchanged. The StatefulSet
-claim template is immutable. For example, after growing a `10Gi` claim to
-`20Gi`, keep `10Gi` in Helm on upgrade and re-enablement. The retained PVC
-must request at least that much. Verify the claim UID and volume name stayed
-the same and that both the PVC capacity and filesystem have grown.
+supports it. Increase the storage request on the bound PVC directly, for example
+`kubectl patch pvc archive-openclaw-enterprise-audit-archive-0 --namespace <namespace> --patch '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'`.
+Keep `auditArchive.size` and `auditArchive.storageClass` unchanged: the
+StatefulSet claim template is immutable, and Kubernetes refuses an upgrade that
+changes it. Check that both the PVC capacity and the filesystem have grown.
 
 ## Recover a pending claim
 
 With storage enabled, Helm `--wait` waits for the archive Pod and the reader's
-TCP listener. A pending claim can time out the rollout even when the API and
-worker are healthy. Check `helm status`, the installation receipt, and the
-events from `kubectl describe pvc` and `kubectl describe pod` in the release
-namespace. Prefer making the requested class or capacity available and
-retrying with unchanged values.
-
-For an [interrupted installation](../../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
+TCP listener. A claim that cannot bind times out the rollout even when the API
+and worker are healthy. Helm reports only the timeout; the events from
+`kubectl describe pvc archive-openclaw-enterprise-audit-archive-0` and
+`kubectl describe pod openclaw-enterprise-audit-archive-0` in the release
+namespace name the cause. For an [interrupted installation](../../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
 or [coordinated upgrade](../../guides/deploy/production-upgrade-recovery.md),
-reconcile the original attempt first. [Same-candidate rollback](../../guides/deploy/production-helm-recovery.md)
-requires the original bound claim. Never replace a claim recorded by recovery,
-an operator-owned claim, or a previously bound disk. If its history is uncertain,
-stop and verify it with the storage administrator.
+reconcile the original attempt first.
 
-For a direct Helm rollout with a wrong initial size or class, use these steps
-only for a newly generated claim that has **never bound or held data**.
+Correcting `size` or `storageClass` alone does not help: Kubernetes refuses the
+changed claim template, and every later upgrade of the release fails until the
+StatefulSet is gone. Either make the requested class or capacity available and
+upgrade again with unchanged values, or delete and recreate a claim that has
+**never bound**:
 
-1. Pause competing reconciliation. Verify the release, namespace, claim UID
-   and creation history. Rule out provisioning in progress, a matching volume
-   or any prior use. A `Pending` phase alone is insufficient.
-2. Delete only the archive StatefulSet and wait for its Pod to disappear.
-   Recheck that the same PVC is still `Pending`, with no `spec.volumeName` or
-   backing volume. Delete only that PVC with UID and resource-version
-   preconditions. Stop if either changed.
-3. Upgrade the same release with the corrected values and `--wait`. Confirm the
-   new claim is bound and the reader is ready before resuming reconciliation.
+1. Check the claim: `kubectl get pvc archive-openclaw-enterprise-audit-archive-0 --namespace <namespace> --output jsonpath='{.status.phase} {.spec.volumeName}'`
+   must print `Pending` and no volume name. Otherwise stop: a bound claim holds
+   the archive.
+2. Run `kubectl delete statefulset openclaw-enterprise-audit-archive --namespace <namespace>`,
+   then `kubectl delete pvc archive-openclaw-enterprise-audit-archive-0 --namespace <namespace>`.
+3. Upgrade the same release with the corrected values and `--wait`, and check
+   that the new claim is bound and the reader is ready.
 
 ## Enable and pause publication
 
 Keep `auditArchive.enabled: true` and set `auditArchive.publication.enabled: true`
 after provisioning the writer role. The archive Pod keeps the same claim and both
 containers. Only the writer container receives the publication settings, the
-database URL and the database CA mount. It runs under its exclusive lock and
-serves its status to the reader on `127.0.0.1:8081`. A NetworkPolicy lets the
+database URL and the database CA mount. Its PostgreSQL advisory lock keeps a
+single writer, and it serves its status to the reader on `127.0.0.1:8081`. A NetworkPolicy lets the
 archive Pod reach DNS and the database; the reader shares that network but holds
 no database credential.
 
 To pause new writes, set `auditArchive.publication.paused: true` and keep
 publication enabled. The writer continues removing expired and purged events.
-Resume by setting `paused: false`. A coordinated upgrade can change publication
-settings while preserving the storage settings. The StatefulSet annotation
+Resume by setting `paused: false`. Change publication settings with
+`helm upgrade`; the coordinated upgrader refuses them. The StatefulSet annotation
 `openclaw.dev/archive-publication: "true"` records that publication was enabled.
 While it is set, a Helm upgrade refuses to disable publication or archive storage.
 
@@ -106,7 +93,7 @@ and Helm rollback cannot enforce this guard. An offline render (`helm template`,
 Argo CD) cannot read the previous state either, so nothing stops it from dropping
 publication. The events of a purge are then deleted in PostgreSQL, but the purge
 does not complete until a writer runs again. A disk containing segments without
-the release identity requires operator investigation. The writer will not adopt it.
+a matching `volume-identity.json` requires operator investigation. The writer will not adopt it.
 
 ### Provision the writer
 
@@ -134,18 +121,19 @@ the writer. A storage-only install needs neither role nor Secret.
 
 ## Check availability
 
-Kubernetes replaces deleted Pods and restarts exited containers. The reader
-closes its listener on termination. The writer retries lock failures with capped
-backoff. A ready reader can report unavailable storage. Helm supplies
-`OCC_CHART_AUDIT_ARCHIVE` to the API for on-demand checks.
+Kubernetes replaces deleted Pods and restarts exited containers. The reader and
+writer close their listeners on termination. On start, the writer removes
+scratch files left by an interrupted write or probe. A ready reader can report
+unavailable storage. Helm supplies `OCC_CHART_AUDIT_ARCHIVE` to the API for
+on-demand checks.
 
 When Control Plane audit is enabled, an authorized administrator can call
 `GET /installation/audit-storage-status` for database size, archive capacity and usage,
-forecast and progress. `GET /installation/audit-delivery-health` reports delivery metrics.
+and progress. `GET /installation/audit-delivery-health` reports delivery metrics.
 
 With archive storage off, `archive.state` is `disabled`. The API skips the archive
 probe and still reports database usage and delivery health. The archive location,
-capacity, forecast and progress are unknown.
+capacity and progress are unknown.
 
 With storage enabled, `archive.state` is `available`, `missing`, `read_only`, `full`
 or `unavailable`. A pending claim or unreachable service reports `unavailable`.
@@ -180,13 +168,6 @@ hold deleted events. A replacement can use the reserve but still needs space
 for the new file before removing the old one. Pausing frees no space. Expand the same filesystem
 or free unrelated space, keeping the volume identity intact. The writer
 rechecks capacity on its next pass. Do not manually remove archive files.
-
-`estimatedDaysLeft` is unknown (`null`) until the same API process has two
-successful samples at least 60 seconds apart for the same location and total
-capacity, with a decrease in available bytes. `sampleWindowSeconds` identifies
-the measured interval. The estimate assumes that the observed filesystem
-consumption rate continues. Other filesystem users can change it. A restart,
-capacity change, outage, or nonpositive consumption leaves the estimate unknown.
 
 When publication is enabled, `progress` is a bounded measurement for the archive writer process. Completed counts reset on restart; this is not an Installation-wide backlog. Without publication, progress is unknown.
 

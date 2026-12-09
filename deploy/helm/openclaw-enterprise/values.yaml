@@ -155,8 +155,6 @@ auditArchive:
   size: 10Gi
   # Empty uses the cluster default; "-" requests no StorageClass.
   storageClass: ""
-  # Use an operator-owned claim instead of creating one.
-  existingClaim: ""
   publication:
     # Opt in only after enabling the State archive worker and its database access.
     enabled: false

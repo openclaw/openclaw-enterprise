@@ -694,7 +694,6 @@ export const responseExamples = {
       oldestQueuedAgeSeconds: null,
       deliveredEvents: 120,
       observedSince: time,
-      eventsPerSecond: 2,
       failedDeliveries: 0,
       lostEvents: 0,
       unconfirmedEvents: 0,
@@ -711,8 +710,6 @@ export const responseExamples = {
       availableBytes: 8589934592,
       totalBytes: 10737418240,
       usedBytes: 2147483648,
-      estimatedDaysLeft: null,
-      sampleWindowSeconds: null,
       progress: {
         scope: "archive_worker_process",
         pendingEvents: 12,

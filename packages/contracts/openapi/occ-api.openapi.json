@@ -18438,7 +18438,7 @@
     },
     "/installation/audit-delivery-health": {
       "get": {
-        "description": "Requires a human session with administer permission on the Installation. Reports this controller process's queue depth, bytes and age, confirmed ordinary deliveries, average rate since process start, failures, losses, unconfirmed writes, and the last failure time and reason code. The rate is unknown during the first second. Counts exclude other processes, direct runtime writes, generated gap records, and deliberately purged events. A crash can leave uncounted losses. Reporting does not wait for an audit insert.",
+        "description": "Requires a human session with administer permission on the Installation. Reports this controller process's queue depth, bytes and age, confirmed ordinary deliveries since process start, failures, losses, unconfirmed writes, and the last failure time and reason code. Counts exclude other processes, direct runtime writes, generated gap records, and deliberately purged events. A crash can leave uncounted losses. Reporting does not wait for an audit insert.",
         "operationId": "getInstallationAuditDeliveryHealth",
         "responses": {
           "200": {
@@ -18452,7 +18452,6 @@
                         "scope": "controller_process",
                         "writer": {
                           "deliveredEvents": 120,
-                          "eventsPerSecond": 2,
                           "failedDeliveries": 0,
                           "lostContentItems": 0,
                           "lostEvents": 0,
@@ -18481,9 +18480,6 @@
                           "additionalProperties": false,
                           "properties": {
                             "deliveredEvents": { "minimum": 0, "type": "integer" },
-                            "eventsPerSecond": {
-                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                            },
                             "failedDeliveries": { "minimum": 0, "type": "integer" },
                             "firstFailureAt": {
                               "format": "date-time",
@@ -18531,7 +18527,6 @@
                             "oldestQueuedAgeSeconds",
                             "deliveredEvents",
                             "observedSince",
-                            "eventsPerSecond",
                             "failedDeliveries",
                             "lostEvents",
                             "unconfirmedEvents",
@@ -18802,7 +18797,7 @@
     },
     "/installation/audit-storage-status": {
       "get": {
-        "description": "Requires a human session with administer permission on the Installation. Reports whole-database size, audit-event and descriptor relation sizes including indexes, writer limits, encrypted usage, archive capacity and used space, remaining-days estimates, and progress. Used space includes other filesystem users; available space excludes reserved blocks. Estimates require comparable samples from this API process. Installation-wide throughput and archive progress are unknown unless independently measured. Authority is rechecked after archive status I/O.",
+        "description": "Requires a human session with administer permission on the Installation. Reports whole-database size, audit-event and descriptor relation sizes including indexes, writer limits, encrypted usage, archive capacity and used space, and progress. Used space includes other filesystem users; available space excludes reserved blocks. Installation-wide throughput and archive progress are unknown unless independently measured. Authority is rechecked after archive status I/O.",
         "operationId": "getInstallationAuditStorageStatus",
         "responses": {
           "200": {
@@ -18815,17 +18810,8 @@
                       "data": {
                         "archive": {
                           "availableBytes": 8589934592,
-                          "estimatedDaysLeft": null,
                           "locationId": "primary",
-                          "progress": {
-                            "completedEvents": 256,
-                            "lastFailureAt": null,
-                            "oldestPendingAt": "2026-10-01T12:00:00.000Z",
-                            "pendingEvents": 12,
-                            "reasonCode": null,
-                            "scope": "archive_worker_process"
-                          },
-                          "sampleWindowSeconds": null,
+                          "progress": null,
                           "state": "available",
                           "totalBytes": 10737418240,
                           "usedBytes": 2147483648
@@ -18870,9 +18856,6 @@
                                 { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
                                 { "type": "null" }
                               ]
-                            },
-                            "estimatedDaysLeft": {
-                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
                             },
                             "locationId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                             "progress": {
@@ -18931,9 +18914,6 @@
                                 { "type": "null" }
                               ]
                             },
-                            "sampleWindowSeconds": {
-                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                            },
                             "state": {
                               "enum": [
                                 "disabled",
@@ -18963,8 +18943,6 @@
                             "availableBytes",
                             "totalBytes",
                             "usedBytes",
-                            "estimatedDaysLeft",
-                            "sampleWindowSeconds",
                             "progress"
                           ],
                           "type": "object"
@@ -28205,7 +28183,6 @@
                         "blockedReason": {
                           "anyOf": [
                             { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
-                            { "const": "AUDIT_ARCHIVE_NOT_SETTLED", "type": "string" },
                             { "type": "null" }
                           ]
                         },
@@ -28422,7 +28399,6 @@
                         "blockedReason": {
                           "anyOf": [
                             { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
-                            { "const": "AUDIT_ARCHIVE_NOT_SETTLED", "type": "string" },
                             { "type": "null" }
                           ]
                         },

@@ -1,20 +1,20 @@
 ---
 created: 2026-09-23
-updated: 2026-12-09
-last_updated_session: authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d
+updated: 2026-12-08
+last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
 ---
 
 # Production image upgrade flow
 
 ## Overview
 
-Upgrade OpenClaw Control Plane (OCC) and Agent runtimes.
+Upgrades OpenClaw Control Plane (OCC) and Agent runtimes.
 See [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing) and [Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
 
 ## Entry Points
 
-- Run `scripts/upgrade-production-images` with reviewed inputs or `occ installation upgrade` with a private profile.
-- Phase messages are advisory. `--verbose` shows native output.
+- Run `scripts/upgrade-production-images` with reviewed inputs, or use `occ installation upgrade` with a private operator profile.
+- Stderr phases are advisory; `--verbose` shows native output.
 - Required: healthy Helm release with chart-owned initializer, matching OCC/Kubernetes Installation
   IDs and complete authorized inventory without active deployments.
 - Source: `scripts/upgrade-production-images`,
@@ -87,13 +87,14 @@ graph TD
 
 `internal/occcli/installation_upgrade.go:installationUpgradeCommand` calls
 `scripts/upgrade-production:main`. `report_status` compares local evidence.
-Plan checks images, HEAD and profile. `profile_input` requires a colocated receipt.
+Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
 Operators authenticate receipts. Resume and migration apply recover journaled
 digests. Preview shows target and CA. Apply and resume recheck approval.
 
-Disable kubectl preferences for both entrypoints and approved exec plugins. Private snapshots reject `auth-provider`. Profiled recovery rechecks target,
-CA and parameters under lock.
+Both entrypoints refuse active kubectl preferences. Approved exec plugin environments
+must already disable preferences. Private snapshots reject built-in `auth-provider`.
+Profiled recovery rechecks target, CA and parameters under lock.
 
 Before `scripts/upgrade-production-images:prepare_upgrade`, the helper refuses
 other Helm stores, [endpoint and TLS overrides](../guides/deploy/production-upgrade.md),
@@ -105,26 +106,41 @@ Preview rejects `preprovisionedNamespace` bindings. Preparation rechecks the bas
 the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
-`matches_yaml` validates candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings.
-`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`.
-`scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
-Exceptions cover curated Codex plugins, registration wrapping and retired
-`agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`scripts/upgrade-helm-state.py:verify_archive_identity` accepts PVC expansion.
-`validate_archive_transition` preserves cleanup during pauses. Helm waits for the reader.
+`matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
+and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
+before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
+checks both files for equivalent routing. The helper compares the resulting
+copies and preserves the original files for recovery.
+Other exceptions cover curated Codex plugins, registration wrapping and
+retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
-For distinct stock Strands Box images, `preview_inputs` rejects fresh baseline selection.
-`check_stock_box_images` precedes evidence allocation and repeats after Secret matching.
-Controller-only upgrades and recovery continue. Extra active drain-selector Deployments or StatefulSets block preparation.
+For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
+(explicit or published) on the local baseline. `check_stock_box_images` checks before
+allocating evidence and again after matching the live Secret. Controller-only upgrades
+and prepared recovery continue.
 
-`read_restart_inventory` requires authorized inventory without nonterminal deployments. Running revisions need Harness settings and an accepted [restart assessment](../reference/repository-credentials/worker-replacement.md); unknown assessments block rehearsal. Runtime upgrades check replacement draft images, sizes, baseline versions and Namespace readiness, excluding stopped/deleting Agents and allowing pending repository cleanup.
+Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
-`deploymentInventorySnapshot` rejects mismatched work in one State snapshot. `findRevisionForBrowsing` reports unreadable snapshots as unknown and propagates database/identity errors. `readDeploymentInventory` limits Compute to ten seconds outside transactions, then rechecks fleet authorization and Driver selections; owner failures return unknown.
+`read_restart_inventory` requires full authorized inventory without nonterminal deployments.
+Running revisions need saved Harness settings and an accepted
+[restart assessment](../reference/repository-credentials/worker-replacement.md).
+Standalone preflight records original-worker requirements. Unknown assessments from the incumbent API block rehearsal.
+Runtime upgrades record replacements and check draft images, sizes, baseline versions
+and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
 
-`validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane) and image digests. Warn unless history is solely `current`; `unsupported` wins. Qualify recovery; resume verifies hashes.
+`deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
+reports unreadable snapshots as unknown and propagates database or identity errors.
+`readDeploymentInventory` gives Compute ten seconds outside transactions, then
+rechecks fleet authorization and Driver selections. Owner failures return unknown.
 
-Authorized reads bracket runtime inspection; `verify_agent_continuity` records revision and Driver roles.
+`scripts/upgrade-evidence.py:validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane)
+and image digests. With reports, preview and preflight warn unless the sole history
+result is `current`. `unsupported` wins. Warnings never block.
+Qualify recovery separately. Resume verifies hashes.
+
+Authorized Agent reads bracket runtime inspection. `verify_agent_continuity`
+records revision and Driver roles (`agent-continuity.json`).
 
 Repository credentials require immutable images and common node architecture.
 `scripts/upgrade-image-identity.py:read_platform` verifies OCI hashes (2 MiB per
@@ -208,21 +224,26 @@ For pending mutable Installation Secret writes, preparation and resume call
 `check_installation_update_access` before stopping Agents or writers.
 Denials block. Inconclusive reviews warn.
 
-Before retry, verify migration mode, handoff identities, ownership, zero replicas,
-no deletion or Pods, and the Worker receipt. Recheck Helm status and initializers.
+Before retry preparation or preflight, verify the submitted migration mode.
+At the original separate revision, check both handoff identities, ownership
+labels, zero replicas, no deletion, Pod absence and the Worker receipt.
+Recheck Helm status and terminal initializers before submission.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
-`scripts/upgrade-helm-state.py:recover` verifies the original Helm payload, ownership,
-manifest namespaces, completed Job and Pod, security contexts and Kubernetes quantities.
-Retries, rollback and resume preserve the observed claim UID and volume.
-`check-recovery` rechecks admission and both application identities before preflight
-and dispatch. Accepted or uncertain recovery permits readback only.
+`scripts/upgrade-helm-state.py:recover` checks Helm payload, ownership, completed
+Job and Pod, and security contexts. `pod_matches` compares resource quantities.
+Reads use manifest namespaces and release ownership. `check-recovery` checks the
+original attempt before preflight and both application identities before rollback.
+Repeat admission before exclusive intent and dispatch. Accepted or uncertain
+recovery permits readback only.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
-`verify_workload_changes` checks retired entries before rollback and changed selections
-afterward. Match changed nonnative specs and UIDs; resource versions may change.
-Require pre-upgrade hooks and successor acknowledgement. Operators attest client
-shutdown, exclusive ownership, resource reconciliation and database history.
+`verify_workload_changes` checks retired entries and placements before rollback,
+and changed selections afterward. These checks leave resources intact. Match
+changed nonnative specs and recorded UIDs, allowing resource-version changes.
+Require pre-upgrade hooks and successor acknowledgement. Operators attest
+client shutdown, exclusive ownership, resource reconciliation and database
+history.
 
 ### 3. Quiesce writers and run the candidate release
 
@@ -375,26 +396,6 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
-
-- 2026-12-09 10:02: Preserve cleanup on expansion. (authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d - 8328e85020494cb32cfd2e89ebe6a6aca37eb5f1)
-
-- 2026-12-09 08:59: Accommodate archive PVC expansion. (authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d - 8bf214528544d2e0a575b6fa7bfcfccb607db74d)
-
-- 2026-12-08 20:35: Preserve archive cleanup. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
-
-- 2026-12-08 20:04: Track the retained StatefulSet claim and volume binding. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
-
-- 2026-12-08 15:30: Honor source claim observations during recovery. (authoring-run/8ca1a4a1-4448-4056-95b9-fa1cadba17df - 147cd9ff03aadf0aaf3f2a75cbb23288cb79bc87)
-
-- 2026-12-08 15:21: Preserve archive retry identity. (authoring-run/a34a9f69-624b-490d-8478-94828c805681 - 2eceaa167791ca8cf13a84392581c089cbcac265)
-
-- 2026-12-08 15:13: Verify partial archive opt-in. (authoring-run/7ac18159-d19e-468e-8626-00e7bbf867be - 233d051b4c9430ce51712c4f7c3c35c07681b2a3)
-
-- 2026-12-08 15:02: Verify archive claims across retry recovery. (authoring-run/ff78a4b4-fc5e-40de-9ad5-68fdd975502f - 2f30f83b836c39e0a0242201097586f6dc50e9d6)
-
-- 2026-12-08 12:09: Confirm retained archive claim identity. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
-
-- 2026-12-08 11:53: Resolve archive identity before preparing Helm attempts. (authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a - 6c6704ae30c21dcdff3d6a1b1ad7b0300a2dd9ec)
 
 - 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)

@@ -37,12 +37,8 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 		completeJob     bool
 		pendingRelease  bool
 		templateFailure string
-		archive         string
 	}{
 		{name: "healthy"},
-		{name: "archive-disabled", archive: "disabled"},
-		{name: "archive-ready", archive: "ready"},
-		{name: "archive-pending", archive: "pending"},
 		{name: "healthy-completed-job", completeJob: true},
 		{name: "healthy-inherited-stderr"},
 		{name: "intent", failNotice: true},
@@ -89,8 +85,6 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 				releases = []json.RawMessage{installationPendingRelease(t)}
 			}
 			creates, updates := 0, 0
-			archiveCreated, archiveChecked, mandatoryReady := false, false, false
-			var fixtureObjects = map[string]json.RawMessage{}
 			releaseContentType := "application/json"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -100,80 +94,6 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 				}
 				if r.Method == "GET" && r.URL.Path == "/api/v1/namespaces/operations" {
 					fmt.Fprint(w, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"operations"}}`)
-					return
-				}
-				if phase.archive != "" && r.URL.Path == "/openapi/v3" {
-					fmt.Fprint(w, `{"paths":{"api/v1":{"serverRelativeURL":"/openapi/v3/api/v1"},"apis/apps/v1":{"serverRelativeURL":"/openapi/v3/apis/apps/v1"}}}`)
-					return
-				}
-				if phase.archive != "" && strings.HasPrefix(r.URL.Path, "/openapi/v3/") {
-					group, kinds := "", []string{"Pod"}
-					if strings.Contains(r.URL.Path, "apps") {
-						group, kinds = "apps", []string{"StatefulSet"}
-					}
-					paths := map[string]any{}
-					for _, kind := range kinds {
-						paths["/"+kind] = map[string]any{"patch": map[string]any{"x-kubernetes-group-version-kind": map[string]string{"group": group, "version": "v1", "kind": kind}, "parameters": []any{map[string]any{"name": "fieldValidation", "in": "query"}}}}
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"openapi": "3.0.0", "paths": paths})
-					return
-				}
-				if phase.archive != "" && r.URL.Path == "/api/v1" {
-					fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"v1","resources":[{"name":"pods","kind":"Pod","namespaced":true,"verbs":["get","create","list"]},{"name":"persistentvolumeclaims","kind":"PersistentVolumeClaim","namespaced":true,"verbs":["get","create"]}]}`)
-					return
-				}
-				if phase.archive != "" && r.URL.Path == "/apis" {
-					fmt.Fprint(w, `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}]},{"name":"apps","versions":[{"groupVersion":"apps/v1","version":"v1"}]}]}`)
-					return
-				}
-				if phase.archive != "" && r.URL.Path == "/apis/apps/v1" {
-					fmt.Fprint(w, `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"apps/v1","resources":[{"name":"statefulsets","kind":"StatefulSet","namespaced":true,"verbs":["get","create","list"]}]}`)
-					return
-				}
-				if phase.archive != "" && (strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/operations/pods") || strings.HasPrefix(r.URL.Path, "/apis/apps/v1/namespaces/operations/statefulsets")) {
-					mu.Lock()
-					defer mu.Unlock()
-					if r.Method == http.MethodPost {
-						raw, _ := io.ReadAll(r.Body)
-						var obj map[string]any
-						if err := json.Unmarshal(raw, &obj); err != nil {
-							t.Error(err)
-							w.WriteHeader(500)
-							return
-						}
-						meta := obj["metadata"].(map[string]any)
-						name := meta["name"].(string)
-						meta["namespace"] = "operations"
-						meta["uid"] = name + "-uid"
-						if obj["kind"] == "Pod" {
-							obj["status"] = map[string]any{"phase": "Running", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
-						}
-						if obj["kind"] == "StatefulSet" {
-							archiveCreated = true
-							meta["generation"] = 1
-							status := map[string]any{"observedGeneration": 1, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 0, "currentRevision": "one", "updateRevision": "one"}
-							if phase.archive == "ready" {
-								status["readyReplicas"] = 1
-							}
-							obj["status"] = status
-						}
-						data, _ := json.Marshal(obj)
-						fixtureObjects[r.URL.Path+"/"+name] = data
-						w.WriteHeader(201)
-						_, _ = w.Write(data)
-						return
-					}
-					if raw := fixtureObjects[r.URL.Path]; raw != nil {
-						if strings.HasSuffix(r.URL.Path, "/mandatory") {
-							mandatoryReady = true
-						} else if strings.HasSuffix(r.URL.Path, "/openclaw-enterprise-audit-archive") {
-							archiveChecked = true
-						}
-						_, _ = w.Write(raw)
-						return
-					}
-					w.WriteHeader(404)
-					fmt.Fprint(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}`)
 					return
 				}
 				if serveJobDiscovery(w, r.URL.Path) {
@@ -315,38 +235,6 @@ func TestInstallationInstallOutputFailure(t *testing.T) {
 					// or treating a partial message as evidence for guidance.
 					refusal = `{{ fail (repeat 200000 .Values.privateDiagnostic) }}`
 				}
-				if phase.archive != "" {
-					templates := filepath.Join(chart, "templates")
-					if err := os.MkdirAll(templates, 0700); err != nil {
-						t.Fatal(err)
-					}
-					manifest := `apiVersion: v1
-kind: Pod
-metadata: {name: mandatory}
-spec: {containers: [{name: api, image: fixture}]}
----
-{{ first (splitList "\n---\n" (tpl (.Files.Get "audit-archive.yaml") .)) }}
-`
-					// Render the complete template, then give Helm's waiter just
-					// the real StatefulSet and the mandatory Pod above.
-					for _, file := range []string{"_helpers.tpl", "audit-archive.yaml"} {
-						source, err := os.ReadFile(filepath.Join("../../deploy/helm/openclaw-enterprise/templates", file))
-						if err != nil {
-							t.Fatal(err)
-						}
-						destination := chart
-						if file == "_helpers.tpl" {
-							destination = templates
-						}
-						if err := os.WriteFile(filepath.Join(destination, file), source, 0600); err != nil {
-							t.Fatal(err)
-						}
-					}
-					valuesData = []byte(fmt.Sprintf("auditArchive: {enabled: %t}\ncontrolPlane: {}\nimages: {controller: fixture}\nresources: {}\n", phase.archive != "disabled"))
-					if err := os.WriteFile(filepath.Join(templates, "archive.yaml"), []byte(manifest), 0600); err != nil {
-						t.Fatal(err)
-					}
-				}
 				if refusal != "" {
 					valuesData = []byte("privateDiagnostic: " + canary + "\n")
 				}
@@ -380,11 +268,7 @@ spec: {containers: [{name: api, image: fixture}]}
 				output = io.MultiWriter(&outputAttempt, &handoffFailingWriter{remaining: remaining, err: failure})
 			}
 			cmd := New(output, &stderr)
-			args := []string{"installation", "install", "--bootstrap-credentials", "existing", "--kubeconfig", config, "--context", "read", "--kube-namespace", "operations", "--release", "demo", "--chart", chart, "--values", values, "--receipt", receipt}
-			if phase.archive != "" {
-				args = append(args, "--wait-timeout", "3s")
-			}
-			cmd.SetArgs(args)
+			cmd.SetArgs([]string{"installation", "install", "--bootstrap-credentials", "existing", "--kubeconfig", config, "--context", "read", "--kube-namespace", "operations", "--release", "demo", "--chart", chart, "--values", values, "--receipt", receipt})
 			err := cmd.ExecuteContext(t.Context())
 			if phase.pendingRelease {
 				if err == nil || !strings.Contains(err.Error(), "Helm release is not confirmed unused") {
@@ -400,18 +284,9 @@ spec: {containers: [{name: api, image: fixture}]}
 				}
 				return
 			}
-			mu.Lock()
-			created, checked, ready := archiveCreated, archiveChecked, mandatoryReady
-			mu.Unlock()
-			if phase.archive != "" {
-				enabled := phase.archive != "disabled"
-				if created != enabled || checked != enabled || !ready {
-					t.Errorf("archive=%s created=%v checked=%v mandatoryReady=%v", phase.archive, created, checked, ready)
-				}
-			}
 			wantOutcome := "succeeded"
 			switch {
-			case phase.failHelm || phase.templateFailure != "" || phase.archive == "pending":
+			case phase.failHelm || phase.templateFailure != "":
 				wantOutcome = "failed"
 				var status *ExitStatusError
 				if !errors.As(err, &status) || status.Code != 1 {

@@ -3,7 +3,7 @@ import {
   createPostgresPool,
   PostgresAuditArchiveWorker,
 } from "@openclaw-enterprise/occ";
-import { prepareArchiveVolume } from "./audit-archive/volume.ts";
+import { removeArchiveScratch } from "./audit-archive/volume.ts";
 import { startArchiveService } from "./audit-archive/service.ts";
 import { createOccLogger, emitOccLogEvent } from "./logging.ts";
 
@@ -17,7 +17,7 @@ if (!locationId || !directory) {
   throw new Error("Archive storage requires a location ID and directory.");
 }
 if (role === "writer") {
-  await prepareArchiveVolume(directory, locationId, process.env.OCC_AUDIT_ARCHIVE_OWNER);
+  await removeArchiveScratch(directory);
 }
 let pool;
 let worker;
@@ -65,7 +65,11 @@ async function close() {
   }
   closing = true;
   await worker?.stop();
-  await new Promise((resolve) => server.close(resolve));
+  const closed = new Promise((resolve) => server.close(resolve));
+  // close() keeps connections that are silent or mid-request; drop them so such a
+  // client cannot hold the stop until the kubelet's SIGKILL.
+  server.closeAllConnections();
+  await closed;
   await pool?.end();
 }
 process.once("SIGTERM", () => void close());

@@ -14,7 +14,7 @@ When expiry or an Agent audit purge deletes an event from PostgreSQL, the writer
 
 ## Entry Points
 
-- Trigger: the archive StatefulSet starts with publication enabled and the writer holds the filesystem lock.
+- Trigger: the archive StatefulSet starts with publication enabled.
 - Source: `apps/controller/src/archive-storage.mjs`
 - Source: `packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker`
 - Source: `packages/occ/src/state/audit-archive-segment.ts:encodeArchiveSegment`
@@ -46,7 +46,7 @@ graph TD
 
 ### 1. A pass checks the writer and the volume
 
-Under the lock, `apps/controller/src/audit-archive/volume.ts:prepareArchiveVolume` verifies the release, claim and location in `archive-identity.json` before cleaning up interrupted temporary writes. A mismatch prevents startup.
+Before the worker starts, `apps/controller/src/audit-archive/volume.ts:removeArchiveScratch` removes temporary files left by an interrupted write. The writer takes no file lock: the PostgreSQL advisory lease below keeps a single writer, and `volume-identity.json` is the only identity on the volume.
 
 `PostgresAuditArchiveWorker.runOnce` runs every 30 seconds, or at once when the previous pass ran out of time. It refuses a database role other than an isolated `occ_archive_writer` with `AUDIT_ARCHIVE_WRITER_ROLE`. It then takes a PostgreSQL advisory lease, so only one writer works at a time, and loads the single row of `occ.audit_archive_state`.
 
@@ -78,7 +78,7 @@ Each archived event has a row in `occ.audit_archive_members` that references the
 
 ### 5. Recovery after a crash
 
-On restart, `packages/occ/src/state/postgres-audit-archive.ts:discard` removes an interrupted job's file only if no segment owns it. The removal pass retries retired files. The locked writer also removes leftover temporary names without unlinking published segment names. Restoring from the volume and recovering after a lost or replaced volume are not supported in this release.
+On restart, `packages/occ/src/state/postgres-audit-archive.ts:discard` removes an interrupted job's file only if no segment owns it. The removal pass retries retired files. On start, the writer also removes leftover temporary names without unlinking published segment names. Restoring from the volume and recovering after a lost or replaced volume are not supported in this release.
 
 ## Debugging and Verification
 
