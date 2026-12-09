@@ -26,6 +26,7 @@ import {
   fetchArchiveStatus,
   startArchiveService,
 } from "../../apps/controller/src/audit-archive/service.ts";
+import { cpuScaledImageTimeoutMs } from "../helpers/image-smoke-timeout.ts";
 import {
   parseProductionChart,
   renderProductionChart,
@@ -656,9 +657,12 @@ test(
   },
 );
 
+// Docker can spend most of this budget copying the image on a small runner.
+// The fixture bounds each lock and status transition separately.
+const archiveImageTimeoutMs = cpuScaledImageTimeoutMs(40_000);
 test(
   "the packaged archive writer retries a lock outage and holds the exclusive lock across exec",
-  { skip: !process.env.OCC_TEST_PRODUCTION_IMAGE, timeout: 45000 },
+  { skip: !process.env.OCC_TEST_PRODUCTION_IMAGE, timeout: archiveImageTimeoutMs + 5_000 },
   async () => {
     const proof = await readFile("tests/fixtures/archive-writer-lock.mjs", "utf8");
     const { stdout } = await promisify(execFile)(
@@ -678,7 +682,7 @@ test(
         "--eval",
         proof,
       ],
-      { timeout: 40000 },
+      { timeout: archiveImageTimeoutMs },
     );
     assert.match(stdout, /exclusive writer recovered/);
   },
