@@ -17,11 +17,21 @@ even if an earlier version is still serving.
 occ --namespace NAMESPACE_ID agent deployment-status AGENT_ID REVISION_ID
 ```
 
-The Kubernetes quickstart saves the last failed or cancelled deployment in the private run
-directory. You can inspect it without another deployment or model request.
+A timeout can leave an earlier failure in `failed-deployment.json`. To check
+the file offline, use the same Kubernetes quickstart shell and replace
+`REVISION_ID` with the ID from the deployment message or Console URL.
+`deploy_and_wait` also saves that ID in `$RUN_DIR/requested-revision`.
+`wait_deployment` alone leaves that file unchanged.
 
 ```bash
-jq '.data.error | {code, cause: .data.runtimeFailure.cause}' "$RUN_DIR/failed-deployment.json"
+if ! jq -es --arg ns "${namespace:?}" --arg agent "${agent:?}" --arg revision 'REVISION_ID' '
+  select(length == 1) | .[0].data
+  | select(.namespaceId == $ns and .agentId == $agent and .deploymentId == $revision)
+  | select(.status == "failed" and .error.code == "RUNTIME_MODEL_PROBE_FAILED")
+  | .error | {code, cause: (.data.runtimeFailure.cause | {kind, detail})}
+' "${RUN_DIR:?}/failed-deployment.json"; then
+  echo 'No matching saved model failure. Run the deployment-status command above.' >&2
+fi
 ```
 
 | Saved cause                                         | What to check                                                                                                                                                                                                                  |
