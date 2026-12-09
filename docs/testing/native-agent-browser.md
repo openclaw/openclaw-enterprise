@@ -81,6 +81,9 @@ replacement, the test withdraws the operator's grant, checks that only the
 operator's stream closes, and verifies that regrant restores the same profile.
 It also checks that the Gateway refuses access without its delegation Secret
 and recovers when the test restores the Secret.
+It then withdraws the two browser rules from the Agent's HTTPRoute: the
+availability API and Agent host must return `503 DEPENDENCY_UNAVAILABLE` until
+the test restores the same rules.
 
 Related `native-admin-k3d-real.test.ts` cases cover administrator access, Agent
 boundaries, workspace persistence, and dedicated redeployment. They require
