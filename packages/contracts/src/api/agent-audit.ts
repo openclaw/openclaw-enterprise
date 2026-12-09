@@ -462,7 +462,11 @@ export const AgentAuditDeletionResponse = Type.Object(
         policyVersion: Type.String({ format: "uuid" }),
         requestedAt: Timestamp,
         completedAt: Type.Union([Timestamp, Type.Null()]),
-        blockedReason: Type.Union([Type.Literal("LEGACY_HISTORY_INCOMPLETE"), Type.Null()]),
+        blockedReason: Type.Union([
+          Type.Literal("LEGACY_HISTORY_INCOMPLETE"),
+          Type.Literal("AUDIT_ARCHIVE_NOT_SETTLED"),
+          Type.Null(),
+        ]),
         previouslyReportedCompletedAt: Type.Union([Timestamp, Type.Null()]),
       },
       { additionalProperties: false },
