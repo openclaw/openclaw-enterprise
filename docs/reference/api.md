@@ -4690,7 +4690,7 @@ Get this controller process's audit writer health
 
 **Operation ID:** `getInstallationAuditDeliveryHealth`
 
-**Permissions:** Requires a human session with administer permission on the Installation. Reports this controller process's queue depth, bytes and age, confirmed ordinary deliveries, average rate since process start, failures, losses, unconfirmed writes, and the last failure time and reason code. The rate is unknown during the first second. Counts exclude other processes, direct runtime writes, generated gap records, and deliberately purged events. A crash can leave uncounted losses. Reporting does not wait for an audit insert.
+**Permissions:** Requires a human session with administer permission on the Installation. Reports this controller process's queue depth, bytes and age, confirmed ordinary deliveries since process start, failures, losses, unconfirmed writes, and the last failure time and reason code. Counts exclude other processes, direct runtime writes, generated gap records, and deliberately purged events. A crash can leave uncounted losses. Reporting does not wait for an audit insert.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -4717,7 +4717,6 @@ Get this controller process's audit writer health
 | `data.scope` | `"controller_process"` | Yes | — |
 | `data.writer` | `object` | Yes | — |
 | `data.writer.deliveredEvents` | `integer` | Yes | minimum: 0 |
-| `data.writer.eventsPerSecond` | `number or null` | Yes | — |
 | `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
 | `data.writer.firstFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
@@ -4743,7 +4742,6 @@ Example response
     "scope": "controller_process",
     "writer": {
       "deliveredEvents": 120,
-      "eventsPerSecond": 2,
       "failedDeliveries": 0,
       "lostContentItems": 0,
       "lostEvents": 0,
@@ -4833,7 +4831,7 @@ Get current audit storage usage and effective writer thresholds
 
 **Operation ID:** `getInstallationAuditStorageStatus`
 
-**Permissions:** Requires a human session with administer permission on the Installation. Reports whole-database size, audit-event and descriptor relation sizes including indexes, writer limits, encrypted usage, archive capacity and used space, remaining-days estimates, and progress. Used space includes other filesystem users; available space excludes reserved blocks. Estimates require comparable samples from this API process. Installation-wide throughput and archive progress are unknown unless independently measured. Authority is rechecked after archive status I/O.
+**Permissions:** Requires a human session with administer permission on the Installation. Reports whole-database size, audit-event and descriptor relation sizes including indexes, writer limits, encrypted usage, archive capacity and used space, and progress. Used space includes other filesystem users; available space excludes reserved blocks. Installation-wide throughput and archive progress are unknown unless independently measured. Authority is rechecked after archive status I/O.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -4859,10 +4857,8 @@ Get current audit storage usage and effective writer thresholds
 | `data` | `object` | Yes | — |
 | `data.archive` | `object` | Yes | — |
 | `data.archive.availableBytes` | `integer or null` | Yes | — |
-| `data.archive.estimatedDaysLeft` | `number or null` | Yes | — |
 | `data.archive.locationId` | `string or null` | Yes | — |
 | `data.archive.progress` | `object or null` | Yes | — |
-| `data.archive.sampleWindowSeconds` | `number or null` | Yes | — |
 | `data.archive.state` | `"disabled" or "available" or "missing" or "read_only" or "full" or "unavailable"` | Yes | — |
 | `data.archive.totalBytes` | `integer or null` | Yes | — |
 | `data.archive.usedBytes` | `integer or null` | Yes | — |
@@ -4893,10 +4889,8 @@ Example response
   "data": {
     "archive": {
       "availableBytes": 8589934592,
-      "estimatedDaysLeft": null,
       "locationId": "primary",
       "progress": null,
-      "sampleWindowSeconds": null,
       "state": "available",
       "totalBytes": 10737418240,
       "usedBytes": 2147483648
