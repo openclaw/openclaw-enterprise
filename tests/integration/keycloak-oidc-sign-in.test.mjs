@@ -38,6 +38,7 @@ import {
   signedInHeaders,
 } from "../helpers/production-sign-in.mjs";
 import { integer, record, recordData, text } from "../helpers/postgres-sign-in-test-boundaries.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   assertScimLifecycle,
   readBrowserSession,
@@ -1446,7 +1447,15 @@ test(
     assert.ok(callback.get("code"));
     const attemptId = text(refused.start.attemptId);
     assert.match(attemptId, /^[A-Za-z0-9_-]{43}$/);
-    const audit = await prepared.state.transact((unit) => unit.audit.list());
+    const audit = await waitFor("refused partner enrollment login audit", async () => {
+      const events = await prepared.state.transact((unit) => unit.audit.list());
+      return events.some(
+        (event) =>
+          event.action === "authentication.login" && event.details?.attemptId === attemptId,
+      )
+        ? events
+        : undefined;
+    });
     const matches = audit.filter(
       (event) => event.action === "authentication.login" && event.details?.attemptId === attemptId,
     );
@@ -1658,7 +1667,10 @@ test(
     );
 
     assert.equal(await readBrowserSession(partnerActive.page), null);
-    const afterFirstLookup = await newEndedAudits();
+    const afterFirstLookup = await waitFor("first partner retirement audit", async () => {
+      const events = await newEndedAudits();
+      return events.length > 0 ? events : undefined;
+    });
     assert.equal(
       afterFirstLookup.length,
       1,
@@ -1669,7 +1681,10 @@ test(
     assertPartnerRetirementAudit(firstAudit);
 
     assert.equal(await readBrowserSession(partnerFresh.page), null);
-    const afterSecondLookup = await newEndedAudits();
+    const afterSecondLookup = await waitFor("second partner retirement audit", async () => {
+      const events = await newEndedAudits();
+      return events.length > afterFirstLookup.length ? events : undefined;
+    });
     assert.equal(
       afterSecondLookup.length,
       2,
