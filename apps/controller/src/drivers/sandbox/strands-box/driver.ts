@@ -800,21 +800,35 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       agentId: labels[AGENT]!,
       revisionId: labels[REVISION]!,
     };
-    const client = await this.observerClient();
-    const receipt = await withComputeAbortSignal(signal, () => client.read(listenerReceipt(ref)));
-    const pin = this.pinnedListener(namespaceId, ref, receipt);
-    const pods = await this.listRevisionResources(
-      client,
-      "Pod",
-      ref.namespaceName,
-      {
-        [MANAGED]: labels[MANAGED]!,
-        [OWNER]: namespaceId,
-        [AGENT]: ref.agentId,
-        [REVISION]: ref.revisionId,
-      },
-      signal,
-    );
+    let pin: ReturnType<StrandsBoxSandboxDriver["pinnedListener"]>;
+    let pods: KubernetesObject[];
+    try {
+      const client = await this.observerClient();
+      const receipt = await withComputeAbortSignal(signal, () => client.read(listenerReceipt(ref)));
+      signal.throwIfAborted();
+      pin = this.pinnedListener(namespaceId, ref, receipt);
+      pods = await this.listRevisionResources(
+        client,
+        "Pod",
+        ref.namespaceName,
+        {
+          [MANAGED]: labels[MANAGED]!,
+          [OWNER]: namespaceId,
+          [AGENT]: ref.agentId,
+          [REVISION]: ref.revisionId,
+        },
+        signal,
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      if (
+        error instanceof DependencyUnavailableError ||
+        (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))
+      ) {
+        throw error;
+      }
+      throw new DependencyUnavailableError("Cannot verify the original Box Pod for this renewal.");
+    }
     const pod = pods.length === 1 ? pods[0]?.metadata : undefined;
     if (!pod?.name || pod.uid !== pin.podUid || pod.deletionTimestamp) {
       throw new DependencyUnavailableError("The original Box Pod cannot receive this renewal.");
@@ -2149,8 +2163,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         : []),
       ["v1", "Secret"],
       ...(staged ? [["v1", "ConfigMap", "-release"] as const] : []),
-      ["v1", "ConfigMap"],
       ...(exact ? [["v1", "ConfigMap", "-listener"] as const] : []),
+      ["v1", "ConfigMap"],
     ] as const) {
       const resources = exact
         ? [

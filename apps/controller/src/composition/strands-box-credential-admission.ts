@@ -37,14 +37,22 @@ export function strandsBoxAgentModelGrant({
     source.connectionTemplateId !== undefined ||
     source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] !== "openai" ||
     harness.id !== "codex" ||
-    harness.mode !== "dedicated"
+    harness.mode !== "dedicated" ||
+    (!("agentId" in agent) &&
+      (Object.keys(agent.plugins ?? {}).length !== 0 || agent.networkProxy !== undefined))
   ) {
     throw new ResourceStateConflictError(
-      "Staged Strands Box requires an approved OpenAI Source in its configured Namespace on a dedicated Codex Harness.",
+      "Staged Strands Box requires an approved OpenAI Source in its configured Namespace on a dedicated Codex Harness without unapproved consumers.",
     );
   }
   if ("agentId" in agent) {
-    validateStockRevision(agent, sandbox.stockPolicyCapabilities);
+    try {
+      validateStockRevision(agent, sandbox.stockPolicyCapabilities);
+    } catch {
+      throw new ResourceStateConflictError(
+        "Staged Strands Box requires an approved OpenAI Source in its configured Namespace on a dedicated Codex Harness without unapproved consumers.",
+      );
+    }
   }
   return STOCK_RESPONSES_MATCH;
 }

@@ -78,6 +78,9 @@ interface FailedRefresh {
 // Includes both Secret Driver CAS operations and the issuer exchange. A provider HTTP deadline
 // alone cannot distinguish an abandoned owner from a healthy one still committing a rotated grant.
 const RENEWAL_BUDGET_MS = 5 * 60_000;
+// Bound downstream delivery fan-out independently of the issuer renewal budget so a stalled
+// recipient cannot pin the per-Source renewal slot for five minutes.
+const DELIVERY_NOTIFICATION_TIMEOUT_MS = 30_000;
 
 type StoredConnection = OAuthMaterial | FailedRefresh;
 
@@ -483,6 +486,7 @@ export class OAuthAccountTokens {
   private readonly renewing = new Map<string, Promise<OAuthConnectionStatus>>();
   private readonly role: "api" | "worker";
   private readonly independentRecipients: boolean;
+  private readonly deliveryTimeoutMs: number;
 
   constructor(
     state: PlatformStateStore,
@@ -495,10 +499,12 @@ export class OAuthAccountTokens {
     notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
     role: "api" | "worker" = "api",
     independentRecipients = false,
+    deliveryTimeoutMs = DELIVERY_NOTIFICATION_TIMEOUT_MS,
   ) {
     this.state = state;
     this.grants = new OAuthGrantStore(secrets);
     this.independentRecipients = independentRecipients;
+    this.deliveryTimeoutMs = deliveryTimeoutMs;
     this.client = resolveClient;
     this.codexRefresh = codexRefresh;
     this.notifyRenewed = notifyRenewed;
@@ -760,8 +766,12 @@ export class OAuthAccountTokens {
           this.notifyRenewed !== undefined
         ) {
           const notifiedVersion = outcome.schedule.version;
+          const deliverySignal = AbortSignal.any([
+            signal,
+            AbortSignal.timeout(this.deliveryTimeoutMs),
+          ]);
           try {
-            await this.notifyRenewed(ref, notifiedVersion, signal);
+            await this.notifyRenewed(ref, notifiedVersion, deliverySignal);
           } catch (error) {
             // Keep the old scheduled version due for redelivery of the committed grant.
             // Shared writes wait for failure before waking a second sender.

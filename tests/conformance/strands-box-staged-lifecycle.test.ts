@@ -2136,6 +2136,52 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     }
   }
 
+  // An expired held GitHub App token behind deliveryPending = true must report changed
+  // rather than remaining pending indefinitely.
+  const previousRepoVer = repoVer;
+  repoVer = randomUUID();
+  currentVersions[repoSourceId] = repoVer;
+  deliveryPending = true;
+  assert.deepEqual(await status(), { state: "pending" });
+  now = expiry;
+  assert.deepEqual(await status(), changed);
+  now = deadline;
+  deliveryPending = false;
+  repoVer = previousRepoVer;
+  currentVersions[repoSourceId] = previousRepoVer;
+  assert.deepEqual(await status(), { state: "ready" });
+
+  // A missing Pod or unreadable listener receipt must fail with DependencyUnavailableError
+  // before resolve() decrypts or mints credential material.
+  const savedPods = pods.splice(0, pods.length);
+  try {
+    await assert.rejects(
+      proxy.notifyCredentialUpdated(
+        { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+        async () => assert.fail("Missing Pod must refuse before resolve()"),
+        context.signal,
+      ),
+      { name: "DependencyUnavailableError" },
+    );
+  } finally {
+    pods.push(...savedPods);
+  }
+  const listenerKey = "ConfigMap/" + name + "-listener";
+  const savedListener = resources.get(listenerKey)!;
+  resources.delete(listenerKey);
+  try {
+    await assert.rejects(
+      proxy.notifyCredentialUpdated(
+        { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+        async () => assert.fail("Missing listener receipt must refuse before resolve()"),
+        context.signal,
+      ),
+      { name: "DependencyUnavailableError" },
+    );
+  } finally {
+    resources.set(listenerKey, savedListener);
+  }
+
   // A stopped, withdrawn, or IAM-revoked target refuses renewal before resolve().
   renewalAllowed = false;
   await assert.rejects(
@@ -2388,7 +2434,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
     projection: { environment: "STRIPE_API_KEY" },
   };
   const oauth = Array.from({ length: oauthCount }, (_, i) => {
-    const id = sharedOAuthId ?? "cs_" + randomUUID();
+    const id = i === 0 && sharedOAuthId ? sharedOAuthId : "cs_" + randomUUID();
     const binding = {
       bindingRef: `credential_source:${id}`,
       sourceRef: { kind: "credential_source" as const, namespaceId, id },
@@ -2742,8 +2788,8 @@ test(
       );
     };
     let version = randomUUID();
-    const resolve = async () => ({ version, credential: "token-" + version, expiresAt: expiry });
     const expiry = new Date(Date.now() + 3600000).toISOString();
+    const resolve = async () => ({ version, credential: "token-" + version, expiresAt: expiry });
     let proxy = first.proxy;
     const notify = () => proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, t.signal);
     // Let the first Kubernetes POST hang. The second Box must receive the
@@ -2783,15 +2829,18 @@ test(
         return written;
       },
     );
-    const deadline = new AbortController();
-    const pending = assert.rejects(
-      proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, deadline.signal),
-      /Cannot write the Box credential refresh Secret/,
-    );
-    await Promise.all([stalled.promise, deliveredToPeer.promise]);
-    deadline.abort();
-    await pending;
-    unavailable.mock.restore();
+    try {
+      const deadline = new AbortController();
+      const pending = assert.rejects(
+        proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, deadline.signal),
+        /Cannot write the Box credential refresh Secret/,
+      );
+      await Promise.all([stalled.promise, deliveredToPeer.promise]);
+      deadline.abort();
+      await pending;
+    } finally {
+      unavailable.mock.restore();
+    }
     assert.equal(delivered(first.name), undefined);
     assert.equal(delivered(second.name), version);
     const healthyVersion = secret(second.name)!.metadata!.resourceVersion;
@@ -3966,6 +4015,9 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   return {
     authorize,
     store,
+    grantDriver,
+    combinedRevision,
+    modelSource,
     namespaceId,
     agentId,
     revisionId,
@@ -4067,5 +4119,55 @@ test("Strands Box renewal authorizer checks credential_source:operate on the pus
     await authorize(oauthRef, agentId, revisionId, t.signal),
     false,
     "a pending withdrawal on another bound Source on the revision must still refuse renewal",
+  );
+});
+
+test("strandsBoxAgentModelGrant refuses draft plugins or networkProxy and maps revision failures to ResourceStateConflictError", async (t) => {
+  const { store, grantDriver, combinedRevision, modelSource, namespaceId, agentId } =
+    await createBoxRenewalAuthorizerFixture(t);
+  const draftAgent = await store.read((view) => view.agents.findAgent(namespaceId, agentId));
+  assert.ok(draftAgent);
+
+  assert.deepEqual(
+    strandsBoxAgentModelGrant({
+      agent: draftAgent,
+      sandbox: grantDriver,
+      source: modelSource,
+      harness: combinedRevision.harness,
+    }),
+    STOCK_RESPONSES_MATCH,
+  );
+  assert.throws(
+    () =>
+      strandsBoxAgentModelGrant({
+        agent: { ...draftAgent, plugins: { diffs: { enabled: true } } },
+        sandbox: grantDriver,
+        source: modelSource,
+        harness: combinedRevision.harness,
+      }),
+    ResourceStateConflictError,
+  );
+  assert.throws(
+    () =>
+      strandsBoxAgentModelGrant({
+        agent: { ...draftAgent, networkProxy: { url: "http://proxy.internal:3128" } },
+        sandbox: grantDriver,
+        source: modelSource,
+        harness: combinedRevision.harness,
+      }),
+    ResourceStateConflictError,
+  );
+  assert.throws(
+    () =>
+      strandsBoxAgentModelGrant({
+        agent: {
+          ...combinedRevision,
+          networkProxy: { url: "http://proxy.internal:3128" },
+        },
+        sandbox: grantDriver,
+        source: modelSource,
+        harness: combinedRevision.harness,
+      }),
+    (error: unknown) => error instanceof ResourceStateConflictError,
   );
 });

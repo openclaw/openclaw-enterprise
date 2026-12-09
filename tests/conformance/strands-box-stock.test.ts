@@ -3425,7 +3425,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   ]);
 
-  // Invalid excludedCidrs, non-443 ports,  are rejected.
+  // Invalid excludedCidrs and non-443 ports are rejected.
   assert.ok(
     validateConfiguration({
       ...stockWithRepo,

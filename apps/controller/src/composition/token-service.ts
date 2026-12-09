@@ -355,6 +355,25 @@ export async function installTokenServiceDriver(
     });
     if (role !== "worker") {
       delivery.bindRenewalAuthorizer(async (sourceRef, agentId, revisionId, signal) => {
+        function refuseRenewal(
+          reason: string,
+          event:
+            | "git-source.delivery-recipient-warning"
+            | "credential-source.delivery-recipient-warning" = "credential-source.delivery-recipient-warning",
+        ): false {
+          if (options.logger !== undefined) {
+            emitOccLogEvent(options.logger, {
+              event,
+              code: "CREDENTIAL_DELIVERY_REFUSED",
+              namespaceId: sourceRef.namespaceId,
+              credentialSourceId: sourceRef.id,
+              agentId,
+              revisionId,
+              reason,
+            });
+          }
+          return false;
+        }
         signal.throwIfAborted();
         if (
           controller.selectedDriver("sandbox") !== sandbox ||
@@ -362,7 +381,7 @@ export async function installTokenServiceDriver(
           controller.selectedDriver("token_service") !== owner ||
           sandbox.managedNamespace !== kubernetesNamespaceName(sourceRef.namespaceId)
         ) {
-          return false;
+          return refuseRenewal("delivery_owner_changed");
         }
         const withdrawalKeys = [
           repositoryRemovalWorkKey(revisionId),
@@ -388,6 +407,9 @@ export async function installTokenServiceDriver(
         const deployment = revision?.credentialDeployment;
         const managedSource = source?.ownerCapability === "token_service" ? source : undefined;
         const isRepositorySource = managedSource?.type === "github-app-installation";
+        const warningEvent = isRepositorySource
+          ? ("git-source.delivery-recipient-warning" as const)
+          : ("credential-source.delivery-recipient-warning" as const);
         const isDirectOAuthSource =
           managedSource?.type === "oauth2-refresh-token" &&
           managedSource.connectionTemplateId !== undefined &&
@@ -427,11 +449,18 @@ export async function installTokenServiceDriver(
           !credentialSourceMatchesSnapshot(
             source,
             revisionCredentialSourceSnapshot(revision, sourceRef.id),
-          ) ||
+          )
+        ) {
+          return refuseRenewal("revision_or_source_invalid", warningEvent);
+        }
+        if (
           withdrawals.length > 0 ||
           withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined)
         ) {
-          return false;
+          return refuseRenewal(
+            isRepositorySource ? "repository_withdrawal_pending" : "credential_withdrawal_pending",
+            warningEvent,
+          );
         }
         if (source.type === "github-app-installation") {
           const recipient = deployment.bindings.find(
@@ -448,7 +477,7 @@ export async function installTokenServiceDriver(
               resolveBinding,
             )
           ) {
-            return false;
+            return refuseRenewal("repository_access_denied", warningEvent);
           }
           const approved = await repositoryDeliveryApproved(
             sourceRef.namespaceId,
@@ -458,7 +487,7 @@ export async function installTokenServiceDriver(
             sandbox,
           );
           if (!approved) {
-            return false;
+            return refuseRenewal("repository_policy_changed", warningEvent);
           }
         }
         const iam = controller.selectedDriver("iam");
@@ -470,7 +499,7 @@ export async function installTokenServiceDriver(
           resource: pushedBinding.sourceRef,
         });
         if (decision.driverId !== iam.id || !decision.allowed) {
-          return false;
+          return refuseRenewal("iam_authorization_denied", warningEvent);
         }
         signal.throwIfAborted();
         return true;

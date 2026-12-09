@@ -3911,6 +3911,8 @@ function repositories(
               .map((revision) => immutableCopy(revision))
           : [],
       ),
+    // In-memory state lacks controller_work lease/retirement tables, so unlike postgres-revisions.ts
+    // it conservatively returns all interceptor revisions and checks pending reconcile operations.
     staticReplacementTargets: async (source, includeProxy) =>
       [...snapshot.agents.values()].flatMap((agent) => {
         if (agent.namespaceId !== source.namespaceId) {

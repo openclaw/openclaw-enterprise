@@ -458,7 +458,7 @@ function observedRefreshTokens(target: Target, secret: V1Secret | undefined) {
       secret.type !== "Opaque" ||
       metadata?.deletionTimestamp ||
       !Object.entries(target.labels).every(([key, value]) => metadata?.labels?.[key] === value) ||
-      (metadata?.ownerReferences?.length && !matchesPodOwner(metadata, target))
+      !matchesPodOwner(metadata, target)
     ) {
       refuse();
     }
@@ -479,25 +479,27 @@ function rotationState(
   if (secret && !secret.data?.["tokens.json"]) {
     return "changed";
   }
-  if (bindingSourceType(context, sourceRef.id) === "oauth2-refresh-token") {
-    // A missed delivery leaves this Pod on its previous token until retry or expiry.
-    const expiresAt = (refreshed ?? delivery).expiresAt;
-    if (expiresAt === undefined) {
+  if (bindingSourceType(context, sourceRef.id) !== "oauth2-refresh-token") {
+    const after = status.gitDelivery;
+    if (!before || !after || (!before.pending && before.version === after.version)) {
       return "changed";
     }
-    if (Date.parse(expiresAt) > Date.now()) {
-      return "pending";
+    const onlyRepositories = context.revision.credentialDeployment!.bindings.every(
+      (binding) => binding.sourceRef.id !== sourceRef.id || binding.consumer.kind === "repository",
+    );
+    if (!onlyRepositories) {
+      return "changed";
     }
-    return status.current ? "changed" : "expired";
   }
-  const after = status.gitDelivery;
-  if (!before || !after || (!before.pending && before.version === after.version)) {
+  // A missed delivery leaves this Pod on its previous token until retry or expiry.
+  const expiresAt = (refreshed ?? delivery).expiresAt;
+  if (expiresAt === undefined) {
     return "changed";
   }
-  const onlyRepositories = context.revision.credentialDeployment!.bindings.every(
-    (binding) => binding.sourceRef.id !== sourceRef.id || binding.consumer.kind === "repository",
-  );
-  return onlyRepositories ? "pending" : "changed";
+  if (Date.parse(expiresAt) > Date.now()) {
+    return "pending";
+  }
+  return status.current ? "changed" : "expired";
 }
 
 type SeedDeadline = number | "mismatch";
@@ -1109,8 +1111,13 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       await this.assertRenewalAuthorized(source, copy, signal);
       const existing = await readSecret({ ...scope, name: base }, "-refresh");
       signal.throwIfAborted();
-      // Read the Secret before resolving. A competing delivery then conflicts on create
-      // or resourceVersion, and the retry resolves current material instead of replaying it.
+      const target = await this.sandbox.renewalPod(source.namespaceId, copy, signal);
+      if (existing && !matchesPodOwner(existing.metadata, target)) {
+        refuse();
+      }
+      // Read the Secret and verify the pinned Pod before resolving. A competing delivery then
+      // conflicts on create or resourceVersion, and a missing, terminating, replaced, or unowned
+      // Pod never mints or decrypts credential material.
       await this.assertRenewalAuthorized(source, copy, signal);
       const resolved = await resolve();
       signal.throwIfAborted();
@@ -1119,10 +1126,6 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         !isValidSecretValue(resolved.credential) ||
         !isValidExpiry(resolved.expiresAt)
       ) {
-        refuse();
-      }
-      const target = await this.sandbox.renewalPod(source.namespaceId, copy, signal);
-      if (existing && !matchesPodOwner(existing.metadata, target)) {
         refuse();
       }
       const tokens = readRefreshTokens(existing);

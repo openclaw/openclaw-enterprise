@@ -2,13 +2,22 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import type { OAuthConnectionClient } from "../../packages/contracts/src/index.ts";
+import type {
+  OAuthConnectionClient,
+  OAuthCredentialSource,
+} from "../../packages/contracts/src/index.ts";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import {
   startBrowserAuthorization,
   exchangeAuthorizationCode,
 } from "../../packages/occ/src/browser-authorization.ts";
-import { refreshPinnedOAuthGrant } from "../../packages/occ/src/index.ts";
+import {
+  CredentialDeliveryFailedError,
+  InMemoryPlatformState,
+  refreshPinnedOAuthGrant,
+} from "../../packages/occ/src/index.ts";
 import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { oauthCustody, rotatingGrant, rotatedTokens } from "./oauth-connection-fixtures.ts";
 import { registerOAuthRenewalClaimCases } from "./oauth-renewal-claim-cases.ts";
 import { registerOAuthRenewalRefusalCases } from "./oauth-renewal-refusal-cases.ts";
@@ -323,4 +332,166 @@ test("disconnect fences an in-flight OAuth refresh response", async (t) => {
       message: /Secret does not exist\./u,
     },
   );
+});
+
+test("a stalled OAuth delivery notification aborts at the bounded delivery timeout instead of the renewal budget", async (t) => {
+  const issuer = await controlledOAuthIssuer(t);
+  issuer.setTokenHandler(rotatedTokens);
+  const state = new InMemoryPlatformState();
+  const driver = createTestSecretDriver();
+  const now = new Date().toISOString();
+  const namespaceId = "ns_" + randomUUID();
+  const sourceId = "cs_" + randomUUID();
+  const clientId = "ccr_" + randomUUID();
+  const templateId = "ct_" + randomUUID();
+  const instanceId = randomUUID();
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: "ins_test",
+      name: "oauth-delivery-timeout",
+      createdAt: now,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ-token-service",
+      storeIdentity: "test-store",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "oauth-delivery-timeout",
+      status: "ready",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: clientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Test OAuth Client",
+      issuer: issuer.issuer,
+      allowedTokenUrls: [issuer.tokenUrl],
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Test OAuth",
+      createdAt: now,
+      current: {
+        templateId,
+        version: 1,
+        mode: "manual",
+        issuer: issuer.issuer,
+        authorizationUrl: `${issuer.issuer}/authorize`,
+        tokenUrl: issuer.tokenUrl,
+        scopes: ["read"],
+        authorizationParameters: {},
+        destinations: [{ host: "api.example.test", port: 443, path: "/v1", methods: ["GET"] }],
+        configured: true,
+        useSharedCallback: false,
+        createdAt: now,
+      },
+    });
+  });
+
+  const client: OAuthConnectionClient = {
+    registration: {
+      issuer: issuer.issuer,
+      tokenUrl: issuer.tokenUrl,
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+    },
+    fetchToken: (request) =>
+      issuer.operations.fetchToken({ mode: "manual", tokenUrl: issuer.tokenUrl }, request),
+  };
+
+  let observedAbortReason: unknown;
+  const tokens = new OAuthAccountTokens(
+    state,
+    driver,
+    async () => client,
+    undefined,
+    async (_ref, _version, signal) => {
+      await new Promise<void>((_, reject) => {
+        const onAbort = () => {
+          observedAbortReason = signal.reason;
+          reject(new CredentialDeliveryFailedError(false));
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    },
+    "api",
+    true,
+    50,
+  );
+
+  const ref = {
+    kind: "oauth_refresh_token" as const,
+    namespaceId,
+    sourceId,
+    secret: {
+      installationId: "ins_test",
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
+    },
+  };
+  const source: OAuthCredentialSource = {
+    id: sourceId,
+    namespaceId,
+    name: "OAuth Source",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: instanceId,
+    state: "ready",
+    type: "oauth2-refresh-token",
+    credentialClientId: clientId,
+    connectionTemplateId: templateId,
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "prn_" + randomUUID(),
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+    },
+    createdAt: now,
+  };
+  await tokens.registerSource(
+    ref,
+    source,
+    {
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+      refreshToken: randomUUID(),
+      accessToken: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+    t.signal,
+  );
+  const before = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.ok(before?.scheduledVersion);
+
+  const startedAt = performance.now();
+  await assert.rejects(tokens.refresh(ref, t.signal), (error: unknown) => {
+    assert.ok(error instanceof CredentialDeliveryFailedError);
+    assert.equal(error.credentialUpdated, true);
+    return true;
+  });
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 5_000, `expected bounded delivery timeout, took ${elapsedMs}ms`);
+  assert.equal((observedAbortReason as Error | undefined)?.name, "TimeoutError");
+
+  // Custody keeps the newly rotated grant, and the schedule remains due for redelivery.
+  const after = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.equal(after?.due, true);
+  assert.equal(after?.scheduledVersion, before.scheduledVersion);
+  const current = await tokens.status(ref, t.signal);
+  assert.equal(current.state, "ready");
+  assert.notEqual(current.schedule?.version, before.scheduledVersion);
 });

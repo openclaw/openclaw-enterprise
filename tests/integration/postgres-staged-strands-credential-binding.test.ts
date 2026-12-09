@@ -938,7 +938,6 @@ test(
         const refusedDraft = await inject("POST", `${approvedPath}/deploy`, {}, box.app);
         assert.equal(refusedDraft.statusCode, 409, refusedDraft.body);
         const queue = new PostgresWorkQueue(pool);
-        const drivers = box.drivers;
         const maintenanceKey = `agent_revision:${revision.id}:maintenance:0`;
         await queue.enqueue({
           idempotencyKey: maintenanceKey,
@@ -947,9 +946,9 @@ test(
           revisionId: revision.id,
           actorId: principal.id,
         });
-        const prepare = t.mock.method(drivers.computeDriver, "prepareRevision");
+        const prepare = t.mock.method(box.drivers.computeDriver, "prepareRevision");
         try {
-          await withWorker(drivers, async () => {
+          await withWorker(box.drivers, async () => {
             await waitFor("maintenance to settle", async () => {
               const work = await queue.findWork(maintenanceKey);
               return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
