@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import pg from "pg";
 import {
@@ -664,6 +664,62 @@ export async function checkAuditArchive(
         await rm(foreign, { recursive: true, force: true });
       }
     });
+
+    await t.test(
+      "a database that has not verified a volume refuses one that holds segments without an identity",
+      async () => {
+        // A new or restored database meets an old volume whose identity file is gone. Its segment
+        // numbers restart, so its next file collides with an old one; here the old file takes the
+        // next number this database reserves.
+        const old = `${directory}-old`;
+        const next = (
+          await admin.query<{ id: string }>(
+            "SELECT (last_value+CASE WHEN is_called THEN 1 ELSE 0 END)::text AS id FROM occ.audit_archive_segment_id",
+          )
+        ).rows[0]!.id;
+        const key = archiveSegmentKey(next);
+        await mkdir(join(old, dirname(key)), { recursive: true });
+        await writeFile(join(old, key), "a segment of another archive");
+        const listing = async () => (await readdir(old, { recursive: true })).sort();
+        const unverified = () =>
+          admin.query("UPDATE occ.audit_archive_state SET volume_verified=false");
+        const verified = async () =>
+          (await admin.query("SELECT volume_verified FROM occ.audit_archive_state")).rows[0]
+            .volume_verified as boolean;
+        const [event] = await addEvents(1);
+        try {
+          const before = await listing();
+          await unverified();
+          const oldWriter = createArchiveWriter({ primary: old });
+          const adopting = make({ writer: oldWriter });
+          // Two passes: an adopted volume would lose the old file to the next pass's cleanup.
+          const codes = [(await pass(adopting)).reasonCode, (await pass(adopting)).reasonCode];
+          assert.deepEqual(
+            { codes, files: await listing() },
+            { codes: Array(2).fill("AUDIT_ARCHIVE_VOLUME_MISMATCH"), files: before },
+            "the old volume is refused, and nothing on it is written or removed",
+          );
+          assert.equal(await verified(), false);
+          assert.equal(await segmentOf(event!), undefined);
+
+          // A volume whose segments directory is empty is still empty, and is adopted. Paused,
+          // the pass writes only the identity.
+          await rm(join(old, dirname(key)), { recursive: true });
+          assert.equal((await pass(make({ paused: true, writer: oldWriter }))).reasonCode, null);
+          assert.deepEqual(await listing(), ["segments", "volume-identity.json"]);
+          assert.equal(await verified(), true);
+        } finally {
+          await rm(old, { recursive: true, force: true });
+        }
+        // As after a crash between writing the identity and recording it: the recorded volume's
+        // own identity file is verified again, and publication continues there.
+        await unverified();
+        await pass();
+        assert.equal(await verified(), true);
+        assert.ok(await segmentOf(event!));
+        await assertExact();
+      },
+    );
   } finally {
     await writerPool.end();
     await admin.end();
