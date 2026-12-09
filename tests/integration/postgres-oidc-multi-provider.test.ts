@@ -35,6 +35,7 @@ import {
   productionSignInConfiguration,
   sessionCookieName,
 } from "../helpers/production-sign-in.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const corpIssuer = Object.freeze({
   issuer: "https://corp.idp.example.test/",
@@ -158,6 +159,19 @@ test(
       };
     }
     const denials = () => loginDenialCount(state, "EXTERNAL_IDENTITY_REJECTED", "oidc");
+    async function waitForLoginAudits(description: string, attemptIds: readonly string[]) {
+      return waitFor(description, async () => {
+        const events = await state.transact((unit) => unit.audit.list());
+        return attemptIds.every((attemptId) =>
+          events.some(
+            (event) =>
+              event.action === "authentication.login" && event.details?.attemptId === attemptId,
+          ),
+        )
+          ? events
+          : undefined;
+      });
+    }
 
     async function signIn(
       route: string,
@@ -350,13 +364,17 @@ test(
         const partnerDenied = await signIn("oidc/partner", partner, { subject: deniedSubject });
         assertRefused(corpDenied.callback, "oidc");
         assertRefused(partnerDenied.callback, "oidc/partner");
-        const audit = await state.transact((unit) => unit.audit.list());
-        for (const [attempt, outcome, subject, providerId] of [
+        const expectedLogins = [
           [aliceSignIn, "success", "shared-sub-001", corpProviderId],
           [bobSignIn, "success", "shared-sub-001", partnerProviderId],
           [corpDenied, "denied", deniedSubject, corpProviderId],
           [partnerDenied, "denied", deniedSubject, partnerProviderId],
-        ] as const) {
+        ] as const;
+        const audit = await waitForLoginAudits(
+          "multi-provider login audit events",
+          expectedLogins.map(([attempt]) => attempt.attemptId),
+        );
+        for (const [attempt, outcome, subject, providerId] of expectedLogins) {
           const matches = audit.filter(
             (event) =>
               event.action === "authentication.login" &&
@@ -534,18 +552,25 @@ test(
           claims: Record<string, unknown>,
         ) {
           const before = await stateCounts();
-          const { callback } = await signIn(route, provider, { subject, claims });
-          assertRefused(callback, route);
+          const result = await signIn(route, provider, { subject, claims });
+          assertRefused(result.callback, route);
           assert.deepEqual(await stateCounts(), before, subject);
+          return result;
         }
 
         // A verified email from another provider must not link an existing account.
         const beforeCollision = await denials();
-        await assertNoEnrollment("oidc/partner", partner, "partner-email-collider", {
-          ...partnerClaims,
-          email: corpClaims.email,
-          name: "Colliding Partner",
-        });
+        const collision = await assertNoEnrollment(
+          "oidc/partner",
+          partner,
+          "partner-email-collider",
+          {
+            ...partnerClaims,
+            email: corpClaims.email,
+            name: "Colliding Partner",
+          },
+        );
+        await waitForLoginAudits("email collision login denial audit", [collision.attemptId]);
         assert.equal(await denials(), beforeCollision + 1);
 
         // Valid claims for one provider cannot admit a subject at the other.
@@ -677,7 +702,9 @@ test(
           const denied = await denials();
           const refusal = await partnerCallbackWithCorpToken(claims);
           assertRefused(refusal.callback, "oidc/partner", label);
-          const audit = await state.transact((unit) => unit.audit.list());
+          const audit = await waitForLoginAudits(`${label} login denial audit`, [
+            refusal.attemptId,
+          ]);
           const matches = audit.filter(
             (event) =>
               event.action === "authentication.login" &&

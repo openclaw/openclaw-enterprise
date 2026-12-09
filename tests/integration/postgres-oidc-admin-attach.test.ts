@@ -13,6 +13,7 @@ import {
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import {
   namedOidcProviders,
   readAccount,
@@ -660,6 +661,9 @@ test(
           (m) => m.providerId === partnerProviderId && m.subject === identity.subject,
         );
         assert.ok(partnerMethod);
+        await waitUntil("named partner attach audit", async () =>
+          (await attachments()).includes(partnerMethod.methodId),
+        );
         assert.deepEqual(await attachments(), [partnerMethod.methodId]);
         await assertConsoleSignIn(multiApp, await signInPartner(), namedUser.id);
 
