@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 const directory = "/archive";
@@ -32,13 +32,14 @@ async function waitFor(check) {
   }
   throw new Error("Archive process did not reach its expected state.");
 }
-// A message can arrive in more than one chunk: flock writes its name first.
-async function stderrMatching(child, pattern) {
-  let text = "";
-  child.stderr.on("data", (chunk) => {
-    text += chunk;
+async function expectDiagnostic(child, pattern) {
+  // flock can write the "flock: " prefix separately from the error.
+  let output = "";
+  child.stderr.setEncoding("utf8");
+  await waitFor(() => {
+    output += child.stderr.read() ?? "";
+    return pattern.test(output);
   });
-  await waitFor(() => pattern.test(text));
 }
 async function status(port) {
   try {
@@ -51,10 +52,25 @@ async function status(port) {
   }
 }
 async function childProcess(parent, command) {
-  const pids = await readFile("/proc/" + parent.pid + "/task/" + parent.pid + "/children", "utf8");
-  for (const pid of pids.trim().split(/\s+/u)) {
-    const argv = (await readFile("/proc/" + pid + "/cmdline", "utf8").catch(() => "")).split("\0");
-    if (pid && argv[0].split("/").at(-1) === command) {
+  // Some kernels omit /proc/*/task/*/children. The test has a private PID namespace.
+  for (const pid of await readdir("/proc")) {
+    if (!/^\d+$/u.test(pid)) {
+      continue;
+    }
+    let argv;
+    try {
+      const status = await readFile(`/proc/${pid}/status`, "utf8");
+      if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== parent.pid) {
+        continue;
+      }
+      argv = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ESRCH") {
+        continue;
+      }
+      throw error;
+    }
+    if (argv[0].split("/").at(-1) === command) {
       if (command === "flock") {
         assert.deepEqual(argv.slice(1, 4), ["-F", "-x", lock]);
       }
@@ -66,7 +82,7 @@ async function stop(child) {
   if (child.exitCode === null && child.signalCode === null) {
     const exited = once(child, "exit");
     child.kill("SIGTERM");
-    await exited;
+    return exited;
   }
 }
 
@@ -75,7 +91,7 @@ try {
   await chmod(directory, 0o500);
   const reader = launch("node", ["apps/controller/src/archive-storage.mjs", "reader"]);
   const first = launch("/bin/sh", [launcher]);
-  await stderrMatching(first, /Permission denied/iu);
+  await expectDiagnostic(first, /Permission denied/iu);
   await waitFor(async () => (await status(8080)) === "unavailable");
   await chmod(directory, 0o700);
   await waitFor(async () => (await status(8080)) === "available");
@@ -98,7 +114,7 @@ try {
     ...env,
     OCC_AUDIT_ARCHIVE_OWNER: "system/other/volume",
   });
-  await stderrMatching(wrongOwner, /different owner/u);
+  await expectDiagnostic(wrongOwner, /different owner/);
   await stop(wrongOwner);
   await writeFile(directory + "/.oce-archive-probe-12345678-1234-1234-1234-123456789abc", "stale");
   const restored = launch("/bin/sh", [launcher]);
@@ -114,7 +130,8 @@ try {
   await writeFile(directory + "/fill", "");
   await waitFor(async () => (await status(8080)) === "available");
   await stop(restored);
-  await stop(reader);
+  // The reader must close its listener and exit normally on Pod termination.
+  assert.deepEqual(await stop(reader), [0, null]);
   console.log("exclusive writer recovered");
 } finally {
   await Promise.all(children.map(stop));

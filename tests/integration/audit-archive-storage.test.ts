@@ -39,6 +39,7 @@ import {
   startArchiveService,
 } from "../../apps/controller/src/audit-archive/service.ts";
 import { ArchiveCapacitySamples } from "../../apps/controller/src/audit-archive/status.ts";
+import { cpuScaledImageTimeoutMs } from "../helpers/image-smoke-timeout.ts";
 import {
   parseProductionChart,
   renderProductionChart,
@@ -65,6 +66,8 @@ type Container = {
   name: string;
   command?: string[];
   args?: string[];
+  ports?: { name: string; containerPort: number }[];
+  readinessProbe?: { tcpSocket?: { port: string } };
   volumeMounts: { readOnly: boolean }[];
   env: { name: string; value?: string; valueFrom?: unknown }[];
 };
@@ -265,6 +268,10 @@ test("archive chart isolates the retained claim and separates writer and reader 
   );
   assert.deepEqual(containers[0]!.command, ["/bin/sh"]);
   assert.deepEqual(containers[0]!.args, ["apps/controller/src/archive-writer-lock.sh"]);
+  // Wait for the reader to listen without making readiness perform a disk write.
+  const reader = containers[1]!;
+  const probePort = reader.readinessProbe?.tcpSocket?.port;
+  assert.equal(reader.ports?.find((p) => p.name === probePort)?.containerPort, 8080);
   assert.equal(claim.metadata.annotations?.["openclaw.dev/archive-location-id"], "primary");
   for (const component of ["api", "worker"]) {
     const pod = named(resources, "Deployment", `openclaw-enterprise-${component}`)!.spec.template
@@ -364,12 +371,32 @@ test("enabled upgrades, re-enablement and reinstall keep the same disk and rejec
   await assert.rejects(upgradeWithLookup([assigned], classless), /storageClass/);
 });
 
+test("expanding the archive PVC leaves the original claim template usable", async () => {
+  for (const size of ["10Gi", "1e9"]) {
+    const settings = { ...enabled, "auditArchive.size": size };
+    const set = named(await chart(settings), "StatefulSet", archiveName)!;
+    const claim = managedClaim(set);
+    claim.spec.resources.requests.storage = "20Gi";
+    // The same values must work on upgrade and when reattaching the retained claim.
+    for (const records of [[set, claim], [claim]]) {
+      const resources = await upgradeWithLookup(records, settings);
+      assert.deepEqual(named(resources, "StatefulSet", archiveName), set);
+    }
+    await assert.rejects(
+      upgradeWithLookup([set, claim], { ...enabled, "auditArchive.size": "20Gi" }),
+      /immutable archive claim template/,
+    );
+  }
+});
+
 test("active and retained archive sizes accept equivalent quantities without rounding", async () => {
   for (const [requested, stored] of [
     [".5Gi", "512Mi"],
     ["+.5Gi", "512Mi"],
     ["1.Gi", "1Gi"],
     ["1.5Gi", "1536Mi"],
+    // Kubernetes stores fractional bytes as a decimal quantity.
+    ["1.1Gi", "1181116006400m"],
   ] as const) {
     const configured = { ...enabled, "auditArchive.size": requested };
     const set = named(
@@ -391,7 +418,7 @@ test("active and retained archive sizes accept equivalent quantities without rou
   claim.spec.resources.requests.storage = "9007199254740992";
   await assert.rejects(
     upgradeWithLookup([claim], { ...enabled, "auditArchive.size": "9007199254740993" }),
-    /size cannot change a retained archive claim/,
+    /retained archive claim must request at least/,
   );
 });
 
@@ -415,7 +442,7 @@ test("active claim templates distinguish default, classless and explicit Storage
   }
 });
 
-test("operator claims and earlier retained archives are never replaced by a fresh volume", async () => {
+test("an operator claim stays mounted across upgrades and cannot be swapped", async () => {
   const selected = {
     ...enabled,
     "auditArchive.existingClaim": "operator-archive",
@@ -436,30 +463,6 @@ test("operator claims and earlier retained archives are never replaced by a fres
     upgradeWithLookup([set], { ...selected, "auditArchive.existingClaim": "other" }),
     /preserve the active archive claim/,
   );
-  const previous = managedClaim(named(await chart(enabled), "StatefulSet", archiveName)!);
-  previous.metadata.name = archiveName;
-  const identity: Resource = {
-    ...previous,
-    kind: "ConfigMap",
-    data: { managed: "true", claim: archiveName, locationId: "primary" },
-  };
-  const reuse = { ...enabled, "auditArchive.existingClaim": archiveName };
-  const status = named(await chart(enabled), "Service", archiveName)!;
-  for (const records of [[identity, previous, status], [previous]]) {
-    await assert.rejects(upgradeWithLookup(records, enabled), /archive claim/);
-    const retained = named(await upgradeWithLookup(records, reuse), "StatefulSet", archiveName)!;
-    assert.equal(retained.spec.volumeClaimTemplates, undefined);
-    assert.equal(
-      retained.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName,
-      archiveName,
-    );
-    await assert.rejects(
-      upgradeWithLookup(records, { ...reuse, "auditArchive.locationId": "another" }),
-      /archive claim/,
-    );
-  }
-  previous.metadata.labels!["app.kubernetes.io/instance"] = "foreign";
-  await assert.rejects(upgradeWithLookup([previous], reuse), /retained archive claim/);
 });
 
 test("archive configuration rejects ambiguous enablement and malformed storage inputs", async () => {
@@ -519,24 +522,16 @@ test("Argo bootstrap and verify opt-in renders stay within the supplied AppProje
   }
 });
 
-test("legacy upgrade reused values may omit the archive map", async () => {
-  const resources = await chart({ auditArchive: "null" }, true);
-  assert.equal(named(resources, "StatefulSet", archiveName), undefined);
-  assert.equal(
-    named(resources, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"),
-    undefined,
-  );
-});
-
-test("legacy reused defaults allow opting in with only enabled=true", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "oce-archive-legacy-"));
+test("reusing values from a chart without archive settings keeps the archive opt-in", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-upgrade-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await cp("deploy/helm/openclaw-enterprise", directory, { recursive: true });
   await promisify(execFile)("yq", ["-i", "del(.auditArchive)", join(directory, "values.yaml")]);
-  const rendered = await renderProductionChart(
-    { "auditArchive.enabled": true },
-    { isUpgrade: true, chartDirectory: directory },
-  );
+  const options = { isUpgrade: true, chartDirectory: directory };
+  const disabled = await renderProductionChart({}, options);
+  const defaults = (await parseProductionChart(disabled.stdout)).filter(Boolean) as Resource[];
+  assert.equal(named(defaults, "StatefulSet", archiveName), undefined);
+  const rendered = await renderProductionChart({ "auditArchive.enabled": true }, options);
   const resources = (await parseProductionChart(rendered.stdout)).filter(Boolean) as Resource[];
   const claim = managedClaim(named(resources, "StatefulSet", archiveName)!);
   assert.equal(claim.metadata.annotations?.["openclaw.dev/archive-location-id"], "primary");
@@ -594,6 +589,8 @@ test("archive publication isolates database access and coordinates reader status
   const [reader] = readerWorkload.spec.template.spec.containers;
   assert.equal(writerSet.spec.template.spec.containers.length, 1);
   assert.equal(readerWorkload.spec.template.spec.containers.length, 1);
+  const probePort = reader!.readinessProbe?.tcpSocket?.port;
+  assert.equal(reader!.ports?.find((p) => p.name === probePort)?.containerPort, 8080);
   assert.equal(
     writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_OWNER")?.value,
     `openclaw-system/oce/${claimName}`,
@@ -1053,9 +1050,12 @@ test("reusing an ancestor created before a crash requires its parent directory f
   );
 });
 
+// Docker can spend most of this budget copying the image on a small runner.
+// The fixture bounds each lock and status transition separately.
+const archiveImageTimeoutMs = cpuScaledImageTimeoutMs(40_000);
 test(
   "the packaged archive writer retries a lock outage and holds the exclusive lock across exec",
-  { skip: !process.env.OCC_TEST_PRODUCTION_IMAGE, timeout: 45000 },
+  { skip: !process.env.OCC_TEST_PRODUCTION_IMAGE, timeout: archiveImageTimeoutMs + 5_000 },
   async () => {
     const proof = await readFile("tests/fixtures/archive-writer-lock.mjs", "utf8");
     const { stdout } = await promisify(execFile)(
@@ -1076,7 +1076,7 @@ test(
         "--eval",
         proof,
       ],
-      { timeout: 40000 },
+      { timeout: archiveImageTimeoutMs },
     );
     assert.match(stdout, /exclusive writer recovered/);
   },

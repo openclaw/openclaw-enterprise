@@ -151,6 +151,7 @@ auditArchive:
   # With storage enabled, Helm --wait also waits for the archive Pod.
   enabled: false
   locationId: primary
+  # Initial template size. To grow storage, expand the PVC and keep this value.
   size: 10Gi
   # Empty uses the cluster default; "-" requests no StorageClass.
   storageClass: ""

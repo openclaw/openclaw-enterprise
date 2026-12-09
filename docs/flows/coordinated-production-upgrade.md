@@ -1,20 +1,20 @@
 ---
 created: 2026-09-23
-updated: 2026-12-08
-last_updated_session: authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27
+updated: 2026-12-09
+last_updated_session: authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d
 ---
 
 # Production image upgrade flow
 
 ## Overview
 
-Upgrades OpenClaw Control Plane (OCC) and Agent runtimes.
+Upgrade OpenClaw Control Plane (OCC) and Agent runtimes.
 See [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing) and [Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
 
 ## Entry Points
 
-- Run `scripts/upgrade-production-images` with reviewed inputs, or use `occ installation upgrade` with a private operator profile.
-- Stderr phases are advisory; `--verbose` shows native output.
+- Run `scripts/upgrade-production-images` with reviewed inputs or `occ installation upgrade` with a private profile.
+- Phase messages are advisory. `--verbose` shows native output.
 - Required: healthy Helm release with chart-owned initializer, matching OCC/Kubernetes Installation
   IDs and complete authorized inventory without active deployments.
 - Source: `scripts/upgrade-production-images`,
@@ -87,14 +87,13 @@ graph TD
 
 `internal/occcli/installation_upgrade.go:installationUpgradeCommand` calls
 `scripts/upgrade-production:main`. `report_status` compares local evidence.
-Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
+Plan checks images, HEAD and profile. `profile_input` requires a colocated receipt.
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
 Operators authenticate receipts. Resume and migration apply recover journaled
 digests. Preview shows target and CA. Apply and resume recheck approval.
 
-Both entrypoints refuse active kubectl preferences. Approved exec plugin environments
-must already disable preferences. Private snapshots reject built-in `auth-provider`.
-Profiled recovery rechecks target, CA and parameters under lock.
+Disable kubectl preferences for both entrypoints and approved exec plugins. Private snapshots reject `auth-provider`. Profiled recovery rechecks target,
+CA and parameters under lock.
 
 Before `scripts/upgrade-production-images:prepare_upgrade`, the helper refuses
 other Helm stores, [endpoint and TLS overrides](../guides/deploy/production-upgrade.md),
@@ -112,10 +111,12 @@ and live mappings.
 `scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
 Exceptions cover curated Codex plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`scripts/upgrade-helm-state.py:validate_archive_transition` protects cleanup during pauses.
-`verify_archive_identity` pins claim UID and volume through retries and rollback. Helm awaits archive Pods.
+`scripts/upgrade-helm-state.py:verify_archive_identity` accepts PVC expansion.
+`validate_archive_transition` preserves cleanup during pauses. Helm waits for the reader.
 
-For distinct stock Strands Box images, `preview_inputs` rejects fresh baseline runtime selection. `check_stock_box_images` runs before evidence allocation and after Secret matching. Controller-only upgrades and recovery continue. Extra active drain-selector Deployments or StatefulSets block preparation.
+For distinct stock Strands Box images, `preview_inputs` rejects fresh baseline selection.
+`check_stock_box_images` precedes evidence allocation and repeats after Secret matching.
+Controller-only upgrades and recovery continue. Extra active drain-selector Deployments or StatefulSets block preparation.
 
 `read_restart_inventory` requires authorized inventory without nonterminal deployments. Running revisions need Harness settings and an accepted [restart assessment](../reference/repository-credentials/worker-replacement.md); unknown assessments block rehearsal. Runtime upgrades check replacement draft images, sizes, baseline versions and Namespace readiness, excluding stopped/deleting Agents and allowing pending repository cleanup.
 
@@ -211,12 +212,11 @@ Before retry, verify migration mode, handoff identities, ownership, zero replica
 no deletion or Pods, and the Worker receipt. Recheck Helm status and initializers.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
-`scripts/upgrade-helm-state.py:recover` checks the original Helm payload, release ownership, manifest namespaces,
-completed Job and Pod, and security contexts. Recovery compares Kubernetes quantities and
-checks source or inherited claim observations through rollback and resume.
-`check-recovery` repeats admission before preflight
-and dispatch, including both application identities. Accepted or uncertain recovery
-permits readback only.
+`scripts/upgrade-helm-state.py:recover` verifies the original Helm payload, ownership,
+manifest namespaces, completed Job and Pod, security contexts and Kubernetes quantities.
+Retries, rollback and resume preserve the observed claim UID and volume.
+`check-recovery` rechecks admission and both application identities before preflight
+and dispatch. Accepted or uncertain recovery permits readback only.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
 `verify_workload_changes` checks retired entries before rollback and changed selections
@@ -375,6 +375,10 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 10:02: Preserve cleanup on expansion. (authoring-run/37417947-a4a1-482b-b3cc-8cc79ce3a24d - 8328e85020494cb32cfd2e89ebe6a6aca37eb5f1)
+
+- 2026-12-09 08:59: Accommodate archive PVC expansion. (authoring-run/c280248b-7a97-4bd8-ad29-1ada31efa71d - 8bf214528544d2e0a575b6fa7bfcfccb607db74d)
 
 - 2026-12-08 20:35: Preserve archive cleanup. (authoring-run/9401be9c-50d0-4a53-b2ea-52a3cb996f27 - c05a8f4479ee69af722f805d021c0239050afc31)
 
