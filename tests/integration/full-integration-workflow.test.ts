@@ -797,6 +797,7 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   assert.equal(record(present(keycloakK3dRun).with)["artifact-prefix"], "full-results");
   for (const stepName of [
     "Install browser dependencies",
+    "Install trusted browser certificate tooling",
     "Enable Kubernetes bridge packet filtering",
   ]) {
     const step = actionSteps.find((item) => item.name === stepName);

@@ -201,15 +201,14 @@ suites for those outcomes.
 
 ## Keycloak OIDC tests
 
-The `keycloak-oidc` lane tests browser sign-in, key rotation, rejection, and
-sign-out against disposable Keycloak and PostgreSQL. The `keycloak-oidc-k3d`
-[Full Integration](ci/full-integration.md#scenarios) lane adds
+The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
+use a disposable Keycloak server, generated credentials, PostgreSQL and the
+in-process production API. The `keycloak-oidc-k3d`
+[Full Integration](ci/full-integration.md#scenarios) lane tests
 [Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
-(`k3d`, `kubectl`, `helm`).
+with `k3d`, `kubectl` and `helm`.
 
 ### Verified Keycloak flows
-
-The [cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 
 | Case                               | Evidence                                                                                                                                                                    |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -218,7 +217,8 @@ The [cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 | Sign-in with `client_secret_basic` | The same flow succeeds with HTTP Basic client authentication at the token endpoint.                                                                                         |
 | Signing-key rotation               | A new key signs the next successful sign-in without a controller restart.                                                                                                   |
 | Unattached user                    | Sign-in is rejected and audited; no OCE user or session is created.                                                                                                         |
-| Sign-out and user disablement      | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| Sign-out and Keycloak disablement  | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| SCIM lifecycle                     | Keycloak authenticates a SCIM-provisioned user. Deactivation revokes the session and blocks sign-in.                                                                        |
 
 A skipped or missing case fails the lane.
 

@@ -1,6 +1,8 @@
+export { isLabelGlob, hostPatternsMayOverlap } from "./host-pattern.ts";
 import type { Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
+import type { AuditContentDescriptor } from "./audit-content.ts";
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
@@ -60,6 +62,7 @@ export type {
   CredentialProviderDefinition,
   CredentialSourceControl,
   CredentialUpdateNotification,
+  CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
@@ -1541,6 +1544,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "read_audit",
   "publish_plugins",
   "read_audit_content",
+  "delete_audit",
 ] as const);
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
@@ -1572,6 +1576,7 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
     "manage_policy",
     "read_audit",
     "read_audit_content",
+    "delete_audit",
   ] as const),
   agent_revision: Object.freeze(["read"] as const),
 });
@@ -1760,15 +1765,38 @@ export interface AuditEvent extends Scope {
   readonly reasonCode?: string;
   readonly outcome: AuditOutcome;
   readonly details?: Readonly<Record<string, unknown>>;
+  /** Descriptors only; protected payloads are stored and authorized separately. */
+  readonly content?: readonly AuditContentDescriptor[];
 }
+
+export {
+  AGENT_AUDIT_ACTIONS,
+  AUDIT_CONTENT_KINDS,
+  MAX_AUDIT_CONTENT_RETENTION_DAYS,
+  AuditContentDescriptorSchema,
+  InstallationAuditCapturePolicySchema,
+  NamespaceAuditCapturePolicySchema,
+} from "./audit-content.ts";
+export type {
+  AgentAuditAction,
+  AuditContentDescriptor,
+  AuditContentKind,
+  InstallationAuditCapturePolicy,
+  NamespaceAuditCapturePolicy,
+} from "./audit-content.ts";
 
 export {
   RUNTIME_AUDIT_ACTIONS,
   RUNTIME_AUDIT_MESSAGE_LINK_VALUES,
   RuntimeAuditObservationSchema,
+  GatewayRuntimeObservationSchema,
   projectRuntimeAgentAuditDetails,
 } from "./runtime-audit.ts";
-export type { RuntimeAuditObservation, RuntimeAuditSource } from "./runtime-audit.ts";
+export type {
+  RuntimeAuditObservation,
+  RuntimeAuditSource,
+  GatewayRuntimeObservation,
+} from "./runtime-audit.ts";
 
 export { DRIVER_CAPABILITIES, isDriverCapability } from "./drivers/index.ts";
 export type {
@@ -1896,6 +1924,10 @@ export * from "./api/common.ts";
 export {
   AGENT_AUDIT_PAGE_LIMIT,
   AGENT_AUDIT_PROJECTION_VERSION,
+  AGENT_AUDIT_LATEST_PROJECTION_VERSION,
+  projectGenericAgentAuditDetails,
+  AgentAuditContentResponse,
+  AgentAuditDeletionResponse,
   AGENT_HTTP_CHAT_AUDIT_ACTIONS,
   AGENT_LIFECYCLE_AUDIT_ACTIONS,
   projectAgentHttpChatAuditDetails,
@@ -1934,6 +1966,19 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export {
+  ScimConfigurationStatusSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimTokenResultSchema,
+} from "./api/scim.ts";
+export type {
+  ScimConfigurationStatus,
+  ScimConfigurationAvailability,
+  ScimConfigurationMutation,
+  ScimConfigurationMutationResult,
+  ScimTokenResult,
+} from "./api/scim.ts";
 
 export {
   embeddedModelSourceAuth,

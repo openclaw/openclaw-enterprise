@@ -412,10 +412,40 @@ interface CredentialPolicyReducerOperations {
   ): Promise<CredentialPolicyObservation | undefined>;
 }
 
-/** Material-free change event; a missing version does not prevent delivery. */
+/** Exact Agent revision targeted by a scoped credential delivery retry. */
+export interface CredentialUpdateRecipient {
+  readonly agentId: string;
+  readonly revisionId: string;
+}
+
+/**
+ * Material-free change event; a missing version does not prevent delivery.
+ *
+ * When `recipient` is omitted (the Source-wide default for `TokenService` renewal or
+ * rotation), the Proxy updates every serving copy of `sourceRef`.
+ *
+ * When `recipient` is present (operator-triggered Agent retry via
+ * `POST /namespaces/:namespaceId/agents/:agentId/credentials/push`):
+ * - Per-revision copy proxies (such as Strands Box, where each revision Pod owns an
+ *   isolated `-refresh` Secret) narrow delivery and recipient authorization to copies
+ *   matching `{ agentId, revisionId }`.
+ * - Shared-Provider proxies under OCC custody (`OpenShellCredentialProxyDriver` with
+ *   `nativeSourceOwner === false`) still authorize every Sandbox with active
+ *   configuration attached to the shared Provider before mutating it.
+ * - Native OpenShell custody (`nativeSourceOwner === true`) reads the authoritative
+ *   native Provider (and checks `resourceVersion` when `version` is given) without
+ *   mutating Provider copies or running OCC's recipient loop.
+ */
 export interface CredentialUpdateNotification {
   readonly sourceRef: CredentialSourceReference;
   readonly version?: string;
+  /**
+   * Optional target Agent revision for a scoped delivery retry.
+   * Per-revision copy proxies limit delivery and authorization to this exact revision;
+   * OCC-custody shared-Provider proxies continue authorizing every attached Sandbox;
+   * native OpenShell custody verifies the authoritative native Provider read-only.
+   */
+  readonly recipient?: CredentialUpdateRecipient;
 }
 
 /** Trusted, material-free context for a staged credential deployment. */
@@ -438,6 +468,13 @@ export interface CredentialProxyDriver extends Driver {
    * credential failure or withdrawal-blocked first activation retires the published execution.
    */
   readonly requiresRuntimeRetirementForWithdrawal?: true;
+  /**
+   * True when static credentials are projected immutably at runtime startup and cannot
+   * be updated in place on a running execution. Operator-wide delivery retries
+   * (`sources: "all"`) skip static Sources on this Proxy, and TokenService skips
+   * post-commit static push notifications after verifying all executions are retired.
+   */
+  readonly requiresRuntimeRetirementForStaticUpdate?: true;
   /** Prepare staged proxy resources for this exact Namespace and Agent revision. */
   deployProxy(
     context: CredentialDeploymentContext,
@@ -475,10 +512,15 @@ export interface CredentialProxyDriver extends Driver {
       | { readonly targetRef: CredentialDeploymentTarget; readonly bindingRefs?: readonly string[] }
       | { readonly unboundDeployment: CredentialDeploymentRef },
   ): Promise<void>;
-  /** Handle an update for this exact source, without an Agent revision. With no delivery resource,
-   * succeed without resolving or creating one. Otherwise resolve only when transfer is needed.
-   * A push requires a version on resolved material and acknowledges only after every serving copy
-   * can use it. Concurrent updates must not restore an older delivered version. */
+  /** Handle an update for this exact source. When `notification.recipient` is omitted, update
+   * every serving copy for the source; when present, per-revision copy proxies narrow delivery
+   * and recipient authorization to that exact Agent revision, OCC-custody shared-Provider
+   * proxies still authorize every Sandbox with active configuration attached to the shared
+   * Provider, and native OpenShell custody checks the authoritative native Provider read-only.
+   * With no matching delivery resource, succeed without resolving or creating one. Otherwise
+   * resolve only when transfer is needed. A push requires a version on resolved material and
+   * acknowledges only after every affected serving copy can use it. Concurrent updates must not
+   * restore an older delivered version. */
   notifyCredentialUpdated?(
     notification: CredentialUpdateNotification,
     resolveCredential: () => Promise<ResolvedCredential>,

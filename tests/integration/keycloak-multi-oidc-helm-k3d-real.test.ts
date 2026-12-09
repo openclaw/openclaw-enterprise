@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes, X509Certificate } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Page } from "playwright";
+import {
+  Agent,
+  buildConnector,
+  fetch as consoleFetch,
+  type Response,
+} from "../../apps/controller/node_modules/undici/index.js";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { renderInstallationProfile } from "../../scripts/render-installation-profile.ts";
 import { run as runCommand } from "../fixtures/repository-credentials/process.ts";
@@ -15,11 +21,11 @@ import { availablePort } from "../helpers/available-port.ts";
 import { caAndLeaf } from "../helpers/certificates.ts";
 import {
   createKeycloakTestRealm,
-  keycloakBrowserRoute,
   keycloakHostPort,
   keycloakRealmAdmin,
   keycloakRealmRows,
 } from "../helpers/ci-keycloak-realm.ts";
+import { keycloakAdminRequestUrl } from "../helpers/ci-keycloak-urls.ts";
 import { attachKeycloakToK3d } from "../helpers/k3d-postgres-network.ts";
 import {
   createKubernetesClient,
@@ -31,6 +37,7 @@ import {
 import { ownPortForward } from "../helpers/port-forward-cleanup.ts";
 import { installProductionHelmControlPlane } from "../helpers/production-helm-real.ts";
 import { tlsPeerCertificate } from "../helpers/tls-peer-certificate.ts";
+import { launchTrustingBrowser } from "../helpers/trusted-chromium.ts";
 import { readBrowserSession, readKeycloakSecrets } from "./keycloak-session-lifecycle-cases.ts";
 
 // Real end-to-end packaging, Kubernetes, Helm, CoreDNS, TLS database, and 2-realm Keycloak proof:
@@ -155,16 +162,22 @@ function importedImage(
   return image;
 }
 
-function spkiHash(pemOrDer: string | Buffer): string {
-  return createHash("sha256")
-    .update(new X509Certificate(pemOrDer).publicKey.export({ type: "spki", format: "der" }))
-    .digest("base64");
-}
-
 function cookieHeaderFromResponse(response: Response): string {
   const cookies = response.headers.getSetCookie();
   assert.ok(cookies.length > 0, "Expected Set-Cookie headers from sign-in response");
   return cookies.map((entry) => entry.split(";", 1)[0]).join("; ");
+}
+
+// Use the creation receipt before another request can fail. Compare the
+// original header so URL normalization cannot hide an extra path segment.
+function createdKeycloakId(response: unknown, issuer: string, collection: "/clients" | "/users") {
+  assert.ok(response instanceof globalThis.Response && response.status === 201);
+  const prefix = keycloakAdminRequestUrl(issuer, collection) + "/";
+  const location = response.headers.get("location");
+  assert.ok(location && location.startsWith(prefix), "Unexpected Keycloak creation location");
+  const id = location.slice(prefix.length);
+  assert.ok(/^[A-Za-z0-9_-]+$/.test(id), "Expected one Keycloak resource ID");
+  return id;
 }
 
 async function createKeycloakClient(
@@ -196,7 +209,7 @@ async function createKeycloakClient(
         },
       ]
     : [];
-  await keycloakRealmAdmin(realmIssuer, admin, "POST", "/clients", {
+  const created = await keycloakRealmAdmin(realmIssuer, admin, "POST", "/clients", {
     clientId: options.clientId,
     secret: options.clientSecret,
     enabled: true,
@@ -214,19 +227,11 @@ async function createKeycloakClient(
     attributes: { "pkce.code.challenge.method": "S256" },
     ...(protocolMappers.length > 0 ? { protocolMappers } : {}),
   });
-  const [client] = keycloakRealmRows(
-    await keycloakRealmAdmin(
-      realmIssuer,
-      admin,
-      "GET",
-      `/clients?clientId=${encodeURIComponent(options.clientId)}`,
-    ),
-  );
-  assert.ok(client, `Expected created Keycloak client ${options.clientId}`);
+  const id = createdKeycloakId(created, realmIssuer, "/clients");
   if (options.cleanup !== false) {
-    cleanup.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/clients/${client.id}`));
+    cleanup.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/clients/${id}`));
   }
-  return { id: client.id, clientId: options.clientId, clientSecret: options.clientSecret };
+  return { id, clientId: options.clientId, clientSecret: options.clientSecret };
 }
 
 async function createKeycloakGroup(realmIssuer: string, admin: RealmAdmin, name: string) {
@@ -252,11 +257,10 @@ async function createKeycloakUser(
     username: string;
     password: string;
     email: string;
-    groupIds?: readonly string[];
     cleanup?: boolean;
   },
 ) {
-  await keycloakRealmAdmin(realmIssuer, admin, "POST", "/users", {
+  const created = await keycloakRealmAdmin(realmIssuer, admin, "POST", "/users", {
     username: options.username,
     enabled: true,
     firstName: "Helm",
@@ -265,22 +269,11 @@ async function createKeycloakUser(
     emailVerified: true,
     credentials: [{ type: "password", value: options.password, temporary: false }],
   });
-  const [user] = keycloakRealmRows(
-    await keycloakRealmAdmin(
-      realmIssuer,
-      admin,
-      "GET",
-      `/users?username=${encodeURIComponent(options.username)}&exact=true`,
-    ),
-  );
-  assert.ok(user, `Expected created Keycloak user ${options.username}`);
-  for (const groupId of options.groupIds ?? []) {
-    await keycloakRealmAdmin(realmIssuer, admin, "PUT", `/users/${user.id}/groups/${groupId}`);
-  }
+  const id = createdKeycloakId(created, realmIssuer, "/users");
   if (options.cleanup !== false) {
-    cleanup.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/users/${user.id}`));
+    cleanup.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/users/${id}`));
   }
-  return { id: user.id, username: options.username, password: options.password };
+  return { id, username: options.username, password: options.password };
 }
 
 async function renderProfileAuthValues(
@@ -409,8 +402,7 @@ async function browserApiFetch(
 }
 
 async function signInWithKeycloak(
-  cleanup: Pick<TestContext, "after">,
-  browser: Browser,
+  page: Page,
   options: {
     origin: string;
     keycloakOrigin: string;
@@ -422,9 +414,6 @@ async function signInWithKeycloak(
     verifySignInPage?: (page: Page) => Promise<void>;
   },
 ) {
-  const browserContext = await browser.newContext();
-  cleanup.after(() => browserContext.close());
-  const page = await browserContext.newPage();
   const observedCallbacks: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -454,7 +443,7 @@ async function signInWithKeycloak(
   );
   const session = await readBrowserSession(page);
   assert.ok(session, `Expected live session after ${options.buttonLabel}`);
-  return { browserContext, page, session };
+  return { page, session };
 }
 
 test(
@@ -479,6 +468,23 @@ test(
     const kubeconfigPath = readString(selectionInput.kubeconfigPath, "kubeconfigPath");
     const kubernetesContext = readString(selectionInput.kubernetesContext, "kubernetesContext");
     const selection = { kubeconfigPath, kubernetesContext };
+    const state = readRecord(
+      JSON.parse(await readFile(requiredEnv("OPENCLAW_ENTERPRISE_CI_STATE"), "utf8")),
+      "prepared state",
+    );
+    assert.equal(state.lane, "keycloak-oidc-k3d");
+    const owner = readString(state.prefix, "prepared owner");
+    const clusters = readArray(state.resources, "prepared resources")
+      .map((item) => readRecord(item, "resource"))
+      .filter((item) => item.kind === "k3d-cluster" && item.status === "ready");
+    assert.equal(clusters.length, 1);
+    const cluster = readRecord(clusters[0], "prepared cluster");
+    assert.equal(cluster.owner, owner);
+    assert.equal(cluster.kubeconfig, kubeconfigPath);
+    assert.equal(`k3d-${readString(cluster.name, "cluster name")}`, kubernetesContext);
+    const preparedEnv = readRecord(state.env, "prepared environment");
+    assert.equal(preparedEnv.OCC_TEST_KUBERNETES_CONTEXT, kubernetesContext);
+    assert.equal(preparedEnv.OCC_TEST_KUBERNETES_KUBECONFIG, kubeconfigPath);
 
     const suffix = randomBytes(4).toString("hex");
     const system = `oce-oidc-helm-${suffix}`;
@@ -497,7 +503,27 @@ test(
         }
       },
     };
+    let closing = false;
+    let acquiring: Promise<unknown> | undefined;
+    const checkActive = () => {
+      t.signal.throwIfAborted();
+      assert.ok(!closing, "Keycloak fixture is closing");
+    };
+    // Setup is serial. Track each acquisition through verification and cleanup
+    // registration, even if the test times out before the reply arrives.
+    async function acquire<T>(start: () => Promise<T>): Promise<T> {
+      checkActive();
+      const pending = start();
+      acquiring = pending;
+      const result = await pending;
+      checkActive();
+      return result;
+    }
     t.after(async () => {
+      closing = true;
+      // The setup caller keeps the original failure. Wait for late ownership
+      // information before taking the cleanup snapshot.
+      await acquiring?.catch(() => {});
       const errors: unknown[] = [];
       for (const cleanup of [...cleanups].reverse()) {
         try {
@@ -514,9 +540,12 @@ test(
       }
     });
 
-    const directory = await mkdtemp(join(tmpdir(), "oce-multi-oidc-helm-"));
-    registerCleanup(() => rm(directory, { recursive: true, force: true }));
-    const ownedNamespaces = new Set<string>([system]);
+    const directory = await acquire(async () => {
+      const path = await mkdtemp(join(tmpdir(), "oce-multi-oidc-helm-"));
+      registerCleanup(() => rm(path, { recursive: true, force: true }));
+      return path;
+    });
+    const ownedNamespaces = new Map<string, string>();
     const secretValues: string[] = [
       secrets.admin.password,
       secrets.clientSecret,
@@ -593,67 +622,108 @@ test(
         privateInput,
       });
     const createSecret = (name: string, stringData: Record<string, string>) =>
-      apply(
-        {
-          apiVersion: "v1",
-          kind: "Secret",
-          metadata: { name, namespace: system, labels: { "oce-test": suffix } },
-          stringData,
-        },
-        true,
+      acquire(() =>
+        apply(
+          {
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: { name, namespace: system, labels: { "oce-test": suffix } },
+            stringData,
+          },
+          true,
+        ),
       );
 
-    registerCleanup(() =>
-      kubectl(
-        "delete",
-        "namespace",
-        ...ownedNamespaces,
-        "--ignore-not-found",
-        "--wait=true",
-        "--timeout=120s",
-      ),
-    );
+    // Inspect the selected cluster before creating anything. A pre-existing
+    // server block belongs to its operator, even when its contents happen to match.
+    const dnsArgs = ["-n", "kube-system", "configmap", corednsConfigMapName];
+    const oldMap = (await kubectl("get", ...dnsArgs, "--ignore-not-found", "-o", "json")).trim();
+    const prior = oldMap ? readRecord(JSON.parse(oldMap), "existing coredns-custom") : undefined;
+    if (prior) {
+      for (const field of ["data", "binaryData"]) {
+        const entries: JsonRecord = prior[field] == null ? {} : readRecord(prior[field], field);
+        assert.ok(!Object.hasOwn(entries, corednsServerKey), "CoreDNS fixture key is occupied");
+      }
+    }
 
-    await apply({
-      apiVersion: "v1",
-      kind: "Namespace",
-      metadata: { name: system, labels: { "oce-test": suffix } },
+    const create = async (manifest: object) => {
+      const raw = await run(
+        "kubectl",
+        kubectlArguments(selection, ["create", "-f", "-", "-o", "json"]),
+        {
+          input: JSON.stringify(manifest),
+        },
+      );
+      return readRecord(readRecord(JSON.parse(raw), "created object").metadata, "created metadata");
+    };
+    // Kubernetes checks these preconditions atomically, including if a name was reused.
+    const deleteOwned = (path: string, uid: string, resourceVersion?: string) =>
+      run("kubectl", kubectlArguments(selection, ["delete", "--raw", path, "-f", "-"]), {
+        input: JSON.stringify({
+          apiVersion: "v1",
+          kind: "DeleteOptions",
+          preconditions: { uid, resourceVersion },
+        }),
+      });
+    await acquire(async () => {
+      const namespace = await create({
+        apiVersion: "v1",
+        kind: "Namespace",
+        metadata: { name: system, labels: { "oce-test": suffix } },
+      });
+      assert.equal(namespace.name, system);
+      assert.equal(readRecord(namespace.labels, "system labels")["oce-test"], suffix);
+      ownedNamespaces.set(system, readString(namespace.uid, "system Namespace UID"));
+      registerCleanup(async () => {
+        for (const [name, uid] of ownedNamespaces) {
+          await deleteOwned(`/api/v1/namespaces/${encodeURIComponent(name)}`, uid);
+        }
+        await kubectl(
+          "wait",
+          "--for=delete",
+          "namespace",
+          ...ownedNamespaces.keys(),
+          "--timeout=120s",
+        );
+      });
     });
 
     // Attach the prepared Keycloak container to k3d's Docker network and route
     // https://keycloak.oce.localhost:443 -> <keycloakAddress>:8443 via Service + CoreDNS.
-    const keycloakAddress = await attachKeycloakToK3d(registerCleanup, {
-      container: keycloakContainer,
-    });
+    const keycloakAddress = await acquire(() =>
+      attachKeycloakToK3d(registerCleanup, { container: keycloakContainer }),
+    );
     assert.ok(isIPv4(keycloakAddress), `Expected IPv4 Keycloak address, got ${keycloakAddress}`);
-    await apply({
-      apiVersion: "v1",
-      kind: "List",
-      items: [
-        {
-          apiVersion: "v1",
-          kind: "Service",
-          metadata: {
-            name: keycloakServiceName,
-            namespace: system,
-            labels: { "oce-test": suffix },
+    await acquire(() =>
+      apply({
+        apiVersion: "v1",
+        kind: "List",
+        items: [
+          {
+            apiVersion: "v1",
+            kind: "Service",
+            metadata: {
+              name: keycloakServiceName,
+              namespace: system,
+              labels: { "oce-test": suffix },
+            },
+            spec: { ports: [{ name: "https", port: 443, targetPort: 8443 }] },
           },
-          spec: { ports: [{ name: "https", port: 443, targetPort: 8443 }] },
-        },
-        {
-          apiVersion: "v1",
-          kind: "Endpoints",
-          metadata: {
-            name: keycloakServiceName,
-            namespace: system,
-            labels: { "oce-test": suffix },
+          {
+            apiVersion: "v1",
+            kind: "Endpoints",
+            metadata: {
+              name: keycloakServiceName,
+              namespace: system,
+              labels: { "oce-test": suffix },
+            },
+            subsets: [
+              { addresses: [{ ip: keycloakAddress }], ports: [{ name: "https", port: 8443 }] },
+            ],
           },
-          subsets: [
-            { addresses: [{ ip: keycloakAddress }], ports: [{ name: "https", port: 8443 }] },
-          ],
-        },
-      ],
-    });
+        ],
+      }),
+    );
     const keycloakService = readRecord(
       await kubernetes.resource("service", keycloakServiceName, system),
       "Keycloak Service",
@@ -664,21 +734,6 @@ test(
     );
     assert.ok(isIPv4(keycloakClusterIp), "Keycloak Service must have an IPv4 ClusterIP");
 
-    const priorCoreDnsRaw = (
-      await kubectl(
-        "-n",
-        "kube-system",
-        "get",
-        "configmap",
-        corednsConfigMapName,
-        "--ignore-not-found",
-        "-o",
-        "json",
-      )
-    ).trim();
-    const priorCoreDnsData = priorCoreDnsRaw
-      ? asRecord(readRecord(JSON.parse(priorCoreDnsRaw), "existing coredns-custom").data)
-      : undefined;
     const restartCoreDns = async () => {
       await kubectl("-n", "kube-system", "rollout", "restart", "deployment/coredns");
       await kubectl(
@@ -690,54 +745,78 @@ test(
         "--timeout=120s",
       );
     };
-    registerCleanup(async () => {
-      if (priorCoreDnsRaw) {
-        const restored = { ...(priorCoreDnsData ?? {}) };
-        delete restored[corednsServerKey];
-        await apply({
+    const block = `${keycloakHost}:53 {\n    hosts {\n        ${keycloakClusterIp} ${keycloakHost}\n    }\n}\n`;
+    let rolloutStarted = false;
+    const restoreDns = (remove: () => Promise<unknown>) =>
+      registerCleanup(async () => {
+        await remove();
+        // A late write can be undone without starting a new rollout.
+        if (rolloutStarted) {
+          await restartCoreDns();
+        }
+      });
+    await acquire(async () => {
+      if (prior) {
+        const meta = readRecord(prior.metadata, "CoreDNS metadata");
+        const uid = readString(meta.uid, "CoreDNS UID");
+        const version = readString(meta.resourceVersion, "CoreDNS resource version");
+        const patch = (operations: object[]) =>
+          kubectl("patch", ...dnsArgs, "--type=json", "-p", JSON.stringify(operations));
+        const key = `/data/${corednsServerKey}`;
+        await patch([
+          { op: "test", path: "/metadata/uid", value: uid },
+          { op: "test", path: "/metadata/resourceVersion", value: version },
+          prior.data == null
+            ? { op: "add", path: "/data", value: { [corednsServerKey]: block } }
+            : { op: "add", path: key, value: block },
+        ]);
+        restoreDns(() =>
+          patch([
+            { op: "test", path: "/metadata/uid", value: uid },
+            { op: "test", path: key, value: block },
+            { op: "remove", path: key },
+          ]),
+        );
+      } else {
+        const created = await create({
           apiVersion: "v1",
           kind: "ConfigMap",
-          metadata: { name: corednsConfigMapName, namespace: "kube-system" },
-          data: restored,
+          metadata: {
+            name: corednsConfigMapName,
+            namespace: "kube-system",
+            labels: { "oce-test": suffix },
+          },
+          data: { [corednsServerKey]: block },
         });
-      } else {
-        await kubectl(
-          "-n",
-          "kube-system",
-          "delete",
-          "configmap",
-          corednsConfigMapName,
-          "--ignore-not-found",
+        const uid = readString(created.uid, "CoreDNS UID");
+        const version = readString(created.resourceVersion, "CoreDNS resource version");
+        restoreDns(() =>
+          deleteOwned(
+            `/api/v1/namespaces/kube-system/configmaps/${corednsConfigMapName}`,
+            uid,
+            version,
+          ),
         );
       }
-      await restartCoreDns();
     });
-    await apply({
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: {
-        name: corednsConfigMapName,
-        namespace: "kube-system",
-        labels: { "oce-test": suffix },
-      },
-      data: {
-        ...(priorCoreDnsData ?? {}),
-        [corednsServerKey]: `${keycloakHost}:53 {\n    hosts {\n        ${keycloakClusterIp} ${keycloakHost}\n    }\n}\n`,
-      },
+    await acquire(() => {
+      rolloutStarted = true;
+      return restartCoreDns();
     });
-    await restartCoreDns();
 
     // Generate disposable PostgreSQL TLS certificates required by auth.oidc.caSecretName.
     const tlsDirectory = join(directory, "database-tls");
-    await mkdir(tlsDirectory, { mode: 0o700 });
+    await acquire(() => mkdir(tlsDirectory, { mode: 0o700 }));
     const databaseHost = `postgres.${system}.svc.cluster.local`;
     try {
-      const dbTls = await caAndLeaf(tlsDirectory, {
-        caName: "Disposable multi-OIDC database CA",
-        commonName: databaseHost,
-        subjectAltName: `DNS:${databaseHost}`,
-        days: 2,
-      });
+      const dbTls = await acquire(() =>
+        caAndLeaf(tlsDirectory, {
+          caName: "Disposable multi-OIDC database CA",
+          commonName: databaseHost,
+          subjectAltName: `DNS:${databaseHost}`,
+          days: 2,
+        }),
+      );
       for (const file of await readdir(tlsDirectory)) {
         await chmod(join(tlsDirectory, file), 0o600);
       }
@@ -762,60 +841,62 @@ test(
 
     // Dedicated local HTTPS port mapped into an approved in-cluster client Pod so traffic
     // passes through openclaw-enterprise-api Service and NetworkPolicy across Helm upgrades.
-    const httpsPort = await availablePort();
+    const httpsPort = await acquire(() => availablePort());
     const origin = `https://${consoleHost}:${httpsPort}`;
 
-    await apply({
-      apiVersion: "v1",
-      kind: "Pod",
-      metadata: {
-        name: ingressPodName,
-        namespace: system,
-        labels: { app: ingressPodName, "oce-test": suffix },
-      },
-      spec: {
-        automountServiceAccountToken: false,
-        securityContext: {
-          runAsNonRoot: true,
-          runAsUser: 1000,
-          runAsGroup: 1000,
-          fsGroup: 1000,
-          seccompProfile: { type: "RuntimeDefault" },
+    await acquire(() =>
+      apply({
+        apiVersion: "v1",
+        kind: "Pod",
+        metadata: {
+          name: ingressPodName,
+          namespace: system,
+          labels: { app: ingressPodName, "oce-test": suffix },
         },
-        containers: [
-          {
-            name: "proxy",
-            image: controllerImage,
-            imagePullPolicy: "Never",
-            command: ["node", "-e", ingressProxyScript],
-            securityContext: {
-              allowPrivilegeEscalation: false,
-              readOnlyRootFilesystem: true,
-              capabilities: { drop: ["ALL"] },
-            },
-            resources: {
-              requests: { cpu: "50m", memory: "64Mi" },
-              limits: { cpu: "500m", memory: "256Mi" },
-            },
-            env: [
-              {
-                name: "TARGET_URL",
-                value: `http://openclaw-enterprise-api.${system}.svc.cluster.local:8080`,
-              },
-            ],
-            volumeMounts: [
-              { name: "tls", mountPath: "/tls", readOnly: true },
-              { name: "oidc-ca", mountPath: "/oidc-ca", readOnly: true },
-            ],
-            readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 1 },
+        spec: {
+          automountServiceAccountToken: false,
+          securityContext: {
+            runAsNonRoot: true,
+            runAsUser: 1000,
+            runAsGroup: 1000,
+            fsGroup: 1000,
+            seccompProfile: { type: "RuntimeDefault" },
           },
-        ],
-        volumes: [
-          { name: "tls", secret: { secretName: "occ-test-console-tls", defaultMode: 0o440 } },
-          { name: "oidc-ca", secret: { secretName: oidcCaSecretName, defaultMode: 0o440 } },
-        ],
-      },
-    });
+          containers: [
+            {
+              name: "proxy",
+              image: controllerImage,
+              imagePullPolicy: "Never",
+              command: ["node", "-e", ingressProxyScript],
+              securityContext: {
+                allowPrivilegeEscalation: false,
+                readOnlyRootFilesystem: true,
+                capabilities: { drop: ["ALL"] },
+              },
+              resources: {
+                requests: { cpu: "50m", memory: "64Mi" },
+                limits: { cpu: "500m", memory: "256Mi" },
+              },
+              env: [
+                {
+                  name: "TARGET_URL",
+                  value: `http://openclaw-enterprise-api.${system}.svc.cluster.local:8080`,
+                },
+              ],
+              volumeMounts: [
+                { name: "tls", mountPath: "/tls", readOnly: true },
+                { name: "oidc-ca", mountPath: "/oidc-ca", readOnly: true },
+              ],
+              readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 1 },
+            },
+          ],
+          volumes: [
+            { name: "tls", secret: { secretName: "occ-test-console-tls", defaultMode: 0o440 } },
+            { name: "oidc-ca", secret: { secretName: oidcCaSecretName, defaultMode: 0o440 } },
+          ],
+        },
+      }),
+    );
 
     const installationConfig = createKubernetesInstallationConfiguration({
       authentication: { mode: "inCluster" },
@@ -824,6 +905,7 @@ test(
       gatewayImage: controllerImage,
       codexImage: controllerImage,
     });
+    checkActive();
     for (const targetRelease of [`${release}-postgres`, release]) {
       registerCleanup(() =>
         run("helm", [
@@ -837,31 +919,36 @@ test(
         ]),
       );
     }
-    const installed = await installProductionHelmControlPlane({
-      selection,
-      namespace: system,
-      release,
-      chartDirectory,
-      images: { controller: controllerImage, postgres: postgresImage },
-      directory,
-      suffix,
-      configuration: installationConfig,
-      authBaseURL: origin,
-      agentNativeAdminDomain: nativeAdminDomain,
-      installationName: `Multi-OIDC Helm ${suffix}`,
-      bootstrapCredentials: "existing",
-      apiClients: [{ namespace: system, podLabels: { app: ingressPodName } }],
-      databaseName: `openclaw_oidc_helm_${suffix}`,
-      databaseTLS: {
-        caSecretName: databaseCaSecretName,
-        serverSecretName: databaseServerSecretName,
-        imagePullPolicy: "Never",
-      },
-      run,
-      kubernetes,
-      createSecretValue,
-      record: (message) => t.diagnostic(message),
-    });
+    const installed = await acquire(() =>
+      installProductionHelmControlPlane({
+        selection,
+        namespace: system,
+        release,
+        chartDirectory,
+        images: { controller: controllerImage, postgres: postgresImage },
+        directory,
+        suffix,
+        configuration: installationConfig,
+        authBaseURL: origin,
+        agentNativeAdminDomain: nativeAdminDomain,
+        installationName: `Multi-OIDC Helm ${suffix}`,
+        bootstrapCredentials: "existing",
+        apiClients: [{ namespace: system, podLabels: { app: ingressPodName } }],
+        databaseName: `openclaw_oidc_helm_${suffix}`,
+        databaseTLS: {
+          caSecretName: databaseCaSecretName,
+          serverSecretName: databaseServerSecretName,
+          imagePullPolicy: "Never",
+        },
+        run: (...args: Parameters<typeof run>) => {
+          checkActive();
+          return run(...args);
+        },
+        kubernetes,
+        createSecretValue,
+        record: (message) => t.diagnostic(message),
+      }),
+    );
 
     await kubectl(
       "-n",
@@ -873,23 +960,27 @@ test(
     );
 
     // Confirm CoreDNS resolves keycloak.oce.localhost to the Service ClusterIP inside the cluster.
-    await waitFor("in-cluster CoreDNS resolution for Keycloak", async () => {
-      const resolved = (
-        await kubectl(
-          "-n",
-          system,
-          "exec",
-          `pod/${ingressPodName}`,
-          "--",
-          "node",
-          "-e",
-          "require('node:dns').promises.lookup(process.argv[1],{family:4}).then(r=>process.stdout.write(r.address),()=>process.stdout.write(''))",
-          keycloakHost,
-        )
-      ).trim();
-      return resolved === keycloakClusterIp ? resolved : undefined;
-    });
+    await acquire(() =>
+      waitFor("in-cluster CoreDNS resolution for Keycloak", async () => {
+        checkActive();
+        const resolved = (
+          await kubectl(
+            "-n",
+            system,
+            "exec",
+            `pod/${ingressPodName}`,
+            "--",
+            "node",
+            "-e",
+            "require('node:dns').promises.lookup(process.argv[1],{family:4}).then(r=>process.stdout.write(r.address),()=>process.stdout.write(''))",
+            keycloakHost,
+          )
+        ).trim();
+        return resolved === keycloakClusterIp ? resolved : undefined;
+      }),
+    );
 
+    checkActive();
     const forwardChild = spawn(
       process.env.OCC_KUBECTL_BIN ?? "kubectl",
       kubectlArguments(selection, [
@@ -923,6 +1014,16 @@ test(
       return forwarding ? true : undefined;
     });
 
+    // The browser's host mapping does not apply to Node. Connect only to
+    // the owned forward and keep the Console hostname for HTTP and TLS.
+    const connect = buildConnector({ ca: keycloakCaPem, rejectUnauthorized: true });
+    checkActive();
+    const dispatcher = new Agent({
+      connect(options, done) {
+        connect({ ...options, hostname: "127.0.0.1", servername: consoleHost }, done);
+      },
+    });
+    registerCleanup(() => dispatcher.close());
     const apiJson = async (
       method: string,
       path: string,
@@ -936,7 +1037,9 @@ test(
         ...(options.body === undefined ? {} : { "content-type": "application/json" }),
         ...(options.headers ?? {}),
       };
-      const response = await fetch(`${origin}${path}`, {
+      checkActive();
+      const response = await consoleFetch(`${origin}${path}`, {
+        dispatcher,
         method,
         headers,
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
@@ -1035,7 +1138,9 @@ test(
         agentNativeAdmin: { enabled: false, domain: nativeAdminDomain },
       };
       const valuesFile = join(directory, `values-${stage}.json`);
+      checkActive();
       await writeFile(valuesFile, JSON.stringify(nextValues, null, 2), { mode: 0o600 });
+      checkActive();
       await run(
         "helm",
         [
@@ -1051,6 +1156,7 @@ test(
         ],
         { timeout: 330_000 },
       );
+      checkActive();
       await kubectl(
         "-n",
         system,
@@ -1060,6 +1166,7 @@ test(
         "--timeout=180s",
       );
       const nextPod = await waitFor(`new API Pod after ${stage}`, async () => {
+        checkActive();
         const pod = await activeApiPod();
         const uid = readString(readRecord(pod.metadata, "API Pod metadata").uid, "API Pod uid");
         if (uid === previousUid) {
@@ -1076,6 +1183,7 @@ test(
         return ready ? pod : undefined;
       });
       await waitFor(`API HTTP readiness after ${stage}`, async () => {
+        checkActive();
         try {
           const probe = await apiJson("GET", "/api/auth/providers");
           return probe.status === 200 ? probe.json : undefined;
@@ -1097,42 +1205,46 @@ test(
     assert.ok(defaultNamespace, "Expected bootstrap default Namespace");
     const namespaceId = readString(defaultNamespace.id, "default namespace id");
     for (const label of ["openclaw.dev/namespace", "openclaw.dev/gateway-namespace"]) {
-      const backing = await waitFor(`backing namespace for ${label}`, async () => {
-        const result = readRecord(
-          JSON.parse(
-            await kubectl("get", "namespaces", "-l", `${label}=${namespaceId}`, "-o", "json"),
-          ),
-          "backing namespaces",
-        );
-        const [first] = readArray(result.items, "backing namespace items");
-        if (!first) {
-          return undefined;
-        }
-        return readString(
-          readRecord(readRecord(first, "backing namespace").metadata, "metadata").name,
-          "backing namespace name",
-        );
-      });
-      ownedNamespaces.add(backing);
+      const backing = await acquire(() =>
+        waitFor(`backing namespace for ${label}`, async () => {
+          checkActive();
+          const result = readRecord(
+            JSON.parse(
+              await kubectl("get", "namespaces", "-l", `${label}=${namespaceId}`, "-o", "json"),
+            ),
+            "backing namespaces",
+          );
+          const [first] = readArray(result.items, "backing namespace items");
+          if (!first) {
+            return undefined;
+          }
+          const meta = readRecord(readRecord(first, "backing namespace").metadata, "metadata");
+          const name = readString(meta.name, "backing namespace name");
+          ownedNamespaces.set(name, readString(meta.uid, "backing namespace UID"));
+          return name;
+        }),
+      );
       // Production Helm grants least-privilege tenant access per provisioned Namespace.
       for (const [bindingName, role, account] of [
         ["worker", "worker", "worker"],
         ["configuration", "configuration", "api"],
         ["secrets", "api", "api"],
       ] as const) {
-        await apply({
-          apiVersion: "rbac.authorization.k8s.io/v1",
-          kind: "RoleBinding",
-          metadata: { name: bindingName, namespace: backing, labels: { "oce-test": suffix } },
-          roleRef: {
-            apiGroup: "rbac.authorization.k8s.io",
-            kind: "ClusterRole",
-            name: `${release}-openclaw-tenant-${role}`,
-          },
-          subjects: [
-            { kind: "ServiceAccount", name: `openclaw-enterprise-${account}`, namespace: system },
-          ],
-        });
+        await acquire(() =>
+          apply({
+            apiVersion: "rbac.authorization.k8s.io/v1",
+            kind: "RoleBinding",
+            metadata: { name: bindingName, namespace: backing, labels: { "oce-test": suffix } },
+            roleRef: {
+              apiGroup: "rbac.authorization.k8s.io",
+              kind: "ClusterRole",
+              name: `${release}-openclaw-tenant-${role}`,
+            },
+            subjects: [
+              { kind: "ServiceAccount", name: `openclaw-enterprise-${account}`, namespace: system },
+            ],
+          }),
+        );
       }
     }
     await waitFor("default Namespace ready", async () => {
@@ -1202,57 +1314,62 @@ test(
 
     // Prepare real Keycloak clients and users across TWO distinct realms.
     const corpClientSecret = createSecretValue();
-    const corpClient = await createKeycloakClient(cleanupContext, corpIssuer, secrets.admin, {
-      clientId: `oce-helm-corp-${suffix}`,
-      clientSecret: corpClientSecret,
-      redirectUris: [`${origin}/api/auth/providers/oidc/callback`],
-    });
-    const corpUser = await createKeycloakUser(cleanupContext, corpIssuer, secrets.admin, {
-      username: `helm-corp-${suffix}`,
-      password: createSecretValue(),
-      email: `helm-corp-${suffix}@corp.example.test`,
-    });
+    const corpClient = await acquire(() =>
+      createKeycloakClient(cleanupContext, corpIssuer, secrets.admin, {
+        clientId: `oce-helm-corp-${suffix}`,
+        clientSecret: corpClientSecret,
+        redirectUris: [`${origin}/api/auth/providers/oidc/callback`],
+      }),
+    );
+    const corpUser = await acquire(() =>
+      createKeycloakUser(cleanupContext, corpIssuer, secrets.admin, {
+        username: `helm-corp-${suffix}`,
+        password: createSecretValue(),
+        email: `helm-corp-${suffix}@corp.example.test`,
+      }),
+    );
     // Only the custom keys exist. Dropping either mapping during the upgrade prevents Pod startup.
     await createSecret(corpSecretName, {
       "app-id": corpClient.clientId,
       "app-secret": corpClient.clientSecret,
     });
 
-    const partnerRealm = await createKeycloakTestRealm(
-      cleanupContext,
-      corpIssuer,
-      secrets.admin,
-      `oce-helm-partner-${suffix}`,
+    const partnerRealm = await acquire(() =>
+      createKeycloakTestRealm(
+        cleanupContext,
+        corpIssuer,
+        secrets.admin,
+        `oce-helm-partner-${suffix}`,
+      ),
     );
     const partnerClientSecret = createSecretValue();
-    const partnerClient = await createKeycloakClient(
-      cleanupContext,
-      partnerRealm.issuer,
-      secrets.admin,
-      {
+    const partnerClient = await acquire(() =>
+      createKeycloakClient(cleanupContext, partnerRealm.issuer, secrets.admin, {
         clientId: `oce-helm-partner-${suffix}`,
         clientSecret: partnerClientSecret,
         redirectUris: [`${origin}/api/auth/providers/oidc/partner/callback`],
         includeGroupsMapper: true,
         cleanup: false,
-      },
+      }),
     );
-    const partnerGroup = await createKeycloakGroup(
-      partnerRealm.issuer,
-      secrets.admin,
-      "partner-eng",
+    const partnerGroup = await acquire(() =>
+      createKeycloakGroup(partnerRealm.issuer, secrets.admin, "partner-eng"),
     );
-    const partnerAlice = await createKeycloakUser(
-      cleanupContext,
-      partnerRealm.issuer,
-      secrets.admin,
-      {
+    const partnerAlice = await acquire(() =>
+      createKeycloakUser(cleanupContext, partnerRealm.issuer, secrets.admin, {
         username: `helm-partner-alice-${suffix}`,
         password: createSecretValue(),
         email: `helm-partner-alice-${suffix}@partner.example.test`,
-        groupIds: [partnerGroup.id],
         cleanup: false,
-      },
+      }),
+    );
+    await acquire(() =>
+      keycloakRealmAdmin(
+        partnerRealm.issuer,
+        secrets.admin,
+        "PUT",
+        `/users/${encodeURIComponent(partnerAlice.id)}/groups/${encodeURIComponent(partnerGroup.id)}`,
+      ),
     );
     await createSecret(partnerSecretName, {
       "client-id": partnerClient.clientId,
@@ -1270,26 +1387,31 @@ test(
         "alice account version",
       );
 
-    // Launch real Chromium trusting both the disposable Console leaf and Keycloak leaf via SPKI.
-    const keycloakLeaf = await tlsPeerCertificate({
+    checkActive();
+    await tlsPeerCertificate({
       host: "127.0.0.1",
       port: keycloakHostPort,
       servername: keycloakHost,
       ca: keycloakCaPem,
     });
-    const browserExecutable =
-      process.env.OCC_TEST_BROWSER_EXECUTABLE && process.env.OCC_TEST_BROWSER_EXECUTABLE.length > 0
-        ? process.env.OCC_TEST_BROWSER_EXECUTABLE
-        : undefined;
-    const browser = await chromium.launch({
-      ...(browserExecutable === undefined ? {} : { executablePath: browserExecutable }),
-      headless: true,
-      args: [
-        `--host-resolver-rules=MAP ${consoleHost} 127.0.0.1,${keycloakBrowserRoute(keycloakHost)}`,
-        `--ignore-certificate-errors-spki-list=${spkiHash(consoleCertPem)},${spkiHash(keycloakLeaf)}`,
-      ],
+    const browser = await acquire(async () => {
+      const launched = await launchTrustingBrowser(chromium, directory, {
+        caFiles: [requiredEnv("OCC_TEST_KEYCLOAK_CA_CERT")],
+        hosts: [
+          { host: consoleHost, address: "127.0.0.1" },
+          { host: `${keycloakHost}:443`, address: `127.0.0.1:${keycloakHostPort}` },
+        ],
+      });
+      registerCleanup(() => launched.close());
+      return launched;
     });
-    registerCleanup(() => browser.close());
+    const openPage = () =>
+      acquire(async () => {
+        const context = await browser.newContext();
+        registerCleanup(() => context.close());
+        checkActive();
+        return context.newPage();
+      });
 
     const verifyScopedRbac = async (page: Page, sessionKey: string, label: string) => {
       const readNs = await browserApiFetch(page, `/namespaces/${namespaceId}`, { sessionKey });
@@ -1329,23 +1451,25 @@ test(
     // -------------------------------------------------------------------------
     // Stage 1: Helm upgrade to legacy single-provider OIDC (via profile renderer)
     // -------------------------------------------------------------------------
-    const singleAuth = await renderProfileAuthValues(directory, "single", {
-      release,
-      namespace: system,
-      controllerImage,
-      authBaseUrl: origin,
-      adminEmail: installed.adminEmail,
-      recoveryUserId: admin.userId,
-      oidc: {
-        ...corpEndpoints,
-        secretName: corpSecretName,
-        clientIdKey: "app-id",
-        clientSecretKey: "app-secret",
-        displayName: "",
-      },
-      caSecret: { secretName: oidcCaSecretName, key: "ca.pem" },
-    });
-    const singlePod = await helmUpgrade("single", singleAuth);
+    const singleAuth = await acquire(() =>
+      renderProfileAuthValues(directory, "single", {
+        release,
+        namespace: system,
+        controllerImage,
+        authBaseUrl: origin,
+        adminEmail: installed.adminEmail,
+        recoveryUserId: admin.userId,
+        oidc: {
+          ...corpEndpoints,
+          secretName: corpSecretName,
+          clientIdKey: "app-id",
+          clientSecretKey: "app-secret",
+          displayName: "",
+        },
+        caSecret: { secretName: oidcCaSecretName, key: "ca.pem" },
+      }),
+    );
+    const singlePod = await acquire(() => helmUpgrade("single", singleAuth));
     const singleInitStatuses = readArray(
       readRecord(singlePod.status, "single Pod status").initContainerStatuses ?? [],
       "initContainerStatuses",
@@ -1377,7 +1501,7 @@ test(
       body: { subject: corpUser.id, expectedVersion: await readAliceVersion(singleAdmin.headers) },
       expectedStatus: 200,
     });
-    const preUpgradeCorp = await signInWithKeycloak(cleanupContext, browser, {
+    const preUpgradeCorp = await signInWithKeycloak(await openPage(), {
       origin,
       keycloakOrigin,
       buttonLabel: "Continue with single sign-on",
@@ -1421,23 +1545,25 @@ test(
         createAccount: { enabled: false },
       },
     };
-    const multiAuth = await renderProfileAuthValues(directory, "multi", {
-      release,
-      namespace: system,
-      controllerImage,
-      authBaseUrl: origin,
-      adminEmail: installed.adminEmail,
-      recoveryUserId: admin.userId,
-      passwordSignIn: "recovery-only",
-      oidc: {
-        providers: {
-          corp: corpProvider,
-          partner: partnerProvider,
+    const multiAuth = await acquire(() =>
+      renderProfileAuthValues(directory, "multi", {
+        release,
+        namespace: system,
+        controllerImage,
+        authBaseUrl: origin,
+        adminEmail: installed.adminEmail,
+        recoveryUserId: admin.userId,
+        passwordSignIn: "recovery-only",
+        oidc: {
+          providers: {
+            corp: corpProvider,
+            partner: partnerProvider,
+          },
         },
-      },
-      caSecret: { secretName: oidcCaSecretName, key: "ca.pem" },
-    });
-    const multiPod = await helmUpgrade("multi", multiAuth);
+        caSecret: { secretName: oidcCaSecretName, key: "ca.pem" },
+      }),
+    );
+    const multiPod = await acquire(() => helmUpgrade("multi", multiAuth));
 
     // Verify rendered Pod env & distinct Secret references directly on the live Kubernetes Pod.
     const apiContainer = readArray(
@@ -1517,7 +1643,7 @@ test(
     // Fresh Chromium browser sees both buttons, hides the default password form (recovery-only),
     // and signs in through corp (legacyCallback) and partner (named callback + client_secret_basic)
     // converging onto the exact same alice account and RBAC scope.
-    const corpFresh = await signInWithKeycloak(cleanupContext, browser, {
+    const corpFresh = await signInWithKeycloak(await openPage(), {
       origin,
       keycloakOrigin,
       buttonLabel: "Continue with single sign-on",
@@ -1529,7 +1655,7 @@ test(
     assert.equal(corpFresh.session.user.id, aliceUserId);
     await verifyScopedRbac(corpFresh.page, corpFresh.session.sessionKey, "fresh corp");
 
-    const partnerFresh = await signInWithKeycloak(cleanupContext, browser, {
+    const partnerLogin = {
       origin,
       keycloakOrigin,
       buttonLabel: partnerButton,
@@ -1537,7 +1663,7 @@ test(
       password: partnerAlice.password,
       expectedCallbackPath: "/api/auth/providers/oidc/partner/callback",
       expectedResultPath: "/api/auth/providers/oidc/partner/result",
-      verifySignInPage: async (page) => {
+      verifySignInPage: async (page: Page) => {
         await page
           .getByRole("button", { name: "Continue with single sign-on", exact: true })
           .waitFor({ state: "visible", timeout: 20_000 });
@@ -1550,17 +1676,20 @@ test(
           "Console should hide the local password form by default in recovery-only multi-OIDC mode",
         );
       },
-    });
+    };
+    const partnerFresh = await signInWithKeycloak(await openPage(), partnerLogin);
     assert.equal(partnerFresh.session.user.id, aliceUserId);
     await verifyScopedRbac(partnerFresh.page, partnerFresh.session.sessionKey, "fresh partner");
 
     // Removing the already attached partner identity from partner-eng must block fresh sign-in
     // strictly via partner's group admission rule (not unmapped subject / createAccount=false).
-    await keycloakRealmAdmin(
-      partnerRealm.issuer,
-      secrets.admin,
-      "DELETE",
-      `/users/${encodeURIComponent(partnerAlice.id)}/groups/${encodeURIComponent(partnerGroup.id)}`,
+    await acquire(() =>
+      keycloakRealmAdmin(
+        partnerRealm.issuer,
+        secrets.admin,
+        "DELETE",
+        `/users/${encodeURIComponent(partnerAlice.id)}/groups/${encodeURIComponent(partnerGroup.id)}`,
+      ),
     );
     const remainingPartnerGroups = keycloakRealmRows(
       await keycloakRealmAdmin(
@@ -1576,9 +1705,7 @@ test(
       "Expected partnerAlice to be removed from partner-eng group",
     );
 
-    const deniedContext = await browser.newContext();
-    registerCleanup(() => deniedContext.close());
-    const deniedPage = await deniedContext.newPage();
+    const deniedPage = await openPage();
     await deniedPage.goto(`${origin}/console/`);
     await deniedPage.getByRole("button", { name: partnerButton, exact: true }).click();
     await deniedPage.waitForURL((url) => url.origin === keycloakOrigin, { timeout: 30_000 });
@@ -1605,27 +1732,42 @@ test(
       "Existing partner session must remain active until the provider is removed",
     );
     assert.equal(partnerBeforeRemoval.user.id, aliceUserId);
+    // Restore only membership. The same attached identity must now sign in
+    // in a new context, independently of its surviving original session.
+    await acquire(() =>
+      keycloakRealmAdmin(
+        partnerRealm.issuer,
+        secrets.admin,
+        "PUT",
+        `/users/${encodeURIComponent(partnerAlice.id)}/groups/${encodeURIComponent(partnerGroup.id)}`,
+      ),
+    );
+    const restored = await signInWithKeycloak(await openPage(), partnerLogin);
+    assert.equal(restored.session.user.id, aliceUserId);
+    await verifyScopedRbac(restored.page, restored.session.sessionKey, "restored partner");
     t.diagnostic("Stage 2 passed: 2-provider Helm OIDC sign-in, convergence, RBAC, and denial");
 
     // -------------------------------------------------------------------------
     // Stage 3: Live Helm upgrade removing `partner` while preserving `corp`
     // -------------------------------------------------------------------------
-    const removedPartnerAuth = await renderProfileAuthValues(directory, "removed-partner", {
-      release,
-      namespace: system,
-      controllerImage,
-      authBaseUrl: origin,
-      adminEmail: installed.adminEmail,
-      recoveryUserId: admin.userId,
-      passwordSignIn: "recovery-only",
-      oidc: {
-        providers: {
-          corp: corpProvider,
+    const removedPartnerAuth = await acquire(() =>
+      renderProfileAuthValues(directory, "removed-partner", {
+        release,
+        namespace: system,
+        controllerImage,
+        authBaseUrl: origin,
+        adminEmail: installed.adminEmail,
+        recoveryUserId: admin.userId,
+        passwordSignIn: "recovery-only",
+        oidc: {
+          providers: {
+            corp: corpProvider,
+          },
         },
-      },
-      caSecret: { secretName: oidcCaSecretName, key: "ca.pem" },
-    });
-    await helmUpgrade("removed-partner", removedPartnerAuth);
+        caSecret: { secretName: oidcCaSecretName, key: "ca.pem" },
+      }),
+    );
+    await acquire(() => helmUpgrade("removed-partner", removedPartnerAuth));
 
     // Removed partner session ends lazily; corp sessions and local recovery admin keep working.
     assert.equal(

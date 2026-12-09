@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-07
-last_updated_session: authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698
+updated: 2026-12-08
+last_updated_session: authoring-run/461dff1c-302c-404d-9310-aecf14224aa3
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -18,6 +18,8 @@ owns the Source. Kubernetes Compute owns the copy. A Source update does not
 change the environment of a running process.
 
 ## Entry Points
+
+`packages/occ/src/credential-source-operations.ts:createCredentialSourceOperations`
 
 - [Register a Source](../reference/credential-sources.md#register-a-source) through the Console or API.
 - [Bind a Gateway variable](../reference/configuration/secrets.md#secret-bindings) in the Agent's Configuration.
@@ -48,6 +50,13 @@ graph TD
 
 ### 1. Store the credential with its owner
 
+`apps/controller/src/composition/token-service.ts:installTokenServiceDriver`
+
+[Installation validation](../../apps/controller/src/composition/installation-config.ts)
+allows `drivers.secret` to be absent only with OpenShell TokenService.
+At startup, OCC checks the selected owner's store identity. If the OpenShell
+Gateway is unavailable, OCC cannot substitute its own store.
+
 [Source operations](../../packages/occ/src/credential-source-operations.ts)
 authorize the caller in the exact Namespace. OCC saves the Source ID, owner
 and metadata. The API does not return the value.
@@ -64,6 +73,8 @@ See [static Source storage](token-service-static-custody.md) for registration
 and recovery.
 
 ### 2. Select a recipient
+
+`packages/occ/src/configuration-operations.ts:createConfigurationOperations`
 
 A Configuration binding names a Gateway variable. A [model binding](native-service-account-credential-delivery.md)
 names the Source for the Harness. A Channel proxy account supplies Envoy. Each use
@@ -94,6 +105,8 @@ require matching bindings.
 
 ### 4. Grant the first local Agent access to its model credential
 
+`scripts/first-agent.ts:ensureModelCredentialGrant`
+
 [First Agent](../../scripts/first-agent.ts) checks the saved binding and the
 selected Installation before enrollment or replacement. An incomplete lookup
 cannot establish that a Source is missing. The command stops in that case.
@@ -111,6 +124,8 @@ for a failed first turn.
 
 ### 5. Deliver a startup copy
 
+`apps/controller/src/worker.ts:resolveStartupSource`
+
 The [Worker](../../apps/controller/src/worker.ts) checks the admitted owner and
 current grants. It calls `resolveCredential` on that TokenService. TokenService
 returns a usable value and its version. A Gateway startup binding accepts only
@@ -118,7 +133,8 @@ a ready static Source. A refresh token or a signing key used to issue another
 credential stays with TokenService.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-stages the Gateway values for that revision. The Gateway Pod references the
+stages the Gateway values in a Kubernetes Secret for that revision, even
+when the Installation has no Secret Driver. The Gateway Pod references the
 staged keys in its environment. Compute checks authorization before launch.
 A replacement Pod can reuse the same revision's copy.
 
@@ -129,6 +145,8 @@ bindings stay in the Gateway Pod. Workload managers who can change Pods in
 that namespace remain trusted.
 
 ### 6. Replace, withdraw or delete
+
+`apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`
 
 - Replace a static Source through TokenService. Deploy a new revision to pick
   up the new value. A Proxy that supports renewal has its own update path.
@@ -164,6 +182,8 @@ versions. Keep values out of logs and diagnostics.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 11:55: Trace OpenShell storage and Gateway delivery without a Secret Driver. (authoring-run/461dff1c-302c-404d-9310-aecf14224aa3 - 7300eac0d715409d25ba8f2a5fa482479c258044)
 
 - 2026-12-07 22:24: Require opt-in for each direct First Agent deployment. (authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 

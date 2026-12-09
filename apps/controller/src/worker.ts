@@ -1,3 +1,4 @@
+import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
@@ -242,6 +243,7 @@ export interface ControllerWorkerOptions {
   readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
   readonly metrics?: OccMetrics;
   readonly pool: PostgresPool & PostgresQueryClient;
+  readonly auditPool?: PostgresPool;
   readonly mode?: "development" | "production";
   readonly controlPlaneAuditEnabled?: boolean;
   readonly drivers?: InstallationRuntimeDrivers;
@@ -1599,8 +1601,15 @@ export class ControllerWorker {
     };
     this.state = new PostgresPlatformState(options.pool, {
       workQueue: this.queueOptions,
+      ...(options.auditPool === undefined ? {} : { auditPool: options.auditPool }),
+      auditDelivery: {
+        report: (health) => this.emit({ event: "audit.delivery_health", ...health }),
+      },
     });
-    this.queue = new PostgresWorkQueue(options.pool, this.queueOptions);
+    this.queue = new PostgresWorkQueue(options.pool, {
+      ...this.queueOptions,
+      observeAudit: (observation) => this.state.observeWorkAudit(observation),
+    });
     this.backends = validateBackendDefinitions(drivers?.installation.backend ?? []);
     this.backendMap = backendDefinitionMap(this.backends);
     this.iamDriverId = drivers?.installation.drivers.iam.id ?? "native-iam";
@@ -4632,6 +4641,9 @@ export class ControllerWorker {
         });
         return;
       }
+      if (this.installation !== undefined) {
+        this.state.observeAgentDeletionCompletion(this.installation.id, claim, completed.rows);
+      }
     } else {
       await this.state.transactWithQueue(async (unit, queue) => {
         requireClaimRenewal(await queue.heartbeat(claim));
@@ -6536,6 +6548,7 @@ export class ControllerWorker {
     }
     const status = await this.withClaimHeartbeat(claim, async (claimSignal) => {
       const timeout = new AbortController();
+      const deadline = performance.now() + OBSERVE_CREDENTIAL_DEPLOYMENT_TIMEOUT_MS;
       const timer = setTimeout(() => {
         timeout.abort(
           new DOMException("The credential deployment observation timed out.", "TimeoutError"),
@@ -6543,9 +6556,11 @@ export class ControllerWorker {
       }, OBSERVE_CREDENTIAL_DEPLOYMENT_TIMEOUT_MS);
       const observationSignal = AbortSignal.any([claimSignal, timeout.signal]);
       try {
-        return await raceWithAbortSignal(observationSignal, () =>
+        const result = await raceWithAbortSignal(observationSignal, () =>
           this.compute.observeCredentialDeployment!(revision, observationSignal),
         );
+        // A read can settle after the deadline but before the timer callback runs.
+        return performance.now() < deadline ? result : undefined;
       } finally {
         clearTimeout(timer);
       }
@@ -7472,9 +7487,7 @@ export class ControllerWorker {
 
       if (
         !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !savedActionsDownloads.every((saved) =>
-          approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
-        )
+        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

@@ -229,7 +229,10 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
   assert.ok(delivery);
   const composition = installationControllerOptions(runtime);
   const computeDriver = Object.assign(
-    createTestKubernetesComputeDriver("console-preset-compute", { sandboxDriver: sandbox }),
+    createTestKubernetesComputeDriver("console-preset-compute", {
+      gatewayRuntime: true,
+      sandboxDriver: sandbox,
+    }),
     {
       async ensureNamespace(namespace: Namespace) {
         return { namespaceId: namespace.id, namespaceReady: true };

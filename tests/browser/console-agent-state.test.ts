@@ -1570,7 +1570,7 @@ test("Settings distinguishes the configured Strands Box Proxy from its revision 
 });
 
 // Settle all the Installation reads on Settings before revoking the administrator. A pending
-// template, OAuth client, or Driver configuration read would exercise a different race.
+// template, OAuth client, SCIM, or Driver configuration read would exercise a different race.
 async function waitForDriverConfigurations(page: Page) {
   await page.getByText(/^Inspect startup values accepted by the selected Drivers\./).waitFor();
   await waitForIdleFetches(page);
@@ -1582,6 +1582,7 @@ test("Installation-administration reads after a revoke are refused and audited o
   const url = "https://metrics.example.test/d/operations";
   const fixture = await createConsoleAppFixture(t, {
     observabilityUrl: url,
+    publicOrigin: true,
     dedicatedModelDelivery: () => "direct" as const,
   });
   await fixture.bootstrap();
@@ -1606,7 +1607,7 @@ test("Installation-administration reads after a revoke are refused and audited o
   const adminDenials = () =>
     authorizationDenials(
       fixture.auditSink,
-      /^openclaw\.(observability|backends|iam|installation|connection_templates|oauth_clients)\./,
+      /^openclaw\.(observability|backends|iam|installation|auth\.scim|connection_templates|oauth_clients)\./,
     );
   const settingsUrl = `${fixture.origin}/console/settings?namespace=${namespace.id}`;
   const agentUrl = String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -1628,6 +1629,10 @@ test("Installation-administration reads after a revoke are refused and audited o
       await page.goto(settingsUrl);
       await page.getByRole("heading", { name: "Signed-in account" }).waitFor();
       await waitForIdleFetches(page);
+      assert.equal(
+        await page.getByRole("heading", { name: "Directory provisioning (SCIM)" }).count(),
+        0,
+      );
       assert.equal(await driverSchemas.count(), 0);
       assert.equal(await page.getByRole("alert").count(), 0);
     },

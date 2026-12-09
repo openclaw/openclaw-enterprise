@@ -52,6 +52,7 @@ test("secret-driver-startup constructs the bundled KubernetesSecretDriver from I
   const drivers = await loadInstallationFile(t, installation());
   assert.ok(drivers);
 
+  assert.ok(drivers.installation.drivers.secret);
   const { definition, ...selection } = drivers.installation.drivers.secret;
   assert.equal(definition, KubernetesSecretDriver);
   assert.deepEqual(selection, {
@@ -76,10 +77,19 @@ test("secret-driver-startup constructs the bundled KubernetesSecretDriver from I
   );
 });
 
-test("secret-driver-startup requires one bundled SecretDriver selection and validates its configuration", async (t) => {
+test("secret-driver-startup requires storage for OCC and validates the selected SecretDriver", async (t) => {
   const missing = installation();
   Reflect.deleteProperty(missing.drivers, "secret");
   await assert.rejects(loadInstallationFile(t, missing), /drivers\.secret/);
+
+  const occ = createCredentialProxyInstallationConfiguration();
+  Reflect.deleteProperty(occ.drivers, "secret");
+  await assert.rejects(loadInstallationFile(t, occ), /drivers\.secret is required/);
+
+  await assert.rejects(
+    loadInstallationFile(t, installation(), { environment: { OCC_CHART_SECRET_STORE: "false" } }),
+    /drivers\.secret requires installation\.provisionSecretStore/,
+  );
 
   const packageSelection = installation();
   Object.assign(packageSelection.drivers.secret, { package: "@example/secret-driver" });

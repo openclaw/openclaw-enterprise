@@ -58,16 +58,18 @@ export function testPool(context, config) {
  * @param {string | undefined} migrationUrl
  * @param {RegExp} databasePattern
  * @param {string} [message]
+ * @param {string} [appUrl] Dedicated fixture URL when different from databaseUrl.
  * @returns {string}
  */
 export function disposableMigrationUrl(
   migrationUrl,
   databasePattern,
   message = "Both roles must use the same disposable PostgreSQL database.",
+  appUrl = databaseUrl,
 ) {
-  assert.ok(databaseUrl && migrationUrl, "The test needs app and migrator URLs.");
-  assert.ok(URL.canParse(databaseUrl) && URL.canParse(migrationUrl), "Invalid fixture URLs.");
-  const appTarget = new URL(databaseUrl);
+  assert.ok(appUrl && migrationUrl, "The test needs app and migrator URLs.");
+  assert.ok(URL.canParse(appUrl) && URL.canParse(migrationUrl), "Invalid fixture URLs.");
+  const appTarget = new URL(appUrl);
   const migratorTarget = new URL(migrationUrl);
   assert.ok(
     [appTarget, migratorTarget].every(

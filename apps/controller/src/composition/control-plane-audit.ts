@@ -1,9 +1,11 @@
 import { NativeIAMDriver } from "@openclaw-enterprise/iam";
+import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import type { Pool } from "pg";
-import type {
-  AgentAuditState,
-  PlatformUnitOfWork,
-  PostgresPlatformState,
+import {
+  AgentAuditDisclosureUnavailableError,
+  type AgentAuditState,
+  type PlatformUnitOfWork,
+  type PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 
 interface ChartRuntimeAudit {
@@ -58,8 +60,43 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
 
 export function postgresAgentAuditState(
   state: PostgresPlatformState,
+  requireDisclosureReceipt = false,
 ): AgentAuditState<PlatformUnitOfWork> {
   return {
+    async recordDisclosure(unit, event) {
+      if (!requireDisclosureReceipt) {
+        return unit.audit.append(event);
+      }
+      try {
+        await state.appendAuditReceipt(unit, event);
+      } catch {
+        throw new AgentAuditDisclosureUnavailableError();
+      }
+    },
+    deliveryHealth: () => state.auditDelivery.health(),
+    metadataRetention: (unit, installationId) =>
+      state.auditPolicy(unit).metadataRetention(installationId),
+    storageUsage: (unit, installationId) => state.auditPolicy(unit).storageUsage(installationId),
+    reportPolicyObservationFailure: (outcome) =>
+      outcome === "lost"
+        ? state.auditDelivery.recordLoss("AUDIT_POLICY_OBSERVATION_INVALID")
+        : state.auditDelivery.recordUnconfirmed("AUDIT_POLICY_OBSERVATION_UNCONFIRMED"),
+    observeContent: (event, items, secret) => state.captureObserver.observe(event, items, secret),
+    reportContentObservationFailure: () =>
+      state.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE"),
+    captureMaximum: (namespaceId) => state.captureObserver.maximum(namespaceId),
+    prewarm: async (installationId) => {
+      state.startAuditLifecycle();
+      await state.captureObserver.start(installationId);
+    },
+    stopRefresh: () => {
+      state.captureObserver.stop();
+      state.stopAuditLifecycle();
+    },
+    wakeLifecycle: () => state.wakeAuditLifecycle(),
+    rememberInstallation: (record) => state.captureObserver.rememberInstallation(record),
+    rememberNamespace: (namespaceId, policy) =>
+      state.captureObserver.rememberNamespace(namespaceId, policy),
     supportsAuthorization: (current, driver, authorize) =>
       current === state && NativeIAMDriver.usesStateForAuthorization(driver, authorize, state),
     transact: (installationId, work) =>
@@ -67,12 +104,33 @@ export function postgresAgentAuditState(
         await state.boundAgentAuditTransaction(unit);
         return work(unit);
       }),
-    holdResource: (unit, installationId, namespaceId, agentId) =>
-      state.holdAgentAuditResource(unit, installationId, namespaceId, agentId),
+    holdNamespace: (unit, namespaceId) => state.auditPolicy(unit).holdNamespace(namespaceId),
+    installationPolicy: (unit, installationId) =>
+      state.auditPolicy(unit).installation(installationId),
+    saveInstallationPolicy: (unit, installationId, actorId, policy) =>
+      state.auditPolicy(unit).saveInstallation(installationId, actorId, policy),
+    namespacePolicy: (unit, installationId, namespaceId) =>
+      state.auditPolicy(unit).namespace(installationId, namespaceId),
+    saveNamespacePolicy: (unit, installationId, namespaceId, actorId, policy) =>
+      state.auditPolicy(unit).saveNamespace(installationId, namespaceId, actorId, policy),
+    holdResource: (unit, installationId, namespaceId, agentId, mode) =>
+      state.holdAgentAuditResource(unit, installationId, namespaceId, agentId, mode),
+    historyCoverage: (unit, namespaceId, agentId) =>
+      state.agentAuditHistoryCoverage(unit, namespaceId, agentId),
+    deletedAgent: (unit, namespaceId, agentId) =>
+      state.findDeletedAgentAudit(unit, namespaceId, agentId),
+    deletedAgents: (unit, namespaceId, after, limit) =>
+      state.listDeletedAgentAudit(unit, namespaceId, after, limit),
     list: (unit, namespaceId, agentId, selection) =>
       state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection),
+    findContent: (unit, namespaceId, agentId, auditEventId, ref) =>
+      state.findAgentAuditContent(unit, namespaceId, agentId, auditEventId, ref),
     findMessageLink: (unit, namespaceId, agentId, auditEventId) =>
       state.findAgentAuditMessageLink(unit, namespaceId, agentId, auditEventId),
+    requestDeletion: (unit, namespaceId, agentId, actorId) =>
+      state.requestAgentAuditDeletion(unit, namespaceId, agentId, actorId),
+    deletionStatus: (unit, namespaceId, agentId) =>
+      state.agentAuditDeletionStatus(unit, namespaceId, agentId),
   };
 }
 
@@ -80,13 +138,58 @@ export function controlPlaneAuditEnabled(
   mode: "development" | "production",
   value: string | undefined,
 ): boolean {
+  return auditBoolean("OCC_CONTROL_PLANE_AUDIT_ENABLED", value, mode === "development");
+}
+
+export function apiAuditSettings(
+  mode: "development" | "production",
+  env: Readonly<NodeJS.ProcessEnv>,
+) {
+  return {
+    controlPlaneAuditEnabled: controlPlaneAuditEnabled(mode, env.OCC_CONTROL_PLANE_AUDIT_ENABLED),
+    requireDisclosureReceipt: auditBoolean(
+      "OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT",
+      env.OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT,
+      false,
+    ),
+  };
+}
+
+export function resolveAuditContentSecret(
+  env: Readonly<NodeJS.ProcessEnv>,
+  fallbackAuthSecret: string,
+): AuditContentSecret {
+  const configured = env.OCC_AUDIT_CONTENT_SECRET;
+  const primary = configured === undefined ? fallbackAuthSecret : configured;
+  if (configured !== undefined && Buffer.byteLength(primary) < 32) {
+    throw new Error("OCC_AUDIT_CONTENT_SECRET must contain at least 32 bytes of secret material.");
+  }
+  const rawPrevious = env.OCC_AUDIT_CONTENT_PREVIOUS_SECRETS;
+  if (rawPrevious === undefined || rawPrevious.trim().length === 0) {
+    return primary;
+  }
+  const previous = rawPrevious
+    .split(/[\r\n,]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  for (const entry of previous) {
+    if (Buffer.byteLength(entry) < 32) {
+      throw new Error(
+        "Each entry in OCC_AUDIT_CONTENT_PREVIOUS_SECRETS must contain at least 32 bytes of secret material.",
+      );
+    }
+  }
+  return previous.length > 0 ? { primary, previous } : primary;
+}
+
+function auditBoolean(name: string, value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) {
-    return mode === "development";
+    return fallback;
   }
   if (value === "true" || value === "false") {
     return value === "true";
   }
-  throw new Error("OCC_CONTROL_PLANE_AUDIT_ENABLED must be true or false.");
+  throw new Error(`${name} must be true or false.`);
 }
 
 export class OpenShellAuditPoolSizeError extends Error {
