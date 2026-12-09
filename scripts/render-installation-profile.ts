@@ -2617,7 +2617,7 @@ function buildRendered(
     );
     if (signIn.passwordSignIn === "recovery-only") {
       diagnostics.prerequisites.push(
-        "A Google or OIDC identity attached to every ordinary account before the helm upgrade that renders passwordSignIn: recovery-only; accounts without one cannot sign in until an administrator attaches it.",
+        "Attach a Google or OIDC identity to each manually managed ordinary account before the helm upgrade that renders passwordSignIn: recovery-only; otherwise, that account cannot sign in until an administrator attaches one. For SCIM provisioning, verify the recovery administrator's password sign-in after that upgrade, then enable SCIM and provision ordinary users.",
       );
     }
   }

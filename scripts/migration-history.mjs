@@ -275,6 +275,15 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubActionsRepositoryReads";
   }
   if (count === 132 && completedCount > 132) {
+    return "preScimDirectory";
+  }
+  if (count === 133 && completedCount > 133) {
+    return "preScimGroupOwnership";
+  }
+  if (count === 134 && completedCount > 134) {
+    return "prePullRequestCreationAnyExecutable";
+  }
+  if (count === 135 && completedCount > 135) {
     return "preAuditArchive";
   }
   if (count === completedCount) {

@@ -511,7 +511,7 @@ async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey) {
     "}",
     ...(modelSourceType === "codex-pat"
       ? [
-          'const auth = JSON.parse(fs.readFileSync("/sandbox/.openclaw-runtime/home/.codex/auth.json", "utf8"));',
+          'const auth = JSON.parse(fs.readFileSync("/opt/oce/managed/private/home/.codex/auth.json", "utf8"));',
           'if (digest(auth.personal_access_token ?? "") === keyDigest) leaked = true;',
           'values.push(auth.personal_access_token ?? "");',
         ]
@@ -2487,16 +2487,16 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     gateway.getProvider(topology.placement, name, AbortSignal.timeout(10_000));
   const attached = await readSandbox();
   assert.ok(attached?.id && attached.mainProcessInstanceId);
-  // The Harness installs its runtime files through a revision-owned Provider. The model
+  // The Harness installs its runtime files through an Agent-owned Provider. The model
   // binding attaches a separate Source-owned delivery copy. Enumeration order is immaterial.
-  const runtimeName = `oce-runtime-${hash(revision.id, 16)}`;
+  const runtimeName = `oce-runtime-${hash(agentId, 24)}`;
   const modelName = openShellProviderName(sourceId);
   assert.deepEqual(attached.spec?.providers?.toSorted(), [runtimeName, modelName].toSorted());
   const runtime = await readProvider(runtimeName);
   assert.ok(runtime?.id);
   assert.equal(runtime.labels["openclaw.dev/namespace-id"], namespaceId);
   assert.equal(runtime.labels["openclaw.dev/agent-id"], agentId);
-  assert.equal(runtime.labels["openclaw.dev/revision-id"], revision.id);
+  assert.equal(runtime.config.oce_revision_id, revision.id);
 
   // Retry delivery on this revision, then update the static credential through its
   // write-only API. The running Harness must continue to serve authenticated turns.
@@ -4110,7 +4110,7 @@ export async function waitForReplacementActivation(
 
 async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, testContext) {
   // Suspending the upstream Sandbox removes its Pod while retaining the provider resource.
-  // Replacement must still discover and retire that Sandbox without relying on Pod observation.
+  // Stop must still find the retained Sandbox without relying on Pod observation.
   await kubectl(
     "patch",
     "sandbox",
@@ -4159,7 +4159,11 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
   assert.deepEqual(await revisions(), before, "Rejected replacement must not admit a revision.");
   assert.equal(original.data.activeRevisionId, topology.revision.id);
   assert.equal(original.data.desiredRuntimeState, "running");
-  const retained = await resource("sandbox", topology.sandbox.metadata.name, topology.placement);
+  const retained = await resource(
+    "sandbox",
+    topology.sandbox.metadata.name,
+    topology.harnessNamespace,
+  );
   assert.equal(retained.metadata.uid, suspendedSandbox.metadata.uid);
   assert.equal(retained.spec.operatingMode, "Suspended");
   const stop = await topology.request(
@@ -4167,7 +4171,7 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
     path + "/stop?expectedActiveRevisionId=" + topology.revision.id,
   );
   assert.equal(stop.status, 202, JSON.stringify(stop.error));
-  await waitFor("the suspended Sandbox to be retired and the Agent to stop", async () => {
+  await waitFor("the retained Sandbox and Agent to stop", async () => {
     const observed = await topology.request("GET", path);
     assert.equal(observed.status, 200);
     if (
@@ -4176,12 +4180,18 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
     ) {
       return undefined;
     }
-    const old = await fixture.maybeResource(
-      "sandbox",
-      topology.sandbox.metadata.name,
-      topology.placement,
-    );
-    return old === undefined ? true : undefined;
+    // Stop preserves the managed Sandbox. Check its phase and revision with its owner.
+    const sandbox = await topology
+      .gatewayClient()
+      .getSandbox(
+        { workspace: topology.placement, name: topology.providerSandboxName },
+        AbortSignal.timeout(10_000),
+      );
+    if (sandbox?.phase !== "SANDBOX_PHASE_STOPPED" && sandbox?.phase !== 7) {
+      return undefined;
+    }
+    assert.equal(sandbox.annotations["openclaw.dev/revision-id"], topology.revision.id);
+    return true;
   });
 
   const redeployed = await redeployOpenShellReplacement(topology, true, (response) =>
@@ -5119,7 +5129,9 @@ export function registerGatewayToolPolicyTest() {
           agentPath,
           revisionId: redeployed.data.id,
           workerEvents: topology.workerEvents,
-          checkDeploymentBeforeActivation: true,
+          // Enrollment can replace a ready Gateway after the active revision is published.
+          // Connect only after reconciliation finishes, before sending the single cron.run.
+          requireDeploymentSuccess: true,
           reportDeploymentStatusOnTimeout: true,
         });
       } catch (error) {
