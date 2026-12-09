@@ -1095,14 +1095,14 @@ export async function createPluginDriverRealFixture(
     return serviceAccount;
   }
 
-  async function deployAndWait(agent: AgentSelection) {
+  async function deployAndWait(agent: AgentSelection, deploy = request) {
     let gatewayPassword = gatewayPasswords.get(agent.id);
     if (gatewayPassword === undefined) {
       gatewayPassword = await provisionAgentTransportSecret(directory, tenantNamespace, agent.id);
       gatewayPasswords.set(agent.id, gatewayPassword);
     }
     const revision = responseData(
-      await request("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`, {
+      await deploy("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`, {
         development: true,
       }),
       202,

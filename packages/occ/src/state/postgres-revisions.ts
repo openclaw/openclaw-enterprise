@@ -109,7 +109,8 @@ function revisionSummaryFromRow(row: PostgresRow): Readonly<AgentRevisionSummary
   return immutableCopy({
     ...metadata,
     configurationId: text(row, "configuration_id"),
-    platformDrivers: row.platform_drivers as string[],
+    ...(Array.isArray(row.platform_drivers) &&
+      row.platform_drivers.length > 0 && { platformDrivers: row.platform_drivers as string[] }),
     configurationGeneration,
     ...(networkProxy === undefined ? {} : { networkProxy }),
     harness: {

@@ -60,6 +60,7 @@ jobs:
       openshell: ${{ steps.selection.outputs.openshell }}
       installation: ${{ steps.selection.outputs.installation }}
       qa: ${{ steps.selection.outputs.qa }}
+      platform: ${{ steps.selection.outputs.platform }}
       full-advisory: ${{ steps.selection.outputs.full-advisory }}
       oidc: ${{ steps.selection.outputs.oidc }}
       oidc-file: ${{ steps.selection.outputs.oidc-file }}
@@ -138,6 +139,7 @@ jobs:
             installation: select('dev-up-k3d', installationFiles),
             qa,
           };
+          let platform = full;
           let oidc = full;
           let oidcFile = '';
           const testFile = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? (event.inputs?.test_file ?? '') : '';
@@ -148,6 +150,7 @@ jobs:
               ...groups,
               // All planned QA profiles run this same file with different scenarios.
               qa: select('qa-matrix', ['tests/integration/qa-matrix-real.test.mjs']),
+              platform: select('k3d-model', ['tests/integration/platform-driver-real.test.ts']),
               oidc: select('gateway-routing'),
             };
             const matches = Object.entries(candidates).flatMap(([group, rows]) =>
@@ -158,6 +161,7 @@ jobs:
             groups.openshell = group === 'openshell' ? groups.openshell.filter((row) => row.file === file) : [];
             groups.installation = group === 'installation' ? groups.installation.filter((row) => row.file === file) : [];
             groups.qa = group === 'qa' ? qa : [];
+            platform = group === 'platform';
             oidc = group === 'oidc';
             if (oidc) oidcFile = file;
           }
@@ -180,6 +184,7 @@ jobs:
           for (const [name, include] of Object.entries(groups)) {
             appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${include.length > 0}\n${name}-matrix=${JSON.stringify({ include })}\n`);
           }
+          appendFileSync(process.env.GITHUB_OUTPUT, `platform=${platform}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `full-advisory=${full && !hasFileFilter}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `oidc=${oidc}\nfocused=${focused}\n`);
           if (oidcFile) {
@@ -222,7 +227,7 @@ jobs:
   platform-driver:
     name: Platform Driver (Kubernetes / Codex)
     needs: eligibility
-    if: needs.eligibility.outputs.qa == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-qa'))
+    if: needs.eligibility.outputs.platform == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 90
     environment: integration-qa-pr

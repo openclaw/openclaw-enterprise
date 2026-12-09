@@ -19,6 +19,7 @@ const schema = Type.Object(
   {
     images: strings,
     configMaps: strings,
+    apiServerAudiences: strings,
     tokenAudiences: strings,
     maxTokenLifetimeSeconds: Type.Optional(Type.Integer({ minimum: 600, maximum: 86400 })),
     destinations: Type.Optional(Type.Array(NetworkDestinationRuleSchema)),
@@ -92,6 +93,19 @@ export class KubernetesPlatformSandbox implements SandboxDriver {
   constructor(policy: unknown) {
     if (!Check(schema, policy)) {
       denied();
+    }
+    // Kubernetes discovery does not publish the full --api-audiences list.
+    // Broker projection requires the operator to declare all API audiences.
+    if (
+      policy.tokenAudiences?.length &&
+      (!policy.apiServerAudiences?.length ||
+        policy.apiServerAudiences.some(
+          (audience) => !audience.trim() || policy.tokenAudiences!.includes(audience),
+        ))
+    ) {
+      throw new Error(
+        "Declare all API server audiences separately from Platform broker audiences.",
+      );
     }
     this.policy = immutableCopy(policy);
   }

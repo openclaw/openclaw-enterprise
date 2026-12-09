@@ -57,7 +57,7 @@ export function clientRepositoryAssignment(access: Agent["repositoryAccess"]) {
 
 function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
   if ("configurationReadError" in agent) {
-    return { ...agent };
+    return { ...agent, platformDrivers: agent.platformDrivers ?? [] };
   }
   return {
     sandboxPolicyEditing: agent.sandboxPolicyEditing === true,

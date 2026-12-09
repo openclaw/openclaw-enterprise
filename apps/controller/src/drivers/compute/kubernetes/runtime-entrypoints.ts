@@ -1542,7 +1542,7 @@ function openClawPluginConfiguration(runtime, failures = [], base) {
     ).configuration;
   }
   if (runtime.manifest?.kind === "codex") {
-    return pluginRuntimeTranslator.codexOpenClawConfiguration(
+    ${includeWorkspaceProbeTransport ? "const overlay =" : "return"} pluginRuntimeTranslator.codexOpenClawConfiguration(
       runtime.manifest.selections ?? {},
       failures,
       {
@@ -1550,7 +1550,15 @@ function openClawPluginConfiguration(runtime, failures = [], base) {
         dedicatedCodex: process.env.APP_SERVER_URL !== undefined,
         baseProxyEnabled: base?.plugins?.entries?.codex?.config?.appServer?.networkProxy?.enabled === true,
       },
-    );
+    );${
+      includeWorkspaceProbeTransport
+        ? `
+    if (process.env.APP_SERVER_URL !== undefined && runtime.manifest.platformReadOnlyPaths?.length) {
+      overlay.plugins.entries.codex.config.appServer.networkProxy.readOnlyPaths.push(...runtime.manifest.platformReadOnlyPaths);
+    }
+    return overlay;`
+        : ""
+    }
   }
   return undefined;
 }

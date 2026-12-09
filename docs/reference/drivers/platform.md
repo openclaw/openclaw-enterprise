@@ -134,8 +134,13 @@ without removing assignments. A revision reports IDs in Installation order.
   manifest requests ports for those exact destinations. Native NetworkPolicy
   grants access to the whole Harness Pod. DNS destinations fail admission.
   Codex command permissions can restrict access further.
-- Allow broker audiences in `platformPolicy.tokenAudiences`. Never include an
-  API server or control plane audience. Set `maxTokenLifetimeSeconds` if the
+- Declare every Kubernetes API audience in `platformPolicy.apiServerAudiences`,
+  including custom audiences. Then allow broker audiences in
+  `platformPolicy.tokenAudiences`. The lists must be disjoint. Kubernetes
+  discovery does not expose the complete API audience list. Check the API
+  server configuration and update both controllers before changing it.
+  An omitted API audience could make a broker token usable at the API server.
+  The active OCE projection audience is also forbidden. Set `maxTokenLifetimeSeconds` if the
   default of 3600 seconds is unsuitable. A projected volume contains exactly
   one `serviceAccountToken` with `audience`, `expirationSeconds` and a relative
   `path`. Mount it read-only in one sidecar. Reopen the file on each use.

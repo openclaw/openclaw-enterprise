@@ -83,8 +83,19 @@ test("private projections cannot be redirected or shared across consumers", () =
 test("combined Harness inputs and targets must fit the Installation ceiling", () => {
   const sandbox = new KubernetesPlatformSandbox({
     images: [image],
+    apiServerAudiences: ["cluster-api"],
     tokenAudiences: ["test-broker"],
   });
+  for (const apiServerAudiences of [undefined, [], ["cluster-api", "other-api"]]) {
+    assert.throws(
+      () =>
+        new KubernetesPlatformSandbox({
+          ...(apiServerAudiences && { apiServerAudiences }),
+          tokenAudiences: ["cluster-api"],
+        }),
+      /Declare all API server audiences/,
+    );
+  }
   const manifest = validateManifest(valid);
   sandbox.validate(dedicated, [manifest]);
   assert.throws(

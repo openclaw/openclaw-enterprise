@@ -90,6 +90,8 @@ function agentMetadataFromRow(row: PostgresRow): Readonly<AgentMetadata> {
     backendId: row.backend_id === null ? null : text(row, "backend_id"),
     executionMode: text(row, "execution_mode") as Agent["executionMode"],
     gatewayManagedMode: boolean(row, "gateway_managed_mode"),
+    ...(Array.isArray(row.platform_drivers) &&
+      row.platform_drivers.length > 0 && { platformDrivers: row.platform_drivers as string[] }),
     sandboxPolicyEditing: row.sandbox_policy_editing === true,
 
     servicePrincipalId: text(row, "service_principal_id"),
@@ -97,7 +99,7 @@ function agentMetadataFromRow(row: PostgresRow): Readonly<AgentMetadata> {
     desiredRuntimeState,
     status: text(row, "status") as Agent["status"],
     createdAt: timestamp(row, "created_at"),
-  } satisfies AgentMetadata & Record<string, string | number | boolean | null | undefined>);
+  } satisfies AgentMetadata);
 }
 
 function agentCredentialSourcesFromJson(
@@ -181,7 +183,6 @@ function agentFromRow(row: PostgresRow, metadata = agentMetadataFromRow(row)): R
     ...(plugins === undefined ? {} : { plugins }),
     ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
     ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
-    platformDrivers: row.platform_drivers as string[],
     ...(networkProxy === undefined ? {} : { networkProxy }),
     harnessAuth,
     ...(credentialSources === undefined ? {} : { credentialSources }),

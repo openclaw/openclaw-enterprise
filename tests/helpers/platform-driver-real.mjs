@@ -76,7 +76,7 @@ export async function verifyPlatformDriver(t) {
   await k("wait", "-n", ns, "pod/broker", "--for=condition=Ready", "--timeout=90s");
   const broker = (...args) => k("exec", "-n", ns, "broker", "--", ...args);
   const ip = (await k("get", "pod", "broker", "-n", ns, "-o", "jsonpath={.status.podIP}")).trim();
-  const status = async () => JSON.parse(await broker("cat", "/tmp/status"));
+  const status = async () => JSON.parse(await broker("curl", "-fsS", "http://127.0.0.1:9080/"));
   const destinations = [{ destination: { kind: "ip", address: ip }, ports: [8443, 8080] }];
   const mount = (name, mountPath, readOnly = true) => ({ name, mountPath, readOnly });
   const config = { name: "config", configMap: { name: "platform-test" } };
@@ -189,6 +189,7 @@ export async function verifyPlatformDriver(t) {
         images: [image],
         configMaps: ["platform-test"],
         destinations,
+        apiServerAudiences: ["https://kubernetes.default.svc.cluster.local", "k3s"],
         tokenAudiences: ["test-platform-broker"],
       },
     },
@@ -200,7 +201,7 @@ export async function verifyPlatformDriver(t) {
     immutable: true,
     metadata: { name: "platform-test", namespace: tenant },
     data: {
-      ca: await broker("cat", "/tmp/ca"),
+      ca: await broker("cat", "/tmp/broker/ca"),
       "renew.mjs": await source("renew"),
       marker: "approved",
     },
@@ -222,7 +223,7 @@ export async function verifyPlatformDriver(t) {
     broker(
       "node",
       "-e",
-      "require('fs').writeFileSync('/tmp/settings',process.argv[1])",
+      "const fs=require('fs');fs.writeFileSync('/tmp/broker/next',process.argv[1],{mode:0o600});fs.renameSync('/tmp/broker/next','/tmp/broker/settings')",
       JSON.stringify({
         mode,
         agent: a.id,
@@ -477,6 +478,7 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
   const iam = "/namespaces/" + f.namespaceId + "/iam";
   // Grant the deployer only ordinary Agent, Configuration and model Source
   // rights. It must still be refused an import after it gains both reads.
+  let deployBinding;
   for (const [resourceKind, resourceId, actions] of [
     ["agent", a.id, ["deploy", "read"]],
     ["namespace", f.namespaceId, ["read"]],
@@ -489,7 +491,7 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
       { permissions: actions.map((action) => ({ resourceKind, action })) },
       201,
     );
-    await api(
+    const binding = await api(
       "POST",
       iam + "/access-bindings",
       {
@@ -501,6 +503,9 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
       },
       201,
     );
+    if (resourceKind === "agent") {
+      deployBinding = binding.id;
+    }
   }
   const scoped = async (method, url, body, status = 200) => {
     const result = await f.requestAs(key.key)(method, url, body);
@@ -554,7 +559,7 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
     file: replacement.toString("base64"),
   });
   await until("withdrawn candidate drained", async () => !(await pods(a)).length);
-  await f.deployAndWait(a);
+  await f.deployAndWait(a, f.requestAs(key.key));
   const pod = (await pods(a))[0];
   await shell(
     pod,
@@ -576,9 +581,10 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
   assert.ok(actual === createHash("sha256").update(replacement).digest("hex"));
   await f.stopWorker();
   await api("DELETE", credential, { expectedVersion: version }, 409);
-  await api("DELETE", credential, { expectedVersion: rotated.version });
-  await select(a, []);
-  // Removing the hook owner after withdrawal must block release completion.
+  assert.ok(deployBinding);
+  await api("DELETE", iam + "/access-bindings/" + deployBinding, undefined, 204);
+  // Loss of deploy authority withdraws a serving revision while its assignment
+  // is current. A missing hook owner blocks only release completion.
   // Restore it on a fresh Worker and let the durable cleanup retry.
   await f.restartWorker(registrations.filter((d) => d.id !== "imported"));
   await until(
@@ -591,6 +597,9 @@ async function verifyImports({ create, f, api, path, select, pods, shell, until,
         )
       ).rows.length,
   );
+  assert.deepEqual(await api("GET", credential), rotated);
+  await api("DELETE", credential, { expectedVersion: rotated.version });
+  await select(a, []);
   await f.stopWorker();
   await f.restartWorker();
   const successor = await f.deployAndWait(a);

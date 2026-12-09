@@ -4067,7 +4067,7 @@ function repositories(
               development,
               configurationId,
               configurationGeneration,
-              platformDrivers: platform?.map((d) => d.id) ?? [],
+              ...(platform?.length && { platformDrivers: platform.map((d) => d.id) }),
               ...(networkProxy === undefined ? {} : { networkProxy }),
               harness,
               createdAt,

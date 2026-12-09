@@ -898,6 +898,7 @@ export async function prepareNamespaceLifecycle(
     const list = checkedInjectedBody(revisions, 200, AgentRevisionListResponse);
     // The list returns summaries, newest first, on one page.
     const summary = (revision: AgentRevisionWire) => ({
+      platformDrivers: revision.platformDrivers,
       id: revision.id,
       namespaceId: revision.namespaceId,
       agentId: revision.agentId,
