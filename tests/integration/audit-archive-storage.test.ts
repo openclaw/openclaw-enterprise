@@ -307,7 +307,11 @@ test("the archive render has no hooks, reads only the publication guard and matc
     [enabled, false, []],
     [publishing, false, []],
     // An upgrade that does not keep publication on reads the live StatefulSet's annotation.
-    [enabled, true, ["/apis/apps/v1", `/apis/apps/v1/namespaces/openclaw-system/statefulsets/${archiveName}`]],
+    [
+      enabled,
+      true,
+      ["/apis/apps/v1", `/apis/apps/v1/namespaces/openclaw-system/statefulsets/${archiveName}`],
+    ],
     [publishing, true, []],
   ] as const) {
     const { plain, live, requests } = await renderWithCluster(values, isUpgrade);
@@ -318,9 +322,7 @@ test("the archive render has no hooks, reads only the publication guard and matc
         ...new Set(
           requests.filter(
             (path) =>
-              !/^\/apis\/batch\/v1(\/namespaces\/openclaw-system\/jobs\/oce-[a-z]+)?$/u.test(
-                path,
-              ),
+              !/^\/apis\/batch\/v1(\/namespaces\/openclaw-system\/jobs\/oce-[a-z]+)?$/u.test(path),
           ),
         ),
       ],
