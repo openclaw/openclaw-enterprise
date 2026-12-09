@@ -8,7 +8,7 @@ author: stevenlee-oai
 
 - **ID:** RFC-20261126-native-github-pr-publication
 - **Created:** 2026-11-26
-- **Last updated:** 2026-12-06
+- **Last updated:** 2026-12-09
 - **Related:** [Credential Design 1.0](20261124-credential-design-1-0/index.md), [repository network policy](20261119-repository-network-policy.md)
 
 ## Summary
@@ -43,7 +43,7 @@ OCC freezes the exact network and credential-injection matches at admission. The
 
 The Agent uses stock `gh api` for the REST operation and the managed Supervisor trust bundle for TLS. Dedicated Codex already projects the binding's inert `GITHUB_TOKEN`, which `gh` accepts. Dedicated OpenClaw can pass the same placeholder from its trusted worker data as `GH_TOKEN` for one command. Credential Proxy substitutes the current installation token from the same Source and Provider used by Git. The token remains in the Proxy. This proposal covers one REST operation.
 
-For Dedicated Codex and Dedicated OpenClaw, the managed Repository skill explains the `gh api` command and payload. The same skill also supports issue creation and repository reads. An Agent can have the skill and still lack the saved rule to create a pull request.
+For Dedicated Codex and Dedicated OpenClaw, the managed Repository skill explains the `gh api` command and payload. The same skill also supports issue creation, repository reads, and GitHub Actions log and artifact downloads. An Agent can have the skill and still lack the saved rule to create a pull request.
 
 Stock OpenShell can inject the installation token on matching plaintext HTTP on port 443. This temporary exception is accepted for this exact publication route. `gh` uses verified HTTPS in the supported flow. Track its removal against native TLS-only enforcement. Qualify the selected Proxy against the exact route before enabling it on that pair.
 
@@ -51,7 +51,7 @@ GitHub interprets the request body. This operation also accepts an `issue` field
 
 ## Amendment: every process can create pull requests (2026-12-06)
 
-The route above was first bound to `/usr/local/bin/gh`. That binding is removed. Any process in the Sandbox can already run `gh`, and the executable match included its descendants, so the binding did not limit which code could create a pull request. The Sandbox is the credential boundary. New revisions render the route for every process (`/**`). The method, path, Write grant, `pull_requests:write`, Namespace API limits, and Source-wide Read coverage rules are unchanged.
+The route above was first bound to `/usr/local/bin/gh`. That binding is removed. Any process in the Sandbox can already run `gh`, and the executable match included its descendants, so the binding did not limit which code could create a pull request. The Sandbox is the credential boundary. New OpenShell revisions render the pull request creation route for every process (`/**`); whole-Agent Sandboxes such as [Strands Box](20261118-strands-box/strands-box-agent-policy.md) continue to use `subject: "agent"`. The method, path, Write grant, `pull_requests:write`, Namespace API limits, and Source-wide Read coverage rules are unchanged, and other OpenShell repository routes with their own executable bindings (such as GitHub Actions downloads and public metadata) keep them.
 
 A revision admitted earlier with the `gh` rule keeps that rule. It deploys, renews, and withdraws as admitted until a new revision replaces it, and the new revision uses the `/**` form. A forward migration lets the PostgreSQL validator accept the `/**` form on OpenShell. The validator keeps accepting the retained `gh` form and still refuses any other single executable.
 
