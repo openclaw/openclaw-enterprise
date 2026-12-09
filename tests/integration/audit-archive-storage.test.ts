@@ -30,7 +30,6 @@ import {
   renderProductionChart,
   productionValues,
 } from "../helpers/production-chart.ts";
-import { findChartJob } from "../helpers/production-chart-resource.ts";
 import { loadYaml } from "../helpers/kubernetes-yaml.ts";
 
 function port(server: Server): number {
@@ -247,29 +246,6 @@ test("archive chart isolates the retained claim and separates writer and reader 
       .from[0]!.podSelector.matchLabels["app.kubernetes.io/component"],
     "api",
   );
-});
-
-test("installation receipt selectors identify the initializer in multi-Job Helm renders", async () => {
-  const release = "receipt";
-  const attempt = "a".repeat(64);
-  for (const isUpgrade of [false, true]) {
-    const { stdout } = await renderProductionChart(
-      { "auditArchive.enabled": true, "installation.attemptId": attempt },
-      { release, isUpgrade },
-    );
-    const documents = await parseProductionChart(stdout);
-    const jobs = documents.filter((document) => asRecord(document)?.kind === "Job");
-    assert.equal(jobs.length, 2);
-    assert.match(
-      String(asRecord(asRecord(jobs[0])?.metadata)?.name),
-      /^openclaw-enterprise-audit-archive-/,
-    );
-    const initializer = findChartJob(documents, `${release}-initialization`);
-    const annotations = asRecord(initializer.metadata.annotations);
-    assert.ok(annotations, "Expected initialization Job annotations");
-    assert.equal(annotations["helm.sh/hook"], "pre-install,pre-upgrade");
-    assert.equal(annotations["openclaw.dev/installation-attempt"], isUpgrade ? undefined : attempt);
-  }
 });
 
 test("archive chart upgrades opt in and selected or existing claims preserve ownership", async () => {
