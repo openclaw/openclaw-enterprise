@@ -349,16 +349,7 @@ install_browser_dependencies() {
     fi
     # Installing a second Chromium and its dependencies does not prepare a host browser.
     if [[ -z "${OCC_TEST_BROWSER_EXECUTABLE:-}" ]]; then
-      # On disposable Blacksmith runners, APT retries a dead regional mirror
-      # for every index and package. Use the configured fallback when needed.
-      local mirrors=/etc/apt/blacksmith-ubuntu-mirrors.txt
-      if [[ "${GITHUB_ACTIONS:-}" == true && -f "$mirrors" ]] &&
-        grep -Eq '^http://archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)' "$mirrors" &&
-        grep -Eq '^http://us\.archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)' "$mirrors" &&
-        ! curl -fsS --max-time 5 -o /dev/null http://us.archive.ubuntu.com/ubuntu/dists/noble/InRelease; then
-        echo "Ubuntu US mirror unavailable. Using the runner's other Ubuntu mirrors."
-        sudo -n sed -i -E '\#^http://us\.archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)#d' "$mirrors"
-      fi
+      bash "$root_dir/scripts/ci/setup-browser-apt.sh"
       local started=$SECONDS result=0
       pnpm exec playwright install --with-deps --only-shell chromium || result=$?
       if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
