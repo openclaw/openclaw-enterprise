@@ -1,7 +1,18 @@
 import { story } from "./story.ts";
 
 export const PluginsOAuthRevision = story("pluginsOAuthRevision");
-export const PluginsApiKeySource = story("pluginsApiKeySource");
+export const PluginsApiKeySource = {
+  ...story("pluginsApiKeySource"),
+  name: "Imported skills with an API key Source",
+};
+export const CodexMixed = {
+  ...story("detailCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("detailCodexMcp"),
+  name: "Remote MCP with an API key",
+};
 
 export default { title: "Pages/Agent detail" };
 

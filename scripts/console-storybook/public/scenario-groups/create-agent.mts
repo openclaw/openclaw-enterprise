@@ -11,6 +11,7 @@ import {
   tab,
 } from "../create-agent-form-data.mts";
 import {
+  codexNamespacePicker,
   importedSkillCapabilities,
   importedSkillDiscovery,
   pluginCapabilities,
@@ -604,10 +605,20 @@ export const createAgentFormScenarios = {
     actions: [...form, click("Configure plugins")],
     description: "Load this Namespace's published skills while keeping API-key authentication.",
     steps: [
-      "Load plugins, choose weekly-reports and add it. Check that the picker offers no hosted app or account controls.",
+      "Add weekly-reports. Check that the skill has no server or account controls.",
       "Choose Done and expand Plugin selections JSON to inspect the enabled release ID.",
     ],
     gap: "The Namespace catalog is simulated and no Agent is deployed.",
+  },
+  createCodexMixed: {
+    ...codexNamespacePicker("create", "mixed"),
+    group: "Pages/Create Agent",
+    path: create,
+  },
+  createCodexMcp: {
+    ...codexNamespacePicker("create", "mcp"),
+    group: "Pages/Create Agent",
+    path: create,
   },
   createPluginsRequirePatSource: {
     group: "Pages/Create Agent",

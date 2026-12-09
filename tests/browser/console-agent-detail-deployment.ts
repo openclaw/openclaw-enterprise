@@ -3260,18 +3260,18 @@ test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugi
   assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);
 });
 
-test("Agent draft browses only Namespace skills on Codex with the OCC Plugin Driver", async (t) => {
+test("Agent draft browses only Namespace plugins on Codex with the OCC Plugin Driver", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const driver = new OCCPluginDriver();
   assert.ok(fixture.controller instanceof OpenClawController);
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
-  const namespace = await fixture.createNamespace("Namespace skills on Codex", { ready: true });
+  const namespace = await fixture.createNamespace("Namespace plugins on Codex", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
     "Codex Agent",
-    nativeValues("occ-skills-codex", { harnessId: "codex" }),
+    nativeValues("occ-imports-codex", { harnessId: "codex" }),
     { executionMode: "dedicated", harnessAuth: null },
   );
   const { page } = await newPage(t, fixture);
@@ -3286,6 +3286,8 @@ test("Agent draft browses only Namespace skills on Codex with the OCC Plugin Dri
     ),
     [{ catalog: "namespace" }],
   );
+  await dialog.getByRole("button", { name: "Done" }).click();
+  assert.equal(await page.getByText(/Codex plugins need a ChatGPT login/).isVisible(), false);
 });
 
 test("Agent draft browses the curated catalog without a saved credential", async (t) => {

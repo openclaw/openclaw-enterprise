@@ -1038,7 +1038,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   const release = await fixture.platformState.read((view) =>
     view.pluginReleases.find(namespace.id, digest),
   );
-  // Retain the exact bytes and nested path the Gateway will need at the read limit.
+  // Retain the exact bytes and nested path at the supporting file size limit.
   const reference = release.skills[0].files.find(
     ({ path }) => path === "references/style/guide.txt",
   );
@@ -1048,8 +1048,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   await t.test(
     "a dedicated Codex Agent admits imported skills with an API key and only the OCC Plugin Driver",
     async () => {
-      // These releases are usable on OpenClaw. One has no skill and the other includes
-      // a binary companion without an executable bit. Neither can run on Codex.
+      // Server-only imports are eligible. A non-executable binary companion still rules out Codex.
       for (const [marketplaceEntry, review] of [
         ["remote-only", remote],
         ["portable", portable],
@@ -1072,11 +1071,17 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         body: { harnessId: "codex", catalog: "namespace" },
       });
       assert.equal(local.status, 200, JSON.stringify(local.body));
+      const remoteId = `occ-import:${remote.data.digest}`;
+      assert.deepEqual(local.data.plugins.map(({ id }) => id).sort(), [pluginId, remoteId].sort());
       assert.deepEqual(
-        local.data.plugins.map(({ id }) => id),
-        [pluginId],
+        local.data.credentialSlots
+          .map(({ pluginId, id, sources }) => [pluginId, id, sources])
+          .sort(),
+        [
+          [pluginId, "notes", []],
+          [remoteId, "remote", []],
+        ].sort(),
       );
-      assert.equal(local.data.plugins[0].policyScope, "enablement_only");
       const binary = await controller.request("POST", agents + "/plugins/details", {
         body: { harnessId: "codex", pluginId: `occ-import:${portable.data.digest}` },
       });
@@ -1113,7 +1118,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
       assert.deepEqual(capabilities.data.driver, owner);
       assert.equal(capabilities.data.hostedCredential, "api_key");
       assert.equal(capabilities.data.tools.enabled, false);
-      assert.equal(capabilities.data.credentialSlots, undefined);
+      assert.deepEqual(capabilities.data.credentialSlots, local.data.credentialSlots);
       const saved = await controller.request("POST", agent + "/plugins", {
         body: { catalog: "namespace" },
       });
@@ -1123,7 +1128,15 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         body: { pluginId },
       });
       assert.equal(details.status, 200, JSON.stringify(details.body));
-      assert.deepEqual(details.data, local.data.plugins[0]);
+      assert.deepEqual(
+        details.data,
+        local.data.plugins.find(({ id }) => id === pluginId),
+      );
+      const unconnected = await controller.request("PATCH", agent, {
+        body: { configurationId, plugins: { [remoteId]: { enabled: true } } },
+      });
+      assertApiError(unconnected, 400, "INVALID_REQUEST");
+      assert.match(unconnected.body.error.message, /Connect at least one server/);
       const server = await controller.request("PATCH", agent, {
         body: {
           configurationId,
@@ -1139,7 +1152,7 @@ test("a publisher selects a local Codex marketplace package and retains its revi
         },
       });
       assertApiError(server, 400, "INVALID_REQUEST");
-      assert.match(server.body.error.message, /skill enablement only/);
+      assert.match(server.body.error.message, /requires one Source/);
       // The refused edit must leave the skills-only selection deployable. No hosted
       // account, MCP binding or package contents should enter the resulting revision.
       const deploy = async () => {
@@ -1261,7 +1274,7 @@ test("Codex upload honors declared paths and refuses unsafe or unreadable skill 
     "INVALID_REQUEST",
   );
   assertApiError(await preview({ mcpServers: ["./conf/servers.json"] }), 422, "INVALID_REQUEST");
-  // Codex skills require a nonblank frontmatter description so the Gateway loader keeps them.
+  // Codex skills require a nonblank description in the frontmatter.
   for (const invalidSkill of [
     "Edit the draft without frontmatter.",
     "---\nname: missing-desc\n---\nNo description.\n",
@@ -1655,7 +1668,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       [linearPluginId]: { enabled: true },
     });
     assertApiError(mixed, 400, "INVALID_REQUEST");
-    assert.match(mixed.body.error.message, /skill enablement only/);
+    assert.match(mixed.body.error.message, /Remove native plugins/);
     // A new API-key Agent with no prior selections should be offered the same
     // Namespace catalog. An installed hosted Driver does not own this selection.
     const blank = await create(ns.id, "codex", {});

@@ -16,7 +16,7 @@ Gateway approval names the selected MCP server and tool, without arguments. Dire
 [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
-On Kubernetes, `occ-plugin` delivers [imported text skills](namespace-plugin-releases.md) to dedicated OpenClaw and Codex Agents, including API-key Codex without `codex-plugin`. Only OpenClaw supports imported MCP servers. Workspace skills can take precedence.
+On Kubernetes, `occ-plugin` delivers [skills and remote MCP](namespace-plugin-releases.md) to dedicated OpenClaw and Codex Agents. API-key Codex uses local plugins independently of `codex-plugin`.
 
 Embedded OpenClaw supports the bundled Diffs plugin and its `diffs` tool, with
 plugin/tool enablement and `provider_default` or `none` approval. Both use the

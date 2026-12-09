@@ -38,6 +38,18 @@ simulated data.
    and collapse **Access and credential setup**. Scroll the catalog browser:
    plugin names stay readable, Calendar opens its details, and pagination is
    reachable. Repeat at 390×844.
+   In **Pages / Create Agent** and **Pages / Agent detail**, compare the three
+   Namespace picker stories with API-key authentication. In **Imported skills
+   with an API key** (**Imported skills with an API key Source** on Agent detail),
+   add **weekly-reports** and check that no server or account picker appears.
+   In **Skills and remote MCP with an API key**, add **reporting-kit** and leave
+   the account empty to use the skill alone. Choose **Team reports (simulated)**,
+   load the tools and enable only **read_report**. In **Remote MCP with an API
+   key**, add **issue-tracker**, check the connection requirement and choose
+   **Team tracker (simulated)**. Load the tools and enable only **search_issues**.
+   Choose **Done**. Inspect **Plugin selections JSON** on Create Agent or choose
+   **Save plugin selections** on Agent detail. These previews simulate the
+   catalog, accounts and save. They do not contact an MCP server.
 3. Open **Slack editor (drawer)**. The drawer floats 16 px from the right, top
    and bottom edges with the same corners, and slides in from the right.
 4. Press Escape in each dialog. It closes and focus returns to the button that

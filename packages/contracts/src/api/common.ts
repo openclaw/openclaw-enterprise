@@ -511,7 +511,7 @@ const PluginCatalogPageFields = {
 const NamespacePluginCatalogFields = {
   catalog: Type.Literal("namespace", {
     description:
-      "List only imported skills available to Codex in this Namespace without using a hosted account.",
+      "List imported plugins available to Codex in this Namespace without using a hosted account.",
   }),
   q: PluginCatalogPageFields.q,
 };

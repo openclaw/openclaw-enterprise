@@ -40,7 +40,7 @@ interface PluginDiscoveryOptions extends Pick<
   context: PluginDiscoveryContext;
   canDiscover(): boolean;
   canPrefetch?(): boolean;
-  namespaceSkills?(): boolean;
+  namespacePlugins?(): boolean;
   isCheckingCapabilities?(): boolean;
   isPending(): boolean;
   unavailableMessage: Message;
@@ -101,7 +101,7 @@ export function createPluginDiscovery({
   input,
   canDiscover,
   canPrefetch = () => false,
-  namespaceSkills = () => false,
+  namespacePlugins = () => false,
   isCheckingCapabilities = () => false,
   isPending,
   unavailableMessage,
@@ -163,8 +163,8 @@ export function createPluginDiscovery({
     const available = canLoad();
     const statusMessage = !available
       ? unavailableMessage
-      : namespaceSkills()
-        ? "Load imported skills from this Namespace."
+      : namespacePlugins()
+        ? "Load plugins published in this Namespace."
         : availableMessage;
     return {
       ...catalog,
@@ -173,7 +173,7 @@ export function createPluginDiscovery({
       pageNumber: pageIndex + 1,
       hasPrevious: pageIndex > 0,
       canLoad: available,
-      namespaceSkills: namespaceSkills(),
+      namespacePlugins: namespacePlugins(),
       accountsAvailable: !!savedAgent || catalogAccountsAvailable,
       // Keep the check with its availability result during a policy-only redraw.
       checkingCapabilities: isCheckingCapabilities(),
@@ -437,7 +437,7 @@ export function createPluginDiscovery({
         readOnly: true,
         signal: requests.signal,
         body: requestBody({
-          ...(namespaceSkills() && { catalog: "namespace" as const }),
+          ...(namespacePlugins() && { catalog: "namespace" as const }),
           ...(cursor ? { cursor } : {}),
           ...(query ? { q: query } : {}),
         }),

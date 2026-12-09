@@ -111,6 +111,18 @@ declare global {
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
 
+async function publishImport(fixture: Fixture, namespaceId: string, archiveBase64: string) {
+  const releases = `/namespaces/${namespaceId}/plugin-releases`;
+  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const { digest, archiveSha256 } = record(preview.data);
+  const published = await fixture.request("POST", releases, {
+    body: { archiveBase64, digest, archiveSha256 },
+  });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  return text(digest);
+}
+
 test("A dedicated OpenClaw Agent can enable and disable Google Workspace without a connection", async (t) => {
   const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
     await createReadyConsoleNamespace(t, "Package installation");
@@ -228,6 +240,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     .getByRole("button", { name: "Import plugin into Namespace plugin import" })
     .click();
   const archive = await importedPluginPackage(t, "readable marker", {
+    executable: false,
     mcpUrl: "https://reports.example.com/mcp",
     secondMcpUrl: "https://secondary.example.com/mcp",
   });
@@ -355,29 +368,28 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   await account.selectOption(sourceId);
   // Simulate only the provider's tool list. The controller still owns publication,
   // eligibility, the saved Agent binding and the release digest checked below.
-  const detailsUrl = new URL(path + "/plugins/details", fixture.origin).href;
-  await page.route(
-    detailsUrl,
-    (route) =>
-      route.fulfill({
-        status: 200,
-        json: {
-          data: {
-            id: pluginId,
-            name: title,
-            tools: [{ id: "publish_report", name: "publish_report" }],
+  async function loadReportTools(agentPath: string, id: string, name: string, slot: string) {
+    const detailsUrl = new URL(agentPath + "/plugins/details", fixture.origin).href;
+    await page.route(
+      detailsUrl,
+      (route) =>
+        route.fulfill({
+          status: 200,
+          json: {
+            data: { id, name, tools: [{ id: "publish_report", name: "publish_report" }] },
           },
-        },
-      }),
-    { times: 1 },
-  );
-  const loaded = await discoveryResponse(page, detailsUrl, () =>
-    dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click(),
-  );
-  assert.deepEqual(loaded.request().postDataJSON(), {
-    pluginId,
-    managedConnection: { slot: "probe", sourceId },
-  });
+        }),
+      { times: 1 },
+    );
+    const loaded = await discoveryResponse(page, detailsUrl, () =>
+      dialog.getByRole("button", { name: "Load tools for " + name, exact: true }).click(),
+    );
+    assert.deepEqual(loaded.request().postDataJSON(), {
+      pluginId: id,
+      managedConnection: { slot, sourceId },
+    });
+  }
+  await loadReportTools(path, pluginId, title, "probe");
   const tool = dialog.getByRole("checkbox", {
     name: "publish_report enabled override",
     exact: true,
@@ -393,28 +405,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   const secondAccount = dialog.getByRole("combobox", { name: "secondary", exact: true });
   await secondAccount.selectOption(sourceId);
   assert.equal(await tool.count(), 0, "A sibling server cannot reuse the first discovery.");
-  await page.route(
-    detailsUrl,
-    (route) =>
-      route.fulfill({
-        status: 200,
-        json: {
-          data: {
-            id: pluginId,
-            name: title,
-            tools: [{ id: "publish_report", name: "publish_report" }],
-          },
-        },
-      }),
-    { times: 1 },
-  );
-  const siblingTools = await discoveryResponse(page, detailsUrl, () =>
-    dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click(),
-  );
-  assert.deepEqual(siblingTools.request().postDataJSON(), {
-    pluginId,
-    managedConnection: { slot: "secondary", sourceId },
-  });
+  await loadReportTools(path, pluginId, title, "secondary");
   assert.equal(await tool.isChecked(), false);
   await tool.check();
   await secondAccount.selectOption("");
@@ -440,6 +431,118 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
       },
     },
   });
+
+  // The same release on dedicated Codex accepts an allowlist but no approval overrides.
+  const codex = await fixture.createAgent(
+    namespace.id,
+    "Codex report reader",
+    nativeValues("codex-reports", { harnessId: "codex" }),
+    { executionMode: "dedicated", modelPreset: "openai" },
+  );
+  await fixture.grantAgentSourceOperate(codex, sourceId);
+  const codexPath = `/namespaces/${namespace.id}/agents/${codex.id}`;
+  const requests = apiRequests(page, fixture.origin);
+  const capabilities = responseTo(
+    page,
+    "GET",
+    fixture.origin + codexPath + "/plugins/capabilities",
+  );
+  await page.goto(detailUrl(fixture, namespace.id, codex.id, "draft", "plugins").href);
+  assert.equal(responseData(await (await capabilities).json()).hostedCredential, "api_key");
+  const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
+  await configure.click();
+  await dialog.getByRole("button", { name: title, exact: true }).waitFor();
+  // A newly published server and its eligible accounts must appear on a catalog refresh.
+  const archiveBase64 = await importedPluginPackage(t, "", {
+    skillName: null,
+    mcpUrl: "https://reports.example.com/mcp",
+  });
+  const mcpDigest = await publishImport(fixture, namespace.id, archiveBase64);
+  await dialog.getByRole("button", { name: "Load plugins", exact: true }).click();
+
+  const imports = [
+    { digest: mcpDigest, kind: "Remote MCP", slot: "probe", account },
+    { digest, kind: "Skills and remote MCP", slot: "secondary", account: secondAccount },
+  ];
+  for (const release of imports) {
+    const name = "import-probe 1.0.0 (" + release.digest.slice(0, 12) + ")";
+    await dialog.getByRole("button", { name, exact: true }).click();
+    await dialog.getByText(release.kind, { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Add " + name, exact: true }).click();
+    if (release.slot === "secondary") {
+      await chooseServer.selectOption(release.slot);
+    }
+    await release.account.selectOption(sourceId);
+    await loadReportTools(codexPath, "occ-import:" + release.digest, name, release.slot);
+    assert.equal(await tool.isChecked(), false);
+    await tool.check();
+    await toolRow.locator("summary").click();
+    assert.equal(await toolRow.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
+    assert.equal(await dialog.getByText(/Human approval applies to Gateway/).count(), 0);
+  }
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.equal(await page.getByText(/Codex plugins need a ChatGPT login/).isVisible(), false);
+  const saving = responseTo(page, "PATCH", fixture.origin + codexPath);
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  const result = await saving;
+  assert.equal(result.status(), 200, await result.text());
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  const saved = responseData(await fixture.request("GET", codexPath));
+  assert.deepEqual(
+    saved.plugins,
+    Object.fromEntries(
+      imports.map(({ digest, slot }) => [
+        "occ-import:" + digest,
+        {
+          enabled: true,
+          driverPolicy: {
+            releaseSha256: digest,
+            servers: { [slot]: { sourceId, toolNames: ["publish_report"] } },
+          },
+        },
+      ]),
+    ),
+  );
+  await page.reload();
+  await configure.click();
+  await dialog.getByRole("button", { name: "Available plugins" }).click();
+  const mixed = dialog.getByRole("button", { name: title, exact: true });
+  await mixed.waitFor();
+  // A filtered refresh must preserve the Agent's saved bindings even when the editor
+  // can no longer read that Source or the release is absent from the filtered results.
+  restrict(fixture.policy, "read", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: sourceId,
+  });
+  const query = mcpDigest.slice(0, 12);
+  await dialog.getByRole("searchbox", { name: "Search plugins" }).fill(query);
+  await mixed.waitFor({ state: "hidden" });
+  await dialog.getByText("Page 1 · 1 plugin", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Configured plugins" }).click();
+  for (const release of imports) {
+    const name = "import-probe 1.0.0 (" + release.digest.slice(0, 12) + ")";
+    await dialog.getByRole("button", { name, exact: true }).click();
+    if (release.slot === "secondary") {
+      await chooseServer.selectOption(release.slot);
+    }
+    assert.equal(await release.account.inputValue(), sourceId);
+    assert.equal(
+      await release.account.locator("option:checked").textContent(),
+      "Current account (Agent access only)",
+    );
+    assert.equal(await tool.isChecked(), true);
+    await toolRow.locator("summary").click();
+    assert.equal(await toolRow.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
+  }
+  assert.deepEqual(
+    pathRequests(requests, "POST", codexPath + "/plugins").map(({ body }) => body),
+    [
+      { catalog: "namespace" },
+      { catalog: "namespace" },
+      { catalog: "namespace" },
+      { catalog: "namespace", q: query },
+    ],
+  );
 });
 
 async function catalogAgent(t: TestContext, source: "openclaw" | "curated") {
@@ -937,27 +1040,20 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
 
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
-  await page.getByText(/This Agent uses an API key/).waitFor();
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   const load = dialog.getByRole("button", { name: "Load plugins", exact: true });
   await dialog.getByText("No plugins were returned.").waitFor();
 
   const archiveBase64 = await importedPluginPackage(t, "readable marker", { executable: false });
-  const releases = `/namespaces/${namespace.id}/plugin-releases`;
-  const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
-  assert.equal(preview.status, 200, JSON.stringify(preview.body));
-  const { digest, archiveSha256 } = record(preview.data);
-  const published = await fixture.request("POST", releases, {
-    body: { archiveBase64, digest, archiveSha256 },
-  });
-  assert.equal(published.status, 200, JSON.stringify(published.body));
+  const digest = await publishImport(fixture, namespace.id, archiveBase64);
   await discoveryResponse(page, catalogUrl, () => load.click());
-  const title = "import-probe 1.0.0 (" + text(digest).slice(0, 12) + ")";
+  const title = "import-probe 1.0.0 (" + digest.slice(0, 12) + ")";
   // Edited JSON can differ from the saved Agent whose capabilities selected this catalog.
   const done = dialog.getByRole("button", { name: "Done", exact: true });
   const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
   await done.click();
+  assert.equal(await page.getByText(/This Agent uses an API key/).isVisible(), false);
   await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
   const editor = page.getByLabel("Plugin selections JSON", { exact: true });
   await editor.fill(
@@ -978,7 +1074,7 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
   await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
-  const id = "occ-import:" + text(digest);
+  const id = "occ-import:" + digest;
   assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
     [id]: { enabled: true },
   });
@@ -989,7 +1085,6 @@ test("A saved OpenAI API-key Source can select imported skills without browsing 
   // A saved release must stay enablement-only while the catalog is still in flight.
   const catalog = await holdRequests(t, page, `**${path}/plugins`, { method: "POST" });
   await page.reload();
-  await page.getByText(/This Agent uses an API key/).waitFor();
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   await catalog.requested;
   await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();

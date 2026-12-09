@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { gzipSync } from "node:zlib";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { mkdtemp } from "node:fs/promises";
@@ -10,9 +12,13 @@ import { fileURLToPath } from "node:url";
 import {
   CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
   codexLaunchEntrypoint,
+  PLUGIN_RUNTIME_HELPERS,
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { CODEX_IMPORTED_PLUGINS_RUNTIME } from "../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts";
+import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
+import { workspaceSetupVerifier } from "../../apps/controller/src/drivers/compute/workspace-setup-runtime.ts";
 import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
@@ -56,6 +62,156 @@ test("staged Codex account launch fits the native command limit with a workspace
   );
   assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
 });
+
+test("staged local Codex plugins fit the OpenShell command limit with workspace setup and Node", () => {
+  const setup = {
+    id: "wks_45af12694dee471d92712910cfc50d74",
+    namespaceId: "ns_b9ec26bf69674b39a9bc941c62294ec9",
+    agentId: "ag_353002cbd1694c5193bc661b6db4ec76",
+    defaultsId: "wd_be08fb6c185e4a93b65f38f92627e5e7",
+  };
+  const verifier = workspaceSetupVerifier(setup, { environment: "OPENCLAW_WORKSPACE_DIR" });
+  for (const [openShellProgram, loginMode] of [
+    ["ordinary", "api_key"],
+    ["account", "chatgptAuthTokens"],
+    ["pat", "codex_pat"],
+  ]) {
+    const child =
+      verifier +
+      codexLaunchEntrypoint({
+        nativePlugins: true,
+        providerOwned: true,
+        protected: false,
+        openShellProgram,
+        withNode: true,
+        workspaceSetup: true,
+        directCredentialShellEnv: true,
+      });
+    const launch = sandboxCommand(
+      [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(child)],
+      [],
+      false,
+      loginMode,
+      setup,
+    );
+    const staged = sandboxCommand(
+      [
+        ...RUNTIME_WRAPPER_COMMAND,
+        ...nodeProgramArguments(stagedHarnessSupervisor(launch, undefined, "codex")),
+      ],
+      [],
+      false,
+      "api_key",
+      undefined,
+    );
+    for (const [phase, command] of Object.entries({ launch, staged })) {
+      const size = Buffer.byteLength(JSON.stringify(command));
+      assert.ok(size <= 65_536, `${openShellProgram} ${phase} command is ${size} bytes`);
+    }
+  }
+});
+
+test("local Codex startup refuses unverified archives, escaping files and unbound MCP before install", async () => {
+  const prepare = new Function(
+    "require",
+    "process",
+    PLUGIN_RUNTIME_HELPERS +
+      MANAGED_PLUGIN_CREDENTIAL_HELPER +
+      CODEX_IMPORTED_PLUGINS_RUNTIME +
+      "\nreturn prepareImportedCodexPlugins;",
+  )(createRequire(import.meta.url), { env: {} });
+  const digest = "a".repeat(64);
+  const name = "oce-" + digest.slice(0, 24);
+  const version = "1.0.0";
+  const base = "plugins/" + name;
+  const files = {
+    ".agents/plugins/marketplace.json": JSON.stringify({
+      name: "oce-imports",
+      plugins: [
+        {
+          name,
+          source: { source: "local", path: "./" + base },
+          policy: { authentication: "ON_USE" },
+        },
+      ],
+    }),
+    [base + "/.codex-plugin/plugin.json"]: JSON.stringify({ name, version }),
+  };
+  const server = {
+    name: "inventory",
+    credentialEnvironment: "PLUGIN_MCP_INVENTORY_TOKEN",
+    tools: ["count"],
+  };
+  function manifest(extra, servers = []) {
+    const nativePluginArchive = gzipSync(JSON.stringify({ ...files, ...extra })).toString("base64");
+    return {
+      selections: {},
+      nativePlugins: [{ name, digest, version, servers }],
+      nativePluginArchive,
+      nativePluginArchiveSha256: createHash("sha256").update(nativePluginArchive).digest("hex"),
+    };
+  }
+  const mcp = {
+    [base + "/.mcp.json"]: JSON.stringify({
+      mcpServers: {
+        inventory: {
+          url: "https://inventory.example.test/mcp",
+          bearer_token_env_var: server.credentialEnvironment,
+          enabled_tools: server.tools,
+        },
+      },
+    }),
+  };
+  for (const input of [
+    { ...manifest({}), nativePluginArchiveSha256: "0".repeat(64) },
+    { ...manifest({}), nativePluginChunks: 1 },
+    manifest({ [base + "/skills/count/../../.mcp.json"]: "unsafe" }),
+    manifest(mcp, [server]),
+  ]) {
+    await assert.rejects(
+      prepare(input, "codex", ["app-server"], {
+        env: { [server.credentialEnvironment]: "not-a-placeholder" },
+      }),
+      /does not match the admitted release or policy/,
+    );
+  }
+});
+test("local Codex startup refuses workspace grants beyond the selected server and tools", async () => {
+  const verify = new Function(
+    "require",
+    PLUGIN_RUNTIME_HELPERS + CODEX_IMPORTED_PLUGINS_RUNTIME + "\nreturn checkImportedCodexPolicy;",
+  )(createRequire(import.meta.url));
+  const id = "inventory@oce-imports";
+  const selected = [{ id, servers: [{ name: "stock", tools: ["count"] }] }];
+  const policy = () => ({
+    features: { plugins: true, apps: false, remote_plugin: false },
+    plugins: {
+      _default: { enabled: false },
+      [id]: { enabled: true, mcp_servers: { stock: { enabled_tools: ["count"] } } },
+    },
+  });
+  const check = (config) =>
+    verify(
+      async (method, { cwd }) => {
+        assert.equal(method, "config/read");
+        assert.equal(cwd, "/workspace");
+        return { config };
+      },
+      selected,
+      "/workspace",
+    );
+  await check(policy());
+  const wider = policy();
+  wider.plugins[id].mcp_servers.stock.enabled_tools.push("write");
+  for (const config of [
+    wider,
+    { ...policy(), mcp_servers: { stock: { url: "https://other.example.test/mcp" } } },
+    { ...policy(), plugins: { ...policy().plugins, "extra@elsewhere": { enabled: true } } },
+  ]) {
+    await assert.rejects(check(config), /does not match the admitted release or policy/);
+  }
+});
+
 import { pluginRuntimeEnvironment } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import {
   checkCodexStartup,

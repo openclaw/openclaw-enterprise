@@ -1954,14 +1954,14 @@ function renderAgentForm(
     );
     return namespace ?? (imported ? undefined : native);
   }
-  const namespaceSkills = () =>
+  const namespacePlugins = () =>
     harness.value === "codex" &&
     pluginCatalog?.pluginPolicies.driver.implementation === "occ/openclaw-plugin";
   function discoveryCredential() {
     if (
       catalogUnavailable ||
       checkingPresetModelSource() ||
-      (apiKeyCodex() && !namespaceSkills())
+      (apiKeyCodex() && !namespacePlugins())
     ) {
       return null;
     }
@@ -2052,7 +2052,9 @@ function renderAgentForm(
       pluginConnectionNotice = {
         pluginId: slot.pluginId,
         slotId: slot.id,
-        message: "Account connected. Creating the Agent grants it access to this account.",
+        message: namespacePlugins()
+          ? "Account connected. Load tools and select at least one before creating the Agent."
+          : "Account connected. Creating the Agent grants it access to this account.",
       };
       if (!stage(sourceId)) {
         pluginConnectionNotice = undefined;
@@ -2065,10 +2067,10 @@ function renderAgentForm(
     context,
     input: plugins,
     canDiscover: () => Boolean(discoveryCredential()),
-    namespaceSkills,
+    namespacePlugins,
     isCheckingCapabilities: checkingPresetModelSource,
     canPrefetch: () =>
-      !namespaceSkills() && pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
+      !namespacePlugins() && pluginDiscoveryCredential !== null && Boolean(discoveryCredential()),
     isPending: () => pending,
     requestBody: (body) => ({
       ...discoveryCredential(),
@@ -2086,8 +2088,7 @@ function renderAgentForm(
         : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
-      const policies = pluginCatalog?.pluginPolicies;
-      pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+      setPluginFieldCapabilities();
     },
     renderAccountConnection: (slot, stage) =>
       pluginConnectionControl(context, slot, draftConnection, stage),
@@ -2119,6 +2120,24 @@ function renderAgentForm(
   });
   const pluginFields = pluginDiscovery.fields;
   plugins.after(pluginsError.node);
+  function setPluginFieldCapabilities() {
+    const policies = pluginCatalog?.pluginPolicies;
+    if (!policies || !namespacePlugins()) {
+      pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+      return;
+    }
+    // Create gets the Installation's OpenClaw policies. Match the saved Codex
+    // Agent's restricted capabilities while keeping managed tool selection.
+    const noOverrides = { enabled: false, approval: [], reviewer: [] };
+    pluginFields.setCapabilities({
+      driver: policies.driver,
+      driverPolicySchema: policies.driverPolicySchema,
+      credentialSlots: pluginSlots,
+      approvers: { agent: true, plugin: false, tools: false },
+      toolDefaults: noOverrides,
+      tools: noOverrides,
+    });
+  }
   function applyPluginCapabilities() {
     const capabilities = installationCapabilities;
     pluginCatalog = catalogForDraft();
@@ -2126,7 +2145,7 @@ function renderAgentForm(
     const discovery = pluginCatalog?.pluginDiscovery;
     catalogUnavailable = capabilities !== undefined && discovery === undefined;
     pluginDiscoveryCredential = discovery?.credential ?? (catalogUnavailable ? null : "required");
-    pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+    setPluginFieldCapabilities();
     defaultApprovers.hidden = policies?.approvers?.agent !== true;
     directoryApproversAvailable = !defaultApprovers.hidden;
     directorySourcePicker.setActive(directoryApproversAvailable && !directorySetup.hidden);

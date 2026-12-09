@@ -49,7 +49,7 @@ export function pluginSkillTextError(
     return "Codex skills require non-executable UTF-8 text files.";
   }
   if (path !== "SKILL.md" && bytes.length > 256 * 1024) {
-    return "Codex skill supporting files must each fit the Gateway read limit of 256 KiB.";
+    return "Codex skill supporting files must each be at most 256 KiB.";
   }
   return undefined;
 }
@@ -67,6 +67,15 @@ export function hasTextOnlyPluginSkills(release: Pick<InspectedPluginPackage, "s
         ),
     )
   );
+}
+
+/** A server-only release needs no skill material. Mixed releases must pass every skill check. */
+export function supportsCodexPluginImport(
+  release: Pick<InspectedPluginPackage, "skills" | "mcpServers">,
+): boolean {
+  return release.skills.length === 0
+    ? release.mcpServers.length > 0
+    : hasTextOnlyPluginSkills(release);
 }
 
 /** The same release content must hash identically before and after a JSONB round trip. */

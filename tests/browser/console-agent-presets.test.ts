@@ -1078,27 +1078,59 @@ test("Runtime-auth Presets are refused before anything is saved where Compute re
   });
 });
 
-test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
-  const namespace = await fixture.createNamespace("Codex skill browsing", { ready: true });
-  const compute = createTestKubernetesComputeDriver("compute-codex-skill-browsing");
-  fixture.controller.registerDriver(compute);
-  fixture.controller.selectDriver("compute", compute.id);
-  const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
-  const releases = `/namespaces/${namespace.id}/plugin-releases`;
+async function publishCodexPlugin(
+  fixture: ConsoleFixture,
+  namespaceId: string,
+  archiveBase64: string,
+) {
+  const releases = `/namespaces/${namespaceId}/plugin-releases`;
   const preview = await fixture.request("POST", releases + "/preview", { body: { archiveBase64 } });
   const { digest, archiveSha256 } = fixture.fixtureResponse(
     preview,
     200,
     PluginPackagePreviewResponse,
-    "preview skill",
+    "preview Namespace plugin",
   ).data;
   const publish = await fixture.request("POST", releases, {
     body: { archiveBase64, digest, archiveSha256 },
   });
   assert.equal(publish.status, 200, JSON.stringify(publish.body));
+  return digest;
+}
+
+async function createCodexPluginFixture(t: TestContext, pluginDrivers: readonly PluginDriver[]) {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  fixture.controller.installPluginDrivers(pluginDrivers);
+  const namespace = await fixture.createNamespace("Codex Namespace plugins", { ready: true });
+  const compute = createTestKubernetesComputeDriver("compute-codex-plugins");
+  fixture.controller.registerDriver(compute);
+  fixture.controller.selectDriver("compute", compute.id);
+  return { fixture, namespace };
+}
+
+async function fixedCodexApiKeyPreset(
+  fixture: ConsoleFixture,
+  namespaceId: string,
+  sourceId: string,
+) {
+  return createPreset(fixture, namespaceId, {
+    name: "Dedicated Codex API-key Preset",
+    template: {
+      agent: {
+        name: "Fixed API-key Codex Agent",
+        executionMode: "dedicated",
+        harnessAuth: { method: "credential_source", sourceId },
+      },
+      configuration: { values: nativeValues("fixed-api-key-preset", { harnessId: "codex" }) },
+    },
+  });
+}
+
+test("Create Agent selects a published skill on Codex with only the OCC Plugin Driver", async (t) => {
+  const { fixture, namespace } = await createCodexPluginFixture(t, [new OCCPluginDriver()]);
+  const archiveBase64 = await importedPluginPackage(t, "published marker", { executable: false });
+  const digest = await publishCodexPlugin(fixture, namespace.id, archiveBase64);
 
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -1124,6 +1156,129 @@ test("Create Agent selects a published skill on Codex with only the OCC Plugin D
   assert.deepEqual(pathRequests(requests, "POST", catalogPath + "/details"), []);
 });
 
+for (const [kind, fixedPreset] of [
+  ["Remote MCP", false],
+  ["Skills and remote MCP", true],
+] as const) {
+  test(`Create Agent configures ${kind} with a Codex API key${fixedPreset ? " from a Preset" : ""}`, async (t) => {
+    const { fixture, namespace } = await createCodexPluginFixture(t, [
+      new OCCPluginDriver(),
+      ...(fixedPreset ? [new CodexPluginDriver()] : []),
+    ]);
+    const model = await fixture.createStaticSource(
+      namespace.id,
+      "OpenAI API key",
+      randomUUID(),
+      "openai",
+    );
+    const preset = fixedPreset
+      ? await fixedCodexApiKeyPreset(fixture, namespace.id, model.id)
+      : undefined;
+    const archive = await importedPluginPackage(t, "reports marker", {
+      mcpUrl: "https://reports.example.com/mcp",
+      skillName: fixedPreset ? "reports" : null,
+      executable: false,
+    });
+    const digest = await publishCodexPlugin(fixture, namespace.id, archive);
+    const pluginId = "occ-import:" + digest;
+    const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+    const template = await fixture.request("POST", "/connection-templates", {
+      body: {
+        namespaceId: namespace.id,
+        displayName: "Reports API",
+        mode: "static",
+        destinations: [{ method: "POST", host: "reports.example.com", port: 443, path: "/mcp" }],
+      },
+    });
+    assert.equal(template.status, 201);
+    const source = fixture.fixtureResponse(
+      await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+        body: {
+          name: "Reports account",
+          type: "static",
+          secret: randomUUID(),
+          connectionTemplateId: template.data.id,
+        },
+      }),
+      201,
+      CredentialSourceResponse,
+      "create Reports account",
+    ).data;
+    const { page } = await newPage(t, fixture);
+    const requests = apiRequests(page, fixture.origin);
+    const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
+    const detailsUrl = fixture.origin + catalogPath + "/details";
+    // Only the tool list is synthetic. Publication, compatible Sources and Agent save use OCC.
+    await page.route(detailsUrl, (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            id: pluginId,
+            name: title,
+            tools: [{ id: "list_reports", name: "list_reports" }],
+          },
+        },
+      }),
+    );
+    await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+    if (preset) {
+      await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+      await page.getByRole("button", { name: "Use Preset" }).click();
+    } else {
+      await useDefaultPreset(page);
+      await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+      assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
+      await page.getByLabel("Agent name", { exact: true }).fill("Reports Agent");
+      await page.getByLabel("Model credential", { exact: true }).selectOption(model.id);
+      await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+      await page.getByLabel("Model ID", { exact: true }).fill("gpt-5.1");
+      await page.getByLabel("Model ID", { exact: true }).press("Tab");
+    }
+    await openCreateTab(page, "plugins");
+    await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+    await dialog.getByRole("button", { name: title, exact: true }).click();
+    await dialog.getByRole("heading", { name: kind, exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+    await dialog.getByRole("combobox", { name: "probe", exact: true }).selectOption(source.id);
+    await dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click();
+    const tool = dialog.getByRole("checkbox", {
+      name: "list_reports enabled override",
+      exact: true,
+    });
+    assert.equal(await tool.isChecked(), false);
+    await tool.check();
+    const row = dialog.locator('details.plugin-tool-row[data-tool="list_reports"]');
+    await row.locator("summary").click();
+    assert.equal(await row.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+    assert.deepEqual(
+      pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
+      [{ harnessId: "codex", catalog: "namespace" }],
+    );
+    assert.deepEqual(
+      pathRequests(requests, "POST", catalogPath + "/details").map(({ body }) => body),
+      [{ harnessId: "codex", pluginId, managedConnection: { slot: "probe", sourceId: source.id } }],
+    );
+    const expected = {
+      [pluginId]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: digest,
+          servers: { probe: { sourceId: source.id, toolNames: ["list_reports"] } },
+        },
+      },
+    };
+    const reply = await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
+    const submitted = reply.request().postDataJSON();
+    assert.deepEqual(submitted.plugins, expected);
+    assert.equal(submitted.pluginApprovers, undefined);
+    const created = (await createdReply(fixture, reply, AgentResponse)).data;
+    assert.deepEqual(created.plugins, expected);
+    assert.deepEqual(created.harnessAuth, { method: "credential_source", sourceId: model.id });
+  });
+}
+
 test("Create Agent Preset bound to a ready API-key Source selects published Namespace skills and hides hosted apps", async (t) => {
   const archiveBase64 = await importedPluginPackage(t, "fixed preset marker", {
     executable: false,
@@ -1134,48 +1289,17 @@ test("Create Agent Preset bound to a ready API-key Source selects published Name
     pluginDrivers: readonly PluginDriver[],
     publishSkill: boolean,
   ) {
-    const fixture = await createConsoleAppFixture(st);
-    await fixture.bootstrap();
-    fixture.controller.installPluginDrivers(pluginDrivers);
-    const namespace = await fixture.createNamespace("Fixed API-key Preset skills", { ready: true });
-    const compute = createTestKubernetesComputeDriver("compute-fixed-api-key-preset");
-    fixture.controller.registerDriver(compute);
-    fixture.controller.selectDriver("compute", compute.id);
-    const apiKeySource = await fixture.createStaticSource(
+    const { fixture, namespace } = await createCodexPluginFixture(st, pluginDrivers);
+    const model = await fixture.createStaticSource(
       namespace.id,
-      "Fixed OpenAI API key",
-      "sk-fixed-preset-key",
+      "OpenAI API key",
+      randomUUID(),
       "openai",
     );
-    const preset = await createPreset(fixture, namespace.id, {
-      name: "Dedicated Codex API-key Preset",
-      template: {
-        agent: {
-          name: "Fixed API-key Codex Agent",
-          executionMode: "dedicated",
-          harnessAuth: { method: "credential_source", sourceId: apiKeySource.id },
-        },
-        configuration: { values: nativeValues("fixed-api-key-preset", { harnessId: "codex" }) },
-      },
-    });
-    let digest = "";
-    if (publishSkill) {
-      const releases = `/namespaces/${namespace.id}/plugin-releases`;
-      const preview = await fixture.request("POST", releases + "/preview", {
-        body: { archiveBase64 },
-      });
-      const inspected = fixture.fixtureResponse(
-        preview,
-        200,
-        PluginPackagePreviewResponse,
-        "preview skill for fixed API-key Preset",
-      ).data;
-      digest = inspected.digest;
-      const publish = await fixture.request("POST", releases, {
-        body: { archiveBase64, digest, archiveSha256: inspected.archiveSha256 },
-      });
-      assert.equal(publish.status, 200, JSON.stringify(publish.body));
-    }
+    const preset = await fixedCodexApiKeyPreset(fixture, namespace.id, model.id);
+    const digest = publishSkill
+      ? await publishCodexPlugin(fixture, namespace.id, archiveBase64)
+      : "";
     return { fixture, namespace, preset, digest };
   }
 

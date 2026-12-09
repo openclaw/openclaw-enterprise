@@ -271,13 +271,13 @@ export function renderAgentPlugins(
   let catalogCapabilityError: "missing" | "unreadable" | undefined;
   const harnessId = configuredHarnessId(snapshot.values);
   const codex = harnessId === "codex";
-  // The saved capabilities already resolve the OpenClaw Harness, including the default.
   let openClawDriver = false;
-  // OCC resolves the saved Agent's catalog. Codex can use the Namespace catalog
-  // even when this Installation has no native Codex Plugin Driver.
-  const namespaceSkills = () => codex && openClawDriver;
-  const apiKeyAuth = () => codex && initialCapabilities?.hostedCredential === "api_key";
-  const hasCodexAccount = () => initialCapabilities?.hostedCredential === "codex_account";
+  const namespacePlugins = () => codex && openClawDriver;
+  // Namespace imports do not use the Codex model credential for plugin discovery.
+  const nativeCredential = () =>
+    codex && !openClawDriver ? initialCapabilities?.hostedCredential : undefined;
+  const apiKeyAuth = () => nativeCredential() === "api_key";
+  const hasCodexAccount = () => nativeCredential() === "codex_account";
   const sourceNotice = statusBlock(
     "info",
     null,
@@ -349,14 +349,17 @@ export function renderAgentPlugins(
         connectionNotice = {
           pluginId: slot.pluginId,
           slotId: slot.id,
-          message: "Account connected. Save plugin selections to grant this Agent access.",
+          message: namespacePlugins()
+            ? "Account connected. Load tools and select at least one before saving."
+            : "Account connected. Save plugin selections to grant this Agent access.",
         };
         if (!stage(sourceId)) {
           return "The account was saved, but this plugin selection changed. Choose the account again.";
         }
         return connectionNotice.message;
       };
-      if (!matchesSavedPlugin()) {
+      // A new Codex MCP binding needs a tool selection before it can be saved.
+      if (namespacePlugins() || !matchesSavedPlugin()) {
         return stageForSave();
       }
       const fresh = responseFields(await context.request(path));
@@ -465,8 +468,26 @@ export function renderAgentPlugins(
           !apiKeyAuth() &&
           (catalogCredential === "none" ||
             (catalogCredential === "required" && hasCodexAccount()))),
-    namespaceSkills,
-    canPrefetch: () => !namespaceSkills() && (openClawDriver || hasCodexAccount()),
+    namespacePlugins,
+    canPrefetch: () => !namespacePlugins() && (openClawDriver || hasCodexAccount()),
+    onCatalogPage(page) {
+      if (!namespacePlugins() || !initialCapabilities || !page.credentialSlots) {
+        return;
+      }
+      // Namespace search returns every release's slots, including newly published servers.
+      // Only the saved Agent's capabilities can attest to an existing binding.
+      const key = ({ pluginId, releaseSha256, id }: SavedAgentPluginCredentialSlot) =>
+        JSON.stringify([pluginId, releaseSha256, id]);
+      const bindings = new Map(
+        initialCapabilities.credentialSlots?.map((slot) => [key(slot), slot.boundSourceId]),
+      );
+      const credentialSlots = page.credentialSlots.map((slot) => {
+        const boundSourceId = bindings.get(key(slot));
+        return boundSourceId === undefined ? slot : { ...slot, boundSourceId };
+      });
+      initialCapabilities = { ...initialCapabilities, credentialSlots };
+      discovery.fields.setCapabilities(initialCapabilities);
+    },
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
@@ -815,7 +836,8 @@ export function renderAgentPlugins(
     if (!credentialSlots) {
       return false;
     }
-    discovery.fields.setCapabilities({ ...policy, credentialSlots });
+    initialCapabilities = { ...policy, credentialSlots };
+    discovery.fields.setCapabilities(initialCapabilities);
     return true;
   }
 
@@ -831,10 +853,7 @@ export function renderAgentPlugins(
           if (openClawDriver && !codex) {
             showNamespaceImport(discovery.fields.section);
           }
-          sourceNotice.hidden = namespaceSkills() || !hasCodexAccount();
-          apiKeyNotice.textContent = namespaceSkills()
-            ? "This Agent uses an API key. It can use imported skills. Hosted plugins require a ChatGPT login under Credentials."
-            : API_KEY_PLUGIN_MESSAGE;
+          sourceNotice.hidden = !hasCodexAccount();
           apiKeyNotice.hidden = !apiKeyAuth();
           discovery.fields.setCapabilities(capabilities);
           discovery.update();

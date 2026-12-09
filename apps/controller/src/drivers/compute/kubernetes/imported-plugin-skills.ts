@@ -8,18 +8,8 @@ import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
 
 export const IMPORTED_PLUGIN_DIRECTORY = "/run/oce/imported-plugins";
 const SOURCE_DIRECTORY = "/run/oce/imported-plugin-input";
-const CHUNK_BYTES = 576 * 1024;
 
-export interface ImportedPluginMaterial {
-  readonly ids: readonly string[];
-  readonly chunks: readonly { readonly name: string; readonly content: string }[];
-}
-
-// The ConfigMap limit applies per object. Every named chunk belongs to one immutable Agent revision.
-export function importedPluginMaterial(
-  snapshotName: string,
-  releases: Readonly<Record<string, InspectedPluginPackage>>,
-): ImportedPluginMaterial {
+export function openClawPluginPayload(releases: Readonly<Record<string, InspectedPluginPackage>>) {
   const ids = Object.keys(releases).sort();
   const names = new Map<string, string>();
   const payload = ids.map((id) => {
@@ -39,15 +29,7 @@ export function importedPluginMaterial(
     return release;
   });
   validateImportedSkillSize(payload.flatMap((release) => release.skills));
-  const bytes = Buffer.from(JSON.stringify(payload));
-  const chunks = [];
-  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
-    chunks.push({
-      name: `${snapshotName}-${chunks.length}`,
-      content: bytes.subarray(offset, offset + CHUNK_BYTES).toString("base64"),
-    });
-  }
-  return { ids, chunks };
+  return { ids, bytes: Buffer.from(JSON.stringify(payload)) };
 }
 
 export const IMPORTED_PLUGIN_INIT = String.raw`
@@ -92,18 +74,8 @@ for (const release of releases) {
 fs.writeFileSync(path.join(target, "release.json"), JSON.stringify({ ids, hasSkills: skillNames.size > 0 }));
 `;
 
-export function importedPluginDeployment(material: ImportedPluginMaterial, image: string) {
-  const volumes: V1Volume[] = [
-    {
-      name: "imported-plugin-source",
-      projected: {
-        sources: material.chunks.map(({ name }, index) => ({
-          configMap: { name, items: [{ key: "content", path: `chunk-${index}` }] },
-        })),
-      },
-    },
-    { name: "imported-plugin-material", emptyDir: {} },
-  ];
+export function importedPluginDeployment(ids: readonly string[], source: V1Volume, image: string) {
+  const volumes: V1Volume[] = [source, { name: "imported-plugin-material", emptyDir: {} }];
   const volumeMounts: V1VolumeMount[] = [
     { name: "imported-plugin-material", mountPath: IMPORTED_PLUGIN_DIRECTORY, readOnly: true },
   ];
@@ -112,9 +84,9 @@ export function importedPluginDeployment(material: ImportedPluginMaterial, image
     image,
     imagePullPolicy: "IfNotPresent",
     command: ["node", "-e", IMPORTED_PLUGIN_INIT],
-    args: [SOURCE_DIRECTORY, IMPORTED_PLUGIN_DIRECTORY, JSON.stringify(material.ids)],
+    args: [SOURCE_DIRECTORY, IMPORTED_PLUGIN_DIRECTORY, JSON.stringify(ids)],
     volumeMounts: [
-      { name: "imported-plugin-source", mountPath: SOURCE_DIRECTORY, readOnly: true },
+      { name: source.name, mountPath: SOURCE_DIRECTORY, readOnly: true },
       { name: "imported-plugin-material", mountPath: IMPORTED_PLUGIN_DIRECTORY },
     ],
     securityContext: {
@@ -123,5 +95,5 @@ export function importedPluginDeployment(material: ImportedPluginMaterial, image
       capabilities: { drop: ["ALL"] },
     },
   };
-  return { volumes, volumeMounts, initContainer };
+  return { volumes, volumeMounts, initContainers: [initContainer] };
 }

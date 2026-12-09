@@ -40,6 +40,14 @@ export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
   name: "Imported skills with an API key",
 };
+export const CodexMixed = {
+  ...story("createCodexMixed"),
+  name: "Skills and remote MCP with an API key",
+};
+export const CodexMcp = {
+  ...story("createCodexMcp"),
+  name: "Remote MCP with an API key",
+};
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
   name: "Edit existing plugin policies",

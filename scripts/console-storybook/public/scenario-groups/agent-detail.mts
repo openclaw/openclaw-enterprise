@@ -22,7 +22,8 @@ import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
-  importedSkillCapabilities,
+  codexNamespacePicker,
+  savedCodexImportCapabilities,
   importedSkillDiscovery,
   pluginCapabilities,
   pluginDiscovery,
@@ -425,17 +426,31 @@ export function createAgentDetailScenarios({
         path: `${draft}&tab=plugins`,
         deployed: true,
         auth: "api-source",
-        pluginCapabilities: importedSkillCapabilities,
+        pluginCapabilities: savedCodexImportCapabilities,
         pluginDiscoveryCredential: "none",
         pluginDiscovery: importedSkillDiscovery,
         actions: [click("Configure plugins")],
         description:
           "An API-key Codex Agent can use published skills without a hosted plugin login.",
         steps: [
-          "Choose Load plugins and add weekly-reports. Confirm that the release offers only an enablement checkbox.",
+          "Add weekly-reports. Check that the skill has no server or account controls.",
           "Choose Done, then Save plugin selections. Check the saved selection in the draft.",
         ],
         gap: "The Agent, published release, and save are simulated. No hosted account is used.",
+      },
+      detailCodexMixed: {
+        ...codexNamespacePicker("detail", "mixed"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
+      },
+      detailCodexMcp: {
+        ...codexNamespacePicker("detail", "mcp"),
+        group: "Pages/Agent detail",
+        path: `${draft}&tab=plugins`,
+        deployed: true,
+        auth: "api-source",
       },
     } satisfies Record<string, AgentDetailScenario>,
 

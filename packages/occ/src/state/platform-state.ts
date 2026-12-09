@@ -3,7 +3,7 @@ import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
-  hasTextOnlyPluginSkills,
+  supportsCodexPluginImport,
   isCanonicalRepositoryNetworkPolicy,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -943,7 +943,7 @@ interface PlatformSnapshot {
       namespaceId: string;
       actorId: string;
       release: Readonly<InspectedPluginPackage>;
-      hasTextOnlySkills: boolean;
+      codexCompatible: boolean;
     }
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
@@ -1647,9 +1647,10 @@ function repositories(
         .filter(
           (item) =>
             item.namespaceId === namespaceId &&
-            (!options?.textSkillsOnly || item.hasTextOnlySkills),
+            (!options?.codexCompatibleOnly || item.codexCompatible),
         )
-        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
+        .map(({ release: { name, digest, description, version, mcpServers, skills } }) => ({
+          hasSkills: skills.length > 0,
           mcpServers,
           name,
           digest,
@@ -1663,7 +1664,7 @@ function repositories(
           namespaceId,
           actorId,
           release: immutableCopy(release),
-          hasTextOnlySkills: hasTextOnlyPluginSkills(release),
+          codexCompatible: supportsCodexPluginImport(release),
         });
       }
     },

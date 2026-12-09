@@ -4,6 +4,7 @@ import type {
   PluginCatalogPage,
   PluginDesiredState,
 } from "../../../packages/contracts/src/index.ts";
+import { form } from "./create-agent-form-data.mts";
 import type { StoryAction } from "../story-action.mts";
 import type { servePluginDiscovery } from "./plugin-discovery-fixture.mts";
 
@@ -196,10 +197,117 @@ export const importedSkillDiscovery = {
         },
       ],
       nextCursor: null,
+      credentialSlots: [],
     },
   },
   details: {},
 } satisfies Parameters<typeof servePluginDiscovery>[0];
+
+// Saved Codex Agents advertise narrower policies than the Installation catalog.
+export const savedCodexImportCapabilities = {
+  ...importedSkillCapabilities,
+  approvers: { agent: true, plugin: false, tools: false },
+  toolDefaults: { enabled: false, approval: [], reviewer: [] },
+  tools: { enabled: false, approval: [], reviewer: [] },
+} satisfies NonNullable<PluginFieldsOptions["capabilities"]>;
+
+function codexMcpRelease(
+  name: string,
+  digest: string,
+  description: string,
+  withSkills: boolean,
+  server: string,
+  source: { id: string; name: string },
+  tools: string[],
+) {
+  const id = "occ-import:" + digest;
+  const entry = {
+    id,
+    name: name + " 1.0.0 (" + digest.slice(0, 12) + ")",
+    description,
+    selectableWithoutTools: withSkills,
+    tools: [],
+  };
+  return {
+    entry,
+    slot: {
+      pluginId: id,
+      releaseSha256: digest,
+      id: server,
+      label: server,
+      serverUrl: "https://" + server + ".example.com/mcp",
+      toolDiscovery: true as const,
+      sources: [source],
+    },
+    detail: { ...entry, tools: tools.map((tool) => ({ id: tool, name: tool, ownerId: id })) },
+  };
+}
+
+const reports = codexMcpRelease(
+  "reporting-kit",
+  "c116a7b09f6453cd".repeat(4),
+  "Draft a summary with the reporting skill and look up reports on the team server.",
+  true,
+  "reports",
+  { id: "cs_00000000-0000-4000-8000-000000000092", name: "Team reports (simulated)" },
+  ["read_report", "publish_report"],
+);
+const issues = codexMcpRelease(
+  "issue-tracker",
+  "d9016257ab496e72".repeat(4),
+  "Find and update issues in the team tracker.",
+  false,
+  "issues",
+  { id: "cs_00000000-0000-4000-8000-000000000093", name: "Team tracker (simulated)" },
+  ["search_issues", "update_issue"],
+);
+
+export function codexNamespacePicker(page: "create" | "detail", kind: "mixed" | "mcp") {
+  const releases = [reports, issues];
+  const credentialSlots = releases.map(({ slot }) => slot);
+  const selected = kind === "mixed" ? reports : issues;
+  const save =
+    page === "create"
+      ? "Choose Done and inspect Plugin selections JSON."
+      : "Choose Done and save the plugin selections in the draft.";
+  return {
+    name: kind === "mixed" ? "Skills and remote MCP with an API key" : "Remote MCP with an API key",
+    pluginCapabilities:
+      page === "create"
+        ? importedSkillCapabilities
+        : { ...savedCodexImportCapabilities, credentialSlots },
+    pluginDiscoveryCredential: "none" as const,
+    pluginDiscovery: {
+      pages: {
+        initial: {
+          plugins: [
+            ...importedSkillDiscovery.pages.initial.plugins,
+            ...releases.map(({ entry }) => entry),
+          ],
+          nextCursor: null,
+          credentialSlots,
+        },
+      },
+      details: Object.fromEntries(releases.map(({ entry, detail }) => [entry.id, detail])),
+    } satisfies Parameters<typeof servePluginDiscovery>[0],
+    actions: [
+      ...(page === "create" ? form : []),
+      { click: "Configure plugins" },
+      { selector: 'button[aria-label="' + selected.entry.name + '"]', click: true },
+    ] satisfies StoryAction[],
+    description:
+      kind === "mixed"
+        ? "Use the reporting skill on its own or connect the reports server to read team reports."
+        : "Connect the issue tracker and select which tools the Codex Agent can call.",
+    steps: [
+      kind === "mixed"
+        ? "Add reporting-kit. Leave the account empty to use the skill alone, then choose Team reports and load the tools."
+        : "Add issue-tracker. Check the connection requirement, choose Team tracker and load the tools.",
+      "Select only " + selected.detail.tools[0]!.name + ". " + save,
+    ],
+    gap: "The Namespace, accounts, tools and draft are simulated. No credentials are exchanged and no Agent is deployed.",
+  };
+}
 
 export const pluginDiscovery = {
   pages: {

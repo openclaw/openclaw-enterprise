@@ -65,10 +65,11 @@ export function servePluginDiscovery(
       return error(400, "PLUGIN_DISCOVERY_INVALID_RESPONSE");
     }
   }
-  const { setup } = fixture.pages.initial;
+  const { setup, credentialSlots } = fixture.pages.initial;
   return response({
     plugins: matches.slice(offset, offset + pageSize),
     nextCursor: offset + pageSize < matches.length ? `search-${offset + pageSize}` : null,
     ...(setup === undefined ? {} : { setup }),
+    ...(credentialSlots === undefined ? {} : { credentialSlots }),
   });
 }

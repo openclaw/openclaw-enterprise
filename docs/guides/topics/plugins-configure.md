@@ -43,8 +43,8 @@ reason and any setup link. Press Escape or click outside to dismiss the popover.
 Selecting the row also shows this guidance in the detail pane; **Add** stays
 disabled.
 
-The default approval menu follows the selected Driver's capabilities. Codex
-offers all four choices; embedded OpenClaw disables `all_actions` and
+The default approval menu follows the selected Driver's capabilities. Hosted Codex apps
+offer all four choices; embedded OpenClaw disables `all_actions` and
 `write_actions`. The API rejects those unsupported values as well.
 
 For a selected Codex app, choose `write_actions` as its default approval and
@@ -71,16 +71,19 @@ Gateway can select a same-name workspace skill over the imported skill.
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
-   Agent's **Plugins** tab (or **Plugins** when creating a new Agent). In
-   **Configure plugins**, select the release. On Codex with an API key (or
-   when only `occ-plugin` is enabled), the picker loads eligible Namespace
-   text-skill releases with enablement-only controls; clear any native Codex
-   selections first. On OpenClaw, for each server you enable, select an
-   approved Source, then [load and select tools](#configure-a-hosted-mcp-plugin).
+   Agent's **Plugins** tab, or choose **Plugins** on Create Agent. Open
+   **Configure plugins** and add the release. On dedicated Codex with an API
+   key or only `occ-plugin` enabled, the picker shows Namespace releases.
+   Clear all hosted selections, including disabled ones, before switching catalogs.
+   Skills work without a connected server. To connect a server, choose an
+   account and select **Load tools**. On Codex, enable at least one tool per
+   connected server. An MCP-only release needs at least one connected server.
+   Codex requires OpenShell for MCP and cannot apply per-tool approvals. See
+   [Source and tool selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
-   For a mixed release on OpenClaw, check both. If a skill gives an unexpected result, check
-   the workspace for a skill with the same name.
+   For a mixed release, check both. On Codex, look for the skill under its
+   native plugin name. On OpenClaw, check for a same-name workspace skill.
 
 See [Namespace plugin releases](../../reference/namespace-plugin-releases.md)
 for release identity, credential checks, and native skill precedence.
@@ -253,11 +256,10 @@ Repeat the status lookup while the result is `queued` or `running`. A
 `succeeded` deployment with no warning for Diffs means startup did not report
 disabling it. It does not prove the plugin is still healthy or that an Agent
 has used it. A `PLUGIN_INSTALL_FAILED` warning means that selection was disabled
-for this startup even if the Agent deployed. Dedicated Codex can also report
-`PLUGIN_AUTH_REQUIRED` when a selected app still needs authentication, and
-for every selected plugin when the Agent authenticates with an API key: Codex
-plugins need a ChatGPT login, so the Console does not offer plugin browsing
-for API-key Agents.
+for this startup even if the Agent deployed. A hosted Codex app can report
+`PLUGIN_AUTH_REQUIRED` when it needs a ChatGPT login. With a model API key,
+dedicated Codex can browse Namespace imports through `occ-plugin`. Each
+connected MCP server needs a separate account selection.
 
 To verify that Diffs actually ran, use an Agent client that displays native
 tool results. An operator can [attach with the OpenClaw TUI](../deploy/production-tui.md)

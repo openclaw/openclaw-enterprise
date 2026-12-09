@@ -1048,21 +1048,41 @@ export function importedPluginDigest(id: string): string | undefined {
   return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
 }
 
-/** A Gateway skill selection has no native tools, MCP bindings or per-plugin policies. */
-export function isImportedSkillSelectionSet(plugins: PluginDesiredState): boolean {
+/** Codex requires explicit tool allowlists and cannot enforce OpenClaw approval overrides.
+ * The OCC Driver still validates the exact release, server, Source and literal tool names. */
+export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boolean {
   const entries = Object.entries(plugins);
   return (
     entries.length > 0 &&
-    entries.every(
-      ([id, selection]) =>
-        importedPluginDigest(id) !== undefined &&
-        typeof selection.enabled === "boolean" &&
-        Object.keys(selection).every((key) => key === "enabled"),
-    )
+    entries.every(([id, selection]) => {
+      if (
+        !importedPluginDigest(id) ||
+        typeof selection.enabled !== "boolean" ||
+        Object.keys(selection).some((key) => key !== "enabled" && key !== "driverPolicy")
+      ) {
+        return false;
+      }
+      if (selection.driverPolicy === undefined) {
+        return true;
+      }
+      const servers = asRecord(selection.driverPolicy?.servers);
+      return (
+        selection.enabled &&
+        !!servers &&
+        Object.values(servers).every((binding) => {
+          const server = asRecord(binding);
+          return (
+            Array.isArray(server?.toolNames) &&
+            server.toolNames.length > 0 &&
+            server.tools === undefined
+          );
+        })
+      );
+    })
   );
 }
 
-export function isCodexGatewaySkillSelection(
+export function isCodexImportedPluginSelection(
   driver: PluginDriverIdentity,
   harness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
   plugins: PluginDesiredState,
@@ -1072,7 +1092,7 @@ export function isCodexGatewaySkillSelection(
     driver.implementation === OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION &&
     harness.id === "codex" &&
     harness.mode === "dedicated" &&
-    isImportedSkillSelectionSet(plugins)
+    isImportedPluginSelectionSet(plugins)
   );
 }
 
@@ -1888,6 +1908,7 @@ export type {
 export {
   canonicalPluginPackageContent,
   hasTextOnlyPluginSkills,
+  supportsCodexPluginImport,
   pluginSkillTextError,
   PluginPackageInspectionError,
 } from "./drivers/plugin/import-package.ts";

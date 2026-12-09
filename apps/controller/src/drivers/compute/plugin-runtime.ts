@@ -2,7 +2,7 @@ import {
   type AgentRevision,
   assertExecutionAdmission,
   CODEX_PLUGIN_DRIVER_IMPLEMENTATION,
-  isCodexGatewaySkillSelection,
+  isCodexImportedPluginSelection,
   OPENCLAW_PLUGIN_DRIVER_IMPLEMENTATION,
   type PluginDesiredState,
   pluginRuntimeHarnessRequirement,
@@ -16,6 +16,11 @@ import {
   publicGithubReadSkill,
 } from "../repo/github/public-read/codex.ts";
 import { harnessEgressEnrollment, type HarnessEgressEnrollment } from "./egress-enrollment.ts";
+import type { NativePluginInput } from "./kubernetes/codex-imported-plugins-runtime.ts";
+import {
+  IMPORTED_CODEX_MARKETPLACE,
+  importedCodexPluginDescriptors,
+} from "./kubernetes/imported-codex-plugins.ts";
 
 export const PLUGIN_RUNTIME_DIRECTORY = "/etc/openclaw/plugin-runtime";
 export const PLUGIN_RUNTIME_MANIFEST = "runtime.json";
@@ -70,6 +75,9 @@ export type PluginRuntimeSpec =
       readonly kind: "codex";
       readonly selections: PluginDesiredState;
       readonly importedReleases?: NonNullable<AgentRevision["plugins"]>["importedReleases"];
+      // Compute sends only sanitized descriptors and material to the Harness.
+      readonly importedSelections?: PluginDesiredState;
+      readonly nativePlugins?: ReturnType<typeof importedCodexPluginDescriptors>;
       readonly approvalPolicy?: string | undefined;
       readonly pluginApprovers?: AgentRevision["pluginApprovers"];
       readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
@@ -100,7 +108,7 @@ function validateDriverMatchesRuntime(
   }
 }
 
-function runtimeWithoutNativePlugins(
+function runtimeWithoutHostedPlugins(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
   openaiBaseUrl?: string,
@@ -115,6 +123,11 @@ function runtimeWithoutNativePlugins(
       selections: {},
       ...(revision.plugins?.importedReleases && {
         importedReleases: revision.plugins.importedReleases,
+        importedSelections: revision.plugins.plugins,
+        nativePlugins: importedCodexPluginDescriptors(
+          revision.plugins.importedReleases,
+          revision.plugins.plugins,
+        ),
       }),
       approvalPolicy: codexSessionApprovalPolicy(revision),
       ...(revision.egressPlan === undefined
@@ -162,16 +175,16 @@ export function pluginRuntimeSpecForRevision(
   }
   if (
     state === undefined ||
-    isCodexGatewaySkillSelection(state.driver, revision.harness, state.plugins)
+    isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
   ) {
-    // Only Kubernetes can project the pinned release material into the Gateway.
+    // Only Kubernetes can project local plugin material into the dedicated Harness.
     if (
       state &&
       !["occ/kubernetes", "kubernetes-local"].includes(revision.compute.implementation)
     ) {
-      throw new Error("Imported skills on Codex require Kubernetes Compute.");
+      throw new Error("Imported plugins on Codex require Kubernetes Compute.");
     }
-    return runtimeWithoutNativePlugins(
+    return runtimeWithoutHostedPlugins(
       revision,
       repositoryBrokerNetworkPolicy,
       openaiBaseUrl,
@@ -241,15 +254,43 @@ function codexSessionApprovalPolicy(revision: Readonly<AgentRevision>): string |
   );
 }
 
+function localPluginToml(plugins: ReturnType<typeof importedCodexPluginDescriptors>) {
+  const lines = [
+    "[features]",
+    "apps = false",
+    "plugins = true",
+    "remote_plugin = false",
+    "",
+    "[apps._default]",
+    "enabled = false",
+    CODEX_PLUGIN_DEFAULTS_TOML,
+  ];
+  for (const { name, servers } of plugins) {
+    const key = "plugins." + JSON.stringify(name + "@" + IMPORTED_CODEX_MARKETPLACE);
+    lines.push("[" + key + "]", "enabled = true");
+    for (const server of servers) {
+      lines.push(
+        "",
+        "[" + key + ".mcp_servers." + JSON.stringify(server.name) + "]",
+        "enabled_tools = " + JSON.stringify(server.tools),
+      );
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
 function codexToml(
   runtime: Extract<PluginRuntimeSpec, { readonly kind: "codex" }>,
   approvalPolicy: string | undefined,
   pluginDefaults: boolean,
   enableFeatures = Object.values(runtime.selections).some((selection) => selection.enabled),
 ): string {
-  const plugins = `${
-    enableFeatures ? CODEX_SELECTED_PLUGIN_FEATURES_TOML : CODEX_NO_PLUGIN_FEATURES_TOML
-  }${pluginDefaults ? CODEX_PLUGIN_DEFAULTS_TOML : ""}`;
+  const plugins = runtime.nativePlugins?.length
+    ? localPluginToml(runtime.nativePlugins)
+    : `${
+        enableFeatures ? CODEX_SELECTED_PLUGIN_FEATURES_TOML : CODEX_NO_PLUGIN_FEATURES_TOML
+      }${pluginDefaults ? CODEX_PLUGIN_DEFAULTS_TOML : ""}`;
   const configuration =
     (runtime.providerTools === "none" ? 'web_search = "disabled"\n\n' : "") +
     (approvalPolicy === undefined
@@ -288,9 +329,10 @@ function codexConfigurationToml(runtime: PluginRuntimeSpec): string | undefined 
 function configMapData(
   runtime: PluginRuntimeSpec,
   codexConfig: string | undefined,
+  nativeInput?: NativePluginInput,
 ): Readonly<Record<string, string>> {
   return Object.freeze({
-    [PLUGIN_RUNTIME_MANIFEST]: JSON.stringify(runtimeManifest(runtime)),
+    [PLUGIN_RUNTIME_MANIFEST]: JSON.stringify(runtimeManifest(runtime, nativeInput)),
     ...(codexConfig === undefined ? {} : { [PLUGIN_RUNTIME_CODEX_CONFIG]: codexConfig }),
     ...(runtime.kind === "codex" && runtime.publicGithubRead !== undefined
       ? { [PUBLIC_GITHUB_READ_SKILL]: publicGithubReadSkill(runtime.publicGithubRead) }
@@ -300,8 +342,9 @@ function configMapData(
 
 export function pluginRuntimeConfigMapData(
   runtime: PluginRuntimeSpec,
+  nativeInput?: NativePluginInput,
 ): Readonly<Record<string, string>> {
-  return configMapData(runtime, codexConfigurationToml(runtime));
+  return configMapData(runtime, codexConfigurationToml(runtime), nativeInput);
 }
 
 /**
@@ -318,7 +361,7 @@ export function pluginRuntimeConfigMapData(
 export function pluginRuntimeEarlierConfigMapData(
   runtime: PluginRuntimeSpec,
 ): readonly Readonly<Record<string, string>>[] {
-  if (runtime.kind !== "codex") {
+  if (runtime.kind !== "codex" || runtime.nativePlugins?.length) {
     return [];
   }
   const current = codexConfigurationToml(runtime);
@@ -349,13 +392,16 @@ export function pluginRuntimeEnvironment(
   return { [PLUGIN_RUNTIME_ENVIRONMENT]: encoded };
 }
 
-function runtimeManifest(runtime: PluginRuntimeSpec): Readonly<Record<string, unknown>> {
-  const importedPluginIds =
-    runtime.kind === "codex" ? Object.keys(runtime.importedReleases ?? {}).sort() : [];
+function runtimeManifest(
+  runtime: PluginRuntimeSpec,
+  nativeInput?: NativePluginInput,
+): Readonly<Record<string, unknown>> {
   return {
     kind: runtime.kind,
     selections: runtime.selections,
-    ...(importedPluginIds.length > 0 && { importedPluginIds }),
+    ...(runtime.kind === "codex" && runtime.nativePlugins?.length
+      ? { nativePlugins: runtime.nativePlugins, ...nativeInput }
+      : {}),
     ...(runtime.kind === "codex" && runtime.egressEnrollment !== undefined
       ? { egressEnrollment: runtime.egressEnrollment }
       : {}),

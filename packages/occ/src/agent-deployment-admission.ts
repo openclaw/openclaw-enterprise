@@ -14,7 +14,7 @@ import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./s
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
-  isCodexGatewaySkillSelection,
+  isCodexImportedPluginSelection,
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
   assertExecutionAdmission,
@@ -285,6 +285,7 @@ export interface DeploymentAdmissionDependencies {
     ((input: ModelCredentialPresetInput) => ModelCredentialPreset | undefined) | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
   readonly supportsCredentialDeployment: SupportsCredentialDeployment | undefined;
+  readonly codexImportedMcpBinaries: readonly string[];
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
 }
 
@@ -705,6 +706,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
+    codexImports = false,
   ): NonNullable<AgentRevision["credentialDeployment"]> {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
     const dedupeMatches = (
@@ -798,11 +800,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       for (const [requirement, accounts] of Object.entries(description.credentials)) {
         for (const [connection, account] of Object.entries(accounts)) {
           reserveEnvironment(account.projection.environment);
-          const allowedRequests = pluginCredentialRequests(
+          const reviewed = pluginCredentialRequests(
             description,
             account,
             templates.get(account.sourceRef.id),
           );
+          // The same reviewed MCP methods and tools run in a different client on Codex.
+          // Both the injection policy and the Sandbox ceiling must match its exact binaries.
+          const allowedRequests = codexImports
+            ? reviewed.flatMap((request) => {
+                const binaries = dependencies.codexImportedMcpBinaries;
+                if (!binaries.length || !request.binary || request.requestPolicy?.type !== "mcp") {
+                  throw new ResourceStateConflictError(
+                    "The selected Sandbox and Credential Proxy cannot deliver this Codex MCP connection.",
+                  );
+                }
+                return binaries.map((binary) => ({ ...request, binary }));
+              })
+            : reviewed;
           for (const request of account.requests) {
             credentialRequirements.add(request.networkRequirementId);
           }
@@ -1863,12 +1878,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined);
       const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
       const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
-      // The Gateway loads OCC skills locally. Only native selections need artifact access.
+      // OCC imports are local packages. Only hosted selections need artifact access.
+      const codexImports =
+        pluginState !== undefined &&
+        isCodexImportedPluginSelection(pluginState.driver, revisionHarness, pluginState.plugins);
       const hasEnabledPlugin =
-        !(
-          pluginState &&
-          isCodexGatewaySkillSelection(pluginState.driver, revisionHarness, pluginState.plugins)
-        ) && Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
+        !codexImports && Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
       const hostedAccountRequests =
         dedicatedCodex && supportsHostedAccount && hasEnabledPlugin && pluginState
           ? driver?.hostedAccountRequests?.(pluginState.plugins)
@@ -1892,6 +1907,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,
+              codexImports,
             );
       if (driver && pluginState) {
         const stagedPluginIds = new Set(
