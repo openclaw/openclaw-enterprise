@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-08 18:27"
-last_updated_session: "authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943"
+updated: "2026-12-09 00:40"
+last_updated_session: "authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6"
 ---
 
 # SCIM provisioning flow
@@ -148,6 +148,16 @@ ambiguity. Later renames use the saved ID. Statement triggers mirror direct
 memberships to native IAM and update resource timestamps. The group keeps
 its role bindings.
 
+`migrations/0136_scim_group_ownership.sql:lock_scim_group_ownership`
+coordinates the first sync with local membership changes. If a local grant
+starts first, the sync waits for it to finish before replacing memberships.
+If the sync starts first, the local writer sees the directory link and cannot
+add a grant. PostgreSQL rejects writes that use a fixed transaction snapshot.
+
+`packages/occ/src/state/postgres-native-iam.ts:addLocalGroupMemberships`
+skips directory-managed Groups. When an administrator creates an account,
+the audit event lists only the Groups the account joined.
+
 Deleting a directory Group detaches the native group before clearing SCIM
 edges. This preserves membership and access. Deleting a User removes even
 memberships retained by earlier Group deletions. The directory owns retries
@@ -181,6 +191,7 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
+- 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
 - 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)
 - 2026-12-08 10:44: Document permanent account retirement, ownership and transactional SCIM receipts. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - e44cd0896119d802a3d8c24a8cc48089539beb9b)
 - 2026-12-02 22:19: Document SCIM request limits, account provisioning and group access. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - 8282a54584409d47bd59a1fd49d595c624e923dc)

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import {
   preparePostgresSignInInstallation,
   type SignInApp,
@@ -413,10 +414,46 @@ test(
           ).rows,
           [],
         );
-        const empty = group(await request("/Groups", "POST", groupInput("NEW NAME", [])), 201);
-        assert.equal(await permission(), 403);
-        assert.equal((await request("/Groups/" + empty.id, "DELETE")).status, 204);
-        assert.equal(await permission(), 403);
+        const takeover = () => request("/Groups", "POST", groupInput("NEW NAME"));
+        const localGrant =
+          "INSERT INTO occ.iam_group_memberships(group_id,principal_id) VALUES ($1,$2) RETURNING pg_backend_pid() AS pid";
+        const local = await fixture.pool.connect();
+        try {
+          // A snapshot taken while the Group was local must not admit writes after takeover.
+          await local.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+          await local.query("SELECT pg_current_snapshot()");
+          const empty = group(await takeover(), 201);
+          await subtest.test("a stale writer cannot rejoin a directory Group", async () => {
+            await assert.rejects(local.query(localGrant, [native, principalId]), { code: "55000" });
+          });
+          await local.query("ROLLBACK");
+          assert.equal(await permission(), 403);
+          assert.equal((await request("/Groups/" + empty.id, "DELETE")).status, 204);
+          assert.equal(await permission(), 403);
+
+          // A local grant already written but not yet committed must be withdrawn by first sync.
+          await local.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+          const grant = await local.query<{ pid: number }>(localGrant, [native, principalId]);
+          const [claimed] = await settled([
+            takeover(),
+            subtest.test("takeover waits for an in-flight local grant", async () => {
+              try {
+                await waitForLockWaiter(fixture.pool, grant.rows[0]!.pid, "SCIM Group takeover");
+              } finally {
+                await local.query("COMMIT");
+              }
+            }),
+          ]);
+          const linked = group(claimed, 201);
+          assert.deepEqual(linked.members, []);
+          assert.equal(await permission(), 403);
+          group(await request("/Groups/" + linked.id, "PUT", groupInput("NEW NAME")));
+          assert.equal(await permission(), 403);
+          assert.equal((await request("/Groups/" + linked.id, "DELETE")).status, 204);
+        } finally {
+          await local.query("ROLLBACK");
+          local.release();
+        }
         await fixture.pool.query(
           "INSERT INTO occ.iam_groups(id,name) VALUES ('team1','Ambiguous'),('team2','AMBIGUOUS')",
         );

@@ -1921,6 +1921,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3885,6 +3886,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6793,6 +6795,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6971,6 +6974,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7708,6 +7712,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preScimDirectory"],
+      [133, "preScimGroupOwnership"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7752,6 +7757,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [133, "CREATE TRIGGER"],
                 [132, "CREATE TRIGGER"],
                 [131, "CREATE FUNCTION"],
                 [130, "CREATE FUNCTION"],
@@ -7867,6 +7873,13 @@ test(
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preScimGroupOwnership") {
+          // Abort the last guard so a failed upgrade cannot leave only one side protected.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_trigger WHERE tgrelid='occ.iam_group_memberships'::regclass
+              AND tgname='coordinate_local_group_delete'
           ) THEN RETURN; END IF;`;
         } else if (history === "preScimDirectory") {
           // Fail on the last trigger in 0135 after the SCIM grants have been applied.

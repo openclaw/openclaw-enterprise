@@ -18,6 +18,7 @@ import {
 } from "../helpers/postgres-sign-in-installation.ts";
 import { cookieHeaderFromSetCookie } from "../../packages/utils/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   accountPrincipalId,
   assertConsoleSignIn,
@@ -26,6 +27,7 @@ import {
   readAccount,
   clientAddresses,
   consoleOrigin,
+  createAccount,
   currentSession,
   defaultInstallSettings,
   fakeOidc,
@@ -112,10 +114,13 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     groupIds: ["directory-test"],
     createAccount: { enabled: true, role: { id: roles.admin.id, scope: "installation" } },
   };
-  const compose = (settings: Parameters<typeof fixture.composeApp>[0]) =>
+  const compose = (
+    settings: Parameters<typeof fixture.composeApp>[0],
+    defaultUserGroups: readonly string[] = [],
+  ) =>
     fixture.composeApp(settings, {
       iamConfiguration: {
-        defaultUserGroups: [],
+        defaultUserGroups,
         roles: [{ id: "owner", permissions: ["namespace:read"] }],
         ownerRole: "owner",
         roleBindings: [],
@@ -1473,12 +1478,15 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       clientId,
       clientSecret: "synthetic-client-secret",
     });
-    app = await compose({
-      ...oidcUpgradeSettings(admin.id, issuer),
-      OCC_SCIM_SOURCE: objectSource,
-      OCC_SCIM_ANCHOR: "oid",
-      OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
-    });
+    app = await compose(
+      {
+        ...oidcUpgradeSettings(admin.id, issuer),
+        OCC_SCIM_SOURCE: objectSource,
+        OCC_SCIM_ANCHOR: "oid",
+        OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
+      },
+      ["staff", "members"],
+    );
     const objectFile = join(tokenDirectory, "reserved-objects");
     assert.equal(await manage("provision", objectSource, issuer.issuer, 0, "oid", objectFile), 1);
     injectedToken = await tokenFromFile(objectFile);
@@ -1555,10 +1563,40 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
           .rowCount,
         0,
       );
-      const disabled = await mutate("groups/disable", status.version, 200, serviceHeaders);
-      await mutate("disable", disabled.status.version);
     },
   );
+  await t.test("account creation audits only locally assigned default groups", async (subtest) => {
+    for (const [displayName, assigned] of [
+      ["staff", ["group_config_members"]],
+      ["members", []],
+    ] as const) {
+      const group = await injectScim("/Groups", "POST", 201, { displayName });
+      subtest.after(() => injectScim("/Groups/" + group.id, "DELETE", 204));
+      const account = await createAccount(app, recovery, {
+        email: `new-${displayName}@example.test`,
+        password: randomUUID(),
+      });
+      const principalId = await accountPrincipalId(pool, account.id);
+      const rows = await waitFor("account creation audit", async () => {
+        const result = await pool.query(
+          `SELECT details->'groupIds' AS audited,
+                  ARRAY(SELECT group_id FROM occ.iam_group_memberships WHERE principal_id=$1) AS assigned
+           FROM occ.audit_events
+           WHERE action='openclaw.auth.accounts.create' AND details->>'principalId'=$1`,
+          [principalId],
+        );
+        return result.rows.length > 0 ? result.rows : undefined;
+      });
+      assert.deepEqual(rows, [{ assigned, audited: assigned.length === 0 ? null : assigned }]);
+    }
+  });
+  const disabled = await mutate(
+    "groups/disable",
+    (await readConfiguration()).version,
+    200,
+    serviceHeaders,
+  );
+  await mutate("disable", disabled.status.version);
   await app.close();
 
   await t.test(

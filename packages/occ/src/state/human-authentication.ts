@@ -655,10 +655,12 @@ export class PostgresHumanAuthentication {
        SELECT $1, $2, 'credential', $2, $3, t.now, t.now FROM (SELECT clock_timestamp() AS now) t`,
       [prepared.credentialId, prepared.id, prepared.passwordHash],
     );
-    const installationId = await this.state.insertNativeIAMPrincipal(unit, seed);
+    const { groupIds = [], ...principalSeed } = seed;
+    const installationId = await this.state.insertNativeIAMPrincipal(unit, principalSeed);
     if (installationId !== this.installationId) {
       throw new ScopeViolationError("The account belongs to a different Installation.");
     }
+    const assigned = await this.state.addLocalGroupMemberships(unit, seed.principal.id, groupIds);
     await this.query(
       unit,
       `INSERT INTO occ.human_authentication_accounts (user_id, installation_id, principal_id)
@@ -689,7 +691,11 @@ export class PostgresHumanAuthentication {
       });
     }
     if (auditEvent !== undefined) {
-      await unit.audit.append(auditEvent);
+      await unit.audit.append(
+        assigned.length === 0
+          ? auditEvent
+          : { ...auditEvent, details: { ...auditEvent.details, groupIds: assigned } },
+      );
     }
   }
 

@@ -1050,7 +1050,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
           password,
           ...(name === undefined ? {} : { name }),
         });
-        // Each new account joins the configured `iam.defaultUserGroups` in its creating unit.
+        // The creating transaction assigns and audits the locally managed defaults.
         const groupIds = deps.getController()?.defaultUserGroupIds ?? [];
         const seed = {
           ...auth.principalSeed(prepared, roleId === undefined ? { grant: "none" } : { roleId }),
@@ -1068,7 +1068,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         const accountDetails = {
           principalId: seed.principal.id,
           ...(roleId === undefined ? { grant: "none" } : { roleId }),
-          ...(groupIds.length === 0 ? {} : { groupIds }),
         };
         const auditEvent: AuditEvent = {
           ...baseAuditEvent,
