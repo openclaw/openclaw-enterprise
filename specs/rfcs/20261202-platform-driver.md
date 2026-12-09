@@ -17,8 +17,8 @@ author: kevinlin-openai
 Platform Drivers add sidecars, mounts and projected ServiceAccount tokens
 to OpenClaw Enterprise (OCE) Agent Pods. Agents select them by ID.
 
-Kerberos is the reference configuration. Its daemon maintains tickets.
-Kubernetes probes report health. OCE enforces workload authorization.
+A Kubernetes integration test gates the Driver release. Qualify the
+Kerberos reference configuration separately.
 
 ## Motivation
 
@@ -167,8 +167,8 @@ authority.
 
 ### Kerberos reference configuration
 
-Ship a manifest, replaceable daemon and provisioning workflow. The customer
-provisions directory accounts. Choose one keytab source per registration.
+The reference workflow uses a replaceable daemon and customer-provisioned
+directory accounts. Choose one keytab source per registration.
 
 **Customer broker.** Add the broker’s HTTPS destination and token projection.
 The broker verifies the token and maps the Pod’s ServiceAccount to a unique
@@ -422,54 +422,57 @@ Keep credential formats, broker protocols and ticket policy outside the Driver.
 
 ## Acceptance Criteria
 
-Use production provisioning, a customer image, an existing KDC and a real
-service. AC-2 through AC-5 use the imported keytab example.
+Run unit tests on each PR for manifest validation, conflicts, unsupported
+targets and deterministic routing. In integration CI, deploy the production
+Platform Driver on Kubernetes through the regular Agent workflow. Only the
+sidecar, broker and protected HTTP service are test fixtures.
 
-- **AC-1. Composition.** Register Kerberos and a ConfigMap-only Platform Driver
-  using only `id` and `manifestPath`. Verify new and existing Namespaces,
-  ordered composition, selection isolation and data-only mounts without
-  credentials or daemons. Verify frozen retries. Reject conflicts, unsafe
-  manifests and unsupported workloads.
-- **AC-2. Authentication.** Provision without prior IDs. Redeploy as a regular
-  user. Verify neither user nor Agent needs or gains keytab `operate`.
-  Match a fresh dedicated Codex chat result to the service record for the
-  approved principal. Identify the live or deterministic model endpoint.
-- **AC-3. Isolation.** Verify only the daemon can read the keytab and TGT.
-  Check Gateway, Harness and sibling access. Confirm exactly one approved
-  service ticket. Reject foreign references, mismatched principals, forbidden
-  destinations, unauthorized imports and ungranted ordinary bindings.
-  Interrupt provisioning. Retries must preserve Agent ID and assignment.
-- **AC-4. Continuity.** Block the KDC at startup. Verify the Harness waits.
-  Restore access and observe renewal. Block the KDC through ticket expiry.
-  Verify the Pod becomes unready, the Harness and daemon keep running and
-  fresh authentication fails. Restore access and verify recovery. Stall
-  the daemon and verify only it restarts. Rotate the import. Recover the
-  original deployment receipt without relaunching. Redeploy with the new key.
-- **AC-5. Cleanup.** With healthy probes, stop the Worker through lease expiry.
-  Verify termination, blocked restart and recovery. Separately withdraw
-  during preparation and execution. Interrupt cleanup and restart the Worker.
-  Verify timing, redacted audit, reverse
-  cleanup, removed projections and caches, and preserved successors and
-  external keys. Deploy `[]` and check mounts disappear. Delete an undeployed
-  Agent and verify import cleanup before Namespace deletion.
-- **AC-6. Broker projection.** Verify only the designated sidecar can read
-  the token. Reject an unapproved audience and a second consumer. Rotate
-  the token and broker keytab without replacing the Pod. Authenticate again
-  as the same principal. Verify no keytab entered OCE or a Kubernetes Secret.
-  Reject a sibling identity. Verify cache loss during a broker outage
-  changes readiness without terminating the Harness.
-- **AC-7. Routing.** Verify selected registrations combine without duplicate
-  grants. Reach the KDC, service and configured broker. Reject forbidden or
-  unenforceable destinations. Verify unselected Agents and the Gateway gain
-  no access. Retry from frozen rules and verify cleanup preserves successors.
+- **AC-1. Composition.** Register `test-credentials` and a ConfigMap-only
+  Driver by ID and manifest path. Verify setup in new and existing Namespaces,
+  ordered composition, data-only mounts and isolation of unselected Agents.
+  Inspect the Pod. Retry after edits using frozen inputs.
+- **AC-2. Identity.** The mock broker validates the real projected token
+  through Kubernetes TokenReview, checks audience and workload identity,
+  and issues a short-lived credential. Reject sibling identities. Only the
+  sidecar can read the token. Verify no token appears in logs or snapshots.
+- **AC-3. Consumption.** The dummy sidecar writes the credential to shared
+  memory. Through dedicated Codex chat, use the configured environment path
+  to authenticate. Match a fresh response to the service’s Agent record.
+  Deny Harness writes and Gateway or sibling reads.
+- **AC-4. Continuity.** Delay issuance to gate startup. Rotate token and
+  credential without replacing the Pod. Verify renewed access and rejection
+  of expired credentials. Interrupt renewal through expiry. Verify readiness
+  loss and recovery without Harness restart. Stall the daemon and verify
+  only it restarts.
+- **AC-5. Cleanup.** Stop the Worker through lease expiry. Verify termination
+  and blocked restart. Withdraw during preparation and execution. Restart
+  interrupted cleanup. Check reverse order, redacted audit and successor
+  survival. Deploy `[]` and verify removal of sidecars, mounts and routes.
+- **AC-6. Imports.** Separately import a synthetic private file. Reject
+  unauthorized imports and mismatched assignments. Verify guarded retries,
+  sidecar-only access without user or Agent Secret `operate`, rotation,
+  redeployment and cleanup on Agent deletion.
+- **AC-7. Routing.** Reach the broker and service. Verify deduplication,
+  denial of forbidden or unenforceable routes, and unchanged access for
+  the Gateway and unselected Agents.
 
 ## Delivery and verification
 
-Submit for review before implementation. Plan against upstream `main`.
-The [prototype](https://github.com/openclaw/openclaw-enterprise/pull/7784)
-built runtime settings at admission. Only `prepareRevision` builds them here.
-Qualify AC-1 through AC-7 in one Installation. Stop affected Agents to halt
-rollout. Retain registrations for cleanup.
+After RFC submission, deliver the production Driver and its Kubernetes
+integration scenario together in one PR. Extend the existing Agent workflow
+and register it in the [QA matrix](../../docs/testing/ci.md#qa-matrix).
+Require AC-1 through AC-7 without a KDC or directory credentials. Record
+the tested revision and CI evidence. Runtime verification is pending.
+Stop affected Agents to halt rollout. Retain registrations for cleanup.
+
+## Separate Kerberos qualification
+
+Use a disposable MIT KDC or customer development environment. Verify keytab
+validation, ticket renewal, rotation and SPNEGO against real services.
+Confirm service-ticket isolation in the default configuration. For approved
+TGT sharing, exercise `gokrb5` and `curl --negotiate` across two hostnames
+and verify attribution after renewal. Record Active Directory and customer
+broker results separately. These checks gate only Kerberos qualification.
 
 ## Future work
 
@@ -484,6 +487,7 @@ rollout. Retain registrations for cleanup.
 
 ## Changelog
 
+- 2026-12-08 17:09 PST — Gate Platform Driver delivery on Kubernetes integration and qualify Kerberos separately.
 - 2026-12-08 16:53 PST — Register Platform Drivers by ID and manifest path.
 - 2026-12-08 16:43 PST — Declare Platform destinations with the Channel Driver’s `enableRouting()` signature.
 - 2026-12-08 16:23 PST — Use Kubernetes sidecar probes for startup, readiness and liveness. Keep workload authorization independent.
