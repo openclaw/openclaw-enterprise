@@ -13,6 +13,7 @@ const example = (value: unknown, summary: string) => ({ example: { summary, valu
 const cursorExamples: Record<string, string | undefined> = {
   listAgentRevisions: "v1.1",
   listAgentAuditEvents: "YXVkaXQtbmV4dC1wYWdl",
+  listDeletedAgents: "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U",
   getAgentDeploymentRuntimeLogs: "v1.ZXhhbXBsZQ." + "x".repeat(43),
 };
 const rateLimitCodes: Record<string, string | undefined> = {

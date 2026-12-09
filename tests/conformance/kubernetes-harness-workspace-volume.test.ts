@@ -1,3 +1,4 @@
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -6,13 +7,11 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import {
   checkDedicatedHarnessClaim,
-  checkPinnedScratchAdmission,
   checkScratchRequirements,
 } from "./kubernetes-workspace-storage-cases.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { podTemplate, resourceRecord } from "../helpers/kubernetes-rendered-resources.ts";
+import { podTemplate } from "../helpers/kubernetes-rendered-resources.ts";
 
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 
@@ -101,17 +100,18 @@ test("scratch requirements keep the durable workspace and exact admitted writabl
     return (scratch) => driver["sandboxRequirements"](launch, ownership.agentId, scratch);
   }));
 
-const scratchCompute: Parameters<typeof checkPinnedScratchAdmission>[0] = (bindings) => {
-  const sandbox = new OpenShellSandboxDriver(
+function scratchCompute(
+  bindings: NonNullable<Parameters<typeof createTestKubernetesComputeDriver>[1]>["scratchVolumes"],
+) {
+  const sandbox = new ManagedOpenShellSandbox(
     {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         userNamespaces: false,
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
@@ -140,7 +140,7 @@ const scratchCompute: Parameters<typeof checkPinnedScratchAdmission>[0] = (bindi
     sandboxDriver: sandbox,
     scratchVolumes: bindings,
   });
-};
+}
 
 const operatorBinding = {
   namespaceId: tenant.id,
@@ -149,58 +149,6 @@ const operatorBinding = {
   claimName: "operator-scratch",
   claimUid: "operator-claim-uid",
 };
-
-const scratchRevision: Parameters<typeof checkPinnedScratchAdmission>[1] = (driver) =>
-  routedRevision(driver, { sandboxDriverId: "scratch-openshell" });
-
-test("scratch admission pins exact scope and never inherits a later operator selection", () =>
-  checkPinnedScratchAdmission(scratchCompute, scratchRevision, operatorBinding, {
-    scratchAdmission: (driver, revision) => driver["scratchAdmission"](revision),
-    sandboxDriver: (driver) => driver["sandboxDriver"],
-    codexLaunch: (driver, revision, sandbox) => driver["codexLaunch"](revision, sandbox),
-    runtimeAdmission: (driver, revision) => driver["runtimeAdmission"](revision),
-  }));
-
-test("saved scratch admissions preserve legacy launch selection and reject misordered launch markers", () => {
-  const driver = scratchCompute([operatorBinding]);
-  const revision = scratchRevision(driver);
-  const prefix = "scratch:v1:";
-  assert.ok(revision.compute.admission);
-  assert.match(revision.compute.admission, /^http-chat:v1:scratch:v1:/);
-  const admission: unknown = JSON.parse(
-    revision.compute.admission.slice("http-chat:v1:".length + prefix.length),
-  );
-  const { runtime, binding } = resourceRecord(admission, "saved scratch admission");
-  assert.ok(typeof runtime === "string");
-  const marker = "openshell-codex-launch:v1:";
-  assert.match(runtime, /^model-provider:v1:[a-f0-9]{64}:openshell-codex-launch:v1:$/);
-  const provider = runtime.slice(0, -marker.length);
-  const saved = (value: string): AgentRevision => ({
-    ...revision,
-    compute: {
-      ...revision.compute,
-      admission: prefix + JSON.stringify({ binding, runtime: value }),
-    },
-  });
-
-  const legacy = saved(provider);
-  assert.deepEqual(driver["scratchAdmission"](legacy).binding, operatorBinding);
-  assert.equal(driver["codexLaunch"](legacy, driver["sandboxDriver"]).openShellProgram, undefined);
-  const protectedRuntime = "protected-codex-no-connection-retry:v1";
-  for (const launch of [provider, runtime]) {
-    assert.equal(driver["runtimeAdmission"](saved(launch + protectedRuntime)), protectedRuntime);
-  }
-  for (const invalid of [
-    marker + provider,
-    runtime + marker,
-    provider + "openshell-codex-launch:v2:",
-  ]) {
-    assert.throws(
-      () => driver["scratchAdmission"](saved(invalid)),
-      /scratch volume admission is invalid/,
-    );
-  }
-});
 
 test("scratch configuration rejects shared allocation and malformed identity before admission", () => {
   for (const bindings of [

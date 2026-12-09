@@ -440,7 +440,6 @@ export function registerLeaseParentAndRestrictionCases<Scenario extends LeaseSce
         assert.equal(audit.released(), false);
         assert.equal(audit.attempts(), 1);
         assert.equal(await leaseDenialCount(), 0, "denial persistence must still be pending");
-        await assertSocketAuditCloseReason(scenario, "authorization_denied");
         assert.equal(scenario.socket.destroyed, true);
         assert.equal(peer.destroyed, true);
 
@@ -462,6 +461,9 @@ export function registerLeaseParentAndRestrictionCases<Scenario extends LeaseSce
         mark("audit_gate_released");
         await audit.release();
 
+        // The close observation can queue behind the blocked denial. Both transports
+        // must have stopped before either record is required.
+        await assertSocketAuditCloseReason(scenario, "authorization_denied");
         // The lease denial names its revision; the later HTTP denial does not.
         const leaseDenial = await waitForAuthorizationDenialAudit(
           scenario.apiA.pool,

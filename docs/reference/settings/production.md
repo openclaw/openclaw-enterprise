@@ -9,18 +9,17 @@ later verification. Pending migrations block rollout.
 
 ## Required production controller environment
 
-The production API is internal-only by default. Operators must provision an
-internal Kubernetes `ClusterIP` Service and a default-deny ingress
-`NetworkPolicy` that allows only explicitly approved namespace and Pod
-selectors. Production Helm validates peer label maps. The cluster must enforce
-NetworkPolicies. Do not expose the listener through a `NodePort`,
-`LoadBalancer`, `hostNetwork`, or public endpoint.
+The production API is internal-only by default: provision a Kubernetes
+`ClusterIP` Service and a default-deny ingress `NetworkPolicy` allowing only
+approved namespace and Pod selectors. Helm validates peer label maps; the
+cluster must enforce NetworkPolicies. Never expose it via `NodePort`,
+`LoadBalancer`, `hostNetwork`, or a public endpoint.
 
-The production chart gives the API and worker Pods unrestricted egress. Their
-inbound access remains restricted by the release's default-deny and approved
-ingress policies. Initialization, Agent, Sandbox, collector, and proxy workloads
-do not inherit the control-plane egress grant. The chart gives initialization
-only its configured DNS, database, and Kubernetes API access.
+The chart gives API and worker Pods unrestricted egress while restricting
+inbound access via default-deny and approved ingress policies. Initialization,
+Agent, Sandbox, collector, and proxy workloads do not inherit that egress grant;
+initialization receives only configured DNS, database, and Kubernetes API
+access.
 
 Chart-managed isolated workloads, including initialization, collector, and proxy
 Pods, use the configured `dns.namespace` and `dns.podLabels` peers on UDP and TCP
@@ -135,19 +134,32 @@ Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
 Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
 before enablement. Rejected requests can fill the ledger.
 
-With Helm-managed routing and Control Plane audit enabled, Helm sets
-`OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
-audit listener's service identity and ports. Not an operator input.
-Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
-or redeployed. See
+Require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events)
+via `controlPlaneAudit.requireDisclosureReceipt=true` or
+`OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on all API replicas
+(default `false`, including upgrades; explicit booleans).
+Plan [mandatory receipt upgrades](../../guides/deploy/one-off-upgrades.md#required-audit-receipts)
+and pause reads until every replica enforces them.
+
+With Helm routing and audit enabled, Helm sets `OCC_CHART_RUNTIME_AUDIT`
+with listener identity and ports (not an operator input).
+`controlPlaneAudit.tlsMode` defaults to `cert-manager` (auto-managed
+Issuers/Certificates); `existingSecret` reuses pre-created
+`openclaw-enterprise-runtime-audit-tls` (`tls.crt`, `tls.key`) and
+`openclaw-enterprise-runtime-audit-root` (`tls.crt`), delegating provisioning,
+trust, and rotation to the operator or launcher.
+`controlPlaneAudit.enabled` changes apply on Agent deploy or redeploy. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
 Gateway runtime audit uses the Agent state volume for its delivery queue. See
 [local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
-For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`
-to receive [OpenShell network decisions](../../guides/topics/openshell-audit.md).
-When the OpenShell exporter is enabled, the API requires at least two PostgreSQL
-pool connections. Set `OCC_DATABASE_POOL_MAX` to `2` or higher to override a
-smaller pool limit in the database URL.
+Helm rejects a non-empty `controlPlaneAudit.openShellExporterSecret`.
+[OpenShell network decision audit](../../guides/topics/openshell-audit.md) is not
+supported by the bundled Sandbox Driver.
+
+For protected content, configure a dedicated
+Secret via `controlPlaneAudit.contentEncryptionSecretName`
+(`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
+omitting it falls back to `OCC_AUTH_SECRET` for demos.
 
 ### External sign-in and trusted proxies
 
@@ -251,19 +263,17 @@ before another attempt.
 
 Repeated bootstrap preserves the existing Installation only when the exact
 administrator account and IAM identity still match; a mismatch fails closed.
-Existing Namespaces and their configuration remain unchanged; no initial
-Namespace is backfilled or recreated.
-For a read-only check of a populated candidate database, set the usual production
-database, authentication and administrator settings, then run
-`node scripts/bootstrap-installation.mjs --verify-existing "$incumbent_installation_id"`.
-Obtain the ID independently from the authenticated incumbent Installation before
-selecting the candidate database. The command checks the singleton ID and the
-ordinary bootstrap administrator account, Principal and direct role binding in
-one read-only PostgreSQL snapshot. On success it prints
-`installation.bootstrap-verified` and the matched ID. An empty database, a different
-ID or a failed administrator check returns a nonzero exit. This mode requires no
-bootstrap credential inputs and creates no credentials. Check migration history
-with the [selected-image migration command](../../guides/deploy/separate-database-upgrade.md#run-a-selected-image-migration)
+Existing Namespaces stay unchanged; none are backfilled or recreated.
+For a read-only candidate-database check, set production database, auth, and
+administrator settings and run
+`node scripts/bootstrap-installation.mjs --verify-existing "$incumbent_installation_id"`
+(obtained independently from the authenticated incumbent Installation). In one
+read-only PostgreSQL snapshot, it verifies the singleton ID, bootstrap
+administrator account, Principal, and direct role binding, printing
+`installation.bootstrap-verified` and the matched ID on success or exiting
+nonzero on mismatch or empty database; it requires and creates no bootstrap
+credentials. Verify migrations with the
+[selected-image migration command](../../guides/deploy/separate-database-upgrade.md#run-a-selected-image-migration)
 and `--require-current`.
 
 For fresh Helm installation, precreate `bootstrap.credentials.secretName` in the

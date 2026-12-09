@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -1667,6 +1668,13 @@ describe("Presets", { concurrency: 2 }, () => {
     assert.deepEqual(retained.data.template, renamedTemplate);
     const seeded = await listPresets(fixture, existing.id);
     assert.deepEqual(seeded.map((preset) => preset.name).sort(), defaultNames);
+    await waitUntil("the seeded Preset observations", () =>
+      seeded.every((preset) =>
+        auditFrom(fixture, "installation-defaults").some(
+          (event) => event.resource.id === preset.id,
+        ),
+      ),
+    );
     const audit = auditFrom(fixture, "installation-defaults");
     assert.ok(
       audit.some(
@@ -1769,6 +1777,13 @@ describe("Presets", { concurrency: 2 }, () => {
       await presetNames(fixture, existing.id),
       runtime.defaultPresets.map((preset) => preset.name).sort(),
     );
+    await waitUntil(
+      "the seeded Preset observations for the existing Namespace",
+      () =>
+        auditFrom(fixture, "installation-defaults").filter(
+          (event) => event.namespaceId === existing.id,
+        ).length >= runtime.defaultPresets.length,
+    );
     const audit = auditFrom(fixture, "installation-defaults").filter(
       (event) => event.namespaceId === existing.id,
     );
@@ -1836,6 +1851,14 @@ describe("Presets", { concurrency: 2 }, () => {
       state.presets.listPresets(pristine.id),
     );
     assert.deepEqual(remaining, []);
+    await waitUntil(
+      "the cascaded Preset deletions",
+      () =>
+        auditFrom(fixture, "namespace-deletion").filter(
+          (event) =>
+            event.action === "openclaw.presets.delete" && event.namespaceId === pristine.id,
+        ).length >= seeded.length,
+    );
     const cascaded = auditFrom(fixture, "namespace-deletion").filter(
       (event) => event.action === "openclaw.presets.delete" && event.namespaceId === pristine.id,
     );
@@ -1952,6 +1975,7 @@ describe("Presets", { concurrency: 2 }, () => {
 
     // Each refresh is audited with the version it replaced.
     const refreshes = () => auditFrom(fixture, "installation-defaults-refresh");
+    await waitUntil("the refreshed default Preset observations", () => refreshes().length >= 2);
     const versions = Object.fromEntries(
       runtime.bundledPresetVersions
         .filter((version) => version.current)
@@ -2170,6 +2194,10 @@ describe("Presets", { concurrency: 2 }, () => {
       (await readPreset(fixture, namespace.id, copy.id)).data;
     assert.deepEqual(await read(frozen), frozen.copy);
     assert.notDeepEqual((await read(open)).template, open.copy.template);
+    await waitUntil(
+      "the open Namespace default refresh observation",
+      () => refreshes().length >= 1,
+    );
     assert.deepEqual(
       refreshes().map((event) => [event.resource.id, event.actorId]),
       [[open.copy.id, principal.id]],
@@ -2290,11 +2318,10 @@ describe("Presets", { concurrency: 2 }, () => {
     const staleCopy = await createPreset(fixture, stale.id, shipped[1].name, shipped[1].template);
     const staleDeleted = await fixture.request("DELETE", `/namespaces/${stale.id}`);
     assert.equal(staleDeleted.status, 202, JSON.stringify(staleDeleted.body));
-    assert.equal(
+    await waitUntil("the stale default deletion", () =>
       auditFrom(fixture, "namespace-deletion").some(
         (event) => event.action === "openclaw.presets.delete" && event.resource.id === staleCopy.id,
       ),
-      true,
     );
 
     // An edit to a shipped version, or a shipped template under another name, is real content.

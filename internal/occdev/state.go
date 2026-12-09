@@ -59,6 +59,9 @@ type developmentState struct {
 	OpenShellImageTag      *openShellImageTag `json:"openShellImageTag,omitempty"`
 	directory              string
 	pulledChartPath        string
+	// openShellExternal replaces the pinned in-cluster gateway with an operator's
+	// external gateway; it is transient and re-read from the environment on each start.
+	openShellExternal *externalOpenShell
 }
 
 func (s *developmentState) composeCommand() []string {

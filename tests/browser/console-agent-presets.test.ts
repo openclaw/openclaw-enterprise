@@ -229,7 +229,10 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
   assert.ok(delivery);
   const composition = installationControllerOptions(runtime);
   const computeDriver = Object.assign(
-    createTestKubernetesComputeDriver("console-preset-compute", { sandboxDriver: sandbox }),
+    createTestKubernetesComputeDriver("console-preset-compute", {
+      gatewayRuntime: true,
+      sandboxDriver: sandbox,
+    }),
     {
       async ensureNamespace(namespace: Namespace) {
         return { namespaceId: namespace.id, namespaceReady: true };
@@ -1145,7 +1148,7 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.0.0": { enabled: true },
+    "occ-plugin:google@1.1.0": { enabled: true },
   });
 });
 

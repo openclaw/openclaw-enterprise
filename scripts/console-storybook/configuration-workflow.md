@@ -248,21 +248,24 @@ Open **Inspect Namespace repository limits** in **Pages / Agent detail**. Open
 to verify that the Agent has no saved repository policy. Its earlier deployment
 requires creating a new Agent for scoped access.
 
-Open **Save Agent repository access and narrow a grant**. In **Manage rules**,
-set `example/application` to **Read** and `example/tooling` to **Write**. Save
-the repository policy. Reopen **Manage rules**, change tooling to **Read**,
-and select **Refresh policy**. Verify that tooling still shows **Read**, then
-save. The notice gives deployment requirements and explains when a new Agent is
-required. Reopen **Manage rules** and set application to **No access**. The
-story rejects this partial list. Check that the selection remains, then select
-**Discard repository changes** to restore the saved choices.
-Reload the story to reset it. Choose **Deny all repositories** and confirm the
-save. Verify that a saved deny-all list replaces the legacy access summary.
+**Save Agent repository access and narrow a grant** simulates the legacy
+editor. Configure new grants in the Agent draft.
+
+1. In **Manage rules**, choose **Add access** for both repositories.
+   Verify **Read-only** for application and **Contributor** for tooling.
+   Select **Save repository policy**.
+2. Reopen the dialog. Change tooling to **Read-only** and select
+   **Refresh policy**. Verify that **Read-only** remains selected. Save.
+3. Reopen the dialog. Set application to **No access** and save.
+   The story rejects this partial list. Verify the choice remains.
+   Select **Discard repository changes**.
+4. Reload the story. In **Manage rules**, choose **Set an empty repository
+   policy**, then **Save empty policy**. Verify **No grants**.
 
 In the protected execution story, remove and save the ordinary network rules
 first. Reopen **Manage rules** and select **Withdraw saved repository grants**.
 Use **Back to editing** to return to the saved grants, then open the review
-again. Select **Save deny-all policy** and verify the saved deny-all state. This
+again. Select **Save empty policy** and verify that the policy has no grants. This
 story simulates the Console and API exchange.
 
 Open **Withdraw grants with an unreadable active revision**. Verify that the

@@ -42,9 +42,10 @@ See [routing ownership, credentials and TLS](../../reference/gateway-routing.md)
 
 Provide Kubernetes enforcing NetworkPolicies,
 [Envoy Gateway](https://gateway.envoyproxy.io/docs/tasks/quickstart/),
-Gateway API and Envoy Gateway CRDs, [cert-manager](https://cert-manager.io/docs/installation/)
-and its CRDs, and an Envoy GatewayClass. Before installing OCE, confirm the CRDs
-are Established, both controllers are ready, and the GatewayClass is Accepted.
+Gateway API and Envoy Gateway CRDs, an Envoy GatewayClass, and (for the default
+`gatewayRouting.private.tlsMode: cert-manager`) [cert-manager](https://cert-manager.io/docs/installation/)
+and its CRDs. Before installing OCE, confirm the required CRDs
+are Established, the controllers are ready, and the GatewayClass is Accepted.
 
 **Check the controller releases before installation.** The earlier OCE evaluation
 used Envoy Gateway 1.6.7. In `ControllerNamespace` mode, a principal who can
@@ -55,14 +56,17 @@ access on affected releases. Use a supported release with the
 write those resources, including through GitOps. Pinning the Envoy **proxy**
 image alone leaves the controller unchanged.
 
-Choose a [cert-manager release that supports your Kubernetes version](https://cert-manager.io/docs/releases/).
+When using `cert-manager` mode, choose a
+[cert-manager release that supports your Kubernetes version](https://cert-manager.io/docs/releases/).
 Verify the controller and proxy combination on your cluster, including the
 generated Service name, listener ports, trusted proxy addresses and a workspace
 request.
 
-Operate these controllers separately. The chart defaults create
+Operate these controllers separately. Default `cert-manager` mode creates
 a namespaced SelfSigned Issuer, root CA Certificate, CA Issuer, shared Gateway,
-ClusterIP EnvoyProxy and API-key SecurityPolicy; cert-manager generates certificates.
+ClusterIP EnvoyProxy and API-key SecurityPolicy; cert-manager generates and renews certificates.
+Setting `tlsMode: existingSecret` omits cert-manager resources and reuses
+pre-created `tlsSecretName` (plus optional `caSecretName`/`caSecretKey`).
 The default has no public listener. Chart operators need infrastructure permissions;
 the OCC API does not.
 
@@ -129,21 +133,20 @@ Verify that the Service forwards `private.listenerPort` (443) to the
 (10443). For a different client port, set
 `private.endpointPort` and arrange private forwarding to the listener.
 
-To use an existing issuer instead of creating a CA, set
-`gatewayRouting.private.issuerRef.name`, with `kind` (default `ClusterIssuer`) and
-`group` (default `cert-manager.io`). If OCC needs additional trust for that
-issuer, create a Secret containing only the public CA bundle and set both
-`gatewayRouting.private.caSecretName` and `gatewayRouting.private.caSecretKey`. Leave both empty when Node
-already trusts the issuing CA. Explicit CA trust requires an explicit issuer;
-it cannot replace the chart's generated CA bundle in automatic mode.
-Root and leaf certificate outputs must use different Secrets, separate from
-Installation, database, auth, provider, and service-key Secrets. An external
-CA trust bundle must also remain separate from those credentials and the leaf
-TLS Secret; it may share a Secret with the database and repository CA settings.
+For an existing issuer instead of a generated CA, set
+`gatewayRouting.private.issuerRef.name`, `kind` (default `ClusterIssuer`), and
+`group` (default `cert-manager.io`). For extra OCC trust, put only the public CA
+bundle in a Secret and set `gatewayRouting.private.caSecretName` and
+`caSecretKey` (leave both empty if Node trusts the CA). Explicit CA trust
+requires an explicit issuer or `tlsMode: existingSecret`, not automatic
+`cert-manager` mode. Keep root, leaf, and credential Secrets (Installation,
+database, auth, provider, service-key) distinct; an external CA bundle must stay
+separate from credentials and leaf TLS, though it may share a Secret with
+database/repository CAs.
 
-For custom DNS or two clusters, set `gatewayRouting.private.hostname`.
-Use a lowercase DNS name that resolves to Envoy for OCC and Harness workloads.
-The issuer must cover that name.
+For custom DNS or two clusters, set `gatewayRouting.private.hostname` to a
+lowercase DNS name resolving to Envoy for OCC and Harnesses, covered by the
+issuer.
 
 The chart's `tenantGatewayPort` must match Compute's `network.gatewayPort`.
 Remove `network.gatewayClients` when enabling routing. Compute derives the
@@ -223,41 +226,35 @@ for node enrollment.
 
 ### Enable routing for existing Namespaces and Agents
 
-Plan a maintenance window for the gateway restart and Namespace-wide ingress
-change. Preserve Agent IDs, Configuration IDs, PVC/PV identities, workspace
-contents, session IDs, and model/channel credentials. Back up the current native
-Configuration, selected version, protected Helm/Installation inputs, and the
-namespace resources before changing them. Check whether other Agents share the
-Configuration before replacing its values.
+Plan a maintenance window for gateway restarts and Namespace-wide ingress
+changes. Preserve Agent/Configuration IDs, PVC/PV identities, workspace files,
+sessions, and model/channel credentials. Back up native Configuration, selected
+version, protected Helm/Installation inputs, and namespace resources first;
+check if other Agents share the Configuration before editing it.
 
-1. Apply the matching Helm values and updated Installation startup Secret using
-   the [production installation procedure](production-installation.md). Preserve
-   the existing auth/database and routing-key Secrets and generated CA Secrets.
-   Upgrades do not require bootstrap credential inputs. Restart both
-   API and worker to load the new startup configuration. Wait for the private Gateway, certificates, and policy.
-2. For each Agent being routed, request
-   `POST /namespaces/:namespaceId/agents/:agentId/deploy` for the same Agent.
-   Retain and poll the returned deployment ID. Do not recreate the Agent or
-   retire its current version before successful cutover: its PVCs belong to
-   that Agent and must survive the gateway replacement.
-3. Reconcile existing ready Namespaces as described below. Agent activation
-   alone is not proof that its HTTPRoute is accepted or files are accessible.
+1. Apply Helm values and the updated Installation startup Secret via
+   [production installation](production-installation.md), preserving auth,
+   database, routing-key, and generated CA Secrets (upgrades need no bootstrap
+   credentials). Restart API and worker; wait for the Gateway, certificates,
+   and policy.
+2. Request `POST /namespaces/:namespaceId/agents/:agentId/deploy` per Agent and
+   poll the returned deployment ID. Do not recreate the Agent or retire its
+   current version before cutover so its PVCs survive.
+3. Reconcile existing ready Namespaces below; activation alone does not prove
+   HTTPRoute acceptance or file access.
 
-Namespace provisioning creates the routing attachment label and
-`allow-gateway-ingress` policy. A ready Namespace is skipped by Namespace
-lifecycle reconciliation; deploying another Agent revision does not rewrite
-those resources. There is no public Namespace repair endpoint. A cluster
-operator must reconcile these two fields for existing ready Namespaces.
-This changes ingress for **every gateway in that Namespace**; coordinate the
-cutover with its other Agents and preserve unrelated policies and labels.
+Namespace provisioning creates the attachment label and `allow-gateway-ingress`
+policy. Lifecycle reconciliation skips ready Namespaces, Agent redeploys do not
+rewrite them, and no public repair endpoint exists, so operators must reconcile
+existing ready Namespaces manually. Because this changes ingress for **every
+gateway in that Namespace**, coordinate with other Agents and preserve
+unrelated policies and labels.
 
-Select the Gateway's physical Kubernetes namespace, distinct from its OCC
-Namespace ID: the Agent's tenant namespace, or for dedicated execution in the
-two-cluster profile, its `oce-gateways-<hash>` namespace in the control cluster.
-The commands below use
-`GATEWAY_NAMESPACE` for that target. This repairs routing on an already placed
-Gateway; it does not migrate a Gateway or move its PVC between namespaces. The following uses the same Gateway name/namespace as the examples
-above, `jq`, and the protected directory from production installation:
+Set `GATEWAY_NAMESPACE` to the Gateway's physical Kubernetes namespace (distinct
+from its OCC Namespace ID): the tenant namespace, or `oce-gateways-<hash>` on
+the control cluster for dedicated two-cluster execution. This repairs an
+already placed Gateway without migrating it or its PVC. Using the Gateway
+above, `jq`, and the protected installation directory:
 
 ```sh
 set -e
@@ -351,9 +348,12 @@ before retrying. Verify existing PVC identities, sessions and channels after cut
 4. Remove the old key. Confirm Envoy rejects it and accepts the new key.
    Read a workspace file through OCC.
 
-**Renewal.** The generated ten-year root reuses its key. The leaf lasts 90 days.
-cert-manager renews both 30 days before expiry. Leaf renewal under the trusted
-CA needs no restart.
+**Renewal.** In default `cert-manager` mode, the generated ten-year root reuses
+its key, the leaf lasts 90 days, and cert-manager renews both 30 days before
+expiry. With `tlsMode: existingSecret`, Helm creates no Issuers or Certificates;
+the operator or local launcher supplies `tlsSecretName` (`tls.crt`, `tls.key`)
+and optional `caSecretName`/`caSecretKey`, and owns provisioning, trust
+distribution, and renewal. Leaf renewal under the trusted CA needs no restart.
 
 **CA rollover.** Back up the signing Secret. A separate trust bundle requires an
 [explicit issuer](../../reference/gateway-routing.md#tls-and-certificate-lifecycle).

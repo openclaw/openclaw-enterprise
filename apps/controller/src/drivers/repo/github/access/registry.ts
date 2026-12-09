@@ -620,11 +620,8 @@ export function githubRepositoryMetadataRequest(
   } satisfies DeploymentRequestMatch;
 }
 
-/** The exact request used by stock gh for publication in an authorized repository. */
-export function githubPullRequestCreationRequest(
-  repository: string,
-  caller: GitHubRequestSubject = { binary: "/usr/local/bin/gh" },
-) {
+/** The Sandbox selects the caller for publication in an authorized repository. */
+export function githubPullRequestCreationRequest(repository: string, caller: GitHubRequestSubject) {
   return {
     ...caller,
     host: "api.github.com",
@@ -661,6 +658,42 @@ export function githubRepositoryReadRequests(
           path: `/${kind}/${identifier}/${resource}/**`,
         },
       }) satisfies DeploymentRequestMatch,
+  );
+}
+
+/** Read the run/job/artifact families needed to discover and download Actions output. */
+export function githubActionsReadRequests(
+  repository: string,
+  subject: "binary" | "agent",
+): readonly DeploymentRequestMatch[] {
+  const slug = canonicalRepositorySlug(repository);
+  return ["runs", "jobs", "artifacts"].map((resource) => ({
+    ...(subject === "agent" ? { subject: "agent" as const } : { binary: "/usr/local/bin/gh" }),
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http",
+      method: "GET",
+      path: `/repos/${slug}/actions/${resource}/**`,
+    },
+  }));
+}
+
+export function isGitHubActionsReadRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([^/]+\/[^/]+)\/actions\/(runs|jobs|artifacts)\/\*\*$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  const repository = match?.[1];
+  return (
+    repository !== undefined &&
+    canonicalRepositoryPattern.test(repository) &&
+    !repository.endsWith(".git") &&
+    githubActionsReadRequests(repository, request.subject === "agent" ? "agent" : "binary").some(
+      (expected) => isDeepStrictEqual(request, expected),
+    )
   );
 }
 

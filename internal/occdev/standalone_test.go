@@ -836,10 +836,26 @@ func TestStandaloneUpCheckDownLifecycleWithoutCheckoutOrDevTools(t *testing.T) {
 	setReleaseDefaults(t, ctrlImage, rtImage, chartVersion)
 	stubBuildRevision(t, buildRev, false, true)
 
-	// Skip external GitHub release downloads while keeping GatewayClass setup,
+	// Serve a local Envoy Gateway manifest instead of fetching GitHub releases,
+	// keeping checksum validation, GatewayClass setup, Go-minted gateway TLS,
 	// pod CIDR discovery, channel egress discovery, and routing verification live.
+	envoyManifest := []byte("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: envoy-gateway-system\n")
+	envoyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(envoyManifest)
+	}))
+	defer envoyServer.Close()
 	prevControllers := developmentRoutingControllers
-	developmentRoutingControllers = nil
+	developmentRoutingControllers = []struct {
+		name   string
+		url    string
+		sha256 string
+	}{
+		{
+			name:   "envoy-gateway",
+			url:    envoyServer.URL + "/install.yaml",
+			sha256: fmt.Sprintf("%x", sha256.Sum256(envoyManifest)),
+		},
+	}
 	t.Cleanup(func() { developmentRoutingControllers = prevControllers })
 
 	// Stub the local OCC API endpoint on an ephemeral loopback port.
