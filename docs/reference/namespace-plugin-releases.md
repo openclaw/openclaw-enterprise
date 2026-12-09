@@ -25,15 +25,40 @@ server descriptors. Removing a release takes effect on the next deployment.
 
 ## Skill selection
 
-On dedicated Codex, browse the [Namespace catalog](drivers/plugin.md#package-import) and select a release with `{"enabled": true}`. The release must
-include at least one skill. Every skill must contain `SKILL.md` and only
-non-executable UTF-8 files without NUL bytes. Each supporting file can contain
-up to 256 KiB. OCC rejects conflicting skill names across enabled releases.
-A mixed release contributes its skills only. Codex rejects imported server
-bindings and tool overrides. No hosted plugin account is required for these
-skills. A model credential is still required. The Gateway can load these files
-with only `occ-plugin` installed. Native Codex plugins use `codex-plugin` separately.
-An Agent cannot mix the two catalogs, even if some selections are disabled.
+### Dedicated Codex
+
+Browse the [Namespace catalog](drivers/plugin.md#package-import) with `occ-plugin`.
+Select one digest for the skills and remote MCP servers you want from a release.
+A model API key works without a hosted plugin account. Each Agent uses one Plugin
+Driver. Clear existing selections, including disabled entries, before switching
+between Namespace releases and the hosted `codex-plugin` catalog.
+
+- For skills alone, set `{"enabled": true}`. Each skill needs `SKILL.md` and
+  non-executable UTF-8 text files without NUL bytes. Supporting files can contain
+  up to 256 KiB each. Conflicting skill names prevent deployment.
+- To connect a server, add its [Source and selected tools](#hosted-mcp-servers).
+  A release with only MCP servers needs at least one connection. A mixed
+  release can run with all servers disconnected.
+
+Compute verifies the published digest and builds a local `oce-imports` marketplace.
+Each plugin gets a generated manifest, its skill directories and a `.mcp.json`
+for connected servers. For Claude skills, Compute writes the inspected name and
+a description into the generated `SKILL.md`, supplying a description if missing.
+Compute omits `agents/openai.yaml` from each skill because
+it can declare additional dependencies. This also omits its display and invocation
+settings. The generated files contain credential environment names only.
+
+A Deployment-backed Harness reads the compressed package from read-only ConfigMaps.
+OpenShell receives the package inside `runtime.json`. Each OpenShell runtime file,
+including `config.toml`, must fit within 64 KiB. The uncompressed file map must
+fit within 16 MiB. Strands Box cannot deliver these local plugins.
+
+Before serving, Codex installs each plugin locally and checks its version,
+enabled skills and selected MCP tools. A mismatch keeps the replacement unready.
+The installed skills use the native plugin namespace. Codex reads their supporting
+files from its plugin cache. Hosted apps and remote marketplace loading stay off.
+
+### Dedicated OpenClaw
 
 The Gateway registers the reconstructed directory in `skills.load.extraDirs`.
 Companion reads use `skills_read` with the skill name and relative path, subject
@@ -50,7 +75,7 @@ source may execute.
 
 ## Hosted MCP servers
 
-Dedicated OpenClaw can enable servers from an imported release. Each server has a fixed HTTPS URL. Register an approved
+Dedicated OpenClaw and Codex Agents can enable servers from an imported release. Each server has a fixed HTTPS URL. Register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
 A Static Template must permit POST to the server path. An OAuth Template
@@ -77,8 +102,7 @@ values. A release with only skills needs only `enabled: true`.
         "servers": {
           "reports": {
             "sourceId": "<source-id>",
-            "toolNames": ["read_report", "publish_report"],
-            "tools": { "publish_report": { "approval": "all_actions" } }
+            "toolNames": ["read_report"]
           }
         }
       }
@@ -88,13 +112,18 @@ values. A release with only skills needs only `enabled: true`.
 ```
 
 Omit a server to leave it disconnected. Use separate server entries to bind
-different accounts and tool lists. A tool override applies only to a selected
-name. The example asks for human approval on each native `publish_report` call.
+different accounts and tool lists. OCC checks each Source and tool selection at
+deployment. OpenShell enforces the selected names when supplying credentials.
 
-OCC checks the selected account and permitted tools at deployment. OpenShell
-enforces the selected upstream names when it supplies the credential. Native
-calls can require human approval. A script using the same credential can still
-call an enabled tool without a Gateway review. For prompt limits, see
+**Codex** requires OpenShell and at least one tool per connected server. Use
+distinct server names across plugins. The proxy restricts credential use to the
+qualified Codex executables, endpoint, MCP methods and selected tools. The
+model API key provides no MCP access. Per-tool approval overrides are unsupported.
+
+**OpenClaw** accepts a `tools` map alongside `toolNames`. For example,
+`"tools": {"publish_report": {"approval": "all_actions"}}` requests human
+approval for an enabled native `publish_report` call. A script using the same
+credential can still call an enabled tool without Gateway review. See
 [managed MCP approval](drivers/openclaw-plugin.md#limits).
 
 Changing a release or removing a server from the draft leaves the running

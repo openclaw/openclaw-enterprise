@@ -228,6 +228,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     .getByRole("button", { name: "Import plugin into Namespace plugin import" })
     .click();
   const archive = await importedPluginPackage(t, "readable marker", {
+    executable: false,
     mcpUrl: "https://reports.example.com/mcp",
     secondMcpUrl: "https://secondary.example.com/mcp",
   });
@@ -440,6 +441,35 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
       },
     },
   });
+
+  // The same release on dedicated Codex accepts an allowlist but no approval overrides.
+  const codex = await fixture.createAgent(
+    namespace.id,
+    "Codex report reader",
+    nativeValues("codex-reports", { harnessId: "codex" }),
+    { executionMode: "dedicated" },
+  );
+  await fixture.grantAgentSourceOperate(codex, sourceId);
+  await fixture.updateAgent(namespace.id, codex.id, {
+    configurationId: codex.configurationId,
+    plugins: {
+      [pluginId]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: digest,
+          servers: { probe: { sourceId, toolNames: ["publish_report"] } },
+        },
+      },
+    },
+  });
+  await page.goto(detailUrl(fixture, namespace.id, codex.id, "draft", "plugins").href);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Configured plugins" }).click();
+  await dialog.getByRole("button", { name: pluginId, exact: true }).click();
+  await toolRow.locator("summary").click();
+  assert.equal(await tool.isChecked(), true);
+  assert.equal(await toolRow.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
+  assert.equal(await dialog.getByText(/Human approval applies to Gateway/).count(), 0);
 });
 
 async function catalogAgent(t: TestContext, source: "openclaw" | "curated") {

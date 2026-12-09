@@ -63,9 +63,8 @@ import type { GatewayRuntimeAuditGrant } from "@openclaw-enterprise/occ";
 import {
   requireConfiguration,
   ConfigurationValidationError,
-  hasTextOnlyPluginSkills,
   importedPluginDigest,
-  isCodexGatewaySkillSelection,
+  isCodexImportedPluginSelection,
 } from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
 import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
@@ -361,6 +360,13 @@ import {
   gatewayRuntimeEntrypoint,
 } from "./runtime-entrypoints.ts";
 
+import {
+  codexPluginDelivery,
+  codexPluginMaterial,
+  codexPluginProjection,
+  type CodexPluginMaterial,
+} from "./codex-plugin-material.ts";
+import { importedCodexPluginFiles } from "./imported-codex-plugins.ts";
 import {
   importedPluginMaterial,
   importedPluginDeployment,
@@ -795,13 +801,14 @@ const MANAGED_OPENSHELL_ADMISSION_PREFIX = "openshell-managed:v1:";
 interface PluginRuntimeSnapshot {
   readonly name: string;
   readonly importedMaterial?: ImportedPluginMaterial;
+  readonly codexMaterial?: CodexPluginMaterial;
   readonly runtime: PluginRuntimeSpec;
 }
 
-// Codex reports hosted plugin installations. Its Gateway verifies imported skills separately.
+// The local Codex installer runs before readiness. Hosted selection status uses a separate protocol.
 function statusPluginSelections(revision: AgentRevision) {
   const state = revision.plugins;
-  return state && !isCodexGatewaySkillSelection(state.driver, revision.harness, state.plugins)
+  return state && !isCodexImportedPluginSelection(state.driver, revision.harness, state.plugins)
     ? state.plugins
     : {};
 }
@@ -7791,9 +7798,17 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ),
     );
     if (pluginRuntime !== undefined) {
-      await this.prepareRevisionStage("plugin_runtime", () =>
-        this.reconcilePluginRuntimeConfigMap(pluginRuntime, pluginOwnership, namespace),
-      );
+      await this.prepareRevisionStage("plugin_runtime", async () => {
+        await this.reconcilePluginRuntimeConfigMap(pluginRuntime, pluginOwnership, namespace);
+        if (pluginRuntime.codexMaterial && !sandboxDriver?.provisionHarness) {
+          await this.reconcilePluginChunks(
+            pluginRuntime.name,
+            pluginRuntime.codexMaterial.chunks,
+            pluginOwnership,
+            namespace,
+          );
+        }
+      });
     }
     const gatewayAccountName = embedded ? agentName : gatewayName;
     const gatewayAccountOwnership = embedded ? agentOwnership : gatewayOwnership;
@@ -7912,43 +7927,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
           gatewayNamespace,
         );
         if (pluginRuntime.importedMaterial) {
-          // The revision snapshot is deleted after cutover or rollback; its immutable chunks follow it.
-          const parent = await this.getOwned(
-            "ConfigMap",
+          await this.reconcilePluginChunks(
             pluginRuntime.name,
-            gatewayNamespace,
+            pluginRuntime.importedMaterial.chunks,
             pluginOwnership,
+            gatewayNamespace,
           );
-          const uid = parent?.metadata?.uid;
-          if (typeof uid !== "string" || !uid) {
-            throw new DependencyUnavailableError(
-              "The imported plugin snapshot has no Kubernetes owner UID.",
-            );
-          }
-          for (const chunk of pluginRuntime.importedMaterial.chunks) {
-            const object = this.manifest(
-              "v1",
-              "ConfigMap",
-              chunk.name,
-              pluginOwnership,
-              gatewayNamespace,
-            );
-            await this.reconcile(
-              {
-                ...object,
-                metadata: {
-                  ...object.metadata,
-                  ownerReferences: [
-                    { apiVersion: "v1", kind: "ConfigMap", name: pluginRuntime.name, uid },
-                  ],
-                },
-                immutable: true,
-                data: { content: chunk.content },
-              },
-              pluginOwnership,
-              gatewayNamespace,
-            );
-          }
         }
       });
     }
@@ -13303,7 +13287,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       return []; // The image supplies all selected packages.
     }
-    const data = pluginRuntimeConfigMapData(runtime);
+    // Provider-owned Harnesses receive the verified archive in the existing bounded
+    // runtime file. Only Deployment-backed Harnesses can mount revision ConfigMaps.
+    const data = pluginRuntimeConfigMapData(
+      runtime.kind === "codex" && pluginRuntime.codexMaterial
+        ? {
+            ...runtime,
+            nativePluginDelivery: codexPluginDelivery(pluginRuntime.codexMaterial, true),
+          }
+        : runtime,
+    );
     const environment = new Map([
       [PLUGIN_RUNTIME_MANIFEST, PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT],
       [PLUGIN_RUNTIME_CODEX_CONFIG, PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT],
@@ -16980,6 +16973,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return {
       providerOwned,
       protected: false,
+      ...(revision.harness.id === "codex" &&
+        Object.keys(revision.plugins?.importedReleases ?? {}).length > 0 && {
+          nativePlugins: true,
+        }),
       ...(prefix === PROXY_CODEX_LAUNCH && { explicitProxy: true }),
       ...(sandbox?.implementation === "strands-box" && { strandsBox: true }),
       ...(prefix === OPENSHELL_CODEX_LAUNCH && { openShellProgram }),
@@ -17372,6 +17369,32 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         "Imported plugins require a dedicated OpenClaw or Codex Harness.",
       );
     }
+    if (runtime.kind === "codex" && runtime.nativePlugins?.length) {
+      const sandbox = this.sandboxDriverForRevision(revision);
+      if (sandbox?.provisionHarness && sandbox.implementation !== "openshell") {
+        throw new ConfigurationFailure("This Sandbox cannot deliver local Codex plugins.");
+      }
+      for (const plugin of runtime.nativePlugins) {
+        for (const server of plugin.servers) {
+          const binding = revision.credentialDeployment?.bindings.find(
+            ({ consumer, projection }) =>
+              consumer.kind === "plugin" &&
+              consumer.pluginId === "occ-import:" + plugin.digest &&
+              consumer.connection === "default" &&
+              projection.environment === server.credentialEnvironment,
+          );
+          if (
+            !binding ||
+            sandbox?.implementation !== "openshell" ||
+            !bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization")
+          ) {
+            throw new ConfigurationFailure(
+              "Codex MCP requires a staged OpenShell credential binding.",
+            );
+          }
+        }
+      }
+    }
     return { name, runtime };
   }
 
@@ -17403,17 +17426,55 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         "The imported plugin material does not match the admitted release pins.",
       );
     }
-    if (
-      snapshot.runtime.kind === "codex" &&
-      !Object.values(releases).every(hasTextOnlyPluginSkills)
-    ) {
-      throw new ConfigurationFailure("Imported plugins on Codex require text-only skills.");
-    }
     try {
+      if (snapshot.runtime.kind === "codex") {
+        const files = importedCodexPluginFiles(releases, snapshot.runtime.importedSelections ?? {});
+        const codexMaterial = codexPluginMaterial(snapshot.name, files);
+        return {
+          ...snapshot,
+          codexMaterial,
+          runtime: {
+            ...snapshot.runtime,
+            nativePluginDelivery: codexPluginDelivery(codexMaterial, false),
+          },
+        };
+      }
       return { ...snapshot, importedMaterial: importedPluginMaterial(snapshot.name, releases) };
     } catch (error) {
       throw new ConfigurationFailure(
         error instanceof Error ? error.message : "Invalid imported plugin release.",
+      );
+    }
+  }
+
+  private async reconcilePluginChunks(
+    snapshotName: string,
+    chunks: ImportedPluginMaterial["chunks"],
+    pluginOwnership: Ownership,
+    namespace: KubernetesNamespaceAddress,
+  ): Promise<void> {
+    // The revision snapshot is deleted after cutover or rollback; its immutable chunks follow it.
+    const parent = await this.getOwned("ConfigMap", snapshotName, namespace, pluginOwnership);
+    const uid = parent?.metadata?.uid;
+    if (typeof uid !== "string" || !uid) {
+      throw new DependencyUnavailableError(
+        "The imported plugin snapshot has no Kubernetes owner UID.",
+      );
+    }
+    for (const chunk of chunks) {
+      const object = this.manifest("v1", "ConfigMap", chunk.name, pluginOwnership, namespace);
+      await this.reconcile(
+        {
+          ...object,
+          metadata: {
+            ...object.metadata,
+            ownerReferences: [{ apiVersion: "v1", kind: "ConfigMap", name: snapshotName, uid }],
+          },
+          immutable: true,
+          data: { content: chunk.content },
+        },
+        pluginOwnership,
+        namespace,
       );
     }
   }
@@ -19496,6 +19557,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           value: JSON.stringify(pluginWarnings),
         });
       }
+    }
+    if (role === "agent" && pluginRuntime?.codexMaterial) {
+      const { volume, mount } = codexPluginProjection(pluginRuntime.codexMaterial);
+      volumes.push(volume);
+      volumeMounts.push(mount);
     }
     if (role === "gateway" && pluginRuntime?.importedMaterial) {
       const delivery = importedPluginDeployment(pluginRuntime.importedMaterial, image);

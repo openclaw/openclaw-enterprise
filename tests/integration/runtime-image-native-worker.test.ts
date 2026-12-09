@@ -860,6 +860,7 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "tests/helpers/reuse-port-preload.ts",
         "apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts",
         "apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts",
+        "apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts",
         "apps/controller/plugins/marketplace.json",
         ...managedInstalls.map(
           ({ packageName }) =>

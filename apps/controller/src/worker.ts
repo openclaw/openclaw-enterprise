@@ -21,7 +21,7 @@ import {
   supportsScopedRepositoryHistory,
 } from "@openclaw-enterprise/occ";
 import {
-  isCodexGatewaySkillSelection,
+  isCodexImportedPluginSelection,
   pluginRuntimeHarnessRequirement,
   credentialSourceMatchesSnapshot,
   embeddedModelSourceAuth,
@@ -1785,6 +1785,7 @@ export class ControllerWorker {
       iamConfiguration,
       modelCredentialPreset,
       supportsCredentialDeployment,
+      codexImportedMcpBinaries,
       dedicatedModelDelivery,
     } = this.startupOptions;
     const provisioningOptions = {
@@ -1796,6 +1797,7 @@ export class ControllerWorker {
       ...(iamConfiguration === undefined ? {} : { iamConfiguration }),
       ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
       ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
+      ...(codexImportedMcpBinaries && { codexImportedMcpBinaries }),
       state: this.state,
       sandboxNetworkPolicyCeiling: this.policyCeiling,
       driverConfigurations: this.driverConfigurations,
@@ -6890,7 +6892,7 @@ export class ControllerWorker {
         ((driver.harnessId === revision.harness.id &&
           pluginRuntimeHarnessRequirement(driver.implementation, revision.harness) === undefined) ||
           (driver.harnessId === "openclaw" &&
-            isCodexGatewaySkillSelection(driver, revision.harness, state.plugins))),
+            isCodexImportedPluginSelection(driver, revision.harness, state.plugins))),
     );
   }
 

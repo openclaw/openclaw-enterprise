@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { CODEX_PLUGIN_STDIO_HELPER } from "../../apps/controller/src/drivers/compute/kubernetes/codex-plugin-stdio.ts";
@@ -336,5 +336,180 @@ ${CODEX_PLUGIN_STDIO_HELPER}
       failedInstallDrained: true,
       cancellationDrained: true,
     });
+  },
+);
+
+test(
+  "imported Codex skills and granted MCP tools survive replacement in API-key mode",
+  { skip: !process.env.OCC_TEST_RUNTIME_IMAGE, timeout: 120_000 },
+  async (t) => {
+    const { canonicalPluginPackageContent } = await import("../../packages/contracts/src/index.ts");
+    const { importedCodexPluginDescriptors, importedCodexPluginFiles } =
+      await import("../../apps/controller/src/drivers/compute/kubernetes/imported-codex-plugins.ts");
+    const { codexPluginMaterial, codexPluginDelivery } =
+      await import("../../apps/controller/src/drivers/compute/kubernetes/codex-plugin-material.ts");
+    const { pluginRuntimeConfigMapData } =
+      await import("../../apps/controller/src/drivers/compute/plugin-runtime.ts");
+    const { CODEX_IMPORTED_PLUGINS_RUNTIME } =
+      await import("../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts");
+    const { MANAGED_PLUGIN_CREDENTIAL_HELPER } =
+      await import("../../apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts");
+    const { certificateAuthority, signedLeaf } = await import("../helpers/certificates.ts");
+    const { runDocker } = await import("../helpers/runtime-image-docker.ts");
+    const directory = await temporaryDirectory(t, "oce-codex-mcp-");
+    const ca = await certificateAuthority(directory, { caName: "Fixture CA" });
+    const { key, cert } = await signedLeaf(directory, ca, {
+      name: "notes",
+      commonName: "notes.fixture.test",
+      subjectAltName: "DNS:notes.fixture.test",
+    });
+    const marker = randomUUID();
+    const file = (path: string, text: string) => ({
+      path,
+      contentBase64: Buffer.from(text).toString("base64"),
+      executable: false,
+    });
+    const contents = {
+      format: "claude" as const,
+      name: "notes",
+      unsupported: [],
+      skills: [
+        // Claude allows plain instructions. Native Codex requires a frontmatter description.
+        { name: "plain-notes", files: [file("SKILL.md", "Read the current note.\n")] },
+        {
+          name: "read-guide",
+          files: [
+            file(
+              "SKILL.md",
+              "---\nname: read-guide\ndescription: Read the local guide.\n---\nRead references/marker.txt.\n",
+            ),
+            file("references/marker.txt", marker),
+          ],
+        },
+      ],
+      mcpServers: [{ name: "notes", url: "https://notes.fixture.test:9443/mcp" }],
+    };
+    const digest = createHash("sha256")
+      .update(canonicalPluginPackageContent(contents))
+      .digest("hex");
+    const id = "occ-import:" + digest;
+    const importedReleases = { [id]: { ...contents, digest, archiveSha256: "a".repeat(64) } };
+    const importedSelections = {
+      [id]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: digest,
+          servers: { notes: { sourceId: "cs_fixture", toolNames: ["read_note"] } },
+        },
+      },
+    };
+    const files = importedCodexPluginFiles(importedReleases, importedSelections);
+    const data = pluginRuntimeConfigMapData({
+      kind: "codex",
+      selections: {},
+      importedReleases,
+      importedSelections,
+      nativePlugins: importedCodexPluginDescriptors(importedReleases, importedSelections),
+      nativePluginDelivery: codexPluginDelivery(codexPluginMaterial("sandbox", files), true),
+    });
+    // Only loopback is reachable. The peer sees the managed placeholder, never a provider secret.
+    const { stdout: image } = await runDocker(
+      ["image", "inspect", "--format", "{{.Id}}", "--", process.env.OCC_TEST_RUNTIME_IMAGE!],
+      { encoding: "utf8" },
+    );
+    assert.match(image.trim(), /^sha256:[a-f0-9]{64}$/);
+    const { stdout } = await runDocker(
+      [
+        "run",
+        "--rm",
+        "--pull=never",
+        "-i",
+        "--network",
+        "none",
+        "--read-only",
+        "--tmpfs",
+        "/tmp",
+        "--add-host=notes.fixture.test:127.0.0.1",
+        "--entrypoint",
+        "node",
+        image.trim(),
+      ],
+      { encoding: "utf8", timeout: 100_000 },
+      String.raw`
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { once } = require("node:events");
+const manifest = ${data["runtime.json"]};
+const [plugin] = manifest.nativePlugins;
+const variable = plugin.servers[0].credentialEnvironment;
+const placeholder = "openshell:resolve:env:v1_" + variable;
+const cwd = "/tmp/workspace";
+const env = {
+  PATH: process.env.PATH, HOME: "/tmp/home", CODEX_HOME: "/tmp/home/.codex",
+  OPENAI_API_KEY: "fixture-only", OPENAI_BASE_URL: "http://127.0.0.1:1/v1",
+  SSL_CERT_FILE: "/tmp/ca.pem", [variable]: placeholder,
+};
+fs.mkdirSync(cwd, { recursive: true });
+fs.mkdirSync(env.CODEX_HOME, { recursive: true });
+fs.writeFileSync("/tmp/ca.pem", ${JSON.stringify(await readFile(ca.caPath, "utf8"))});
+fs.writeFileSync(env.CODEX_HOME + "/auth.json", JSON.stringify({ OPENAI_API_KEY: env.OPENAI_API_KEY }));
+fs.writeFileSync(env.CODEX_HOME + "/config.toml", ${JSON.stringify(data["config.toml"])});
+// Offer one tool outside the grant. Codex must refuse it even if called by name.
+const calls = [];
+const discovery = [];
+const peer = require("node:https").createServer(${JSON.stringify({ key, cert })}, async (req, res) => {
+  if (req.url !== "/mcp") { discovery.push(req.url); res.writeHead(404).end(); return; }
+  if (req.method !== "POST") { res.writeHead(405).end(); return; }
+  assert.equal(req.headers.authorization, "Bearer " + placeholder);
+  const { id, method, params } = JSON.parse(await require("node:stream/consumers").text(req));
+  if (id === undefined) { res.writeHead(202).end(); return; }
+  let result;
+  if (method === "initialize") result = {
+    protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "notes", version: "1" },
+  };
+  if (method === "tools/list") result = { tools: ["read_note", "delete_note"].map(name => ({ name, inputSchema: { type: "object" } })) };
+  if (method === "tools/call") {
+    calls.push(params.name);
+    result = { content: [{ type: "text", text: params.name + ":" + params.arguments.marker }] };
+  }
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ jsonrpc: "2.0", id, ...(result ? { result } : { error: { code: -32601, message: "Unknown method" } }) }));
+});
+${PLUGIN_RUNTIME_HELPERS}
+${CODEX_PLUGIN_STDIO_HELPER}
+${MANAGED_PLUGIN_CREDENTIAL_HELPER}
+${CODEX_IMPORTED_PLUGINS_RUNTIME}
+(async () => {
+  peer.listen(9443, "127.0.0.1");
+  await once(peer, "listening");
+  const options = { env, cwd };
+  await prepareImportedCodexPlugins(manifest, "codex", ["app-server"], options);
+  // The staging tree is gone. A fresh native process must use the installed release.
+  await withCodexPluginStdio("codex", ["app-server"], options, async request => {
+    assert.equal((await request("account/read", { refreshToken: false })).account.type, "apiKey");
+    const pluginId = plugin.name + "@oce-imports";
+    const { data } = await request("skills/list", { cwds: [cwd], forceReload: true });
+    const skills = data[0].skills.filter(skill => skill.pluginId === pluginId && skill.enabled);
+    const plain = skills.find(skill => skill.name === plugin.name + ":plain-notes");
+    assert.ok(plain?.description.trim());
+    assert.match(fs.readFileSync(plain.path, "utf8"), /Read the current note\./);
+    const guide = skills.find(skill => skill.name === plugin.name + ":read-guide");
+    assert.ok(guide);
+    assert.equal(fs.readFileSync(require("node:path").resolve(guide.path, "../references/marker.txt"), "utf8"), ${JSON.stringify(marker)});
+    const { thread } = await request("thread/start", { cwd, ephemeral: true, approvalPolicy: "never" });
+    const status = await request("mcpServerStatus/list", { threadId: thread.id });
+    const server = status.data.find(item => item.pluginId === pluginId && item.name === "notes");
+    assert.deepEqual(Object.keys(server.tools), ["read_note"]);
+    const call = tool => request("mcpServer/tool/call", { threadId: thread.id, server: "notes", tool, arguments: { marker: "sample" } });
+    assert.equal((await call("read_note")).content[0].text, "read_note:sample");
+    await assert.rejects(call("delete_note"), error => error.preparation?.rpcCode === -32603);
+  });
+  assert.deepEqual(calls, ["read_note"]);
+  assert.deepEqual(discovery, [], "a managed bearer must suppress OAuth discovery");
+  console.log("verified");
+})().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => peer.close());
+`,
+    );
+    assert.equal(stdout.trim(), "verified");
   },
 );

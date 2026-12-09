@@ -1,5 +1,6 @@
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import assert from "node:assert/strict";
+import { gunzipSync } from "node:zlib";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -36,7 +37,7 @@ import {
   WORKSPACE_NODE_BINDING_PATH,
 } from "../helpers/plugin-runtime.ts";
 import { apiKeyAuth, authContext, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { codexGatewayConfig } from "./plugin-runtime-policy-fixture.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   nativeHarnessResource,
   nativeSandboxIdentity,
@@ -75,6 +76,11 @@ function releaseSettings(install: ManagedInstall) {
   const slotId = install.kind === "mcp" ? install.slotId : Object.keys(install.credentials)[0];
   assert.ok(slotId, "expected a credential slot in the reviewed release");
   return { kind, packageName, slotId };
+}
+
+export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
+  await checkCodexImportedMcp(createFixture, []);
+  await checkCodexImportedMcp(createFixture, [inventorySkill("inventory-count", "available")]);
 }
 
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
@@ -208,7 +214,7 @@ export function stagedManagedRelease(
     const { host, port, path } = install.endpoint;
     pluginRoutes.push(
       ...managedMcpRequests(toolNames).map((request) => ({
-        binary: install.binaryPath,
+        binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0]! : install.binaryPath,
         host,
         ports: [{ from: port, to: port }],
         requestPolicy: { type: "mcp" as const, path, ...request },
@@ -413,12 +419,12 @@ export async function checkCodexImportedSkills(
   };
 
   // A previously published release may contain only an MCP or a non-text companion.
-  await assert.rejects(deploy([]).prepare, /require text-only skills/);
+  await assert.rejects(deploy([]).prepare, /needs text-only skills/);
   await assert.rejects(
     deploy([inventorySkill("inventory-count", "bad\0text")]).prepare,
-    /require text-only skills/,
+    /needs text-only skills/,
   );
-  // Persisted revisions must keep the hosted Codex path separate from Gateway skills.
+  // Persisted revisions must keep the hosted Codex path separate from imported plugins.
   const hosted = { id: "codex-plugin", implementation: "occ/codex-plugin" };
   const native = { "codex-plugin:example": { enabled: true } };
   await assert.rejects(deploy(skills, { driver: hosted }).prepare, /plugin selections are invalid/);
@@ -431,10 +437,6 @@ export async function checkCodexImportedSkills(
     deploy(skills, { driver: { id: "other", implementation: "occ/openclaw-plugin" } }).prepare,
     /require an OpenClaw Harness/,
   );
-  await assert.rejects(
-    deploy(skills, { selection: { enabled: true, driverPolicy: { servers: {} } } }).prepare,
-    /require an OpenClaw Harness/,
-  );
   const fixture = deploy(skills);
   assert.equal((await fixture.prepare()).ready, false);
   const { pod, container } = templateContainer(
@@ -443,48 +445,153 @@ export async function checkCodexImportedSkills(
   const harness = templateContainer(
     renderedRecord(fixture.read("Deployment", fixture.agentName).spec, "Harness spec").template,
   );
-  const [mountedPath, manifest] = mountedRuntime(fixture, pod, container);
-  const [releasePath, metadata] = await prepareImportedRelease(fixture, pod, container, skills);
-  assert.deepEqual(renderedRecord(JSON.parse(manifest), "Codex manifest").selections, {});
-  assert.equal(
-    renderedRecords(harness.container.volumeMounts, "Harness mount").some(
-      ({ mountPath }) => mountPath === posix.dirname(releasePath),
-    ),
-    false,
+  const [, manifest] = mountedRuntime(fixture, harness.pod, harness.container);
+  const runtime = renderedRecord(JSON.parse(manifest), "Codex manifest");
+  assert.deepEqual(runtime.selections, {});
+  assert.equal(runtime.nativePluginArchive, undefined);
+  assert.ok(!JSON.stringify(container.volumeMounts).includes("codex-plugin-source"));
+  assert.ok(!JSON.stringify(pod.initContainers ?? []).includes("prepare-imported-plugins"));
+  const mount = renderedRecords(harness.container.volumeMounts, "Harness mount").find(
+    ({ mountPath }) => mountPath === "/var/run/oce-codex-plugins",
   );
-  const allowsPeerStatus = (deployment: DedicatedDeployFixture) =>
-    [...deployment.objects.values()].some(
-      ({ kind, metadata }) =>
-        kind === "NetworkPolicy" && metadata.name.startsWith("allow-plugin-status-gateway-"),
-    );
-  assert.equal(allowsPeerStatus(fixture), false);
-  const launch = (material: string) =>
-    runOpenClawRuntimeHelper(undefined, [], {
-      baseConfig: codexGatewayConfig().config,
-      files: [
-        [mountedPath, manifest],
-        [releasePath, material],
-      ],
-      env: {
-        APP_SERVER_URL: "ws://harness.example.test:18790",
-        OPENCLAW_PLUGIN_RUNTIME_MANIFEST: mountedPath,
-      },
-    });
-  const started = await launch(metadata);
-  assert.partialDeepStrictEqual(launchedConfiguration(started.files), {
-    skills: { load: { extraDirs: [posix.join(posix.dirname(releasePath), "skills")] } },
-    tools: { gatewayPolicy: { allow: ["skills_read"] } },
-  });
-  await assert.rejects(
-    async () => launch(JSON.stringify({ ids: [], hasSkills: true })),
-    /does not match this Agent revision/,
+  assert.equal(mount?.readOnly, true);
+  const source = renderedRecords(harness.pod.volumes, "Harness volume").find(
+    ({ name }) => mount?.name === name,
   );
-
-  // No native plugins were selected, so deployment must finish without a Harness install report.
+  const parts = renderedRecords(asRecord(source?.projected)?.sources, "plugin chunks");
+  assert.equal(parts.length, runtime.nativePluginChunks);
+  const archive = parts
+    .map(({ configMap }, i) => {
+      const chunk = renderedRecord(configMap, "local plugin chunk");
+      assert.deepEqual(chunk.items, [{ key: "content", path: "chunk-" + i }]);
+      assert.ok(typeof chunk.name === "string");
+      const map = fixture.read("ConfigMap", chunk.name);
+      assert.ok(
+        Array.isArray(map.metadata.ownerReferences) && map.metadata.ownerReferences.length === 1,
+      );
+      return renderedRecord(map.data, "local plugin bytes").content;
+    })
+    .join("");
+  const files = readLocalMarketplace(runtime, archive);
+  for (const skill of skills) {
+    for (const file of skill.files) {
+      assert.equal(
+        files["skills/" + skill.name + "/" + file.path],
+        Buffer.from(file.contentBase64, "base64").toString(),
+      );
+    }
+  }
+  assert.equal(files[".mcp.json"], undefined, "an unbound server cannot become active");
+  // Native installation runs in the Harness startup path, without a hosted install report.
   fixture.markWorkloadsReady();
   await fixture.prepare();
   fixture.state.connected = true;
   assert.equal((await fixture.prepare()).ready, true);
+}
+
+function readLocalMarketplace(runtime: Record<string, unknown>, archive: string) {
+  assert.equal(
+    createHash("sha256").update(archive).digest("hex"),
+    runtime.nativePluginArchiveSha256,
+  );
+  const files = renderedRecord(
+    JSON.parse(gunzipSync(Buffer.from(archive, "base64")).toString()),
+    "local marketplace",
+  );
+  const [plugin] = renderedRecords(runtime.nativePlugins, "native plugins");
+  assert.ok(plugin && typeof plugin.name === "string");
+  const root = "plugins/" + plugin.name + "/";
+  const index = files[".agents/plugins/marketplace.json"];
+  assert.ok(typeof index === "string");
+  assert.partialDeepStrictEqual(JSON.parse(index), {
+    name: "oce-imports",
+    plugins: [{ name: plugin.name, source: { source: "local", path: "./plugins/" + plugin.name } }],
+  });
+  const descriptor = files[root + ".codex-plugin/plugin.json"];
+  assert.ok(typeof descriptor === "string");
+  assert.partialDeepStrictEqual(JSON.parse(descriptor), {
+    name: plugin.name,
+    version: plugin.version,
+  });
+  return Object.fromEntries(
+    Object.entries(files)
+      .filter(([path]) => path.startsWith(root))
+      .map(([path, value]) => [path.slice(root.length), value]),
+  );
+}
+
+async function checkCodexImportedMcp(
+  createFixture: CreateFixture,
+  skills: readonly ImportedPluginSkill[],
+) {
+  const server = { name: "inventory", url: "https://inventory.example.test/api/mcp" };
+  const content = {
+    format: "codex" as const,
+    name: "Inventory",
+    skills,
+    mcpServers: [server],
+    unsupported: [],
+  };
+  const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
+  const release = { ...content, digest, archiveSha256: "b".repeat(64) };
+  const pin = { name: release.name, digest, mcpServers: release.mcpServers };
+  const install = importedMcpInstall(pin, server);
+  const id = install.importedPluginId;
+  const toolNames = ["inventory_read"];
+  let harness: HarnessWorkloadRequirements | undefined;
+  const sandbox = managedSandbox((requirements) => {
+    harness = requirements;
+  });
+  const staged = stagedManagedRelease(sandbox, { install, toolNames, harnessId: "codex" });
+  const fixture = createFixture({
+    sandboxDriver: sandbox,
+    context: { ...staged.context, loadImportedPluginReleases: async () => ({ [id]: release }) },
+    credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
+    revision: {
+      ...staged.revision,
+      sandboxDriverId: sandbox.id,
+      harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
+      configuration: createHarnessConfiguration("codex", "gpt-5"),
+      plugins: {
+        driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+        plugins: {
+          [id]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: digest,
+              servers: { inventory: { sourceId: pluginSourceId, toolNames } },
+            },
+          },
+        },
+        importedReleases: { [id]: pin },
+      },
+    },
+  });
+  await fixture.prepare();
+  fixture.markReady(fixture.gatewayName);
+  await fixture.prepare();
+  assert.ok(harness, "expected Compute to stage the native Codex Harness");
+  const manifest = harness.files.find(({ name }) => name === "runtime.json")?.content;
+  const config = harness.files.find(({ name }) => name === "config.toml")?.content;
+  assert.ok(manifest && config);
+  assert.ok(!manifest.includes(pluginSourceId));
+  assert.match(config, /^enabled_tools = \["inventory_read"\]$/m);
+  const runtime = renderedRecord(JSON.parse(manifest), "sandbox manifest");
+  assert.ok(typeof runtime.nativePluginArchive === "string");
+  assert.equal(runtime.nativePluginChunks, undefined);
+  const files = readLocalMarketplace(runtime, runtime.nativePluginArchive);
+  const mcp = files[".mcp.json"];
+  assert.ok(typeof mcp === "string");
+  assert.partialDeepStrictEqual(JSON.parse(mcp), {
+    mcpServers: {
+      inventory: {
+        url: server.url,
+        bearer_token_env_var: install.credentialEnvironment,
+        enabled_tools: toolNames,
+      },
+    },
+  });
+  assert.equal(Object.hasOwn(files, "skills/inventory-count/SKILL.md"), skills.length > 0);
 }
 
 async function checkImportedSelection(

@@ -47,7 +47,7 @@ export function registerHarnessRendering(): void {
     );
   });
 
-  test("Gateway skills retain plugin-free Codex model, broker and approval settings", () => {
+  test("Local Codex imports enable only native plugins and preserve model, broker and approval settings", () => {
     const base = revision({
       compute: { id: "cluster", implementation: "occ/kubernetes" },
       pluginApprovers: [],
@@ -65,10 +65,15 @@ export function registerHarnessRendering(): void {
     const importedReleases = { [id]: { digest, name: "inventory", mcpServers: [] } };
     const candidate = { ...base, plugins: { ...enabled, importedReleases } };
     const data = render(candidate);
-    assert.equal(data[PLUGIN_RUNTIME_CODEX_CONFIG], baseline[PLUGIN_RUNTIME_CODEX_CONFIG]);
-    assert.deepEqual(parseJson(data[PLUGIN_RUNTIME_MANIFEST]), {
+    const toml = required(data[PLUGIN_RUNTIME_CODEX_CONFIG]);
+    const pluginName = "oce-" + digest.slice(0, 24);
+    assert.match(toml, /^apps = false\nplugins = true\nremote_plugin = false/m);
+    assert.ok(toml.includes('[plugins."' + pluginName + '@oce-imports"]\nenabled = true'));
+    assert.ok(toml.includes('approval_policy = "on-request"'));
+    assert.ok(toml.includes('base_url = "https://models.example.test/v1"'));
+    assert.partialDeepStrictEqual(parseJson(data[PLUGIN_RUNTIME_MANIFEST]), {
       ...record(parseJson(baseline[PLUGIN_RUNTIME_MANIFEST])),
-      importedPluginIds: [id],
+      nativePlugins: [{ name: pluginName, digest, servers: [] }],
     });
     assert.deepEqual(
       render({ ...base, plugins: { driver, plugins: { [id]: { enabled: false } } } }),

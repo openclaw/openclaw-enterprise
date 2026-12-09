@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/0842c065-e640-434f-b464-9af217026bb6
+last_updated_session: authoring-run/29935661-e241-48de-a5ce-c36043d6922b
 ---
 
 # Agent Plugin Deployment Flow
@@ -49,7 +49,10 @@ graph TD
   S --> B["Resolve current Template and qualify deployment"]
   B -->|unsupported credential policy| Y
   B -->|qualified| R["Reconcile saved revision"]
-  R -->|imported skills| U2["Mount selected skills read-only on Gateway"]
+  R -->|OpenClaw imports| U2["Mount skills on Gateway"]
+  R -->|Codex imports| U3["Install local skills and selected MCP servers"]
+  U3 -->|verified| I
+  U3 -->|mismatch| X
   U2 -->|native skill discovery| I
   R -->|managed MCP| K["Project worker MCP and Gateway tool selections"]
   K --> L["Sandbox applies account and tool request policy"]
@@ -79,7 +82,7 @@ graph TD
 [`inspectPluginPackage`](../../apps/controller/src/drivers/plugin/import-package.ts) validates
 [Codex files](../reference/namespace-plugin-releases.md#package-contents) at preview and publication.
 Publication verifies archive and release digests, then saves immutable content and audit together.
-Selection requires Namespace `read`. On dedicated Codex, `catalog: "namespace"` lists `occ-plugin` text skills without native discovery.
+Selection requires Namespace `read`. On dedicated Codex, `catalog: "namespace"` lists `occ-plugin` releases.
 
 ### Credential-scoped discovery
 
@@ -122,10 +125,10 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 On save, OCC checks `operate`, Template and slot eligibility for [Driver-reported Sources](../../packages/occ/src/plugin-credential-bindings.ts). Deployment rechecks caller and Agent authority, intersects reviewed requests with the approved Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-Worker checks the pinned Driver. Dedicated Codex accepts `occ-plugin` only for imported skills.
+Worker checks the pinned Driver.
 
 - **CLI packages.** Gateway loads skills. The [Google Plugin](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates discovery from credential requests. [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects requests with the Source Template. A Gmail GET subtree includes messages and attachments. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the selected projection to its Provider key. The worker passes that placeholder in tool data to the `gog` launcher. OpenShell injects the bearer on admitted requests. See [Google enforcement limits](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
-- **Imported skills.** Compute verifies pins and registers `skills.load.extraDirs` on the Gateway. Codex skips native installs and grants. [Workspace precedence](../reference/namespace-plugin-releases.md#skill-selection) applies.
+- **Imports.** Compute verifies pins. OpenClaw registers Gateway skills. [Codex startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) installs local skills and MCP servers and verifies effective tools. OpenShell limits credential use to selected tools.
 - **Hosted MCP.** Digest and name identify servers. Worker advertises selected tools. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
 - **Hosted Codex plugins.** OCC adds [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests) to OAuth or PAT model bindings with `hostedAccountPresentation`. OpenShell denies `HEAD`. Codex installs enabled packages and verifies policy.
 
@@ -173,12 +176,12 @@ before startup.
 
 Dedicated launchers capture [Gateway tool policy](../reference/configuration.md#gateway-tool-policy) before grants. Startup and peer respawn hold the Gateway unready on failure. Automation `plan` reserves names for the turn. `add` checks caller and command-job restrictions. Policy changes need replacement after active work ends. Human permissions stay unchanged. Codex reads pinned Skill Library skills by name through read-only `skills_search` and `skills_read`. Embedded Gateways apply Configuration policy directly. Compute validates at save and deployment admission, outside maintenance (`gateway-tool-policy.ts:validateGatewayToolPolicy`).
 
-Dedicated Codex disables app and Plugin defaults in isolated `CODEX_HOME`. Only selected apps, Plugins and remote Plugins can execute. See [native policy mappings](../reference/drivers/plugin-bundled.md#native-mappings-and-limits).
+Dedicated Codex [disables plugins by default](../reference/drivers/plugin-bundled.md#native-mappings-and-limits) in isolated `CODEX_HOME`.
 
 <!-- Internal preparation threads one explicit RPC caller through these reads,
 writes, reviewer checks, and no-account disablement; ordinary transport is unchanged. -->
 
-When every selection is disabled, startup applies default-off configuration and skips remote lookup. Otherwise startup enables experimental APIs and resolves selected IDs through `plugin/search`.
+For hosted selections, startup resolves enabled IDs through `plugin/search`.
 `codex-plugin-stdio.ts:withCodexPluginStdio` retains fixed
 `nativeErrorType`/`nativeSubErrorType` values, discarding other stderr/RPC content
 and lines over 64 KiB while draining. RPC errors alone do not prove backend
@@ -233,9 +236,9 @@ warning results from a selected OpenClaw install's normal nonzero exit, a
 matching Codex `plugin/install` error, or a successful Codex install needing app
 authentication. Transport loss, timeouts, signals, malformed responses,
 discovery failures, and policy failures retain ordinary startup failure
-behavior. Provider-owned Harnesses keep their existing startup path.
+behavior. Local imports fail startup on installation errors.
 
-Kubernetes Compute streams private startup status with a 65,536-byte limit.
+Kubernetes Compute limits private startup status to 65,536 bytes.
 Overflow cancels the response without retry, even for a 404/503; within the limit
 those codes mean not serving. Readiness verifies workload, version, startup
 instance, selection keys and warnings. Docker Codex healthchecks fail on
@@ -306,6 +309,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 17:59: Trace local Codex plugin installation. (authoring-run/29935661-e241-48de-a5ce-c36043d6922b - 9fc597528a3c6690345ffac031b5953c7c912960)
 
 - 2026-12-09 01:32: Trace independent OCC skill delivery on Codex. (authoring-run/0842c065-e640-434f-b464-9af217026bb6 - b63d2bae6b5dd7f051647b91290fc20bb7724c4d)
 

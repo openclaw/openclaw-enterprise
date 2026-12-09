@@ -626,6 +626,13 @@ export function createPluginFields({
     }
   }
 
+  function supportsManagedApproval(entry: CatalogEntry) {
+    // Codex advertises no approval modes for imported MCP tools.
+    return entry.id.startsWith("occ-import:")
+      ? Boolean(capabilities?.tools.approval.length)
+      : capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
+  }
+
   function managedToolPicker(
     entry: CatalogEntry,
     slot: AgentPluginCredentialSlot,
@@ -634,9 +641,6 @@ export function createPluginFields({
     canDiscover: boolean,
   ) {
     const connection = { slot: slot.id, sourceId };
-    const supportsHumanApproval =
-      entry.id.startsWith("occ-import:") ||
-      capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
     const result =
       canDiscover &&
       entry.managedTools?.connection.slot === slot.id &&
@@ -667,7 +671,7 @@ export function createPluginFields({
       ),
       load,
     );
-    if (supportsHumanApproval) {
+    if (supportsManagedApproval(entry)) {
       picker.append(
         element(
           "p",
@@ -1231,11 +1235,12 @@ export function createPluginFields({
       return toolDetails;
     }
 
-    const supportsHumanApproval =
-      entry.id.startsWith("occ-import:") ||
-      capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
+    const supportsHumanApproval = supportsManagedApproval(entry);
     const policy: PluginToolPolicy = managed
-      ? { enabled: managedEnabled, approval: savedPolicy.approval ?? "none" }
+      ? {
+          enabled: managedEnabled,
+          ...(supportsHumanApproval && { approval: savedPolicy.approval ?? "none" }),
+        }
       : savedPolicy;
     const supported = managed
       ? {
@@ -1265,13 +1270,14 @@ export function createPluginFields({
         tool.available !== false &&
         defaultReviewerLabel !== undefined && { reviewerDisabledLabel: defaultReviewerLabel }),
       ...(managed && policy.approval === "all_actions" && { fixedReviewer: "human" as const }),
-      reviewerDisabledReason: managed
-        ? "Human approval is the only supported reviewer."
-        : hasDefaultReviewers
-          ? "Set the reviewer for all tools in plugin policies."
-          : "Reviewer selection is not supported for this plugin.",
+      reviewerDisabledReason:
+        managed && supportsHumanApproval
+          ? "Human approval is the only supported reviewer."
+          : hasDefaultReviewers
+            ? "Set the reviewer for all tools in plugin policies."
+            : "Reviewer selection is not supported for this plugin.",
     });
-    if (managed && !managedEnabled) {
+    if (managed && supportsHumanApproval && !managedEnabled) {
       const control = fields.approval.querySelector("select");
       if (control) {
         control.dataset.policyUnsupported = "true";
@@ -1719,6 +1725,7 @@ export function createPluginFields({
         }
       }
       const enablementOnly =
+        (entry.id.startsWith("occ-import:") && !hasManagedTools) ||
         entry.policyScope === "enablement_only" ||
         capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
       if (selected) {
@@ -2061,7 +2068,9 @@ export function createPluginFields({
               "p",
               { className: "hint" },
               managedTools
-                ? "Enable tools for this Agent and use Tool policy to configure approval."
+                ? supportsManagedApproval(entry)
+                  ? "Enable tools for this Agent and use Tool policy to configure approval."
+                  : "Enable tools for this Agent. Per-tool approval is not supported."
                 : "A dash inherits plugin enablement. Use Tool policy to set approval overrides or restore inheritance.",
             ),
           );

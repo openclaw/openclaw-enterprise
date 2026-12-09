@@ -9,7 +9,7 @@ export interface PluginReleaseReadRepository {
   find(namespaceId: string, digest: string): Promise<Readonly<InspectedPluginPackage> | undefined>;
   list(
     namespaceId: string,
-    options?: { readonly textSkillsOnly?: boolean },
+    options?: { readonly codexCompatibleOnly?: boolean },
   ): Promise<readonly PluginReleaseSummary[]>;
 }
 

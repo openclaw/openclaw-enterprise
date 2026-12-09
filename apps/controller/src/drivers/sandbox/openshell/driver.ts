@@ -2230,7 +2230,12 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness revision is invalid.");
     }
     if (this.nativeSourceOwner) {
-      compileOpenShellCredentialPolicy(context.revision.credentialDeployment, undefined, true);
+      compileOpenShellCredentialPolicy(
+        context.revision.credentialDeployment,
+        undefined,
+        true,
+        context.revision,
+      );
     }
   }
 
@@ -2358,6 +2363,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       WORKSPACE_NODE_CA_ENVIRONMENT,
       CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
       managedCredentialAliasesEnvironment,
+      ...(context.revision.credentialDeployment?.bindings.flatMap(({ consumer, projection }) =>
+        consumer.kind === "plugin" ? [projection.environment] : [],
+      ) ?? []),
       ...(!codex
         ? managedInstallsForReleases(context.revision.plugins?.importedReleases).flatMap(
             ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),

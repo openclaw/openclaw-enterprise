@@ -271,12 +271,12 @@ export function renderAgentPlugins(
   let catalogCapabilityError: "missing" | "unreadable" | undefined;
   const harnessId = configuredHarnessId(snapshot.values);
   const codex = harnessId === "codex";
-  // The saved capabilities already resolve the OpenClaw Harness, including the default.
   let openClawDriver = false;
-  // Codex serves curated plugins only to ChatGPT logins; an API-key Agent gets each
-  // selected plugin disabled at deployment with PLUGIN_AUTH_REQUIRED.
-  const apiKeyAuth = () => codex && initialCapabilities?.hostedCredential === "api_key";
-  const hasCodexAccount = () => initialCapabilities?.hostedCredential === "codex_account";
+  // Namespace imports do not use the Codex model credential for plugin discovery.
+  const nativeCredential = () =>
+    codex && !openClawDriver ? initialCapabilities?.hostedCredential : undefined;
+  const apiKeyAuth = () => nativeCredential() === "api_key";
+  const hasCodexAccount = () => nativeCredential() === "codex_account";
   const sourceNotice = statusBlock(
     "info",
     null,
