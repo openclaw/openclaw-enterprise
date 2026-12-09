@@ -238,6 +238,10 @@ private Secret write fails preparation or activation at once with
 A new version's immutable ConfigMap that differs from what Compute renders for it
 fails preparation or activation at once with
 [`REVISION_SNAPSHOT_CONFLICT`](../../guides/topics/agent-troubleshoot.md#deployment-is-blocked-or-has-no-selected-version).
+A version whose pointer already published keeps its runtime serving with the
+snapshot its Pods started with: the recorded failure queues no repository
+retirement for it and starts its maintenance chain instead, unless a staged
+credential withdrawal requires the runtime's retirement.
 A Sandbox Driver that cannot run
 the version fails it on the first attempt with its
 [closed code](../drivers/sandbox.md), such as

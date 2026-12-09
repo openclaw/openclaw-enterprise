@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-08
-last_updated_session: authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472
+updated: 2026-12-09
+last_updated_session: authoring-run/a8483bc6-bdf6-4541-b8a4-2b62166a183f
 ---
 
 # Controller Worker Flow
@@ -305,7 +305,11 @@ If admission refuses the first claim before any effect, the Worker can record
 `candidateNotStarted`. Otherwise `stopRefusedCandidate` stops inactive exclusive
 versions and prepared shared versions with no active version. Pod waits yield.
 Held failures retain diagnostics. Startup copies can require cleanup at timeout
-or retry exhaustion.
+or retry exhaustion. A `REVISION_SNAPSHOT_CONFLICT` on a version whose pointer
+already published fails its deployment without stopping the runtime:
+`continueFailedPublishedRevision` fails the work as a continuing revision and
+starts the version's maintenance chain, transferring no repository retirement. A
+pending staged credential withdrawal keeps the ordinary failure path.
 
 After stop and retirement, the queue records `candidateStopped` unless an
 earlier claim expired. That claimant could still write. For a shared successor without repository policy,
@@ -425,14 +429,9 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-09 09:20: Preserve a published revision's runtime when a snapshot conflict fails its deployment. (authoring-run/a8483bc6-bdf6-4541-b8a4-2b62166a183f - 0ead0787386fc2e25f746bb1b9fe73b4e6c7ed0f)
 - 2026-12-08 20:47: Fail a changed immutable revision snapshot at once. (authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
 - 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
-- 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
-- 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
-- 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)
-- 2026-11-22 10:32: Trace revision finalization through the committed result. (authoring-run/07ab0ce1-dc1f-41fa-99cb-21af375ac8cb - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 10:30: Trace shared Agent Stop and Delete settlement. (authoring-run/e04921d4-0e64-4748-963f-ea2bdbee1215 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 09:29: Trace Read Committed for scoped deployment. (authoring-run/a23751cb-afdb-4ffa-88ca-2294ad51d576 - db0227da135c6bf5e437038ec1fdbbfcc46ba548)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

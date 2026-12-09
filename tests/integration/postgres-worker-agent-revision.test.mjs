@@ -1612,6 +1612,109 @@ for (const { label, run } of maintenanceRefusalCases) {
   );
 }
 
+// Issue 8494: a deployment can publish its version's active pointer before it ends: a pass
+// deferred by pending activation, or a worker that lost its lease and resumed the work. When a
+// changed Installation setting then makes the next pass's rendering differ from the version's
+// immutable snapshot, the deployment fails at once with the conflict, but the published runtime
+// keeps serving with the snapshot its Pods started with. Its failure queues no repository
+// retirement and stops nothing; the maintenance chain the failure starts keeps observing it.
+for (const { label, holdAfterPublication } of [
+  // The held first pass stands for the restart: the resumed pass meets the conflict while it
+  // prepares the published revision again.
+  { label: "preparation", holdAfterPublication: true },
+  // The publishing pass itself can meet the conflict while it activates the revision.
+  { label: "activation", holdAfterPublication: false },
+]) {
+  test(
+    `a changed immutable snapshot fails a published revision's deployment without retiring it (${label})`,
+    requiresPostgres,
+    async (context) => {
+      const repository = repositoryBoundary();
+      const fixture = await setup(context, { repoDriver: repository.driver });
+      const { owner, candidate } = await fixture.admitInitialRevision(
+        `published-snapshot-conflict-${label}`,
+        { revision: { repositoryCredentials: repository.snapshot } },
+      );
+      const events = [];
+      const stopped = [];
+      let preparations = 0;
+      const snapshotConflict = () =>
+        new RevisionSnapshotConflict(
+          "Refusing invalid immutable Kubernetes ConfigMap gateway-fixture-rev-fixture: its data differs from this revision's current rendering.",
+        );
+      await fixture.start(
+        {
+          ...fixture.compute,
+          async prepareRevision(revision, deploymentContext) {
+            preparations += 1;
+            if (holdAfterPublication && preparations > 1) {
+              throw snapshotConflict();
+            }
+            return fixture.compute.prepareRevision(revision, deploymentContext);
+          },
+          async activateRevision() {
+            if (holdAfterPublication) {
+              // Defer the deployment after its pointer published, as a restart would.
+              throw new ActivationPendingError(
+                "WORKSPACE_NODE_BINDING_PENDING",
+                "The exact AgentRevision gateway has not applied its workspace node.",
+              );
+            }
+            throw snapshotConflict();
+          },
+          async stopRevision(revision) {
+            stopped.push(revision.id);
+            return fixture.compute.stopRevision(revision);
+          },
+        },
+        { emit: (event) => events.push(event) },
+      );
+      await assertFailedDeployment(
+        fixture,
+        { owner, candidate },
+        {
+          error: {
+            code: "REVISION_SNAPSHOT_CONFLICT",
+            message:
+              "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+          },
+        },
+        30_000,
+      );
+      // The failed deployment retired nothing: no repository cleanup work exists for the
+      // published revision, Compute was never asked to stop it, and it stays selected.
+      const cleanup = await fixture.observerPool.query(
+        "SELECT idempotency_key FROM occ.controller_work WHERE revision_id = $1 AND idempotency_key LIKE $2",
+        [candidate.id, `agent_revision:${candidate.id}:repository_cleanup:%`],
+      );
+      assert.deepEqual(cleanup.rows, []);
+      assert.deepEqual(stopped, []);
+      assert.equal((await fixture.currentAgent(owner)).activeRevisionId, candidate.id);
+      // The failure started this version's maintenance chain, which keeps observing it.
+      const maintenance = await fixture.observerPool.query(
+        "SELECT state FROM occ.controller_work WHERE revision_id = $1 AND idempotency_key LIKE $2",
+        [candidate.id, `agent_revision:${candidate.id}:maintenance:%`],
+      );
+      assert.deepEqual(maintenance.rows, [{ state: "queued" }]);
+      const last = await completion(
+        events,
+        "the published revision's terminal completion",
+        (event) =>
+          event.event === "worker.completed" &&
+          event.revisionId === candidate.id &&
+          event.outcome === "permanent",
+      );
+      assert.deepEqual(
+        { outcome: last.outcome, code: last.code },
+        {
+          outcome: "permanent",
+          code: "REVISION_SNAPSHOT_CONFLICT",
+        },
+      );
+    },
+  );
+}
+
 /** @param {NonNullable<import("../../apps/controller/src/worker.ts").ControllerWorkerOptions["drivers"]>} drivers */
 function withBothPluginDrivers(drivers) {
   return { ...drivers, pluginDrivers: [new OCCPluginDriver(), new CodexPluginDriver()] };
