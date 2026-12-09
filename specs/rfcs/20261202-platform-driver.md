@@ -14,19 +14,17 @@ author: kevinlin-openai
 
 ## Summary
 
-Ship one `kubernetes-manifest` Platform Driver with OpenClaw Enterprise (OCE).
-Operators register manifests. Agents select IDs. Kubernetes Compute adds
-sidecars, mounts and projected ServiceAccount tokens to selected Pods.
+Platform Drivers add sidecars, mounts and projected ServiceAccount tokens
+to OpenClaw Enterprise (OCE) Agent Pods. Agents select them by ID.
 
-Kerberos is the reference configuration. The daemon owns ticket acquisition,
-renewal and cache contents. Kubernetes probes report health. OCE enforces
-workload authorization.
+Kerberos is the reference configuration. Its daemon maintains tickets.
+Kubernetes probes report health. OCE enforces workload authorization.
 
 ## Motivation
 
+Customers need to run daemons and share files without rebuilding images.
 The [workload start hook](../../docs/flows/compute-driver-lifecycle-hooks.md)
-only adds environment variables. Customers need to run their own daemon
-and share its output without rebuilding OCE or the Agent image.
+only adds environment variables.
 
 <a id="scope"></a>
 
@@ -52,9 +50,8 @@ creation and Key Distribution Center (KDC) provisioning.
 ### Routing declaration and four lifecycle hooks
 
 Add `platform` to the [registry](../../packages/contracts/src/drivers/index.ts).
-`drivers.platform` defaults to `[]`. Unique IDs select bundled or reviewed,
-pinned packages. Prepare in Installation order. Missing registrations block
-dependent work. Report which ID to restore.
+`drivers.platform` defaults to `[]`. Instantiate `KubernetesManifestPlatformDriver`
+per unique ID. Prepare in Installation order. Report missing IDs and block dependent work.
 
 ```ts
 interface PlatformDriver extends Driver {
@@ -101,18 +98,24 @@ Preserve Gateway policy and baseline DNS. NetworkPolicy covers the whole Pod.
 Require Sandbox enforcement for narrower access. Remove revision grants
 after consumers stop.
 
-### Register a Kubernetes manifest
+### Register a Platform Driver
 
 ```yaml
 drivers:
   platform:
     - id: kerberos
-      implementation: kubernetes-manifest
-      configuration:
-        manifestPath: /etc/oce/platform/kerberos.yaml
+      manifestPath: /etc/oce/platform/kerberos.yaml
+    - id: monitoring
+      manifestPath: /etc/oce/platform/monitoring.yaml
 ```
 
-Parse one operator-owned, read-only document. Reject unknown fields,
+Select Kerberos on the Agent draft.
+
+```yaml
+platformDrivers: [kerberos]
+```
+
+Each path names one operator-owned, read-only manifest. Reject unknown fields,
 duplicate keys, inline credentials and unapproved images. Never execute
 templates or send raw YAML to Kubernetes. Data-only configurations need
 just `version`, `volumes` and `harness.volumeMounts`.
@@ -136,9 +139,8 @@ changes. Redeploy to apply edits.
 
 ### Project a ServiceAccount token
 
-Compute retains the Pod’s ServiceAccount with automount disabled. Operators
-can request a separate [projected token](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/)
-for one sidecar, as in this fragment.
+Compute retains the Pod’s ServiceAccount with automount disabled.
+One sidecar can receive a [projected token](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/).
 
 ```yaml
 volumes:
@@ -216,7 +218,7 @@ config:
       bottom: 14
 ---
 flowchart TB
-  Driver["<b>Manifest Driver</b><br/>prepareRevision"]
+  Driver["<b>Platform Driver</b><br/>prepareRevision"]
   Compute["<b>Kubernetes Compute</b><br/>Checks the contribution"]
   Source["<b>Secret Driver</b><br/>Exact keytab version"]
   KDC["<b>Existing KDC</b>"]
@@ -415,19 +417,19 @@ healthy reconciliation. Queue known changes immediately.
 
 ## Simplifications
 
-Reuse Channel destination rules. Keep broker protocols, credential formats
-and ticket policy outside the Driver.
+Defer an implementation selector until needed. Reuse Channel routing rules.
+Keep credential formats, broker protocols and ticket policy outside the Driver.
 
 ## Acceptance Criteria
 
 Use production provisioning, a customer image, an existing KDC and a real
 service. AC-2 through AC-5 use the imported keytab example.
 
-- **AC-1. Composition.** Register Kerberos and a ConfigMap-only manifest
-  in new and existing Namespaces. Redeploy with both. Verify order, no
-  mounts on unselected Agents and data-only operation without credentials
-  or daemons. Retry after edits to verify frozen inputs. Reject conflicts,
-  unsafe manifests and unsupported workloads.
+- **AC-1. Composition.** Register Kerberos and a ConfigMap-only Platform Driver
+  using only `id` and `manifestPath`. Verify new and existing Namespaces,
+  ordered composition, selection isolation and data-only mounts without
+  credentials or daemons. Verify frozen retries. Reject conflicts, unsafe
+  manifests and unsupported workloads.
 - **AC-2. Authentication.** Provision without prior IDs. Redeploy as a regular
   user. Verify neither user nor Agent needs or gains keytab `operate`.
   Match a fresh dedicated Codex chat result to the service record for the
@@ -482,6 +484,7 @@ rollout. Retain registrations for cleanup.
 
 ## Changelog
 
+- 2026-12-08 16:53 PST — Register Platform Drivers by ID and manifest path.
 - 2026-12-08 16:43 PST — Declare Platform destinations with the Channel Driver’s `enableRouting()` signature.
 - 2026-12-08 16:23 PST — Use Kubernetes sidecar probes for startup, readiness and liveness. Keep workload authorization independent.
 - 2026-12-08 16:14 PST — Add sidecar token projection and separate the Kerberos reference configuration from the Driver contract.
