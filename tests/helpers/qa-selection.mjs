@@ -28,6 +28,38 @@ const scenarioPresets = {
 // Dependencies (installation, preset, Agent and cleanup) are always included.
 export function selectQaMatrix(env = process.env) {
   const installation = env.OCC_TEST_QA_INSTALLATION ?? "all";
+  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  // This target already exists. Never include it in "all" or provision Agent fixtures on it.
+  if (input === "scim-staging") {
+    assert.equal(installation, "staging", "scim-staging requires an explicit staging target");
+    assert.ok(!env.OCC_TEST_QA_PRESET, "scim-staging does not use an Agent preset");
+    return {
+      scimStaging: true,
+      installations: [installation],
+      presets: [],
+      scenarios: [input],
+      cells: [
+        {
+          cell: "staging/controller",
+          installation,
+          scenarios: [input],
+          unselected: [],
+          notApplicable: Object.keys(scenarioPresets),
+        },
+      ],
+      scope: "partial:selected",
+      exclusions: ["IdP delivery and signed sign-in require separate provider receipts"],
+      requiredEnv: [
+        "OCC_TEST_QA_SCIM_DISPOSABLE",
+        "OCC_TEST_QA_SCIM_ORIGIN",
+        "OCC_TEST_QA_SCIM_INSTALLATION_ID",
+        "OCC_TEST_QA_SCIM_SOURCE",
+        "OCC_TEST_QA_SCIM_PROVIDER_ID",
+        "OCC_TEST_QA_SCIM_ADMIN_EMAIL",
+        "OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE",
+      ],
+    };
+  }
   assert.ok(
     ["all", "compose", "kubernetes"].includes(installation),
     "invalid QA installation selection",
@@ -35,7 +67,6 @@ export function selectQaMatrix(env = process.env) {
   const preset = env.OCC_TEST_QA_PRESET ?? "all";
   assert.ok(["all", "OpenClaw", "Codex"].includes(preset), "invalid QA preset selection");
   const allScenarios = Object.keys(scenarioPresets);
-  const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
@@ -441,6 +472,17 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.scimStaging) {
+    assert.ok(env.OCC_TEST_QA_SCIM_DISPOSABLE === "1", "confirm a disposable SCIM Installation");
+    const origin = env.OCC_TEST_QA_SCIM_ORIGIN;
+    const url = URL.parse(origin);
+    assert.ok(
+      url?.protocol === "https:" &&
+        url.origin === origin &&
+        env.NODE_TLS_REJECT_UNAUTHORIZED !== "0",
+      "SCIM QA requires an exact HTTPS origin and certificate verification",
+    );
   }
   if (selection.repository) {
     assert.equal(

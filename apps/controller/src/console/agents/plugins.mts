@@ -459,12 +459,12 @@ export function renderAgentPlugins(
     canDiscover: () =>
       !updateDenied &&
       (openClawDriver
-        ? agent.executionMode === "dedicated" && catalogCredential === "none"
+        ? !codex && agent.executionMode === "dedicated" && catalogCredential === "none"
         : codex &&
           !apiKeyAuth() &&
           (catalogCredential === "none" ||
             (catalogCredential === "required" && hasCodexAccount()))),
-    canPrefetch: () => openClawDriver || hasCodexAccount(),
+    canPrefetch: () => (openClawDriver && !codex) || hasCodexAccount(),
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
@@ -826,7 +826,7 @@ export function renderAgentPlugins(
           catalogCredential = capabilities.discoveryCredential;
           openClawDriver = capabilities.driver?.implementation === "occ/openclaw-plugin";
           catalogCapabilityChecked = true;
-          if (openClawDriver) {
+          if (openClawDriver && !codex) {
             showNamespaceImport(discovery.fields.section);
           }
           sourceNotice.hidden = !hasCodexAccount();

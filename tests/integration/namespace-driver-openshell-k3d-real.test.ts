@@ -40,6 +40,7 @@ import {
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { redactedQaTail } from "../helpers/qa-secrets.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
   ensureEnvoyGatewayControllers,
@@ -923,14 +924,22 @@ test(
       ).rows[0].count,
       workBefore,
     );
-    assert.ok(
-      (
-        await pool.query(
-          "select id from occ.audit_events where actor_id = $1 and outcome = 'denied'",
-          [ungrantedAccount.data.principalId],
-        )
-      ).rows.length > 0,
-    );
+    // API and Worker transactions queue their audit writes after commit. Poll only
+    // the evidence, never the denied request or the lifecycle operation itself.
+    const waitForCreateDenial = (actorId: string, namespaceId: string | null) =>
+      waitFor(
+        namespaceId ? "queued Namespace denial audit" : "Namespace creation denial audit",
+        async () => {
+          const { rows } = await pool.query(
+            `SELECT id FROM occ.audit_events
+             WHERE actor_id = $1 AND action = 'openclaw.namespaces.create' AND outcome = 'denied'
+               AND ($2::text IS NULL OR namespace_id = $2)`,
+            [actorId, namespaceId],
+          );
+          return rows[0];
+        },
+      );
+    await waitForCreateDenial(ungrantedAccount.data.principalId, null);
 
     // Apply a real Installation IAM configuration, then remove its grant while queued
     // work is paused. Account disable is a sign-in control, not an IAM grant revocation.
@@ -987,14 +996,7 @@ test(
       ).trim(),
       "",
     );
-    assert.ok(
-      (
-        await pool.query(
-          "select id from occ.audit_events where namespace_id = $1 and actor_id = $2 and outcome = 'denied'",
-          [revoked.data.id, queuedAccount.data.principalId],
-        )
-      ).rows.length > 0,
-    );
+    await waitForCreateDenial(queuedAccount.data.principalId, revoked.data.id);
 
     const remove = async (id: string, { retainBackingNamespace = false } = {}) => {
       assert.equal((await request("DELETE", `/namespaces/${id}`)).status, 202);
@@ -1046,13 +1048,16 @@ test(
       "provisioning",
     );
     await remove(unprovisionedId);
-    const unprovisionedCleanup = await pool.query(
-      `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
-       FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
-       WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
-         AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
-      [unprovisionedId],
-    );
+    const unprovisionedCleanup = await waitFor("never-ready Namespace deletion audit", async () => {
+      const result = await pool.query(
+        `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
+         FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
+         WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
+           AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
+        [unprovisionedId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.equal(unprovisionedCleanup.rowCount, 1);
     assert.ok(unprovisionedCleanup.rows[0].deleted_at instanceof Date);
     assert.equal(unprovisionedCleanup.rows[0].cleanup_skip, "never-ready");
@@ -1143,13 +1148,19 @@ test(
       (await resourceMetadata("configmap", "operator-sentinel", externalPlacement)).uid,
       sentinelUid,
     );
-    const cleanupEvidence = (
-      await pool.query(
-        "select details from occ.audit_events where namespace_id = $1 and action = 'openclaw.namespaces.lifecycle.delete'",
+    const cleanupEvidence = await waitFor("external Namespace deletion audit", async () => {
+      const { rows } = await pool.query(
+        "select details, outcome from occ.audit_events where namespace_id = $1 and action = 'openclaw.namespaces.lifecycle.delete'",
         [external.data.id],
+      );
+      // A pending pass also records success. Wait for the terminal observation,
+      // then check every pass for unexpected Sandbox participation.
+      return rows.some(
+        ({ details, outcome }) => outcome === "success" && details.namespaceDeleted === true,
       )
-    ).rows;
-    assert.ok(cleanupEvidence.length > 0);
+        ? rows
+        : undefined;
+    });
     assert.ok(
       cleanupEvidence.every(({ details }) =>
         details.participants?.every(

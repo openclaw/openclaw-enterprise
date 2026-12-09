@@ -236,6 +236,19 @@ function marketplaceIndexes(files: Files, root: string) {
   return MARKETPLACE_INDEX_PATHS.filter((path) => files.has(root + path));
 }
 
+function applicableMarketplaceIndexes(files: Files, root: string) {
+  const applicable: string[] = [];
+  if (files.has(root + codexMarketplace)) {
+    applicable.push(codexMarketplace);
+  }
+  if (files.has(root + ".claude-plugin/marketplace.json")) {
+    applicable.push(".claude-plugin/marketplace.json");
+  } else if (files.has(root + "marketplace.json")) {
+    applicable.push("marketplace.json");
+  }
+  return applicable;
+}
+
 function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
   if (!MARKETPLACE_INDEX_PATHS.includes(indexPath)) {
     invalid("Unsupported marketplace index path.");
@@ -270,7 +283,7 @@ function marketplaceIndex(indexPath: string, indexBytes: Uint8Array) {
     const dir = source === "./" || source === "." ? "" : safePath(source) + "/";
     return { dir, entry };
   }
-  return { entries, select };
+  return { entries, byName, select };
 }
 
 /** Resolve a pinned repository's local source before retaining any package files. */
@@ -304,11 +317,7 @@ export function marketplacePackageRoots(
   return roots;
 }
 
-function readMarketplace({ files, directories }: Archive, root: string, indexes: string[]) {
-  if (indexes.length !== 1) {
-    invalid("Supply one marketplace index for the selected entry.");
-  }
-  const path = indexes[0]!;
+function readMarketplace({ files, directories }: Archive, root: string, path: string) {
   const index = marketplaceIndex(path, files.get(root + path)!.bytes);
   function select(name: string) {
     const selected = index.select(name);
@@ -325,19 +334,34 @@ function readMarketplace({ files, directories }: Archive, root: string, indexes:
     }
     return { root: dir, entry: selected.entry };
   }
-  return { entries: index.entries, select };
+  return { entries: index.entries, byName: index.byName, select };
 }
 
 function selectedEntry(archive: Archive, root: string, selected?: string) {
   const { files } = archive;
-  const indexes = marketplaceIndexes(files, root);
+  const applicable = applicableMarketplaceIndexes(files, root);
   if (!selected) {
-    if (indexes.length && !manifests.some(({ path }) => files.has(root + path))) {
+    if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
     }
     return { root, entry: undefined };
   }
-  return readMarketplace(archive, root, indexes).select(selected);
+  if (!packageName.test(selected)) {
+    invalid("Invalid marketplace entry name.");
+  }
+  if (!applicable.length) {
+    invalid("Supply a marketplace index for the selected entry.");
+  }
+  if (applicable.length === 1) {
+    return readMarketplace(archive, root, applicable[0]!).select(selected);
+  }
+  const matches = applicable
+    .map((path) => readMarketplace(archive, root, path))
+    .filter((index) => index.byName.has(selected));
+  if (matches.length !== 1) {
+    invalid("The selected marketplace entry is missing or ambiguous.");
+  }
+  return matches[0]!.select(selected);
 }
 
 function list(value: unknown): unknown[] {
@@ -426,7 +450,7 @@ function readSkillFiles(
 function readSkillName(
   bytes: Buffer,
   basename: string,
-  portable: boolean,
+  format: InspectedPluginPackage["format"],
   fallbackName = basename,
 ): string | undefined {
   let fields: Fields = {};
@@ -446,18 +470,39 @@ function readSkillName(
     return undefined;
   }
   const name = fields.name ?? fallbackName;
+  const hasDescription = typeof fields.description === "string" && fields.description.trim() !== "";
   if (
     typeof name !== "string" ||
     !skillName.test(name) ||
     name.includes("--") ||
-    (portable &&
-      (fields.name !== basename ||
-        typeof fields.description !== "string" ||
-        !fields.description.trim()))
+    (format === "agent-plugins" && (fields.name !== basename || !hasDescription)) ||
+    (format === "codex" && !hasDescription)
   ) {
     return undefined;
   }
   return name;
+}
+
+function unwrapMcpServers(source: unknown): unknown {
+  const record = asRecord(source);
+  if (
+    !record ||
+    !Object.hasOwn(record, "mcpServers") ||
+    Object.keys(record).some((key) => key !== "mcpServers" && key !== "$schema")
+  ) {
+    return source;
+  }
+  const inner = asRecord(record.mcpServers);
+  if (
+    inner &&
+    (typeof inner.url === "string" ||
+      typeof inner.command === "string" ||
+      typeof inner.type === "string" ||
+      Array.isArray(inner.args))
+  ) {
+    return source;
+  }
+  return record.mcpServers;
 }
 
 const httpTransports = {
@@ -648,7 +693,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
         readSkillName(
           skillFiles.get(root + "SKILL.md")!.bytes,
           posix.basename(root),
-          false,
+          format,
           name,
         ) ?? invalid("The skill needs valid metadata and a portable name."),
       files: readSkillFiles(skillFiles, root, format),
@@ -658,7 +703,7 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
     // Check every file's materialization bounds before omitting invalid optional metadata.
     const material = readSkillFiles(files, dir, format);
     const basename = posix.basename(dir);
-    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, portable);
+    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, format);
     if (!name) {
       if (!portable) {
         invalid("The skill needs valid metadata and a portable name.");
@@ -724,10 +769,10 @@ function inspectContents(archive: Archive, marketplaceEntry?: string) {
         : [];
     for (const source of [...defaults, ...list(manifest.mcpServers)].reverse()) {
       if (typeof source !== "string") {
-        addDescriptor(codex ? (asRecord(source)?.mcpServers ?? source) : source);
+        addDescriptor(codex ? unwrapMcpServers(source) : source);
       } else if (source.startsWith("./") && source.endsWith(".json")) {
         const descriptor = json(files, root + safePath(source));
-        addDescriptor(descriptor.mcpServers ?? descriptor);
+        addDescriptor(unwrapMcpServers(descriptor));
       } else {
         omit(
           "mcpServers",
@@ -818,7 +863,11 @@ export async function listPluginMarketplaceEntries(
   return inspectArchive(archive, (contents) => {
     const { files } = contents;
     const base = schemaRoot(files);
-    const { entries, select } = readMarketplace(contents, base, marketplaceIndexes(files, base));
+    const indexes = marketplaceIndexes(files, base);
+    if (indexes.length !== 1) {
+      invalid("Supply one marketplace index for the selected entry.");
+    }
+    const { entries, select } = readMarketplace(contents, base, indexes[0]!);
     return entries.map((entry, index) => {
       const name =
         typeof entry?.name === "string" && packageName.test(entry.name)

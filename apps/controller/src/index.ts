@@ -65,6 +65,7 @@ import { isAgentAutomationOperation } from "./http/agent-automations.ts";
 import { AGENT_CHAT_BODY_LIMIT } from "./http/agent-chat.ts";
 import { createAgentHandlers } from "./http/agents.ts";
 import { isAuditOperation, registerAuditRoutes } from "./http/audit-routes.ts";
+import { registerScim } from "./auth/scim.ts";
 import { registerAuthRoutes } from "./http/auth-routes.ts";
 import { configurationHandlers } from "./http/configurations.ts";
 import { namespaceConnectionHandlers } from "./http/connections.ts";
@@ -463,6 +464,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             case "UpdateTokenServiceSourceBody":
             case "PushAgentCredentialsBody":
             case "PushAgentCredentialsResponse":
+            case "ScimAdministrationError":
+            case "ScimConfigurationStatus":
               return schema.$id;
           }
         }
@@ -690,6 +693,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     resourceHandlers: handlers,
   });
 
+  if (options.auth.scim) {
+    registerScim(app, options.auth.scim);
+  }
   registerAuthRoutes(app, {
     installationId,
     publicOrigin,

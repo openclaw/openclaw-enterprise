@@ -349,6 +349,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   ): Promise<PluginCatalogPage> {
     if (input.catalog === "namespace") {
       await authorize(principalId, "create", { kind: "agent", id: namespaceId, namespaceId });
+      if (input.credentialSource !== undefined || input.cursor !== undefined) {
+        throw new ConfigurationHarnessError(
+          "The separate Namespace skills catalog does not accept credentials or pagination cursors.",
+        );
+      }
       return read(async (state) => {
         await exactNamespace(state, namespaceId);
         return namespaceSkills(
@@ -865,8 +870,14 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         principalId,
         namespaceId,
         agentId,
-        async ({ state, driver, harness }) =>
-          namespaceSkills(state, principalId, namespaceId, driver, harness, input.q),
+        async ({ state, driver, harness }) => {
+          if (input.credentialSource !== undefined || input.cursor !== undefined) {
+            throw new ConfigurationHarnessError(
+              "The separate Namespace skills catalog does not accept credentials or pagination cursors.",
+            );
+          }
+          return namespaceSkills(state, principalId, namespaceId, driver, harness, input.q);
+        },
         "namespace",
       );
     }

@@ -122,6 +122,9 @@ It does not establish CI test coverage or staging installation readiness.
 
 - [Manual tests](manual-tests.md): select lanes without GitHub workflows and
   complete their setup requirements.
+- Run [`scim-staging`](../guides/deploy/scim-users.md#test-a-disposable-staging-installation)
+  only on a disposable Installation. This QA scenario verifies User and Group
+  provisioning and checks that deleting a User clears membership.
 
 <a id="guides"></a>
 <a id="run-a-protected-integration-lane"></a>

@@ -1391,6 +1391,8 @@ function openShellGitCase(mode: "configured" | "live") {
         ids.map(Number).sort((a, b) => a - b),
       );
       assert.equal(issued.permissions.issues, "write");
+      // The validator stored issue creation, reads and pull request creation for every process.
+      assert.equal(issued.permissions.pull_requests, "write");
       assert.deepEqual(
         routes
           .filter((r) => r.host === "api.github.com" && r.binary === "/**")
@@ -1398,16 +1400,13 @@ function openShellGitCase(mode: "configured" | "live") {
           .sort(),
         [
           ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`),
+          ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`),
           ...expectedReads,
         ].sort(),
       );
-      assert.equal(issued.permissions.pull_requests, "write");
-      assert.deepEqual(
-        routes
-          .filter((r) => r.host === "api.github.com" && r.binary === "/usr/local/bin/gh")
-          .map((r) => r.path)
-          .sort(),
-        repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`).sort(),
+      assert.equal(
+        routes.some((r) => r.host === "api.github.com" && r.binary !== "/**"),
+        false,
       );
       // Cross-repository tampering on issue create or read routes fails the DB check.
       for (const [fromPath, toPath] of [
@@ -2073,7 +2072,7 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(deployedPolicy);
       const publication = grants
         .filter((g) => g.access === "write")
-        .map((g) => githubPullRequestCreationRequest(g.repository));
+        .map((g) => githubPullRequestCreationRequest(g.repository, { binary: ANY_EXECUTABLE }));
       const repositoryInjection = deployedPolicy.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
       );
@@ -2110,7 +2109,9 @@ function openShellGitCase(mode: "configured" | "live") {
         );
         // A writer cannot grant publication on a Read target by adding the identical
         // request to both policy lists. The immutable revision still enforces its Write grant.
-        const readTarget = githubPullRequestCreationRequest(repositories[0]!.repository);
+        const readTarget = githubPullRequestCreationRequest(repositories[0]!.repository, {
+          binary: ANY_EXECUTABLE,
+        });
         await assert.rejects(
           () =>
             insertAlteredRevision(revision, ["credential_deployment"], {
@@ -3561,33 +3562,68 @@ function openShellGitCase(mode: "configured" | "live") {
           currentRepoInjection.allowedRequests.filter(({ host }) => host === "github.com").length,
           5,
         );
+        assert.deepEqual(
+          currentRepoInjection.allowedRequests
+            .filter(({ host }) => host === "api.github.com")
+            .map(({ binary }) => binary),
+          [ANY_EXECUTABLE],
+        );
 
-        const expandLegacyGitRules = <T extends { host: string; binary?: string }>(
+        // Before the upgrades, Git named five executables and pull request creation named gh.
+        const expandLegacyGitRules = <
+          T extends {
+            host: string;
+            binary?: string;
+            requestPolicy?: { type: string; method?: string; path?: string };
+          },
+        >(
           rules: readonly T[],
+          pullRequestBinary = "/usr/local/bin/gh",
         ): T[] =>
           rules.flatMap((rule) =>
             rule.host === "github.com" && rule.binary === ANY_EXECUTABLE
               ? retainedGitExecutables.map((binary) => ({ ...rule, binary }))
-              : [rule],
+              : rule.host === "api.github.com" &&
+                  rule.binary === ANY_EXECUTABLE &&
+                  rule.requestPolicy?.method === "POST" &&
+                  rule.requestPolicy.path?.endsWith("/pulls")
+                ? [{ ...rule, binary: pullRequestBinary }]
+                : [rule],
           );
-        const retainedDeployment = {
+        const legacyDeployment = (pullRequestBinary?: string) => ({
           ...currentPolicy,
           networkAccessPolicy: {
-            allowed: expandLegacyGitRules(currentPolicy.networkAccessPolicy.allowed),
+            allowed: expandLegacyGitRules(
+              currentPolicy.networkAccessPolicy.allowed,
+              pullRequestBinary,
+            ),
           },
           injectionPolicies: currentPolicy.injectionPolicies.map((injection) =>
             injection.bindingRef === "repository"
               ? {
                   ...injection,
-                  allowedRequests: expandLegacyGitRules(injection.allowedRequests),
+                  allowedRequests: expandLegacyGitRules(
+                    injection.allowedRequests,
+                    pullRequestBinary,
+                  ),
                 }
               : injection,
           ),
-        };
+        });
+        // The database keeps accepting stored gh rows but no other single program.
+        await assert.rejects(
+          () =>
+            insertAlteredRevision(
+              currentRevision,
+              ["credential_deployment"],
+              legacyDeployment("/usr/bin/curl"),
+            ),
+          { code: "23514", constraint: "agent_revisions_execution_admission" },
+        );
         const inserted = await insertAlteredRevision(
           currentRevision,
           ["credential_deployment"],
-          retainedDeployment,
+          legacyDeployment(),
         );
         const retainedRevisionId = inserted.rows[0]?.id;
         assert.ok(retainedRevisionId);
@@ -3637,7 +3673,7 @@ function openShellGitCase(mode: "configured" | "live") {
           false,
         );
 
-        // Route narrowing preserves the 25 legacy Git executables and the PR creation executable.
+        // Route narrowing preserves the 25 legacy Git executables and the gh PR creation route.
         const retainedRoutes = narrowOpenShellRepositoryRoutes(
           retainedRevision,
           compileOpenShellCredentialPolicy(loadedPolicy, undefined, false).credentialRoutes,
@@ -3654,6 +3690,12 @@ function openShellGitCase(mode: "configured" | "live") {
               .map(({ binary }) => binary),
           ),
           new Set(retainedGitExecutables),
+        );
+        assert.deepEqual(
+          retainedRepoRoutes
+            .filter(({ host }) => host === "api.github.com")
+            .map(({ binary }) => binary),
+          ["/usr/local/bin/gh"],
         );
 
         // The real Controller Worker deploys and activates the persisted pre-upgrade revision.
@@ -3833,7 +3875,9 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.ok(scopedBinding);
     const secondRepository = repositories[1]!;
-    const scopedPublication = [githubPullRequestCreationRequest(secondRepository.repository)];
+    const scopedPublication = [
+      githubPullRequestCreationRequest(secondRepository.repository, { binary: ANY_EXECUTABLE }),
+    ];
     assert.deepEqual(
       scopedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
       [...repositories.map(({ repository }) => metadataRequest(repository)), ...scopedPublication],
@@ -6326,19 +6370,12 @@ for (const scenario of actionsAdmissionCases) {
       }
 
       // 2) Strands Box: stock Box defaults to public-https-443 (with omitted egressMode & excludedCidrs),
-      //    persisting 2 subject:"agent" GET-only hosts by default under existing migrations 0101+0103;
-      //    optional excludedCidrs works cleanly; allowActionsDownloads: false and pinned-endpoints omit them.
+      //    public mode admits the exact and wildcard download hosts. The opt-out and pinned mode omit both.
       const boxOptions = boxSelection(k8sNamespace, "amd64");
       const boxBaseInstallation = structuredClone(baseInstallation);
       Reflect.deleteProperty(boxBaseInstallation.drivers, "credential_gateway");
       const makeBoxRuntime = async (
-        agentGrant: {
-          profile: "openai-responses";
-          agentId: string;
-          sourceId: string;
-          allowRepositoryAccess?: boolean;
-          allowActionsDownloads?: boolean;
-        },
+        downloads = true,
         networkOptions: {
           egressMode?: "pinned-endpoints" | "public-https-443";
           excludedCidrs?: readonly string[];
@@ -6369,11 +6406,11 @@ for (const scenario of actionsAdmissionCases) {
                   ...boxOptions.kubernetes,
                   stockLauncher: {
                     namespace: k8sNamespace,
-                    agentGrants: [agentGrant],
                   },
                 },
                 policy: {
                   ...boxOptions.policy,
+                  deploymentNetworkGrants: downloads,
                   network: {
                     endpoints: [
                       { host: "api.openai.com", ports: [443] },
@@ -6457,16 +6494,8 @@ for (const scenario of actionsAdmissionCases) {
         } = {},
         allowActionsDownloads?: boolean,
       ) => {
-        const bootstrap = await makeBoxRuntime(
-          {
-            profile: "openai-responses",
-            agentId: randomUUID(),
-            sourceId: randomUUID(),
-            allowRepositoryAccess: true,
-          },
-          networkOptions,
-        );
-        const agentRes = await bootstrap.request("POST", `${base}/agents`, {
+        const active = await makeBoxRuntime(allowActionsDownloads, networkOptions);
+        const agentRes = await active.request("POST", `${base}/agents`, {
           name: `Box Actions ${networkOptions.egressMode ?? "default"} ${randomUUID()}`,
           configurationId: configId,
           executionMode: "dedicated",
@@ -6480,16 +6509,6 @@ for (const scenario of actionsAdmissionCases) {
         });
         assert.equal(agentRes.statusCode, 201, agentRes.body);
         const boxAgentId: string = agentRes.json().data.id;
-        const active = await makeBoxRuntime(
-          {
-            profile: "openai-responses",
-            agentId: boxAgentId,
-            sourceId: modelSourceId,
-            allowRepositoryAccess: true,
-            ...(allowActionsDownloads === undefined ? {} : { allowActionsDownloads }),
-          },
-          networkOptions,
-        );
         const deployed = await active.request("POST", `${base}/agents/${boxAgentId}/deploy`, {});
         assert.equal(deployed.statusCode, 202, deployed.body);
         const rev = await active.boxed.transact((unit) =>
@@ -6554,16 +6573,10 @@ for (const scenario of actionsAdmissionCases) {
         return;
       }
 
-      // Strands Box saved-revision recovery: toggling allowActionsDownloads: false preserves
+      // Strands Box saved-revision recovery: toggling deploymentNetworkGrants: false preserves
       // the already-persisted boxPublicRev through Worker reconciliation & stock validation,
       // while a new revision deployed for the same Agent honors the opt-out (0 download hosts).
-      const boxOptOutForSameAgent = await makeBoxRuntime({
-        profile: "openai-responses",
-        agentId: boxPublicRev.agentId,
-        sourceId: modelSourceId,
-        allowRepositoryAccess: true,
-        allowActionsDownloads: false,
-      });
+      const boxOptOutForSameAgent = await makeBoxRuntime(false);
       const optedOutBoxConfig = boxOptOutForSameAgent.runtime.installation.drivers.sandbox
         ?.configuration as unknown as StrandsBoxOptions;
       assert.ok(optedOutBoxConfig);
@@ -6571,7 +6584,7 @@ for (const scenario of actionsAdmissionCases) {
       await reconcileSavedRevisionWithWorker(boxOptOutForSameAgent.runtime, boxPublicRev);
       assertActionsApi(boxPublicRev, !scenario.legacyInventory);
       // Simulate completed Stop on the active revision, then deploy a fresh revision of the
-      // same Agent under allowActionsDownloads: false — the new revision must omit all 2 hosts.
+      // same Agent with deploymentNetworkGrants disabled must omit both download grants.
       await pool.query(
         `UPDATE occ.agents
          SET active_revision_id = NULL, desired_runtime_state = 'stopped'
