@@ -201,7 +201,7 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "Give Operations Write on acme/site. Leave pull request creation off and check the issue warning. Keep Engineering at Read. The Installation limits handbook to Read and blocks payroll. Approve example to compare an account without Issues write.",
+      "On this shared Client, give Operations Write on acme/site and keep Engineering at Read. Leave pull request creation off and check the issue warning. Installation policy limits grants to Read on handbook and blocks grants on payroll. Check the note about public Git reads. Review installations and approve example to compare an account without Issues write.",
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",
@@ -256,10 +256,10 @@ export const connectionTemplateScenarios = {
   credentialsMemberAccess: {
     group: "Pages/Credentials",
     name: "Namespace member",
-    path: "/console/secrets",
+    path: "/console/credentials",
     readOnlyPermissionSummary: true,
     description:
-      "A Namespace member can open Secrets. Only Installation administrators see Connection templates and Credential clients.",
+      "A Namespace member can open Credentials. Only Installation administrators see Connection templates and Credential clients.",
   },
   credentialsGoogleTemplate: {
     group: "Pages/Credentials",
@@ -384,7 +384,7 @@ export const connectionTemplateScenarios = {
     group: "Pages/Credentials";
     name: string;
     path:
-      | "/console/secrets"
+      | "/console/credentials"
       | "/console/credentials/connection-templates"
       | `/console/credentials/connection-templates?${string}`
       | "/console/credentials/credential-clients"

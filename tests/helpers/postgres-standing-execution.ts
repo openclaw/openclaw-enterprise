@@ -44,7 +44,6 @@ export async function standingExecutionFixture(t: TestContext, testUrl: string) 
   );
   const owner = await f.agent("execution-fence", {
     executionMode: "dedicated",
-    auth: "secret",
   });
   const bindings = [
     {

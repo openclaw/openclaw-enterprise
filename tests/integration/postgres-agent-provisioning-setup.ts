@@ -4,16 +4,17 @@ import { type TestContext } from "node:test";
 import pg from "pg";
 import Type from "typebox";
 import { Check } from "typebox/value";
-import { ErrorResponse, Meta } from "../../packages/contracts/src/api/common.ts";
+import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentProvisioningResponse,
-  SecretResponse,
+  CredentialSourceResponse,
+  IAMAccessBindingResponse,
+  IAMRoleResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type {
   AgentProvisioningStatusWire,
   ComputeDriver,
   ProvisionAgentBody,
-  SecretWire,
 } from "../../packages/contracts/src/index.ts";
 import type {
   AgentProvisioningRecord,
@@ -27,9 +28,9 @@ import {
   privateBootstrapDirectory,
 } from "../helpers/bootstrap-installation.mjs";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createProvisioningFixture } from "./postgres-agent-provisioning-fixture.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
@@ -58,7 +59,7 @@ export function handedOff(status: AgentProvisioningStatusWire) {
 }
 
 export type FixtureOptions = Parameters<typeof createProvisioningFixture>[1];
-export type ProvisioningSecrets = { modelKey: SecretWire };
+
 export type WorkerEvent = Parameters<NonNullable<FixtureOptions["onWorkerEvent"]>>[0];
 export type ProvisioningPhase = AgentProvisioningRecord["completedPhase"];
 
@@ -96,11 +97,6 @@ export function readPendingEffect(value: unknown) {
   return value;
 }
 
-export const authAccountResponse = Type.Object({
-  data: Type.Object({ principalId: Type.String() }),
-  meta: Meta,
-});
-
 export function provisioningError(response: { body: unknown }) {
   assert.ok(Check(ErrorResponse, response.body), JSON.stringify(response.body));
   return response.body.error;
@@ -126,7 +122,7 @@ const defaultModel = "codex/gpt-6-astra";
 // fixture's app reads the same stored session (same database and auth secret). No test ends it,
 // and a revoked administrator binding is restored at teardown. Any other account or password
 // signs in on every call.
-export const signInToControllerApp: SignIn = (app, credentials, ...options) => {
+const signInToControllerApp: SignIn = (app, credentials, ...options) => {
   if (credentials.email !== adminEmail || credentials.password !== adminPassword) {
     return signInAccount(app, credentials, ...options);
   }
@@ -143,67 +139,48 @@ export const signInToControllerApp: SignIn = (app, credentials, ...options) => {
   return pending;
 };
 
-export function agentDefaults() {
-  return {
-    model: defaultModel,
-    models: { [defaultModel]: { agentRuntime: { id: "codex" } } },
-  };
-}
-
 export function requestId() {
   return `req_${randomUUID()}`;
 }
 
-export function secretRef(namespaceId: string, id: string) {
-  return { kind: "secret" as const, namespaceId, id };
-}
-
-export async function createNamespaceSecret(
+export async function createModelSource(
   fixture: Pick<Fixture, "requestChecked">,
   namespaceId: string,
-  name: string,
-  value = `${name}-${randomUUID()}`,
+  login: "api_key" | "codex_pat" | "openai" = "api_key",
 ) {
   const created = await fixture.requestChecked(
-    SecretResponse,
+    CredentialSourceResponse,
     "POST",
-    `/namespaces/${namespaceId}/secrets`,
+    `/namespaces/${namespaceId}/credential-sources`,
     {
-      body: { name, value },
+      body: {
+        name: "model-api-key",
+        type: "static",
+        secret: randomUUID(),
+        ...(login !== "api_key" && {
+          config: { provider_preset: login === "codex_pat" ? "codex-pat" : login },
+        }),
+      },
     },
   );
   assert.equal(created.status, 201, JSON.stringify(created.body));
-  return created.data;
-}
-
-export async function createProvisioningSecrets(
-  fixture: Pick<Fixture, "requestChecked">,
-  namespaceId: string,
-) {
-  return { modelKey: await createNamespaceSecret(fixture, namespaceId, "model-api-key") };
+  return created.data.id;
 }
 
 export function provisioningBody(
-  namespaceId: string,
-  secrets: ProvisioningSecrets,
+  sourceId: string,
   { name, requestId: id }: Pick<Partial<ProvisionAgentBody>, "name" | "requestId"> = {},
 ) {
   return {
     requestId: id ?? requestId(),
     name: name ?? `Provisioned ${randomUUID().slice(0, 8)}`,
     executionMode: "dedicated",
+    development: true,
     configuration: {
       kind: "agent",
-      values: {
-        agents: { defaults: agentDefaults() },
-      },
+      values: createHarnessConfiguration("codex", defaultModel.slice("codex/".length)),
     },
-    harnessAuth: {
-      method: "api_key",
-      source: secretRef(namespaceId, secrets.modelKey.id),
-    },
-    // The development Compute fixture has no workspace storage. Real file setup
-    // is covered by the Kubernetes provisioning integration.
+    harnessAuth: { method: "credential_source", sourceId },
     initialWorkspaceFiles: {},
   } satisfies ProvisionAgentBody;
 }
@@ -211,10 +188,10 @@ export function provisioningBody(
 export async function requestAcceptedProvisioning(
   fixture: Pick<Fixture, "requestChecked">,
   namespaceId: string,
-  secrets: ProvisioningSecrets,
+  sourceId: string,
   overrides: Partial<ProvisionAgentBody> = {},
 ) {
-  const body = { ...provisioningBody(namespaceId, secrets, overrides), ...overrides };
+  const body = { ...provisioningBody(sourceId, overrides), ...overrides };
   const admitted = await fixture.requestChecked(
     AgentProvisioningResponse,
     "POST",
@@ -298,78 +275,49 @@ export const namespaceLockStatement =
 
 export async function createFixture<
   Compute extends ComputeDriver = ReturnType<typeof createRuntimeComputeDriver>,
-  Secret extends NonNullable<FixtureOptions["secretDriver"]> = ReturnType<
-    typeof createTestSecretDriver
-  >,
 >(
   context: TestContext,
-  options: Omit<FixtureOptions, "computeDriver" | "secretDriver"> & {
-    computeDriver?: Compute;
-    secretDriver?: Secret;
-  } = {},
+  options: Omit<FixtureOptions, "computeDriver"> & { computeDriver?: Compute } = {},
+  credentials?: { email: string; password: string; authSecret: string },
 ) {
   return createProvisioningFixture(context, options, {
     databaseUrl: requireDatabaseUrl(),
-    adminEmail,
-    adminPassword,
+    adminEmail: credentials?.email ?? adminEmail,
+    adminPassword: credentials?.password ?? adminPassword,
     authBaseURL,
-    authSecret,
+    authSecret: credentials?.authSecret ?? authSecret,
     ensureProvisioningBootstrap,
     signInToControllerApp,
     createRuntimeComputeDriver,
     createProvisioningConfigurationDriver,
-    createTestSecretDriver,
     identifier,
     claimProvisioningWork,
   });
 }
 
-export async function assertProvisionedSecretAccess(
-  fixture: Pick<Fixture, "pool"> & { secretDriver: ReturnType<typeof createTestSecretDriver> },
+export async function assertProvisionedSourceAccess(
+  fixture: Pick<Fixture, "pool">,
   namespace: { id: string },
   status: AgentProvisioningStatusWire,
-  secretCreateCallCount: number,
+  sourceId: string,
 ) {
-  assert.equal(
-    fixture.secretDriver.calls.filter(({ operation }) => operation === "create").length,
-    secretCreateCallCount,
-    "provisioning must reuse Console-created Secrets instead of creating new Secret values",
-  );
-
-  const persistedSecrets = await fixture.pool.query<{ id: string; name: string }>(
-    "SELECT id, name FROM occ.secrets WHERE namespace_id = $1 ORDER BY name",
-    [namespace.id],
+  const grants = await fixture.pool.query(
+    `SELECT b.resource_id, r.permissions
+       FROM occ.iam_access_bindings b
+       JOIN occ.agents a ON a.namespace_id = b.namespace_id AND a.service_principal_id = b.identity_subject_id
+       JOIN occ.iam_roles r ON r.id = b.role_id AND r.namespace_id = b.namespace_id
+      WHERE b.namespace_id = $1 AND a.id = $2 AND b.resource_kind = 'credential_source'`,
+    [namespace.id, status.agentId],
   );
   assert.deepEqual(
-    persistedSecrets.rows.map(({ name }) => name),
-    ["model-api-key"],
+    grants.rows.map((row) => row.resource_id),
+    [sourceId],
   );
-  const grantRoleId = `role_${namespace.id}_agent_secret_operate`;
-  const grantRole = await fixture.pool.query<{ permissions: unknown }>(
-    "SELECT permissions FROM occ.iam_roles WHERE namespace_id = $1 AND id = $2",
-    [namespace.id, grantRoleId],
-  );
-  assert.equal(grantRole.rowCount, 1);
-  assert.deepEqual(required(grantRole.rows[0]).permissions, [
-    { action: "operate", resourceKind: "secret" },
-  ]);
-  const grants = await fixture.pool.query<{ resource_id: string | null }>(
-    `SELECT binding.resource_id
-       FROM occ.iam_access_bindings AS binding
-       JOIN occ.agents AS agent
-         ON agent.namespace_id = binding.namespace_id
-        AND agent.service_principal_id = binding.identity_subject_id
-       WHERE binding.namespace_id = $1
-         AND agent.id = $2
-         AND binding.role_id = $3
-         AND binding.resource_kind = 'secret'
-       ORDER BY binding.resource_id`,
-    [namespace.id, status.agentId, grantRoleId],
-  );
-  assert.deepEqual(
-    grants.rows.map(({ resource_id: resourceId }) => resourceId),
-    persistedSecrets.rows.map(({ id }) => id).sort(),
-    "provisioning must grant the Agent service principal exact operate access to the referenced Harness Secret",
+  assert.ok(
+    grants.rows[0].permissions.some(
+      (p: { action: string; resourceKind: string }) =>
+        p.action === "operate" && p.resourceKind === "credential_source",
+    ),
   );
   const configuration = await fixture.pool.query<{ generation: number | string }>(
     "SELECT generation FROM occ.configurations WHERE namespace_id = $1 AND id = $2",
@@ -428,9 +376,40 @@ export async function admitProvisioning(
   fixture: Pick<Fixture, "bootstrapNamespace" | "requestChecked">,
 ) {
   const namespace = await fixture.bootstrapNamespace();
-  const secrets = await createProvisioningSecrets(fixture, namespace.id);
-  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+  const sourceId = await createModelSource(fixture, namespace.id);
+  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
   const provisioning = admitted.data.provisioning;
   assert.ok(provisioning.requestId);
   return { namespace, provisioning: { ...provisioning, requestId: provisioning.requestId } };
+}
+
+export async function grantProvisioningAuditRead(
+  fixture: Fixture,
+  namespaceId: string,
+  agentIds: readonly string[],
+) {
+  const subjectId = await fixture.administratorPrincipalId();
+  const iam = `/namespaces/${namespaceId}/iam`;
+  const role = await fixture.requestChecked(IAMRoleResponse, "POST", `${iam}/roles`, {
+    body: { permissions: [{ action: "read_audit", resourceKind: "agent" }] },
+  });
+  assert.equal(role.status, 201);
+  for (const resourceId of agentIds) {
+    const binding = await fixture.requestChecked(
+      IAMAccessBindingResponse,
+      "POST",
+      `${iam}/access-bindings`,
+      {
+        body: {
+          subjectKind: "identity",
+          subjectId,
+          roleId: role.data.id,
+          resourceKind: "agent",
+          resourceId,
+        },
+      },
+    );
+    assert.equal(binding.status, 201);
+  }
+  return subjectId;
 }
