@@ -1,6 +1,6 @@
 # Audit archive storage
 
-On a new single-node Helm installation, `auditArchive.enabled: auto` requests a private
+On new Helm installations outside Argo CD, `auditArchive.enabled: auto` requests a private
 `ReadWriteOnce` claim and runs a separate archive Job. This prepares storage only:
 audit collection remains off by default, and no events are archived or removed.
 
