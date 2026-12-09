@@ -1,3 +1,4 @@
+import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -23,25 +24,25 @@ import {
   createControllerWorker,
   type ControllerWorkerOptions,
 } from "../../apps/controller/src/worker.ts";
-import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { composePostgresDevelopment } from "../helpers/password-hasher.ts";
-import type { createTestSecretDriver as runtimeSecretFixture } from "../helpers/secret-driver.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import type { createRuntimeComputeDriver as runtimeComputeFixture } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 interface FixtureDrivers {
+  iam?: InstallationRuntimeDrivers["installation"]["iam"];
   computeDriver: InstallationRuntimeDrivers["computeDriver"];
   configurationDriver: InstallationRuntimeDrivers["configurationDriver"];
-  secretDriver: InstallationRuntimeDrivers["secretDriver"];
+  secretDriver: NonNullable<InstallationRuntimeDrivers["secretDriver"]>;
   repoDriver?: InstallationRuntimeDrivers["repositoryPolicy"];
   pluginDriver?: NonNullable<InstallationRuntimeDrivers["pluginDrivers"]>[number] | undefined;
   sandboxDriver?: InstallationRuntimeDrivers["sandboxDriver"];
-  credentialGatewayDriver?: InstallationRuntimeDrivers["credentialGatewayDriver"];
+  openShell?: InstallationRuntimeDrivers | undefined;
 }
 
 type WorkerEventListener = NonNullable<ControllerWorkerOptions["emit"]>;
@@ -52,14 +53,12 @@ type WorkerStatementHook = (
   processId: number,
 ) => void | Promise<void>;
 
-interface FixtureOptions extends Partial<FixtureDrivers> {
-  slackFetch?: typeof fetch;
+interface FixtureOptions extends Partial<Omit<FixtureDrivers, "secretDriver">> {
   nativeAdmin?: boolean;
   nativeAdminDomain?: string;
   beforeWorkerStatement?: WorkerStatementHook;
   leaseDurationMs?: number;
   onWorkerEvent?: WorkerEventListener;
-  stopAfterProvisioning?: boolean;
   stopWorkerAfter?: (event: WorkerEvent) => boolean | undefined;
 }
 
@@ -94,7 +93,6 @@ interface FixtureDependencies {
   createProvisioningConfigurationDriver: (options: {
     id: string;
   }) => FixtureDrivers["configurationDriver"];
-  createTestSecretDriver: typeof runtimeSecretFixture;
   identifier: (prefix: string) => RegExp;
   claimProvisioningWork: (
     pool: pg.Pool,
@@ -154,18 +152,20 @@ const sessionResponse = Type.Object({
 });
 
 function installationDrivers({
+  iam,
   computeDriver,
   configurationDriver,
   secretDriver,
   repoDriver,
   pluginDriver,
   sandboxDriver,
-  credentialGatewayDriver,
+  openShell,
 }: FixtureDrivers): InstallationRuntimeDrivers {
   return {
     // The fixture injects Drivers directly and omits loader-only definitions and a logging level.
     installation: {
       occ: { cluster: "postgres-agent-provisioning" },
+      iam,
       logging: {},
       backend: [
         ...(repoDriver === undefined
@@ -178,24 +178,9 @@ function installationDrivers({
                 drivers: { repo: repoDriver.id },
               },
             ]),
-        ...(credentialGatewayDriver === undefined
-          ? []
-          : [
-              {
-                id: "provisioning-credential-gateway",
-                type: "openshell" as const,
-                configuration: {
-                  endpoint: "http://127.0.0.1:8080",
-                  insecureTransport: "network-policy" as const,
-                },
-                drivers: {
-                  sandbox: sandboxDriver!.id,
-                  credential_gateway: credentialGatewayDriver.id,
-                },
-              },
-            ]),
       ],
       drivers: {
+        token_service: { id: "occ", implementation: "occ/token-service", configuration: {} },
         iam: { id: "native-iam", implementation: "native", configuration: {} },
         compute: {
           id: computeDriver.id,
@@ -212,34 +197,40 @@ function installationDrivers({
           implementation: secretDriver.implementation,
           configuration: {},
         },
-        ...(sandboxDriver === undefined
-          ? {}
-          : {
-              sandbox: {
-                id: sandboxDriver.id,
-                implementation: sandboxDriver.implementation,
-                configuration: {},
-              },
-            }),
-        ...(credentialGatewayDriver === undefined
-          ? {}
-          : {
-              credential_gateway: {
-                id: credentialGatewayDriver.id,
-                implementation: credentialGatewayDriver.implementation,
-                configuration: {},
-              },
-            }),
+        ...(openShell
+          ? {
+              sandbox: openShell.installation.drivers.sandbox,
+              credential_proxy: openShell.installation.drivers.credential_proxy,
+            }
+          : sandboxDriver === undefined
+            ? {}
+            : {
+                sandbox: {
+                  id: sandboxDriver.id,
+                  implementation: sandboxDriver.implementation,
+                  configuration: {},
+                },
+              }),
       },
     } as unknown as InstallationRuntimeDrivers["installation"],
     computeDriver,
     configurationDriver,
     secretDriver,
-    // This PostgreSQL workflow supplies an explicit Driver with mocked Slack
-    // transport. It does not prove Envoy availability or network enforcement.
-    channelDrivers: [{ provider: "slack", driver: new SlackChannelDriver(globalThis.fetch) }],
+    channelDrivers: [],
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
-    ...(credentialGatewayDriver === undefined ? {} : { credentialGatewayDriver }),
+    ...(openShell?.sandboxDriver && {
+      sandboxDriver: openShell.sandboxDriver,
+      sandboxRegistration: openShell.sandboxRegistration,
+      credentialDeliveryRegistration: openShell.credentialDeliveryRegistration,
+      nativeCredentialDelivery: openShell.nativeCredentialDelivery,
+      namespaceLifecycleBindings: [
+        sandboxNamespaceLifecycleBinding(
+          computeDriver,
+          openShell.sandboxDriver,
+          openShell.sandboxRegistration,
+        ),
+      ],
+    }),
     ...(repoDriver === undefined
       ? {}
       : {
@@ -283,14 +274,13 @@ function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
   });
 }
 
-export async function createProvisioningFixture<
-  Compute extends FixtureDrivers["computeDriver"],
-  Secret extends FixtureDrivers["secretDriver"],
->(
+// API and Worker restarts use the same Installation database and matching TokenService store.
+const secretDriver = createTestSecretDriver({ id: "secret-provisioning" });
+
+export async function createProvisioningFixture<Compute extends FixtureDrivers["computeDriver"]>(
   context: TestContext,
-  options: Omit<FixtureOptions, "computeDriver" | "secretDriver"> & {
+  options: Omit<FixtureOptions, "computeDriver"> & {
     computeDriver?: Compute;
-    secretDriver?: Secret;
   },
   {
     databaseUrl,
@@ -302,35 +292,18 @@ export async function createProvisioningFixture<
     signInToControllerApp,
     createRuntimeComputeDriver,
     createProvisioningConfigurationDriver,
-    createTestSecretDriver,
     identifier,
     claimProvisioningWork,
   }: FixtureDependencies,
 ) {
-  // Keep real admission and Secret access; only Slack's external response is a fixture.
-  const originalFetch = globalThis.fetch;
-  context.mock.method(globalThis, "fetch", (async (url, init) => {
-    if (String(url) === "https://slack.com/api/auth.test") {
-      assert.match(
-        (init as { headers: { authorization: string } }).headers.authorization,
-        /^Bearer xoxb-/,
-      );
-      return options.slackFetch === undefined
-        ? Response.json({ ok: true, bot_id: "B0123456789", team_id: "T0123456789" })
-        : options.slackFetch(url, init);
-    }
-    return originalFetch(url, init);
-  }) satisfies typeof originalFetch);
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
   const state = new PostgresPlatformState(pool);
   await ensureProvisioningBootstrap(context, state);
   const credentials = { email: adminEmail, password: adminPassword };
-  const computeDriver = options.computeDriver ?? createRuntimeComputeDriver();
+  const computeDriver = options.computeDriver ?? createRuntimeComputeDriver(options.openShell);
   const configurationDriver =
     options.configurationDriver ??
     createProvisioningConfigurationDriver({ id: "configuration-provisioning" });
-  const secretDriver =
-    options.secretDriver ?? createTestSecretDriver({ id: "secret-provisioning" });
   let worker: ReturnType<typeof createControllerWorker> | undefined;
   let workerPool: pg.Pool | undefined;
   let workerCompletion: Promise<void> | undefined;
@@ -338,13 +311,14 @@ export async function createProvisioningFixture<
   const teardownCancellations: { namespaceId: string; agentId: string }[] = [];
   const teardownWorkCancellations: { workId: string; message: string }[] = [];
   const drivers = installationDrivers({
+    iam: options.iam,
     computeDriver,
     configurationDriver,
     secretDriver,
     repoDriver: options.repoDriver,
     pluginDriver: options.pluginDriver,
     sandboxDriver: options.sandboxDriver,
-    credentialGatewayDriver: options.credentialGatewayDriver,
+    openShell: options.openShell,
   });
   const origin = options.nativeAdmin ? "https://console.oce.localhost:9443" : authBaseURL;
   let nativeAdminSettings: Pick<PostgresDevelopmentConfig, "nativeAdmin" | "gatewayApiKeyPath"> = {
@@ -496,7 +470,7 @@ export async function createProvisioningFixture<
     }
   }
 
-  async function startWorker() {
+  async function startWorker({ stopAtHandoff }: { stopAtHandoff?: string } = {}) {
     assert.equal(worker, undefined, "the fixture worker is already running");
     assert.equal(workerPool, undefined, "the fixture worker pool is already open");
     workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
@@ -511,12 +485,12 @@ export async function createProvisioningFixture<
       maxAttempts: 3,
       emit: (event) => {
         options.onWorkerEvent?.(event);
-        // stopAfterProvisioning: this persistence case ends at durable handoff, before
-        // credential service dispatch. stopWorkerAfter: the run ends inside the pass that
-        // emitted the event, so a retry whose jittered backoff is already due cannot be claimed
-        // before the test stops the worker (finding 1610).
+        // Tests share the queue. Stop only at the requested job's handoff, before
+        // dispatch or a due retry can start another pass.
         if (
-          (options.stopAfterProvisioning && event.code === "PROVISIONING_DEPLOYMENT_PENDING") ||
+          (stopAtHandoff !== undefined &&
+            event.workId === stopAtHandoff &&
+            event.code === "PROVISIONING_DEPLOYMENT_PENDING") ||
           options.stopWorkerAfter?.(event)
         ) {
           workerCompletion ??= started.stop();

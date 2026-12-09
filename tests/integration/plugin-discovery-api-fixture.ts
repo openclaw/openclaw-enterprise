@@ -6,19 +6,14 @@ import type { TestContext } from "node:test";
 import { createOccLogger, type OccLogger } from "../../apps/controller/src/logging.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import type {
-  CredentialGatewayDriver,
   Identity,
   PluginCatalogEntry,
   PluginDriver,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
-import {
-  InMemoryPlatformState,
-  OpenClawController,
-  type ControllerOptions,
-} from "../../packages/occ/src/index.ts";
+import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 export const accessToken = "at-plugin-discovery-private-fixture";
@@ -56,8 +51,6 @@ type ConsoleOptions = {
   secretDriver?: TestSecretDriver;
   logger?: OccLogger;
   onSend?: (request: { raw: IncomingMessage }) => Promise<void>;
-  credentialGatewayDriver?: CredentialGatewayDriver;
-  pluginSourceReader?: ControllerOptions["pluginSourceReader"];
   sandboxDriver?: SandboxDriver;
 };
 
@@ -118,6 +111,7 @@ export async function createFixture(
     harnessId: "codex",
     capability: "plugin",
     implementation: "test-plugin-catalog",
+    discoveryCredential: "none",
     policyCapabilities: {
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },
@@ -173,34 +167,24 @@ export async function createFixture(
   };
 }
 
-export async function createSavedAgent(
-  fixture: Awaited<ReturnType<typeof createFixture>>,
-  method: "codex_pat" | "api_key" = "codex_pat",
-) {
-  const secret = await fixture.createSecret(
+export async function createSavedAgent(fixture: Awaited<ReturnType<typeof createFixture>>) {
+  const source = await fixture.createStaticSource(
     fixture.namespace.id,
     `Plugin discovery credential ${randomUUID()}`,
     accessToken,
+    "codex-pat",
   );
-  const dedicated = method === "codex_pat";
   const agent = await fixture.createAgent(
     fixture.namespace.id,
     `Stored credential Agent ${randomUUID()}`,
-    createHarnessConfiguration(dedicated ? "codex" : "openclaw", "gpt-5.1"),
+    createHarnessConfiguration("codex", "gpt-5.1"),
     {
-      executionMode: dedicated ? "dedicated" : "embedded",
-      harnessAuth: { method, source: secret.ref },
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: source.id },
     },
   );
-  // Runtime and discovery both need the Agent's own authority to operate its bound Secret.
-  if (method === "codex_pat") {
-    await fixture.grantAgentSecretOperate(agent, secret.ref, { listed: false });
-  }
-  return { agent, secret, path: `/namespaces/${fixture.namespace.id}/agents/${agent.id}/plugins` };
-}
-
-export function secretValueReadCount(driver: TestSecretDriver): number {
-  return driver.calls.filter(({ operation }) => operation === "withValue").length;
+  await fixture.grantAgentSourceOperate(agent, source.id, { listed: false });
+  return { path: `/namespaces/${fixture.namespace.id}/agents/${agent.id}/plugins` };
 }
 
 export function createDiscoveryLogger() {

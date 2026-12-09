@@ -25,8 +25,15 @@ The default metrics port 9464 remains available.
 The listener serves no sessions or resource operations and does not invoke IAM.
 Network isolation protects the aggregate operational data. Exposition uses
 Prometheus text, `Cache-Control: no-store`, and the client content type. Other
-paths return 404; other methods on `/metrics` return 405. Connections are limited
-to 16, with five-second socket/request handling limits. No public ingress.
+paths return 404; other methods on `/metrics` return 405. The listener admits
+at most 16 concurrent scrapes and 16 admitted responses per connection, plus
+at most one closing refusal. Host and Expect refusals share this response limit.
+A scrape keeps its slot until collection settles and its response finishes or
+its socket closes. Overflow receives at most one 503 with `Connection: close`; further
+pipelined requests terminate that connection. The connection also closes after
+one second if the refusal cannot drain. Earlier queued responses can be lost.
+The listener retains its 16-connection cap and five-second socket/request limits.
+No public ingress.
 
 ## Application families
 
@@ -139,7 +146,8 @@ upgrades must explicitly review this list; new defaults are filtered out.
 
 For `R` observed registered route/method pairs, HTTP has at most `20R` series
 (six statuses plus fourteen histogram series). Unmatched methods add at most
-eight pairs. Sign-in callbacks add three API series.
+eight pairs. `occ_sign_in_unmatched_callbacks_total` adds two series per API
+registry, one for `google` and one for `oidc`. Both start at zero.
 
 In one worker registry with a successful six-state snapshot, application metrics
 expose exactly `54 + 14K + P` series. `K` is the number of observed work kinds;

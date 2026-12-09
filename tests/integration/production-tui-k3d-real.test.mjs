@@ -17,7 +17,8 @@ import {
   productionTuiProxyData,
 } from "../helpers/production-tui-proxy.ts";
 import { createProductionTuiRequest } from "../helpers/production-tui-request.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { observeControllerEndpoints } from "../helpers/controller-endpoint-observation.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { installProductionHelmControlPlane } from "../helpers/production-helm-real.ts";
 import {
   createKubernetesClient,
@@ -44,16 +45,24 @@ import {
   assertInstallationVolume,
   assertLocalRehearsalSelection,
   measureUpgradeAvailability,
+  readGatewayContinuity,
   readImmutableInstallationSecret,
   rehearsePopulatedReturn,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
 } from "../helpers/staging-upgrade-return.ts";
 import { rehearseOnlineMigration } from "../helpers/staging-online-migration.ts";
+import { upgradeRehearsalDiagnostic } from "../helpers/upgrade-rehearsal-diagnostic.ts";
 
 const selected = process.env.OCC_TEST_PRODUCTION_TUI_REAL === "1";
 const harnessRoot = fileURLToPath(new URL("../../", import.meta.url));
 const signinSelected = process.env.OCC_TEST_PRODUCTION_SIGNIN_REHEARSAL === "1";
-const returnSelected = process.env.OCC_TEST_PRODUCTION_TUI_REHEARSAL === "1";
+const returnMode = process.env.OCC_TEST_PRODUCTION_TUI_REHEARSAL;
+const inPlaceReturn = returnMode === "in-place";
+const browserSelected = process.env.OCC_TEST_PRODUCTION_TUI_BROWSER === "1";
+const consoleHost = "console.oce.localhost";
+const ordinaryUpgrade = returnMode === "ordinary" || inPlaceReturn;
+const returnSelected = returnMode === "1" || ordinaryUpgrade;
 const onlineSelected = process.env.OCC_TEST_PRODUCTION_TUI_ONLINE_MIGRATION === "1";
 const rehearsalSelected = signinSelected || returnSelected || onlineSelected;
 const protectedTuiSelection = {
@@ -78,6 +87,12 @@ function selectedTestTitle() {
   if (onlineSelected) {
     return "An incumbent production Helm Installation serves while the candidate migrates PostgreSQL";
   }
+  if (inPlaceReturn) {
+    return "A populated production Helm Installation keeps the acknowledged write after switching controllers on the live database";
+  }
+  if (ordinaryUpgrade) {
+    return "A populated production Helm Installation retains the acknowledged write after an ordinary upgrade and controller return";
+  }
   if (returnSelected) {
     return "A populated production Helm Installation retains the acknowledged write after controller return";
   }
@@ -88,12 +103,16 @@ test(
   selectedTestTitle(),
   {
     skip:
-      selected || rehearsalSelected
+      selected || rehearsalSelected || browserSelected
         ? false
         : "Set OCC_TEST_PRODUCTION_TUI_REAL=1 with explicit disposable k3d and real images/key.",
     timeout: rehearsalSelected ? 2_700_000 : 1_800_000,
   },
   async (context) => {
+    assert.ok(
+      !browserSelected || inPlaceReturn,
+      "OCC_TEST_PRODUCTION_TUI_BROWSER=1 requires OCC_TEST_PRODUCTION_TUI_REHEARSAL=in-place",
+    );
     assert.ok(
       [signinSelected, onlineSelected, returnSelected].filter(Boolean).length <= 1,
       "Select exactly one local controller rehearsal",
@@ -173,27 +192,9 @@ test(
       postgres: importedImage("postgres", "OCC_TEST_PRODUCTION_POSTGRES_IMAGE"),
       node: importedImage("node", "OCC_TEST_PRODUCTION_NODE_IMAGE"),
     };
-    const upgradeImageVariables = {
-      controller: "OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE",
-      runtime: "OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE",
-    };
-    const upgradeImages = Object.fromEntries(
-      Object.entries(upgradeImageVariables).map(([name, variable]) => [
-        name,
-        process.env[variable],
-      ]),
-    );
-    const upgradeSelected = !rehearsalSelected && Object.values(upgradeImages).some(Boolean);
-    if (upgradeSelected) {
-      for (const [name, value] of Object.entries(upgradeImages)) {
-        assert.match(
-          value ?? "",
-          /^\S+@sha256:[a-f0-9]{64}$/,
-          `${upgradeImageVariables[name]} must select a real immutable image`,
-        );
-        assert.notEqual(value, images[name], `${name} upgrade image must change the digest`);
-      }
-    }
+    const upgradeImages = rehearsalSelected
+      ? undefined
+      : selectIndependentUpgradeImages(images, process.env);
     if (!rehearsalSelected) {
       assert.ok(process.env.OPENAI_API_KEY, "A real model credential is required");
     }
@@ -323,7 +324,7 @@ test(
       await writeFile(join(directory, "proof.json"), JSON.stringify(evidence, null, 2) + "\n", {
         mode: 0o600,
       });
-      context.diagnostic(`${details.disposition ?? "PASS"} ${row}`);
+      context.diagnostic(upgradeRehearsalDiagnostic(row, details));
     };
     // Sign-in qualifies controller images; host tools and both Helm operations belong to this harness.
     const occCli = rehearsal ? join(directory, "occ") : join(process.cwd(), "bin", "occ");
@@ -395,7 +396,7 @@ test(
         const object = protectedJSON(options.input);
         assert.ok(Check(fixtureObject, object), "Expected a protected Kubernetes fixture object");
         if (
-          (rehearsalSelected || upgradeSelected) &&
+          (rehearsalSelected || upgradeImages) &&
           object.kind === "Secret" &&
           object.metadata.name === "occ-installation-startup"
         ) {
@@ -547,7 +548,7 @@ test(
           metadata: { name, labels: { "oce-test": suffix } },
         });
       }
-      if (upgradeSelected) {
+      if (upgradeImages) {
         // The initial Helm install uses the incumbent image. The forward upgrade
         // will use the chart from the candidate release checkout.
         const { initialUpgradeChart, inspectWorkerProbe } =
@@ -589,8 +590,7 @@ test(
         const { prepareMaterialization } = await import("../helpers/signin/materialization.mjs");
         const { providerDns } = await import("../helpers/signin/dns.ts");
         dns = providerDns({ system, suffix, custody, localCluster, kubectl, kubeArgs, run });
-        const { createOidcProviderMaterial } =
-          await import("../helpers/oidc-provider-material.mjs");
+        const { createOidcProviderMaterial } = await import("../helpers/oidc-provider-material.ts");
         providerMaterial = await createOidcProviderMaterial(directory, {
           hostname: "idp.signin-rehearsal.test",
           redirectUri: "https://console.signin-rehearsal.test/api/auth/providers/oidc/callback",
@@ -625,6 +625,10 @@ test(
         codexImage: images.runtime,
         cluster: `production-tui-${suffix}`,
       });
+      if (!rehearsal) {
+        // Only the TUI scenario creates a model Credential Source on this Installation.
+        Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+      }
       // The native TUI runs as a second OpenClaw process inside the gateway container.
       configuration.drivers.compute.configuration.resources.gateway.limits.memory =
         productionGatewayMemoryLimit;
@@ -653,9 +657,11 @@ test(
         // Historical rehearsal charts keep their original credential contract.
         // Current-source workflow exercises automatic preparation through the CLI.
         bootstrapCredentials: custody ? "existing" : "generate",
+        useChartResourceDefaults: returnSelected,
+        createPostgresResource: custody?.create,
         authBaseURL: signinSelected
           ? "https://console.signin-rehearsal.test"
-          : `https://console.oce.localhost:${port}`,
+          : `https://${consoleHost}:${port}`,
         agentNativeAdminDomain: "agents.oce.localhost",
         installationName: `Production TUI ${suffix}`,
         apiClients: [{ namespace: system, podLabels: { app: "production-tui-proxy" } }],
@@ -674,6 +680,10 @@ test(
 
       secrets.push(adminPassword, serviceKey);
 
+      const san = ["DNS:localhost", "IP:127.0.0.1"];
+      if (signinSelected || browserSelected) {
+        san.unshift(`DNS:${signinSelected ? "console.signin-rehearsal.test" : consoleHost}`);
+      }
       await run("openssl", [
         "req",
         "-x509",
@@ -689,9 +699,7 @@ test(
         "-subj",
         "/CN=localhost",
         "-addext",
-        signinSelected
-          ? "subjectAltName=DNS:console.signin-rehearsal.test,DNS:localhost,IP:127.0.0.1"
-          : "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        `subjectAltName=${san.join(",")}`,
       ]);
       await createSecret("proxy-tls", {
         "tls.key": await readFile(join(directory, "tls.key"), "utf8"),
@@ -908,6 +916,9 @@ test(
         installationId: installation.data.id,
         occEnv,
         runGuideOcc,
+        ...(browserSelected && {
+          consoleCredentials: { email: adminEmail, password: adminPassword },
+        }),
       };
     }
 
@@ -1026,13 +1037,16 @@ test(
         { kind: "agent", values: nativeConfiguration },
         201,
       );
-      const modelSecret = await api(
+      const modelSource = await api(
         "POST",
-        `/namespaces/${namespace.id}/secrets`,
-        { name: `model-${suffix}`, value: process.env.OPENAI_API_KEY },
+        `/namespaces/${namespace.id}/credential-sources`,
+        { name: `model-${suffix}`, type: "static", secret: process.env.OPENAI_API_KEY },
         201,
       );
-      const harnessAuth = { method: "api_key", source: modelSecret.ref };
+      const modelBindings = {
+        harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+        credentialSources: [{ sourceId: modelSource.id }],
+      };
       const agent = await api(
         "POST",
         `/namespaces/${namespace.id}/agents`,
@@ -1040,7 +1054,7 @@ test(
           name: `tui-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
+          ...modelBindings,
         },
         201,
       );
@@ -1051,7 +1065,7 @@ test(
           name: `stopped-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
+          ...modelBindings,
         },
         201,
       );
@@ -1062,33 +1076,11 @@ test(
           name: `secondary-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          harnessAuth,
-        },
-        201,
-      );
-      const secretOperator = await api(
-        "POST",
-        `/namespaces/${namespace.id}/iam/roles`,
-        {
-          name: `Model Secret operator ${suffix}`,
-          permissions: [{ action: "operate", resourceKind: "secret" }],
+          ...modelBindings,
         },
         201,
       );
       for (const target of [agent, stoppedAgent, secondaryAgent]) {
-        // Each Agent service principal needs exact authority over its selected model Secret.
-        await api(
-          "POST",
-          `/namespaces/${namespace.id}/iam/access-bindings`,
-          {
-            subjectKind: "identity",
-            subjectId: target.servicePrincipalId,
-            roleId: secretOperator.id,
-            resourceKind: "secret",
-            resourceId: modelSecret.id,
-          },
-          201,
-        );
         // The Compute Driver, rather than this fixture, owns transport credential materialization.
         assert.deepEqual(
           await api(
@@ -1153,13 +1145,13 @@ test(
       const secondaryRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${secondaryAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       const stoppedRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${stoppedAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       await waitFor(
@@ -1177,7 +1169,7 @@ test(
         300_000,
       );
       let stoppedWork;
-      if (upgradeSelected) {
+      if (upgradeImages) {
         const gateway = await readyGateway(stoppedAgent.id, stoppedRevision.id);
         const digest = runningGatewayDigest(gateway, images.runtime);
         const turn = await restart.start(gateway.metadata.name);
@@ -1191,7 +1183,7 @@ test(
         return (
           current.desiredRuntimeState === "stopped" &&
           current.activeRevisionId === undefined &&
-          (!upgradeSelected || (await agentPods(stoppedAgent.id)).length === 0)
+          (!upgradeImages || (await agentPods(stoppedAgent.id)).length === 0)
         );
       });
       return {
@@ -1333,7 +1325,7 @@ test(
         const revision = await api(
           "POST",
           `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-          undefined,
+          { development: true },
           202,
         );
         const configMap = `gateway-${agentHash}-rev-${hash(revision.id)}`;
@@ -1590,7 +1582,7 @@ test(
     }
 
     async function exerciseIndependentImageUpgrades(finalGateway) {
-      if (!upgradeSelected) {
+      if (!upgradeImages) {
         context.diagnostic(
           "SKIP distinct-image lifecycle and independent upgrade checks: set both OCC_TEST_PRODUCTION_UPGRADE_*_IMAGE values",
         );
@@ -1637,43 +1629,60 @@ test(
       context.diagnostic(
         `Controller upgrade observations: ${join(directory, "forward-api-availability.json")}`,
       );
-      const controllerOutput = await measureUpgradeAvailability(
-        externalRequest,
-        installationId,
-        directory,
-        () =>
-          run(
-            "scripts/upgrade-production-images",
-            [
-              "--kubeconfig",
-              selection.kubeconfigPath,
-              "--context",
-              selection.kubernetesContext,
-              "--namespace",
-              system,
-              "--release",
-              release,
-              "--values",
-              valuesPath,
-              "--installation",
-              installationPath,
-              "--controller-image",
-              upgradeImages.controller,
-              "--source-revision",
-              sourceRevision,
-              "--evidence-dir",
-              controllerEvidence,
-              "--occ",
-              occCli,
-              "--timeout-seconds",
-              "600",
-            ],
-            { timeout: 900_000, env: occEnv },
-          ),
-        (details) =>
-          record("Independent controller upgrade API availability observations", details),
+      const upgradeController = () =>
+        measureUpgradeAvailability(
+          externalRequest,
+          installationId,
+          directory,
+          () =>
+            run(
+              "scripts/upgrade-production-images",
+              [
+                "--kubeconfig",
+                selection.kubeconfigPath,
+                "--context",
+                selection.kubernetesContext,
+                "--namespace",
+                system,
+                "--release",
+                release,
+                "--values",
+                valuesPath,
+                "--installation",
+                installationPath,
+                "--controller-image",
+                upgradeImages.controller,
+                "--source-revision",
+                sourceRevision,
+                "--evidence-dir",
+                controllerEvidence,
+                "--occ",
+                occCli,
+                "--verify-agent",
+                agent.id,
+                "--verify-agent-namespace",
+                namespace.id,
+                "--timeout-seconds",
+                "600",
+              ],
+              { timeout: 900_000, env: occEnv, protectedInput: true },
+            ),
+          (details) =>
+            record("Independent controller upgrade API availability observations", details),
+        );
+      const controllerOutput = await observeControllerEndpoints(
+        { run, kubeArgs, namespace: system, release, directory },
+        upgradeController,
       );
-      assert.match(controllerOutput, /no Agent deployments were requested/u);
+      assert.ok(
+        controllerOutput.includes("no Agent deployments were requested"),
+        "Controller upgrade completion message was absent",
+      );
+      const gatewayContinuity = await readGatewayContinuity(controllerEvidence, {
+        namespaceId: namespace.id,
+        agentId: agent.id,
+        revisionId: finalGateway.revisionId,
+      });
       for (const component of ["api", "worker"]) {
         const deployment = `openclaw-enterprise-${component}`;
         await kubectl("-n", system, "rollout", "status", `deployment/${deployment}`);
@@ -1718,6 +1727,7 @@ test(
       );
       await record("Independent controller upgrade retained Agent revisions", {
         controllerImage: upgradeImages.controller,
+        ...gatewayContinuity,
       });
 
       // Configure a curated catalog and an unused documentation-range proxy in
@@ -1988,7 +1998,7 @@ test(
         revisions.map(({ id }) => id),
         [stoppedBaselineRevision],
       );
-      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, undefined, 202);
+      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, { development: true }, 202);
       assert.notEqual(resumed.id, stoppedBaselineRevision);
       await waitFor("the explicit deployment to select its ready revision", async () => {
         const current = await api("GET", stoppedAgentPath);
@@ -2036,8 +2046,15 @@ test(
       };
     }
 
-    const { api, baseURL, externalRequest, installationId, occEnv, runGuideOcc } =
-      await installProductionControlPlane();
+    const {
+      api,
+      baseURL,
+      externalRequest,
+      installationId,
+      occEnv,
+      runGuideOcc,
+      consoleCredentials,
+    } = await installProductionControlPlane();
     if (rehearsal) {
       await custody.assertPostgres();
       await custody.assertRelease();
@@ -2088,8 +2105,29 @@ test(
         rehearsalComplete = true;
         return;
       }
+      let consoleBrowser;
+      if (browserSelected) {
+        assert.ok(rehearsal.recovery && consoleCredentials);
+        const { productionUpgradeBrowser } =
+          await import("../helpers/production-upgrade-browser.ts");
+        const consoleURL = new URL(baseURL);
+        consoleURL.hostname = consoleHost;
+        consoleBrowser = productionUpgradeBrowser({
+          certificate: join(directory, "tls.crt"),
+          origin: consoleURL.origin,
+          namespaceId: namespace.id,
+          credentials: consoleCredentials,
+          revisions: {
+            previous: rehearsal.previous.revision,
+            candidate: rehearsal.candidate.revision,
+            recovery: rehearsal.recovery.revision,
+          },
+          record,
+        });
+      }
       await rehearsePopulatedReturn({
         controllers: rehearsal,
+        ordinaryUpgrade,
         kubeconfig: selection.kubeconfigPath,
         context: selection.kubernetesContext,
         namespace: system,
@@ -2107,9 +2145,10 @@ test(
         custody,
         localCluster,
         waitFor,
-        record,
-      });
+        record: consoleBrowser?.observe ?? record,
+      }).finally(() => consoleBrowser?.close());
       rehearsalComplete = true;
+      consoleBrowser?.assertPassed();
       return;
     }
     const { agent, agentHash, namespace, secondaryAgent, stoppedAgent, tenant } =

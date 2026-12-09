@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { deleteOwnedK3dCluster } from "./cleanup.ts";
@@ -15,6 +15,7 @@ import {
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { prepareOpenShellClusterBootstrap } from "./openshell.ts";
 import { commandAvailable, execFile, type PreparationChild } from "./prepare-command.ts";
+import { effectiveLaneEnv, lanePrepare } from "./prepare-inputs.ts";
 import { ownedName } from "./resource-names.ts";
 
 export interface PreparationResource {
@@ -66,6 +67,10 @@ export type K3dCluster = PreparationResource & {
   kubernetesVersion?: string;
   pluginStatusProxyCidrs?: string;
 };
+
+function ipv4Number(address: string) {
+  return address.split(".").reduce((number, octet) => number * 256 + Number(octet), 0);
+}
 
 const disabledK3sAddons = Object.freeze(["traefik", "servicelb", "metrics-server"]);
 
@@ -212,8 +217,10 @@ export function createK3dPreparation({
         ...(crossNodePluginStatus ? [`k3d-${cluster}-agent-0`] : []),
       ],
       // A digest-pinned image bypasses k3d's online release-channel lookup. The
-      // running API server must still satisfy the ordinary Kubernetes 1.35 gate.
-      ...(!openShell ? { nodeImage: process.env.OPENCLAW_CI_K3S_IMAGE || defaultK3sImage } : {}),
+      // running API server must still match the Kubernetes minor required by the suite.
+      ...(!openShell
+        ? { nodeImage: effectiveLaneEnv(state.lane).OPENCLAW_CI_K3S_IMAGE || defaultK3sImage }
+        : {}),
       // Recorded so gateway routing can refuse a cluster created without Traefik.
       ...(lanesWithoutK3sAddons.has(state.lane) ? { disabledK3sAddons } : {}),
     });
@@ -303,8 +310,17 @@ export function createK3dPreparation({
           ]);
           const parsed: unknown = JSON.parse(version.stdout);
           const gitVersion = asRecord(asRecord(parsed)?.serverVersion)?.gitVersion;
-          if (typeof gitVersion !== "string" || !/^v1\.35\./.test(gitVersion)) {
-            throw new Error("The ordinary k3d test cluster must resolve to Kubernetes 1.35.x.");
+          // Only the lane manifest can declare a non-default Kubernetes minor version.
+          const expectedMinor = lanePrepare(state.lane).kubernetesMinor;
+          if (
+            typeof gitVersion !== "string" ||
+            /^v(1\.\d+)\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(gitVersion)?.[1] !==
+              expectedMinor
+          ) {
+            const clusterKind = expectedMinor === "1.35" ? "ordinary" : "declared";
+            throw new Error(
+              `The ${clusterKind} k3d test cluster must resolve to Kubernetes ${expectedMinor}.x.`,
+            );
           }
           return gitVersion;
         });
@@ -529,8 +545,8 @@ export function createK3dPreparation({
             deleteOwnedK3dCluster(
               { name: resource.name },
               {
-                execFile: (command, commandArgs) =>
-                  execFile(command, commandArgs, { timeoutMs: 2 * 60_000 }),
+                execFile: (command, commandArgs, options) =>
+                  execFile(command, commandArgs, { ...options, timeoutMs: 2 * 60_000 }),
               },
             ),
           );
@@ -544,6 +560,94 @@ export function createK3dPreparation({
         }
       }
     }
+  }
+
+  async function prepareSlackHelmPluginStatusProxy(
+    state: PreparationState,
+    env: Record<string, string>,
+  ) {
+    const cluster = findK3dCluster(state);
+    const node = cluster?.nodes[0];
+    if (
+      state.lane !== "slack" ||
+      !cluster ||
+      state.resources.filter(({ kind }) => kind === "k3d-cluster").length !== 1 ||
+      cluster.owner !== state.prefix ||
+      cluster.status !== "ready" ||
+      cluster.nodes.length !== 1 ||
+      node !== `k3d-${cluster.name}-server-0` ||
+      cluster.context !== `k3d-${cluster.name}` ||
+      !isAbsolute(cluster.kubeconfig) ||
+      cluster.kubeconfig !== env.OCC_TEST_KUBERNETES_KUBECONFIG ||
+      cluster.context !== env.OCC_TEST_KUBERNETES_CONTEXT
+    ) {
+      throw new Error(
+        "Slack Helm preparation requires a ready, owned single-server CI k3d cluster.",
+      );
+    }
+
+    return k3dStage(state, "k3d-slack-helm-status-proxy", async () => {
+      const kubectl = process.env.OCC_KUBECTL_BIN ?? "kubectl";
+      const kubectlArgs = ["--kubeconfig", cluster.kubeconfig, "--context", cluster.context];
+      const timeoutMs = 15_000;
+      await validateLoopbackKubeconfig(cluster.kubeconfig, cluster.context, kubectl, timeoutMs);
+      const { stdout } = await execFile(kubectl, [...kubectlArgs, "get", "nodes", "-o", "json"], {
+        timeoutMs,
+      });
+      const snapshot: unknown = JSON.parse(stdout);
+      const items = asRecord(snapshot)?.items;
+      const actualNode =
+        Array.isArray(items) && items.length === 1 ? asRecord(items[0]) : undefined;
+      if (asRecord(actualNode?.metadata)?.name !== node) {
+        throw new Error(
+          "Slack Helm preparation requires only the owned k3d server to be registered.",
+        );
+      }
+
+      const podCidr = asRecord(actualNode?.spec)?.podCIDR;
+      const [network, prefix, extra] = typeof podCidr === "string" ? podCidr.split("/") : [];
+      if (
+        !network ||
+        !isIPv4(network) ||
+        !prefix ||
+        !/^(?:1[6-9]|2[0-8])$/.test(prefix) ||
+        extra !== undefined
+      ) {
+        throw new Error("The Slack Helm k3d server must have a canonical bounded IPv4 Pod CIDR.");
+      }
+      const start = ipv4Number(network);
+      const size = 2 ** (32 - Number(prefix));
+      if (start % size !== 0) {
+        throw new Error("The Slack Helm k3d server must have a canonical bounded IPv4 Pod CIDR.");
+      }
+
+      // Lane preparation waits for cert-manager and Envoy Pods. Probe the first
+      // Pod address after the bridge address to measure the route Pods use.
+      const destination = [...network.split(".").slice(0, 3), (start % 256) + 2].join(".");
+      const route = await execFile(
+        process.env.OCC_DOCKER_BIN ?? "docker",
+        ["exec", node, "ip", "route", "get", destination],
+        { timeoutMs },
+      );
+      const devices = [...route.stdout.matchAll(/\bdev\s+(\S+)/g)];
+      if (devices.length !== 1 || devices[0]?.[1] !== "cni0") {
+        throw new Error("The Slack Helm plugin status proxy route must use cni0.");
+      }
+      const sources = [...route.stdout.matchAll(/\bsrc\s+(\S+)/g)];
+      const source = sources[0]?.[1];
+      if (sources.length !== 1 || !source || !isIPv4(source) || source.startsWith("127.")) {
+        throw new Error(
+          "Unable to determine the Slack Helm plugin status proxy source IPv4 address.",
+        );
+      }
+      const address = ipv4Number(source);
+      if (address <= start || address >= start + size - 1) {
+        throw new Error(
+          "The Slack Helm plugin status proxy source must be a host in the node Pod CIDR.",
+        );
+      }
+      return `${source}/32`;
+    });
   }
 
   async function waitForPluginStatusProxySource(cluster: string, destination: string) {
@@ -583,19 +687,14 @@ export function createK3dPreparation({
     kubeconfig: string,
     context: string,
     kubectl = process.env.OCC_KUBECTL_BIN ?? "kubectl",
+    timeoutMs?: number,
   ) {
-    const result = await execFile(kubectl, [
-      "--kubeconfig",
-      kubeconfig,
-      "--context",
-      context,
-      "config",
-      "view",
-      "--minify",
-      "--flatten",
-      "-o",
-      "json",
-    ]);
+    const args = ["--kubeconfig", kubeconfig, "--context", context];
+    const result = await execFile(
+      kubectl,
+      [...args, "config", "view", "--minify", "--flatten", "-o", "json"],
+      { timeoutMs },
+    );
     const configuration: unknown = JSON.parse(result.stdout);
     const clusters = asRecord(configuration)?.clusters;
     const first: unknown = Array.isArray(clusters) ? clusters[0] : undefined;
@@ -615,5 +714,5 @@ export function createK3dPreparation({
     }
   }
 
-  return { ensureK3dCluster, k3dStage };
+  return { ensureK3dCluster, k3dStage, prepareSlackHelmPluginStatusProxy };
 }

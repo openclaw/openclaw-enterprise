@@ -6,14 +6,20 @@ import {
   type AuditEvent,
   type Permission,
   type ResourceKind,
-  type SecretBinding,
 } from "../../packages/contracts/src/index.ts";
 
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { apiErrorResponse } from "../helpers/api-error.mjs";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
+import {
+  createCredentialProxyInstallationConfiguration,
+  createStrandsCredentialProxyInstallationConfiguration,
+} from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   persistedDeploymentError,
   AGENT_READ,
@@ -23,18 +29,15 @@ import {
   denyRevisionRead,
   detailUrl,
   expectReachableReason,
-  expireSessions,
   grantInstallationAdministration,
-  grantMember,
   hasFocus,
   holdRequests,
+  inViewport,
   login,
-  loginThroughForm,
   nativeValues,
   newPage,
   nonAuthWriteRequests,
   recordLayoutShifts,
-  selectSecret,
   shortId,
   stopAgentButton,
   takeLayoutShifts,
@@ -58,13 +61,12 @@ import {
 import { agentDeleteRequests, agentStopRequests } from "./console-agents-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
+  AGENT_CREATE_ACCESS_CHECK,
   ACCESS_TAB_UNAVAILABLE,
-  AGENT_CREATE_RESTRICTED,
   AGENT_DELETE_DENIED,
   AGENT_STOP_AND_DELETE_DENIED,
   AGENT_STOP_DENIED,
   askForGrant,
-  BOUND_SECRET_UNLISTED,
   GENERIC_DENIAL,
   MALFORMED_REQUEST,
   RESOURCE_CONFLICT,
@@ -81,21 +83,19 @@ import {
 } from "../helpers/refusal-configuration-runtime.ts";
 import {
   BACKENDS_DENIED,
-  BOUND_SECRET_METADATA,
-  BOUND_SECRET_READ_REFUSED,
   NAMESPACE_UNAVAILABLE,
   NEW_VERSIONS_READ,
   PLUGINS_READ_ONLY,
 } from "../helpers/refusal-access.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { responseTo } from "./console-action-helpers.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 type NamespaceFixture = Awaited<ReturnType<ConsoleFixture["createNamespace"]>>;
 type AgentFixture = Awaited<ReturnType<ConsoleFixture["createAgent"]>>;
 type RevisionFixture = Awaited<ReturnType<ConsoleFixture["deployAgent"]>>;
-type SecretFixture = Awaited<ReturnType<ConsoleFixture["createSecret"]>>;
 type Requests = ReturnType<typeof apiRequests>;
 type DeploymentError = NonNullable<ReturnType<typeof persistedDeploymentError>>;
 
@@ -104,15 +104,51 @@ declare global {
   var diagnosticsSeen: string[];
 }
 
+async function createModelSourceAgent(
+  fixture: ConsoleFixture,
+  namespaceId: string,
+  name: string,
+  sourceName: string,
+  modelPreset?: "openai" | "codex-pat",
+) {
+  const source = await fixture.createStaticSource(
+    namespaceId,
+    sourceName,
+    "synthetic-model-key",
+    modelPreset,
+  );
+  const agent = await fixture.createAgent(
+    namespaceId,
+    name,
+    nativeValues(name, { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+      credentialSources: [{ sourceId: source.id }],
+    },
+  );
+  return { source, agent };
+}
+
+function deniedActionsSince(fixture: ConsoleFixture, audited: number): AuditEvent["action"][] {
+  return authorizationDenials(fixture.auditSink)
+    .slice(audited)
+    .map(({ action }: AuditEvent) => action);
+}
+
 function requiredText(value: string | null): string {
   assert.ok(typeof value === "string");
   return value;
 }
 
-function lookupSecretId(body: unknown): string {
-  assert.ok(typeof body === "object" && body !== null && "secretId" in body);
-  assert.ok(typeof body.secretId === "string");
-  return body.secretId;
+async function expectConfirmationAgentId(dialog: Locator, agentId: string) {
+  const label = `Agent ID: ${agentId}`;
+  await dialog.getByText(label, { exact: true }).waitFor();
+  assert.equal(
+    (await accessibleDescription(dialog)).split(label).length - 1,
+    1,
+    `expected one "${label}" in the dialog description`,
+  );
 }
 
 function identifiedResource(value: unknown) {
@@ -169,9 +205,7 @@ const authenticationFailure = persistedDeploymentError("RUNTIME_AUTHENTICATION_F
 assert.ok(authenticationFailure);
 
 test("Refresh deployment also refreshes the viewed version's deployment record", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Record refresh", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Record refresh");
   const agent = await fixture.createAgent(namespace.id, "Record Agent", nativeValues("v1"));
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
@@ -220,9 +254,7 @@ test("Refresh deployment also refreshes the viewed version's deployment record",
 
 test("Deployment activity follows pending work until it records a result", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Activity follow", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Activity follow");
   const agent = await fixture.createAgent(namespace.id, "Follow Agent", nativeValues("v1"));
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
@@ -268,12 +300,11 @@ test("Deployment activity follows pending work until it records a result", async
 
 test("Deployment activity names retire cleanup as revision cleanup and follows it", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Cleanup follow", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Cleanup follow");
   const agent = await fixture.createAgent(namespace.id, "Cleanup Agent", nativeValues("v1"));
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
+  await page.setViewportSize({ width: 1440, height: 900 });
   let cleanup: { status: string; nextAttemptAt: string | null } = {
     status: "queued",
     nextAttemptAt: "2026-09-30T12:00:00.000Z",
@@ -299,7 +330,23 @@ test("Deployment activity names retire cleanup as revision cleanup and follows i
   // The failure's card says nothing of the cleanup, so the details it would fold stay open and
   // show it without the reader opening them, even when the record lands after the page showed.
   await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
+  const notice = page.getByText("Deployment resource cleanup needs attention.", { exact: true });
+  await notice.waitFor();
+
+  // Opening Deployment hides the cleanup notice above the tabs.
+  const tab = page.getByRole("tab", { name: "Deployment", exact: true });
+  await tab.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+  assert.ok(await page.evaluate(() => globalThis.window.scrollY > 0));
+  const tabTop = () => tab.evaluate((node) => node.getBoundingClientRect().top);
+  const before = await tabTop();
   const activity = await expectDeploymentOutcome(page, "Failed", { folded: false });
+  await notice.waitFor({ state: "hidden" });
+  assert.equal(await tab.getAttribute("aria-selected"), "true");
+  assert.equal(await hasFocus(tab), true);
+  assert.ok(
+    Math.abs((await tabTop()) - before) <= 1,
+    "Deployment tab stays in place when the cleanup shortcut is hidden",
+  );
 
   // The same retire cleanup also covers repository credential resources, so the
   // status names the version's cleanup rather than bootstrap resources.
@@ -319,10 +366,36 @@ test("Deployment activity names retire cleanup as revision cleanup and follows i
       "Revision cleanup started. This version's resources have not been confirmed removed; the controller will retry.",
     )
     .waitFor();
+  // A reader focused on the warning can still open that deployment after cleanup completes.
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await notice.waitFor();
+  const shortcut = page
+    .locator(".agent-deployment-attention")
+    .getByRole("link", { name: "View deployment", exact: true });
+  const summaryLink = page
+    .getByRole("region", { name: "Agent state at a glance" })
+    .getByRole("link", { name: "v1", exact: true });
+  await shortcut.focus();
+  assert.equal(await hasFocus(shortcut), true);
+  const destination = await shortcut.getAttribute("href");
+  assert.ok(destination);
+  assert.equal(await summaryLink.getAttribute("href"), destination);
+
   cleanup = { status: "succeeded", nextAttemptAt: null };
   await page.clock.runFor(DEPLOYMENT_POLL_MS);
+  await shortcut.waitFor({ state: "hidden" });
+  assert.equal(
+    await hasFocus(summaryLink),
+    true,
+    "Focus follows the same deployment when the cleanup shortcut disappears",
+  );
+
+  await page.keyboard.press("Enter");
+  await page.getByRole("tabpanel", { name: "Deployment", exact: true }).waitFor();
+  await page.waitForURL(new URL(destination, page.url()).href);
+  assert.equal(new URL(page.url()).searchParams.get("revision"), revision.id);
   await status.getByText("Revision cleanup completed for this version.").waitFor();
-  await expectDeploymentOutcome(page, "Failed", { folded: false });
+  await expectDeploymentOutcome(page, "Failed", { folded: false, reveal: false });
 });
 
 // A pending deployment is reread every few seconds and its summary usually stays the same.
@@ -331,9 +404,7 @@ test("Deployment activity names retire cleanup as revision cleanup and follows i
 // wait message updates the deployment summary.
 test("Deployment polls leave an unchanged summary and status line untouched", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Quiet polls", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Quiet polls");
   const agent = await fixture.createAgent(namespace.id, "Quiet Agent", nativeValues("v1"));
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
@@ -424,9 +495,7 @@ test("Deployment polls leave an unchanged summary and status line untouched", as
 
 test("Deployment activity keeps following after Back restores the cached Agent view", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Activity restore", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Activity restore");
   const agent = await fixture.createAgent(namespace.id, "Restore Agent", nativeValues("v1"));
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
@@ -473,9 +542,7 @@ test("Deployment activity keeps following after Back restores the cached Agent v
 });
 
 test("Diagnostics explain UNAVAILABLE checks and point at the recorded failure", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Diagnostics explain", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Diagnostics explain");
   const agent = await fixture.createAgent(namespace.id, "Diagnostics Agent", nativeValues("v1"));
   // Diagnostics are offered for the current version: an Embedded version is selected before its
   // gateway is ready, so a failed record can belong to it (finding 2403).
@@ -531,9 +598,7 @@ test("Diagnostics explain UNAVAILABLE checks and point at the recorded failure",
 // A fast answer painted "Waiting for diagnostic results…" for a frame and moved focus to it and
 // back (finding 1714). The waiting line, the disabled button and the focus move now wait 250 ms.
 test("A fast diagnostics answer neither shows the waiting line nor moves focus", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Diagnostics fast", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Diagnostics fast");
   const agent = await fixture.createAgent(namespace.id, "Fast Agent", nativeValues("v1"));
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   const deploymentPath = `/namespaces/${namespace.id}/agents/${agent.id}/deployments/${revision.id}`;
@@ -762,33 +827,132 @@ test("Diagnostics explain a missing Slack channel and keep the recorded failure 
   assert.equal(await observations.getByText(DIAGNOSTICS_RUNTIME_UNAVAILABLE).count(), 0);
 });
 
-test("Agent detail returns to the Agents list once background deletion finishes", async (t) => {
+test("A missing deletion status returns to the Agents list with a notice and drops a queued repeat", async (t) => {
+  const { DELETION_POLL_MS } = await importConsoleModule("agents/deletion.mjs");
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Delete finish", { ready: true });
-  const agent = await fixture.createAgent(namespace.id, "Finish Candidate", nativeValues("go"));
+  const namespace = await fixture.createNamespace("Deletion status", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Retiring Agent", nativeValues("go"));
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const agentUrl = fixture.origin + agentPath;
   const { page } = await newPage(t, fixture);
-  let gone = false;
-  await page.route(`${fixture.origin}${agentPath}`, async (route, request) => {
-    if (gone && request.method() === "GET") {
-      await route.fulfill(apiErrorResponse(404, "NOT_FOUND", "Agent not found."));
-      return;
-    }
-    await route.continue();
-  });
+  await page.clock.install();
+  const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
   await login(page, fixture, url);
-  await page.getByRole("heading", { name: "Finish Candidate" }).waitFor();
+  await page.getByRole("heading", { name: "Retiring Agent" }).waitFor();
 
   await page.getByRole("button", { name: "Delete Agent" }).click();
-  const dialog = page.getByRole("dialog", { name: "Delete Finish Candidate?" });
+  const dialog = page.getByRole("dialog", { name: "Delete Retiring Agent?" });
+  await expectConfirmationAgentId(dialog, agent.id);
+  const accepted = responseTo(page, "DELETE", agentUrl);
   await dialog.getByRole("button", { name: "Permanently delete Agent" }).click();
+  assert.equal((await accepted).status(), 202);
   await page.getByRole("status").getByText("Deletion was requested").waitFor();
-  // The background cleanup finishes; no reader action follows.
-  gone = true;
-  await page.waitForURL((current) => current.pathname === "/console/agents", { timeout: 10_000 });
-  await page.getByRole("heading", { name: "Agents" }).waitFor();
+  // A missing status response may arrive while a repeat waits for the quiet poll to finish.
+  const missingStatus = await holdRequests(t, page, agentUrl, {
+    method: "GET",
+    once: true,
+    fulfill: apiErrorResponse(404, "NOT_FOUND", "Agent not found."),
+  });
+  await Promise.all([missingStatus.requested, page.clock.runFor(DELETION_POLL_MS)]);
+  await page.getByRole("button", { name: "Request deletion again", exact: true }).click();
+  const repeat = page.getByRole("dialog", { name: "Request deletion again for Retiring Agent?" });
+  await repeat.getByRole("button", { name: "Request deletion again", exact: true }).click();
+  assert.equal(await repeat.getByRole("button", { name: "Deleting…" }).isDisabled(), true);
+  const statusResponse = responseTo(page, "GET", agentUrl);
+  missingStatus.release();
+  assert.equal((await statusResponse).status(), 404);
+
+  await page.waitForURL(
+    (current) =>
+      current.pathname === "/console/agents" &&
+      current.searchParams.get("namespace") === namespace.id,
+  );
+  const text =
+    "Deletion requested. The Agent’s status is no longer available, so cleanup is unconfirmed.";
+  const notice = page.getByRole("status").and(page.getByText(text, { exact: true }));
+  await notice.waitFor();
+  assert.equal(await notice.getAttribute("data-tone"), "info");
+  // The list still has the Agent because only the browser's status read reported it missing.
+  const row = page.getByRole("row").filter({ hasText: "Retiring Agent" });
+  await row.getByText("Deleting", { exact: true }).waitFor();
+  assert.equal(await repeat.isVisible(), false);
+  const statusReads = () =>
+    requests.filter(({ method, path }) => method === "GET" && path === agentPath).length;
+  const readsAtLanding = statusReads();
+  await page.clock.runFor(DELETION_POLL_MS * 2);
+  assert.equal(statusReads(), readsAtLanding, "the detail poll stopped");
+  assert.equal(agentDeleteRequests(requests, namespace.id, agent.id).length, 1);
+
+  await page.getByRole("link", { name: "Namespaces", exact: true }).click();
+  await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
+  assert.equal(await page.getByText(text, { exact: true }).count(), 0);
+  await page.goBack();
+  await row.getByText("Deleting", { exact: true }).waitFor();
+  assert.equal(await page.getByText(text, { exact: true }).count(), 0);
+});
+
+test("A missing deletion status brings the notice into view on return to a scrolled phone list", async (t) => {
+  const { DELETION_POLL_MS } = await importConsoleModule("agents/deletion.mjs");
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Deletion status", { ready: true });
+  for (let number = 1; number <= 6; number++) {
+    await fixture.createAgent(
+      namespace.id,
+      `Draft Agent ${number}`,
+      nativeValues(`draft-${number}`),
+    );
+  }
+  const agent = await fixture.createAgent(namespace.id, "Retiring Agent", nativeValues("retire"));
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const agentUrl = fixture.origin + agentPath;
+  // A deletion accepted outside this browser leaves the previously opened list reusable.
+  assert.equal((await fixture.request("DELETE", agentPath)).status, 202);
+  const { page } = await newPage(t, fixture, {
+    context: { viewport: { width: 390, height: 664 } },
+  });
+  await page.clock.install();
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, listUrl(namespace.id));
+  const listHeading = page.getByRole("heading", { name: "Agents", exact: true });
+  const row = page.getByRole("row").filter({ hasText: agent.name });
+  const link = row.getByRole("link", { name: agent.name, exact: true });
+  await row.getByText("Deleting", { exact: true }).waitFor();
+  assert.equal(await inViewport(link), false, "the Agent starts below the fold");
+  await link.scrollIntoViewIfNeeded();
+  assert.equal(await inViewport(listHeading), false, "the list is scrolled past its heading");
+  await link.click();
+  await page.getByRole("heading", { name: agent.name, exact: true }).waitFor();
+  await page.getByRole("status").getByText("Deletion was requested").waitFor();
+
+  // Only the detail poll misses. The revalidated list still includes the deleting Agent.
+  const missingStatus = await holdRequests(t, page, agentUrl, {
+    method: "GET",
+    once: true,
+    fulfill: apiErrorResponse(404, "NOT_FOUND", "Agent not found."),
+  });
+  await Promise.all([missingStatus.requested, page.clock.runFor(DELETION_POLL_MS)]);
+  const statusResponse = responseTo(page, "GET", agentUrl);
+  missingStatus.release();
+  assert.equal((await statusResponse).status(), 404);
+  await page.waitForURL(
+    (current) =>
+      current.pathname === "/console/agents" &&
+      current.searchParams.get("namespace") === namespace.id,
+  );
+  const notice = page.getByRole("status").filter({ hasText: "cleanup is unconfirmed" });
+  await notice.waitFor();
+  await row.getByText("Deleting", { exact: true }).waitFor();
+  assert.equal(
+    await inViewport(notice),
+    true,
+    "the returned list shows the notice without scrolling",
+  );
+  assert.equal(await inViewport(listHeading), true);
+  assert.equal(await hasFocus(listHeading), true);
+  assert.equal(agentDeleteRequests(requests, namespace.id, agent.id).length, 0);
 });
 
 test("Agent detail hides sharing instead of showing an error to non-administrators", async (t) => {
@@ -889,176 +1053,53 @@ test("Only an administrator's session probes Installation administration and rea
   assert.deepEqual(adminDenials(), []);
 });
 
-// Finding 2619. A member's Agent detail shows a bound Secret she may not read from the
-// Namespace's Secret list, which leaves it out and audits nothing, instead of reading the Secret,
-// which the API audits as a denial nobody attempted. An administrator still reads it, without
-// the list read (finding 2623).
-test("A member's Agent detail reads no bound Secret her Secret list leaves out", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Bound Secrets", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Bound model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Bound Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
+// A known model Source does not grant discovery read. Readers can see the canonical binding
+// without probing an exact Source they cannot read; deploy-capable operators check metadata.
+test("Agent detail preserves a model Source without sending an unauthorized metadata read", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Bound Sources", {
+    dedicatedModelDelivery: () => "direct" as const,
   });
-  // Agent and Configuration read, no Secret read.
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Bound model key",
+    "synthetic-hidden-model",
+  );
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Bound Agent",
+    nativeValues("x", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+      credentialSources: [{ sourceId: source.id }],
+    },
+  );
   const reader = await fixture.createNamespaceMember("bound-reader", namespace.id, AGENT_READ);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
-  const secretPath = `/namespaces/${namespace.id}/secrets/${secret.id}`;
-  const secretReads = (requests: Requests) => requests.filter(({ path }) => path === secretPath);
-  const listReads = (requests: Requests) =>
-    requests.filter(({ path }) => path === `/namespaces/${namespace.id}/secrets`);
-  const secretDenials = () => authorizationDenials(fixture.auditSink, /^openclaw\.secrets\./);
-
+  const sourcePath = `/namespaces/${namespace.id}/credential-sources/${source.id}`;
   const { page: member } = await newPage(t, fixture);
   await trackSettledFetches(member);
   const memberRequests = apiRequests(member, fixture.origin);
   await login(member, fixture, url, reader.credentials);
-  const unlisted = member.getByText(BOUND_SECRET_UNLISTED, { exact: true });
-  await unlisted.waitFor();
-  // The ID stays in the title for the administrator who grants read on it.
-  assert.equal(await unlisted.getAttribute("title"), secret.id);
+  await member.getByText(`Credential Source · ${source.id}`, { exact: true }).waitFor();
   await waitForIdleFetches(member);
-  assert.deepEqual(secretReads(memberRequests), []);
-  assert.deepEqual(secretDenials(), []);
+  assert.equal(memberRequests.filter(({ path }) => path === sourcePath).length, 0);
+  assert.deepEqual(authorizationDenials(fixture.auditSink, /^openclaw\.credential_sources\./), []);
 
   const { page: admin } = await newPage(t, fixture);
   const adminRequests = apiRequests(admin, fixture.origin);
   await trackSettledFetches(admin);
   await login(admin, fixture, url);
-  await admin.getByRole("link", { name: "Bound model key", exact: true }).waitFor();
   await waitForIdleFetches(admin);
-  assert.equal(secretReads(adminRequests).length, 1);
-  assert.deepEqual(listReads(adminRequests), []);
-  assert.deepEqual(secretDenials(), []);
-});
-
-// Finding D757. A bound Secret's links open the console's Secrets page with that Secret's metadata
-// and consumers, not the API path's raw JSON. A member whose Secret list leaves the Secret out
-// gets no link, which would only open a refusal the API audits; the Credentials field says why
-// its name is unavailable, as the Configuration tab does.
-test("Credentials links a readable bound Secret to the Secrets page and explains an unreadable one", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Secret links", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Linked model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Linked Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
-  const reader = await fixture.createNamespaceMember("link-reader", namespace.id, AGENT_READ);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
-  const secretPage = `/console/secrets?namespace=${namespace.id}&secret=${secret.id}`;
-  const metadataLink = (page: Page) =>
-    page.getByRole("link", {
-      name: "View harness authentication Secret metadata (opens in new tab)",
-    });
-
-  const { page: member } = await newPage(t, fixture);
-  await trackSettledFetches(member);
-  await login(member, fixture, url, reader.credentials);
-  const hint = member.locator("#harness-auth-secret-status");
-  await hint.getByText(BOUND_SECRET_UNLISTED, { exact: true }).waitFor();
-  await waitForIdleFetches(member);
-  assert.equal(await metadataLink(member).count(), 0);
-  assert.equal(await member.getByText(BOUND_SECRET_METADATA, { exact: true }).count(), 0);
-  assert.deepEqual(authorizationDenials(fixture.auditSink, /^openclaw\.secrets\./), []);
-  // With Secret read, the same member's disabled field names the bound metadata and links it.
-  grantMember(fixture, "link-reader", [["read", "secret"]]);
-  await member.reload();
-  await hint.getByText(BOUND_SECRET_METADATA, { exact: true }).waitFor();
-  await metadataLink(member).waitFor();
-
-  // A member who may update the Agent and operate the Secret, but not read it, can edit the
-  // field. Its hint still says why the bound Secret has no name, before how to choose another.
-  const editor = await fixture.createNamespaceMember("link-editor", namespace.id, [
-    ...AGENT_READ,
-    ["update", "agent"],
-    ["operate", "secret"],
-  ]);
-  const { page: editing } = await newPage(t, fixture);
-  await trackSettledFetches(editing);
-  await login(editing, fixture, url, editor.credentials);
-  await waitForEnabled(editing.getByLabel("API key Secret", { exact: true }));
-  await waitForIdleFetches(editing);
-  const editorHint = await editing.locator("#harness-auth-secret-status").textContent();
-  assert.ok(editorHint !== null);
-  assert.ok(editorHint.startsWith(`${BOUND_SECRET_UNLISTED} `), editorHint);
-  assert.equal(await metadataLink(editing).count(), 0);
-
-  const { page: admin } = await newPage(t, fixture);
-  await login(admin, fixture, url);
-  await waitForEnabled(admin.getByLabel("API key Secret", { exact: true }));
-  const link = metadataLink(admin);
-  await link.waitFor();
-  assert.equal(await link.getAttribute("href"), secretPage);
-  assert.equal(await link.getAttribute("target"), "_blank");
-  // The Configuration tab's summary names the Secret with a link to the same page.
-  await admin.getByRole("tab", { name: "Configuration", exact: true }).click();
-  const named = admin.getByRole("link", { name: "Linked model key", exact: true });
-  await named.waitFor();
-  assert.equal(await named.getAttribute("href"), secretPage);
-  // The Secrets page opens that Secret's metadata and consumers, Agent included.
-  const [opened] = await Promise.all([admin.waitForEvent("popup"), named.click()]);
-  const dialog = opened.getByRole("dialog", { name: "Linked model key" });
-  await dialog.getByText(secret.id, { exact: true }).waitFor();
-  await dialog.getByRole("link", { name: "Linked Agent", exact: true }).waitFor();
-  assert.equal(await opened.locator("pre").count(), 0);
-  // The link opens the Secret once: the header's Refresh reloads the list without opening it
-  // again, because the page dropped the parameter from its URL.
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await dialog.waitFor({ state: "detached" });
-  const oldRow = await opened
-    .getByRole("button", { name: "Linked model key", exact: true })
-    .elementHandle();
-  await opened.getByRole("button", { name: "Refresh", exact: true }).click();
-  await opened.waitForFunction((row) => !row.isConnected, oldRow);
-  await opened.getByRole("button", { name: "Linked model key", exact: true }).waitFor();
-  // The Secrets page opens a linked Secret in the same task that draws the list.
-  assert.equal(await opened.getByRole("dialog").count(), 0);
-  assert.equal(new URL(opened.url()).search, `?namespace=${namespace.id}`);
-
-  // Finding 2645. The link keeps its Secret until the Secrets page shows it: through sign-in when
-  // it opens signed out, through a failed first load's Retry, and through a session that expires
-  // during the load. Each time the dialog opens and the parameter leaves the URL.
-  const expectLinkedDialog = async (page: Page) => {
-    const linked = page.getByRole("dialog", { name: "Linked model key" });
-    await linked.getByText(secret.id, { exact: true }).waitFor();
-    assert.equal(new URL(page.url()).search, `?namespace=${namespace.id}`);
-    await linked.getByRole("button", { name: "Close", exact: true }).click();
-  };
-  const { page: signedOut } = await newPage(t, fixture);
-  await loginThroughForm(signedOut, fixture, secretPage, reader.credentials);
-  await expectLinkedDialog(signedOut);
-
-  const secretList = `${fixture.origin}/namespaces/${namespace.id}/secrets`;
-  await member.route(
-    secretList,
-    (route) => route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again.")),
-    { times: 1 },
-  );
-  await member.goto(`${fixture.origin}${secretPage}`);
-  await member.getByRole("button", { name: "Retry", exact: true }).click();
-  await expectLinkedDialog(member);
-
-  const expiring = await holdRequests(t, member, secretList, { once: true });
-  await member.goto(`${fixture.origin}${secretPage}`);
-  await expiring.requested;
-  expireSessions(fixture);
-  expiring.release();
-  await member.getByText("Your session has expired").waitFor();
-  await member.getByLabel("Email", { exact: true }).fill(reader.credentials.email);
-  await member.getByLabel("Password").fill(reader.credentials.password);
-  await member.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expectLinkedDialog(member);
+  // Direct startup delivery already determines the destination; even an administrator needs no metadata read.
+  assert.equal(adminRequests.filter(({ path }) => path === sourcePath).length, 0);
 });
 
 // Finding 2619. Backends need Installation administration. A member's Backends page shows the
 // refusal without reading Backends, which the API audits as a denial nobody attempted, on each
 // page load; an administrator still reads them.
 test("Only an administrator's Backends page reads Backends", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Backends access", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Backends access");
   const reader = await fixture.createNamespaceMember("backends-reader", namespace.id, AGENT_READ);
   const backendsPage = `/console/backends?namespace=${namespace.id}`;
   const backendsReads = (requests: Requests) => requests.filter(({ path }) => path === "/backends");
@@ -1127,19 +1168,18 @@ test("A Restriction on Agent create leaves an administrator's Installation pages
   await page.goto(String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration")));
   await page.getByRole("heading", { name: "Restricted Agent" }).waitFor();
   await page.getByRole("tab", { name: "Access", exact: true }).waitFor();
-  // The Agents list and Create Agent name the Restriction and who lifts it, not an administrator
-  // to ask: she is one (finding D759).
+  // The advisory permission result tells the administrator which access to check.
   await page.goto(`${fixture.origin}/console/agents?namespace=${namespace.id}`);
   const create = page.getByRole("button", {
     name: "Create Agent",
     exact: true,
-    description: AGENT_CREATE_RESTRICTED,
+    description: AGENT_CREATE_ACCESS_CHECK,
   });
   await create.waitFor();
   assert.equal(await create.isDisabled(), true);
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
-  await page.getByRole("status").getByText(AGENT_CREATE_RESTRICTED, { exact: true }).waitFor();
+  await page.getByRole("status").getByText(AGENT_CREATE_ACCESS_CHECK, { exact: true }).waitFor();
   assert.deepEqual(
     authorizationDenials(fixture.auditSink, /^openclaw\.(observability|backends|iam)\./),
     [],
@@ -1152,9 +1192,7 @@ test("A Restriction on Agent create leaves an administrator's Installation pages
 // no permission answer to ask, so its one probe is refused and kept for the tab; Refresh probes
 // once more.
 test("Refresh and reload on the Backends refusal check Installation administration again", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Administered later", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Administered later");
   const memberGrants = [
     ["read", "namespace"],
     ["create", "agent"],
@@ -1312,8 +1350,17 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
     { ...accepted, operatorResources: writeOnlySentinel },
   );
   assert.ok(startupConfiguration);
+  // Use the accepted startup descriptors and selected runtime Drivers for these two rows.
+  const installation = createCredentialProxyInstallationConfiguration();
+  installation.drivers.credential_proxy.id = "openshell-proxy";
+  const drivers = await loadInstallationFile(t, installation);
+  assert.ok(drivers);
   const fixture = await createConsoleAppFixture(t, {
+    namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
     driverConfigurations: [
+      ...installationDriverConfigurations(drivers.installation).filter(
+        ({ capability }) => capability === "sandbox" || capability === "credential_proxy",
+      ),
       {
         capability: "configuration",
         driverId: "console-configuration",
@@ -1338,6 +1385,9 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
   });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Driver inspection", { ready: true });
+  const controller = fixture.controller;
+  assert.ok(controller);
+  installSelectedSandboxDrivers(controller, drivers);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const discovery = responseTo(page, "GET", `${fixture.origin}/installation/driver-configurations`);
@@ -1345,6 +1395,20 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
   const response = await discovery;
   assert.equal(response.status(), 200, "Driver configuration discovery succeeds");
   assert.equal((await response.text()).includes(writeOnlySentinel), false);
+  const proxy = page
+    .locator("details.driver-configuration")
+    .filter({ has: page.locator("summary", { hasText: "openshell-proxy" }) });
+  const proxySummary = proxy.locator("summary");
+  await proxySummary.getByText("Credential proxy", { exact: true }).waitFor();
+  await proxySummary.getByText("openshell-proxy · startup", { exact: true }).waitFor();
+  await proxySummary.getByText("Implementation: openshell", { exact: true }).waitFor();
+  const sandbox = page
+    .locator("details.driver-configuration")
+    .filter({ has: page.locator("summary", { hasText: "openshell-sandbox" }) });
+  await sandbox
+    .locator("summary")
+    .getByText("openshell-sandbox · startup", { exact: true })
+    .waitFor();
   const configuration = page
     .locator("details.driver-configuration")
     .filter({ has: page.locator("summary", { hasText: "console-configuration" }) });
@@ -1467,6 +1531,44 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
   );
 });
 
+test("Settings distinguishes the configured Strands Box Proxy from its revision ID", async (t) => {
+  const drivers = await loadInstallationFile(
+    t,
+    createStrandsCredentialProxyInstallationConfiguration(),
+  );
+  assert.ok(drivers);
+  const revisionId = "strands-box-sandbox-stock-model-source-v1";
+  assert.equal(drivers.credentialDeliveryRegistration?.ref.id, revisionId);
+  assert.equal(drivers.sandboxRegistration, drivers.credentialDeliveryRegistration);
+  const fixture = await createConsoleAppFixture(t, {
+    driverConfigurations: installationDriverConfigurations(drivers.installation).filter(
+      ({ capability }) => capability === "sandbox" || capability === "credential_proxy",
+    ),
+  });
+  await fixture.bootstrap();
+  assert.ok(fixture.controller);
+  installSelectedSandboxDrivers(fixture.controller, drivers);
+  const { page } = await newPage(t, fixture);
+  const discovery = responseTo(page, "GET", `${fixture.origin}/installation/driver-configurations`);
+  await login(page, fixture, "/console/settings");
+  const response = await discovery;
+  assert.equal(response.status(), 200);
+  const { data } = await response.json();
+  const proxy = data.configurations.find(
+    ({ capability }: { capability: string }) => capability === "credential_proxy",
+  );
+  assert.equal(proxy.configuredDriverId, "strands-box-sandbox");
+  assert.equal(proxy.driverId, revisionId);
+  const summary = page.locator("summary").filter({
+    has: page.getByText("Credential proxy", { exact: true }),
+  });
+  await summary.getByText("strands-box-sandbox · startup", { exact: true }).waitFor();
+  await summary.getByText(`Revision Driver ID: ${revisionId}`, { exact: true }).waitFor();
+  await summary.getByText("Implementation: strands-box", { exact: true }).waitFor();
+  await summary.click();
+  await page.getByText("No startup values to display.", { exact: true }).waitFor();
+});
+
 // Settle all the Installation reads on Settings before revoking the administrator. A pending
 // template, OAuth client, or Driver configuration read would exercise a different race.
 async function waitForDriverConfigurations(page: Page) {
@@ -1474,27 +1576,23 @@ async function waitForDriverConfigurations(page: Page) {
   await waitForIdleFetches(page);
 }
 
-// Finding D760. An administrator revoked while signed in keeps the tab's settled answer, so the
-// first page she opens afterwards sends reads only Installation administration may make: sharing
-// policy, a bound Secret by ID, the Installation's Driver configuration. The API audits each refusal.
-// The first one is read and audited once and settles "not an administrator" for the tab; the
-// reads still waiting are refused unsent. The page takes the member path: the Access tab gives way
-// to Configuration and says why, the bound Secret's name is unavailable, Settings leaves out the
-// Driver configuration, and the Observability link goes away. The other pages read none of them again.
-// Each round starts on another page, opened right after the revoke, so it recalls the stale
-// answer. Then she may read the bound Secret herself. Last, a Restriction on Secret read refuses
-// one such read to an administrator: the permission answer, which audits nothing, still says she
-// administers, so nothing settles.
+// A read-only draft needs no administrative lookup. After the first actual
+// refusal on Access or Settings, other pages must stop making admin-only reads.
 test("Installation-administration reads after a revoke are refused and audited once", async (t) => {
   const url = "https://metrics.example.test/d/operations";
-  const fixture = await createConsoleAppFixture(t, { observabilityUrl: url });
+  const fixture = await createConsoleAppFixture(t, {
+    observabilityUrl: url,
+    dedicatedModelDelivery: () => "direct" as const,
+  });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Revoked mid-session", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Revoked model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Revoked Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
-  // Agent and Configuration read, no Secret read: a member once administration goes.
+  const { agent, source } = await createModelSourceAgent(
+    fixture,
+    namespace.id,
+    "Revoked Agent",
+    "Revoked model key",
+  );
+  // Agent and Configuration read, no Source discovery permission after administration goes.
   const account = await fixture.createNamespaceMember("revoked-walker", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
@@ -1502,11 +1600,13 @@ test("Installation-administration reads after a revoke are refused and audited o
   const reads = (path: string) => requests.filter((request) => request.path === path).length;
   const observability = page.getByRole("link", { name: "Observability", exact: true });
   const driverSchemas = page.getByRole("heading", { name: "Installation Driver configuration" });
-  const unlisted = page.getByText(BOUND_SECRET_UNLISTED, { exact: true });
+  const known = page.getByText(`Credential Source · ${source.id}`, {
+    exact: true,
+  });
   const adminDenials = () =>
     authorizationDenials(
       fixture.auditSink,
-      /^openclaw\.(observability|backends|iam|secrets|installation|connection_templates|oauth_clients)\./,
+      /^openclaw\.(observability|backends|iam|installation|connection_templates|oauth_clients)\./,
     );
   const settingsUrl = `${fixture.origin}/console/settings?namespace=${namespace.id}`;
   const agentUrl = String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -1515,13 +1615,13 @@ test("Installation-administration reads after a revoke are refused and audited o
       await page.goto(String(detailUrl(fixture, namespace.id, agent.id, "draft", "access")));
       await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
       await page.getByText(ACCESS_TAB_UNAVAILABLE, { exact: true }).waitFor();
-      await unlisted.waitFor();
+      await known.waitFor();
       await waitForIdleFetches(page);
       assert.equal(await page.getByRole("tab", { name: "Access" }).count(), 0);
     },
     agent: async () => {
       await page.goto(agentUrl);
-      await unlisted.waitFor();
+      await known.waitFor();
       await waitForIdleFetches(page);
     },
     settings: async () => {
@@ -1532,13 +1632,13 @@ test("Installation-administration reads after a revoke are refused and audited o
       assert.equal(await page.getByRole("alert").count(), 0);
     },
     templates: async () => {
-      const before = reads("/connection-templates") + reads("/oauth-clients");
+      const before = reads("/connection-templates") + reads("/credential-clients");
       await page.goto(`${fixture.origin}/console/credentials/connection-templates`);
       await page
         .getByRole("heading", { name: "Installation administrator access required" })
         .waitFor();
       assert.equal(await page.getByRole("link", { name: "Connection templates" }).count(), 0);
-      assert.equal(reads("/connection-templates") + reads("/oauth-clients"), before);
+      assert.equal(reads("/connection-templates") + reads("/credential-clients"), before);
     },
     backends: async () => {
       const refused = reads("/backends");
@@ -1551,7 +1651,7 @@ test("Installation-administration reads after a revoke are refused and audited o
 
   let revoke = grantInstallationAdministration(fixture, account.principal);
   await login(page, fixture, settingsUrl, account.credentials);
-  for (const [round, first] of (["access", "agent", "settings"] as const).entries()) {
+  for (const [round, first] of (["access", "settings"] as const).entries()) {
     if (round > 0) {
       // Administration again: a page load asks the permission answer, then the probe.
       revoke = grantInstallationAdministration(fixture, account.principal);
@@ -1560,6 +1660,8 @@ test("Installation-administration reads after a revoke are refused and audited o
     await waitForDriverConfigurations(page);
     assert.equal(await observability.getAttribute("href"), url, first);
     revoke();
+    await pages.agent();
+    assert.equal(adminDenials().length, round, first);
     await pages[first]();
     assert.equal(await observability.count(), 0, first);
     assert.equal(adminDenials().length, round + 1, first);
@@ -1568,55 +1670,6 @@ test("Installation-administration reads after a revoke are refused and audited o
     }
     assert.equal(adminDenials().length, round + 1, first);
   }
-
-  // One who may read the bound Secret herself reads it as before: her own grant allows it, so it
-  // proves nothing about administration. The sharing reads on the same page still go one at a
-  // time, and the first refusal settles her answer.
-  grantMember(fixture, "revoked-walker", [["read", "secret"]]);
-  const named = page.getByRole("link", { name: "Revoked model key", exact: true });
-  revoke = grantInstallationAdministration(fixture, account.principal);
-  await page.goto(settingsUrl);
-  await waitForDriverConfigurations(page);
-  revoke();
-  await page.goto(agentUrl);
-  await named.waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(adminDenials().length, 3);
-  await page.getByRole("tab", { name: "Access", exact: true }).click();
-  await page.getByText(ACCESS_TAB_UNAVAILABLE, { exact: true }).waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(await observability.count(), 0);
-  assert.equal(adminDenials().length, 4);
-  // Opened on the Access tab, her Secret read waits behind the sharing reads and is refused
-  // unsent when the first one settles her answer. It then takes the member path, which lists
-  // the Secret, so she still sees its name.
-  revoke = grantInstallationAdministration(fixture, account.principal);
-  await page.goto(settingsUrl);
-  await waitForDriverConfigurations(page);
-  revoke();
-  await page.goto(String(detailUrl(fixture, namespace.id, agent.id, "draft", "access")));
-  await page.getByText(ACCESS_TAB_UNAVAILABLE, { exact: true }).waitFor();
-  await named.waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(await observability.count(), 0);
-  assert.equal(adminDenials().length, 5);
-
-  grantInstallationAdministration(fixture, account.principal);
-  await page.goto(agentUrl);
-  await named.waitFor();
-  assert.equal(await observability.getAttribute("href"), url);
-  restrict(fixture.policy, "read", "secret", { namespaceId: namespace.id });
-  await page.reload();
-  await page.getByText(BOUND_SECRET_READ_REFUSED, { exact: true }).waitFor();
-  await waitForIdleFetches(page);
-  assert.equal(await observability.getAttribute("href"), url);
-  assert.equal(await page.getByRole("tab", { name: "Access", exact: true }).count(), 1);
-  assert.deepEqual(
-    adminDenials()
-      .slice(5)
-      .map((event: AuditEvent) => event.action),
-    ["openclaw.secrets.read"],
-  );
 });
 
 // Finding 2636. A page kept for Back replays its reads to check it is unchanged. The reads only
@@ -1628,13 +1681,18 @@ test("Installation-administration reads after a revoke are refused and audited o
 // them again.
 test("Back to a kept Agent page after a revoke sends no more audited administration reads", async (t) => {
   const url = "https://metrics.example.test/d/operations";
-  const fixture = await createConsoleAppFixture(t, { observabilityUrl: url });
+  const fixture = await createConsoleAppFixture(t, {
+    observabilityUrl: url,
+    dedicatedModelDelivery: () => "direct" as const,
+  });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Revoked before Back", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Kept model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Kept Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
+  const { agent } = await createModelSourceAgent(
+    fixture,
+    namespace.id,
+    "Kept Agent",
+    "Kept model key",
+  );
   const account = await fixture.createNamespaceMember("revoked-reader", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
@@ -1642,7 +1700,7 @@ test("Back to a kept Agent page after a revoke sends no more audited administrat
   const adminDenials = () =>
     authorizationDenials(
       fixture.auditSink,
-      /^openclaw\.(observability|backends|iam|secrets|installation)\./,
+      /^openclaw\.(observability|backends|iam|installation)\./,
     );
   const accessUrl = String(detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
   const settingsUrl = `/console/settings?namespace=${namespace.id}`;
@@ -1695,19 +1753,33 @@ function iamReads(requests: Requests) {
 }
 
 // Finding 2919. An Installation administrator's Credentials tab reads whether the Agent may use
-// its harness authentication Secret, from the Namespace's roles and access bindings. The page
+// its Proxy model Source, from the Namespace's roles and access bindings. The page
 // confirms her administration when it loads, and she opens Credentials later. Revoked in between,
 // her first open was refused, and audited, twice: the grant read sent both lists at once. It reads
 // one list at a time, so the revoke costs one audited refusal and the bindings are never sent,
 // also when the permission answer that would settle the refusal fails.
 test("A first Credentials open after a revoke reads the grant policy once, audited once", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Revoked credentials", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Revoked model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Credentials Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
+  const { fixture, namespace } = await createProxyModelFixture(t, "Revoked credentials");
+  const source = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Revoked model key",
+      type: "static",
+      secret: "synthetic-proxy-key",
+      config: { provider_preset: "openai" },
+    },
   });
+  assert.equal(source.status, 201);
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Credentials Agent",
+    nativeValues("x", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: source.data.id },
+      credentialSources: [{ sourceId: source.data.id }],
+    },
+  );
+  await fixture.grantAgentSourceOperate(agent, source.data.id, { modelGrant: true });
   const account = await fixture.createNamespaceMember("revoked-creds", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
@@ -1730,12 +1802,7 @@ test("A first Credentials open after a revoke reads the grant policy once, audit
     await page.getByRole("tab", { name: "Credentials", selected: true }).waitFor();
     await page.locator("#harness-auth-method").waitFor();
     await waitForIdleFetches(page);
-    assert.deepEqual(
-      authorizationDenials(fixture.auditSink)
-        .slice(audited)
-        .map(({ action }: AuditEvent) => action),
-      ["openclaw.iam.roles.list"],
-    );
+    assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
     assert.deepEqual(iamReads(requests.slice(sent)), ["GET /iam/roles"]);
   };
   await openCredentialsAfterRevoke(revoke);
@@ -1762,530 +1829,64 @@ test("A first Credentials open after a revoke reads the grant policy once, audit
   await openCredentialsAfterRevoke(again);
 });
 
-// Finding 2919, bound Slack Secrets. An administrator's console reads each bound Slack Secret's
-// grant from the same two lists. A revoke that lands while that read is in flight was refused,
-// and audited, twice; reading one list at a time costs one refusal and sends no bindings read.
-test("A bound Slack Secret grant read after a revoke is refused and audited once", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Revoked Slack grants", { ready: true });
-  const secretBindings: Record<string, SecretBinding> = {};
-  for (const token of ["app", "bot"] as const) {
-    const secret = await fixture.createSecret(
-      namespace.id,
-      `Revoked Slack ${token} token`,
-      `hidden-${token}-token`,
-    );
-    secretBindings[`SLACK_${token.toUpperCase()}_TOKEN`] = {
-      source: secret.ref,
-      delivery: { type: "env" },
-    };
-  }
-  const slack = {
-    enabled: true,
-    mode: "socket",
-    appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-    botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-  };
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Slack grants Agent",
-    nativeValues("slack-grants", { harnessId: "codex", channels: { slack } }),
-    { executionMode: "dedicated", secretBindings },
-  );
-  const account = await fixture.createNamespaceMember("revoked-slack", namespace.id, AGENT_READ);
-  const { page } = await newPage(t, fixture);
-  await trackSettledFetches(page);
-  const requests = apiRequests(page, fixture.origin);
-  const revoke = grantInstallationAdministration(fixture, account.principal);
-  // The browser holds both policy reads, so the API answers them only after the revoke.
-  const iam = `${fixture.origin}/namespaces/${namespace.id}/iam`;
-  const roles = await holdRequests(t, page, `${iam}/roles`, { once: true });
-  const bindings = await holdRequests(t, page, `${iam}/access-bindings`, { once: true });
-  await login(
-    page,
-    fixture,
-    String(detailUrl(fixture, namespace.id, agent.id, "draft", "channels")),
-    account.credentials,
-  );
-  await roles.requested;
-  revoke();
-  roles.release();
-  bindings.release();
-  await waitForIdleFetches(page);
-  // Only the grant read's IAM denials count: the bound Secrets' metadata reads, sent alongside
-  // it on the same page load, are a separate case (finding 2920).
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink, /^openclaw\.iam\./).map(
-      ({ action }: AuditEvent) => action,
-    ),
-    ["openclaw.iam.roles.list"],
-  );
-  assert.deepEqual(iamReads(requests), ["GET /iam/roles"]);
-});
-
-// Findings 2938 and 2939. An Installation administrator's Agent page confirms her administration
-// when it loads. Its dedicated Agent binds a harness Secret and two Slack token Secrets, and its
-// Slack channel names a channel and a person. She opens Channels, or Edit Slack, later.
-const SLACK_TARGETS = {
-  enabled: true,
-  mode: "socket",
-  appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-  botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-  dmPolicy: "allowlist",
-  groupPolicy: "allowlist",
-  allowFrom: ["U123"],
-  channels: { C123: { requireMention: true } },
-};
-
-async function slackAdministratorPage(t: TestContext, name: string, tab: string) {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace(name, { ready: true });
-  const harness = await fixture.createSecret(namespace.id, `${name} model key`, "hidden-model");
-  const secretBindings: Record<string, SecretBinding> = {};
-  const secrets: Partial<Record<"app" | "bot", SecretFixture>> = {};
-  for (const token of ["app", "bot"] as const) {
-    const secret = await fixture.createSecret(
-      namespace.id,
-      `${name} Slack ${token} token`,
-      `hidden-${token}-token`,
-    );
-    secrets[token] = secret;
-    secretBindings[`SLACK_${token.toUpperCase()}_TOKEN`] = {
-      source: secret.ref,
-      delivery: { type: "env" },
-    };
-  }
-  const agent = await fixture.createAgent(
-    namespace.id,
-    `${name} Agent`,
-    nativeValues("slack-reads", { harnessId: "codex", channels: { slack: SLACK_TARGETS } }),
-    {
-      executionMode: "dedicated",
-      secretBindings,
-      harnessAuth: { method: "api_key", source: harness.ref },
-    },
-  );
-  const account = await fixture.createNamespaceMember(
-    name.toLowerCase().replaceAll(" ", "-"),
-    namespace.id,
-    AGENT_READ,
-  );
-  const { page } = await newPage(t, fixture);
-  await trackSettledFetches(page);
-  const requests = apiRequests(page, fixture.origin);
-  const revoke = grantInstallationAdministration(fixture, account.principal);
-  await login(
-    page,
-    fixture,
-    String(detailUrl(fixture, namespace.id, agent.id, "draft", tab)),
-    account.credentials,
-  );
-  await waitForIdleFetches(page);
-  // The page load's probe confirmed administration, so the console sends administrator reads.
-  assert.equal(requests.filter(({ path }) => path === "/observability").length, 1);
-  assert.ok(secrets.app);
-  assert.ok(secrets.bot);
-  return {
-    fixture,
-    namespace,
-    page,
-    requests,
-    revoke,
-    secrets: { app: secrets.app, bot: secrets.bot },
-  };
-}
-
-// Bound Secret metadata reads by ID, and Slack name lookups, among `requests`.
-const secretReads = (requests: Requests) =>
-  requests.filter(({ method, path }) => method === "GET" && /\/secrets\/[^/?]+$/.test(path));
-const nameLookups = (requests: Requests) =>
-  requests.filter(({ path }) => path.endsWith("/channel-directory/lookup"));
-// The fixture has no Slack workspace: a lookup the API allows fails at Slack. Tests that need an
-// allowed lookup to succeed simulate only this provider answer.
-const SLACK_DIRECTORY = {
-  status: 200,
-  contentType: "application/json",
-  body: JSON.stringify({
-    data: {
-      workspaceId: "TTEST123",
-      workspaceName: "Test workspace",
-      candidates: [
-        { id: "C123", name: "release-room" },
-        { id: "U123", name: "alex", displayName: "Alex" },
-      ],
-      complete: true,
-    },
-    meta: { requestId: "req_test_slack_directory" },
-  }),
-};
-
-// Finding 2938. Revoked before her first Channels open, the Slack card read both bound Slack
-// Secrets by ID at once, and the API refused and audited both reads. They go one at a time: the
-// first refusal settles "not an administrator", the second is refused unsent, and both take the
-// member path, which shows each Secret's name as unavailable.
-test("A first Channels open after a revoke reads one bound Secret, audited once", async (t) => {
-  const { fixture, page, requests, revoke } = await slackAdministratorPage(
-    t,
-    "Revoked channels",
-    "configuration",
-  );
-  revoke();
-  const audited = authorizationDenials(fixture.auditSink).length;
-  const sent = requests.length;
-  await page.getByRole("tab", { name: "Channels", exact: true }).click();
-  await page.getByRole("tab", { name: "Channels", selected: true }).waitFor();
-  await page.getByText(BOUND_SECRET_UNLISTED, { exact: true }).nth(1).waitFor();
-  await waitForIdleFetches(page);
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.secrets.read"],
-  );
-  assert.equal(secretReads(requests.slice(sent)).length, 1);
-});
-
-// Finding 2938, an allowed administrator who leaves while the first of the Slack card's Secret
-// reads is in flight: the second read waits for it, and is not sent once the page is gone.
-test("Leaving Channels during its first Secret read sends no later Secret read", async (t) => {
-  const { fixture, namespace, page, requests } = await slackAdministratorPage(
-    t,
-    "Leaving channels",
-    "configuration",
-  );
-  const held = await holdRequests(
-    t,
-    page,
-    (address) => new RegExp(`^/namespaces/${namespace.id}/secrets/[^/]+$`).test(address.pathname),
-    { once: true },
-  );
-  const sent = requests.length;
-  await page.getByRole("tab", { name: "Channels", exact: true }).click();
-  await held.requested;
-  await page.locator("nav").getByRole("link", { name: "Agents", exact: true }).first().click();
-  await page.waitForURL(/\/console\/agents\?/);
-  held.release();
-  await waitForIdleFetches(page);
-  assert.equal(secretReads(requests.slice(sent)).length, 1);
-  assert.equal(authorizationDenials(fixture.auditSink).length, 0);
-});
-
-// Finding 2939. A Slack name lookup needs Secret operate on the bot token Secret, which she held
-// only through administration. Revoked after Channels loaded, Edit Slack's fields looked their
-// names up at once, and the API refused and audited each lookup. They go one at a time: the
-// first refusal answers the other field unsent, and both fields show its reason.
-test("Edit Slack after a revoke looks Slack names up once, audited once", async (t) => {
-  const { fixture, page, requests, revoke } = await slackAdministratorPage(
-    t,
-    "Revoked lookup",
-    "channels",
-  );
-  await page.getByRole("button", { name: "Edit Slack" }).waitFor();
-  await waitForIdleFetches(page);
-  revoke();
-  const audited = authorizationDenials(fixture.auditSink).length;
-  const sent = requests.length;
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const drawer = page.getByRole("dialog", { name: "Edit Slack" });
-  await drawer.waitFor();
-  // The API names the grant the lookup needs; each field shows that refusal.
-  const refused = drawer.getByText(
-    /^Slack lookup was refused: .* Saved selections are retained\.$/,
-  );
-  await refused.nth(1).waitFor();
-  await waitForIdleFetches(page);
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.channel_directory.lookup"],
-  );
-  assert.equal(nameLookups(requests.slice(sent)).length, 1);
-  const reasons = await refused.allTextContents();
-  assert.equal(reasons.length, 2);
-  assert.equal(reasons[0], reasons[1]);
-});
-
-// Finding 2939, an allowed administrator who leaves while the first of Edit Slack's name lookups
-// is in flight: the second lookup waits for it, and is not sent once the page is gone.
-test("Leaving Edit Slack during its first name lookup sends no later lookup", async (t) => {
-  const { fixture, namespace, page, requests } = await slackAdministratorPage(
-    t,
-    "Leaving lookup",
-    "channels",
-  );
-  await page.getByRole("button", { name: "Edit Slack" }).waitFor();
-  await waitForIdleFetches(page);
-  // In-app navigation, so the page that sent the lookup is left without a reload. The open
-  // drawer blocks the navigation links: Forward leaves it.
-  await page.locator("nav").getByRole("link", { name: "Agents", exact: true }).first().click();
-  await page.waitForURL(/\/console\/agents\?/);
-  await waitForIdleFetches(page);
-  await page.goBack();
-  await page.getByRole("button", { name: "Edit Slack" }).waitFor();
-  await waitForIdleFetches(page);
-  const held = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    { once: true },
-  );
-  const sent = requests.length;
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  await held.requested;
-  await page.goForward();
-  await page.waitForURL(/\/console\/agents\?/);
-  held.release();
-  await waitForIdleFetches(page);
-  assert.equal(nameLookups(requests.slice(sent)).length, 1);
-});
-
-// Finding 2938. A Restriction refuses an administrator one bound Secret, not her administration:
-// the refusal asks the permission answer, which confirms it, so the Slack card's next Secret read
-// is still sent and shows its name. One refused read does not hold back the reads after it.
-test("A Restriction on one bound Secret still reads the Slack card's other Secret", async (t) => {
-  const { fixture, namespace, page, requests, secrets } = await slackAdministratorPage(
-    t,
-    "Restricted channels",
-    "configuration",
-  );
-  restrict(fixture.policy, "read", "secret", {
-    namespaceId: namespace.id,
-    resourceId: secrets.app.id,
-  });
-  const audited = authorizationDenials(fixture.auditSink).length;
-  const sent = requests.length;
-  await page.getByRole("tab", { name: "Channels", exact: true }).click();
-  await page.getByText(BOUND_SECRET_READ_REFUSED, { exact: true }).waitFor();
-  await page.getByRole("link", { name: secrets.bot.name, exact: true }).first().waitFor();
-  await waitForIdleFetches(page);
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.secrets.read"],
-  );
-  assert.equal(secretReads(requests.slice(sent)).length, 2);
-});
-
-// Finding 2939. A lookup refusal answers only the waiting lookups for its own Secret. Operate on
-// the bound bot token Secret is restricted; while its first lookup is in flight she picks another
-// bot token Secret, whose lookups queue behind it. They are still sent once the refusal settles.
-test("A lookup refusal for one Slack Secret does not answer another Secret's lookups", async (t) => {
-  const { fixture, namespace, page, requests, secrets } = await slackAdministratorPage(
-    t,
-    "Other lookup",
-    "channels",
-  );
-  await page.getByRole("button", { name: "Edit Slack" }).waitFor();
-  await waitForIdleFetches(page);
-  const other = await fixture.createSecret(
-    namespace.id,
-    "Other lookup spare bot token",
-    "hidden-spare-token",
-  );
-  const restriction = restrict(fixture.policy, "operate", "secret", {
-    namespaceId: namespace.id,
-    resourceId: secrets.bot.id,
-  });
-  const held = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
-    { once: true },
-  );
-  const audited = authorizationDenials(fixture.auditSink).length;
-  const sent = requests.length;
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const drawer = page.getByRole("dialog", { name: "Edit Slack" });
-  await drawer.waitFor();
-  await held.requested;
-  await selectSecret(drawer, "Slack bot token", other);
-  held.release();
-  await waitForIdleFetches(page);
-  const lookups = nameLookups(requests.slice(sent));
-  assert.equal(lookups.filter(({ body }) => lookupSecretId(body) === secrets.bot.id).length, 1);
-  assert.ok(lookups.some(({ body }) => lookupSecretId(body) === other.id));
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.channel_directory.lookup"],
-  );
-  // Once no lookup waits, the refusal is forgotten: picking the bound Secret again asks again.
-  liftRestriction(fixture.policy, restriction);
-  await selectSecret(drawer, "Slack bot token", secrets.bot);
-  await waitForIdleFetches(page);
-  const again = nameLookups(requests.slice(sent)).filter(
-    ({ body }) => lookupSecretId(body) === secrets.bot.id,
-  );
-  assert.ok(again.length > 1, `the bound Secret was looked up again (${again.length})`);
-});
-
-// Findings 2938 and 2939, an allowed administrator: only the first of a view's lookups waits
-// alone. While Edit Slack's first lookup is in flight she picks another bot token Secret, so three
-// lookups wait behind it. Once the first succeeds, all three are sent at once, not one per round
-// trip: each is held until all three are in flight, which one at a time never are.
-test("Edit Slack sends its waiting lookups at once after the first succeeds", async (t) => {
-  const { fixture, namespace, page, requests } = await slackAdministratorPage(
-    t,
-    "Concurrent lookup",
-    "channels",
-  );
-  await page.getByRole("button", { name: "Edit Slack" }).waitFor();
-  await waitForIdleFetches(page);
-  const other = await fixture.createSecret(
-    namespace.id,
-    "Concurrent lookup spare bot token",
-    "hidden-spare-token",
-  );
-  const lookupUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
-  let inFlight = 0;
-  let mostInFlight = 0;
-  let arrived = 0;
-  const { promise: waiting, resolve: allArrived } = Promise.withResolvers<void>();
-  t.after(() => allArrived());
-  // Registered before the hold, so it receives the lookups after the held first one.
-  await page.route(lookupUrl, async (route) => {
-    inFlight += 1;
-    arrived += 1;
-    mostInFlight = Math.max(mostInFlight, inFlight);
-    if (arrived === 3) {
-      allArrived();
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      waiting,
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, 2_000);
-      }),
-    ]);
-    clearTimeout(timer);
-    inFlight -= 1;
-    await route.fulfill(SLACK_DIRECTORY).catch(() => {});
-  });
-  const held = await holdRequests(t, page, lookupUrl, { once: true, fulfill: SLACK_DIRECTORY });
-  const sent = requests.length;
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const drawer = page.getByRole("dialog", { name: "Edit Slack" });
-  await drawer.waitFor();
-  await held.requested;
-  await selectSecret(drawer, "Slack bot token", other);
-  // Nothing has answered yet, so the other lookups wait for the first.
-  assert.equal(nameLookups(requests.slice(sent)).length, 1);
-  held.release();
-  await waitForIdleFetches(page);
-  assert.equal(nameLookups(requests.slice(sent)).length, 4);
-  assert.equal(mostInFlight, 3);
-});
-
-// Findings 2938 and 2939. Only a success sends the waiting lookups at once, and only until none
-// is pending. Edit Slack's lookups succeed, then she picks another bot token Secret, whose first
-// lookup goes alone again. While it is in flight she picks the bound Secret back, and operate on
-// both Secrets is restricted. Each Secret's first lookup is refused; that refusal answers its own
-// Secret's other lookup unsent and does not release the next Secret's: two denials in all.
-test("Each Slack Secret's first lookup waits alone after a refusal", async (t) => {
-  const { fixture, namespace, page, requests, secrets } = await slackAdministratorPage(
-    t,
-    "Alone lookup",
-    "channels",
-  );
-  await page.getByRole("button", { name: "Edit Slack" }).waitFor();
-  await waitForIdleFetches(page);
-  const other = await fixture.createSecret(
-    namespace.id,
-    "Alone lookup spare bot token",
-    "hidden-spare-token",
-  );
-  const lookupUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
-  let simulate = true;
-  await page.route(lookupUrl, (route) =>
-    simulate ? route.fulfill(SLACK_DIRECTORY) : route.fallback(),
-  );
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const drawer = page.getByRole("dialog", { name: "Edit Slack" });
-  await drawer.waitFor();
-  await drawer.getByText("Slack workspace: Test workspace", { exact: true }).waitFor();
-  await waitForIdleFetches(page);
-  simulate = false;
-  const held = await holdRequests(t, page, lookupUrl, { once: true });
-  const audited = authorizationDenials(fixture.auditSink).length;
-  const sent = requests.length;
-  await selectSecret(drawer, "Slack bot token", other);
-  await held.requested;
-  await selectSecret(drawer, "Slack bot token", secrets.bot);
-  for (const secret of [other, secrets.bot]) {
-    restrict(fixture.policy, "operate", "secret", {
-      namespaceId: namespace.id,
-      resourceId: secret.id,
-    });
-  }
-  held.release();
-  await waitForIdleFetches(page);
-  const lookups = nameLookups(requests.slice(sent));
-  assert.equal(lookups.filter(({ body }) => lookupSecretId(body) === other.id).length, 1);
-  assert.equal(lookups.filter(({ body }) => lookupSecretId(body) === secrets.bot.id).length, 1);
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.channel_directory.lookup", "openclaw.channel_directory.lookup"],
-  );
-});
-
-// Finding 2637. A Restriction refuses an administrator's bound Secret read, and the permission
-// answer that would confirm her administration fails (here a 503). A failed answer is unknown, not
-// a refusal: she keeps the Observability link and the Access tab, and the next page load asks again.
+// Finding 2637. A failed permission answer cannot settle Installation administration after a
+// real administrator-only refusal. The managed Source grant read is refused by IAM; the failed
+// confirmation leaves the cached Observability link and the Access tab available.
 test("A failed permission answer after a Restriction refusal keeps an administrator's answer", async (t) => {
   const url = "https://metrics.example.test/d/operations";
-  const fixture = await createConsoleAppFixture(t, { observabilityUrl: url });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Permission outage", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Restricted model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Restricted Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
+  const { fixture, namespace, installation } = await createProxyModelFixture(
+    t,
+    "Permission outage",
+    {
+      observabilityUrl: url,
+    },
+  );
+  const { agent } = await createModelSourceAgent(
+    fixture,
+    namespace.id,
+    "Restricted Agent",
+    "Restricted model key",
+    "openai",
+  );
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const observability = page.getByRole("link", { name: "Observability", exact: true });
-  await login(page, fixture, `/console/settings?namespace=${namespace.id}`);
-  await page.getByRole("heading", { name: "Installation Driver configuration" }).waitFor();
+  await login(
+    page,
+    fixture,
+    String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration")),
+  );
+  await page.getByRole("heading", { name: "Restricted Agent" }).waitFor();
+  await waitForIdleFetches(page);
   assert.equal(await observability.getAttribute("href"), url);
 
-  restrict(fixture.policy, "read", "secret", { namespaceId: namespace.id });
+  const denied = restrict(fixture.policy, "administer", "installation", {
+    resourceId: installation.id,
+  });
   const permissionsPath = `/namespaces/${namespace.id}/permissions`;
   const isPermissions = (address: string | URL) => new URL(address).pathname === permissionsPath;
   await page.route(isPermissions, (route) =>
     route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again.")),
   );
-  // The page load asks the permission answer first; the Restriction refusal asks it again.
-  const failedAnswers = [];
-  page.on("response", (response) => {
-    if (isPermissions(response.url()) && response.status() === 503) {
-      failedAnswers.push(response.url());
-    }
-  });
-  const refusal = responseTo(
-    page,
-    "GET",
-    `${fixture.origin}/namespaces/${namespace.id}/secrets/${secret.id}`,
-  );
-  await page.goto(String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration")));
+  const refusal = responseTo(page, "GET", `${fixture.origin}/namespaces/${namespace.id}/iam/roles`);
+  const failedAnswer = responseTo(page, "GET", `${fixture.origin}${permissionsPath}`);
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   assert.equal((await refusal).status(), 403);
-  await page.getByText(BOUND_SECRET_READ_REFUSED, { exact: true }).waitFor();
+  assert.equal((await failedAnswer).status(), 503);
   await waitForIdleFetches(page);
-  assert.ok(failedAnswers.length >= 1, "the permission answer failed");
   assert.equal(await observability.getAttribute("href"), url);
   assert.equal(await page.getByRole("tab", { name: "Access", exact: true }).count(), 1);
   assert.deepEqual(
-    authorizationDenials(
-      fixture.auditSink,
-      /^openclaw\.(observability|backends|iam|secrets|installation)\./,
-    ).map((event: AuditEvent) => event.action),
-    ["openclaw.secrets.read"],
+    authorizationDenials(fixture.auditSink, /^openclaw\.(observability|iam|installation)\./).map(
+      (event: AuditEvent) => event.action,
+    ),
+    ["openclaw.iam.roles.list"],
   );
+
+  liftRestriction(fixture.policy, denied);
+  await page.unroute(isPermissions);
+  await page.getByRole("tab", { name: "Access", exact: true }).click();
+  await page.getByText("Current policy loaded.", { exact: true }).waitFor();
 });
 
 // Finding 2643. The reads that wait behind the first administration read belong to its page.
@@ -2297,21 +1898,24 @@ test("A failed permission answer after a Restriction refusal keeps an administra
 test("Reads waiting behind a pending administration read end with their page", async (t) => {
   const fixture = await createConsoleAppFixture(t, {
     observabilityUrl: "https://metrics.example.test/d/operations",
+    dedicatedModelDelivery: () => "direct" as const,
   });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Left mid-check", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Mid-check key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Mid-check Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
+  const { agent } = await createModelSourceAgent(
+    fixture,
+    namespace.id,
+    "Mid-check Agent",
+    "Mid-check key",
+  );
   const account = await fixture.createNamespaceMember("mid-check", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
-  // Sharing policy and a bound Secret by ID: the reads only an administrator's page sends.
-  const administrationPath = (path: string) => /\/iam\/|\/secrets\/sec_/.test(path);
+  // Sharing policy reads require Installation administration.
+  const administrationPath = (path: string) => /\/iam\//.test(path);
   const adminDenials = () =>
-    authorizationDenials(fixture.auditSink, /^openclaw\.(observability|backends|iam|secrets)\./);
+    authorizationDenials(fixture.auditSink, /^openclaw\.(observability|backends|iam)\./);
   const accessUrl = String(detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
   const sidebarLink = (name: string) =>
     page.locator("nav").getByRole("link", { name, exact: true });
@@ -2470,9 +2074,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
 // audited, twice. The tab reads one list at a time, so the revoke costs one audited refusal, as a
 // return to the tab does (D790), and the tab gives way to Configuration.
 test("A first Access open after a revoke shows the member notice, audited once", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Revoked first open", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Revoked first open");
   const agent = await fixture.createAgent(namespace.id, "First open Agent", nativeValues("x"));
   const account = await fixture.createNamespaceMember("revoked-opener", namespace.id, AGENT_READ);
   const { page, requests, revoke } = await loginAsRevocableAdministrator(t, fixture, account, {
@@ -2494,12 +2096,7 @@ test("A first Access open after a revoke shows the member notice, audited once",
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await waitForIdleFetches(page);
   assert.equal(await accessTab.count(), 0);
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.iam.roles.list"],
-  );
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
   assert.deepEqual(
     requests
       .slice(sent)
@@ -2615,12 +2212,7 @@ test("Refresh sharing after administration is granted again rereads access, then
   );
   assert.deepEqual(iamReads(after), ["GET /iam/roles", "GET /iam/access-bindings"]);
   // The share's refusal is the only audited one.
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.iam.roles.list"],
-  );
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await waitForEnabled(stop);
   await waitForEnabled(remove);
@@ -2646,12 +2238,7 @@ test("Refresh sharing while still revoked sends no policy read and adds no audit
     [opened.permissionsPath, `/namespaces/${opened.namespaceId}/permissions`].sort(),
   );
   assert.deepEqual(iamReads(after), []);
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.iam.roles.list"],
-  );
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
 });
 
 // Finding D795. Once the Access tab's recheck settled that a revoked administrator no longer
@@ -2730,9 +2317,7 @@ test("A revoke the Access tab settles takes away administrator controls without 
 // which a member may do without an audited refusal: her own Namespace stays selected, with its
 // page, and the others go. If her own Namespace is gone too, the page says so, as a refocus does.
 test("A revoke the Access tab settles drops the Namespaces only administration could read", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Member team", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Member team");
   await fixture.createNamespace("Administered team", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Member team Agent", nativeValues("x"));
   const account = await fixture.createNamespaceMember("revoked-lister", namespace.id, AGENT_READ);
@@ -2774,12 +2359,7 @@ test("A revoke the Access tab settles drops the Namespaces only administration c
   assert.equal(await heading.isVisible(), true);
   assert.equal(listReads(sent).length, 1);
   // The Access tab's refused policy read is the only audited refusal; the list read adds none.
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.iam.roles.list"],
-  );
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
 
   // Administration returns at Refresh, and then ends together with her own Namespace read
   // while the list read is in flight: the page gives way to the Namespace unavailable panel.
@@ -2822,9 +2402,7 @@ test("A revoke the Access tab settles drops the Namespaces only administration c
 // page load reads the list itself, and a grant that arrives before the old reread's answer
 // reaches only a later load.
 test("After a revoke the selector keeps its Namespace, and a reread the page left writes nothing", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Member team", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Member team");
   const other = await fixture.createNamespace("Alpha team", { ready: true });
   const administered = await fixture.createNamespace("Administered team", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Member team Agent", nativeValues("x"));
@@ -2923,9 +2501,7 @@ test("After a revoke the selector keeps its Namespace, and a reread the page lef
 // read that outlives its page, so the answer can settle after she left for another page. That
 // page's load reads the Namespace list itself; the settle adds no second read beside it.
 test("A revoke that settles during a page load leaves the Namespace list to that load", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Member team", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Member team");
   await fixture.createNamespace("Administered team", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Member team Agent", nativeValues("x"));
   const account = await fixture.createNamespaceMember("moving-lister", namespace.id, AGENT_READ);
@@ -3006,12 +2582,20 @@ async function loginAsRevocableAdministrator(
   return { page, requests, revoke };
 }
 
-async function openAsRevocableAdministrator(t: TestContext, name: string, version = "active") {
+async function openAsRevocableAdministrator(
+  t: TestContext,
+  name: string,
+  version = "active",
+  options: { denyPolicyRead?: boolean } = {},
+) {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace(name, { ready: true });
   const agent = await fixture.createAgent(namespace.id, `${name} Agent`, nativeValues("x"));
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  if (options.denyPolicyRead) {
+    restrict(fixture.policy, "read", "sandbox_policy", { namespaceId: namespace.id });
+  }
   const account = await fixture.createNamespaceMember("reread", namespace.id, AGENT_READ);
   const { page, requests, revoke } = await loginAsRevocableAdministrator(t, fixture, account, {
     namespaceId: namespace.id,
@@ -3140,15 +2724,13 @@ test("An older permission reread that answers after a newer one leaves the newer
 // API refuses and audits.
 test("Plugins opened while a newer permission reread is in flight waits for it", async (t) => {
   const { fixture, page, requests, revoke, stop, remove, permissionsUrl, permissionsPath } =
-    await openAsRevocableAdministrator(t, "Pending newer reread", "draft");
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  const reload = page.getByRole("button", { name: "Reload authentication source", exact: true });
-  await waitForEnabled(reload);
-  await waitForIdleFetches(page);
-
-  // The older reread, from the draft refresh: the server answers it before the revoke.
+    await openAsRevocableAdministrator(t, "Pending newer reread", "draft", {
+      denyPolicyRead: true,
+    });
   const older = await holdRequests(t, page, permissionsUrl, { once: true, afterServer: true });
-  await reload.click();
+  // A remembered policy-read denial asks for a newer permission answer when Policy opens.
+  // Unlike reloading authentication, opening this read-only tab does not lock navigation.
+  await page.getByRole("tab", { name: "Policy denials", exact: true }).click();
   await older.requested;
   await waitForIdleFetches(page, { except: permissionsPath });
   revoke();
@@ -3178,53 +2760,50 @@ test("Plugins opened while a newer permission reread is in flight waits for it",
     0,
   );
   // The Access tab's refused policy read is the only audited refusal.
-  assert.deepEqual(
-    authorizationDenials(fixture.auditSink)
-      .slice(audited)
-      .map(({ action }: AuditEvent) => action),
-    ["openclaw.iam.roles.list"],
-  );
+  assert.deepEqual(deniedActionsSince(fixture, audited), ["openclaw.iam.roles.list"]);
 });
 
 // Finding D792. A refusal after the page confirmed administration settles nothing until the
 // permission answer, which audits nothing, says so: a Restriction can refuse one read to an
 // administrator. Opened on the Access tab, the sharing reads confirm her administration; the
-// Configuration tab's bound Secret read, sent after them, is refused. She is still an
+// Source metadata read is held until those sharing reads confirm administration. She is still an
 // administrator, so she keeps the Observability link and the Access tab, and that refusal is the
 // only audited one.
 test("A Restriction refusal after confirmed administration keeps an administrator's answer", async (t) => {
   const url = "https://metrics.example.test/d/operations";
-  const fixture = await createConsoleAppFixture(t, { observabilityUrl: url });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Confirmed then restricted", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Confirmed model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Confirmed Agent", nativeValues("x"), {
-    harnessAuth: { method: "api_key", source: secret.ref },
+  const { fixture, namespace } = await createProxyModelFixture(t, "Confirmed then restricted", {
+    observabilityUrl: url,
   });
-  restrict(fixture.policy, "read", "secret", { namespaceId: namespace.id });
+  const { source, agent } = await createModelSourceAgent(
+    fixture,
+    namespace.id,
+    "Confirmed Agent",
+    "Confirmed model key",
+    "openai",
+  );
+  restrict(fixture.policy, "read", "credential_source", { namespaceId: namespace.id });
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const observability = page.getByRole("link", { name: "Observability", exact: true });
+  const sourceUrl = `${fixture.origin}/namespaces/${namespace.id}/credential-sources/${source.id}`;
+  // Detail starts its exact Source metadata read while the Access tab loads. Hold the real
+  // refused response until policy loading first confirms Installation administration.
+  const held = await holdRequests(t, page, sourceUrl, { once: true, afterServer: true });
   await login(page, fixture, String(detailUrl(fixture, namespace.id, agent.id, "draft", "access")));
+  await held.requested;
   await page.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await waitForIdleFetches(page);
-  const refusal = responseTo(
-    page,
-    "GET",
-    `${fixture.origin}/namespaces/${namespace.id}/secrets/${secret.id}`,
-  );
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  const refusal = responseTo(page, "GET", sourceUrl);
+  held.release();
   assert.equal((await refusal).status(), 403);
-  await page.getByText(BOUND_SECRET_READ_REFUSED, { exact: true }).waitFor();
   await waitForIdleFetches(page);
   assert.equal(await observability.getAttribute("href"), url);
   assert.equal(await page.getByRole("tab", { name: "Access", exact: true }).count(), 1);
   assert.deepEqual(
     authorizationDenials(
       fixture.auditSink,
-      /^openclaw\.(observability|backends|iam|secrets|installation)\./,
+      /^openclaw\.(observability|backends|iam|credential_sources|installation)\./,
     ).map((event: AuditEvent) => event.action),
-    ["openclaw.secrets.read"],
+    ["openclaw.credential_sources.read"],
   );
 });
 
@@ -3265,9 +2844,7 @@ const FORBIDDEN = {
 // Access tab out, so an administrator keeps it. The tab is about the whole Agent, so the viewed
 // version's evidence steps aside while it is open.
 test("An unknown Installation access answer keeps the Access tab", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Access unknown", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Access unknown");
   const agent = await fixture.createAgent(namespace.id, "Unknown Agent", nativeValues("v1"));
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
@@ -3294,9 +2871,7 @@ test("An unknown Installation access answer keeps the Access tab", async (t) => 
 // A refused policy read with focus on the Access tab hides the tab, moves focus to
 // Configuration's and replaces the Access entry in history, so Back does not return to it.
 test("A refused sharing read moves focus off the hidden Access tab", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Sharing refused", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Sharing refused");
   const agent = await fixture.createAgent(namespace.id, "Refused Agent", nativeValues("x"));
   const { page } = await newPage(t, fixture);
   const read = await holdRequests(
@@ -3370,9 +2945,7 @@ function routeDeploymentStatus(
 }
 
 test("Agent detail says when the current or requested version cannot be read", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Hidden versions", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Hidden versions");
   const agent = await fixture.createAgent(namespace.id, "Hidden Agent", nativeValues("v1"));
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
@@ -3451,9 +3024,7 @@ test("Agent detail says when the current or requested version cannot be read", a
 // After a stop request the Stop row names the current version. One the reader cannot read is
 // named in the page's words there too, not by its raw ID (finding D791).
 test("A requested stop names an unreadable current version in words", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Stopped hidden", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Stopped hidden");
   const agent = await fixture.createAgent(namespace.id, "Stopped hidden Agent", nativeValues("v1"));
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const second = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
@@ -3476,9 +3047,7 @@ test("A requested stop names an unreadable current version in words", async (t) 
 });
 
 test("Agent detail says an Agent's versions are hidden, not missing, when none is readable", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Unreadable versions", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Unreadable versions");
   const agent = await fixture.createAgent(namespace.id, "Hidden history", nativeValues("v1"));
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   denyRevisionRead(fixture, namespace, first.revision);
@@ -3510,6 +3079,8 @@ test("Agent detail says an Agent's versions are hidden, not missing, when none i
   await waitForEnabled(stop);
   await stop.click();
   let dialog = page.getByRole("dialog", { name: "Stop this Agent?" });
+  await dialog.getByText("Agent: Pending history", { exact: true }).waitFor();
+  await expectConfirmationAgentId(dialog, pending.id);
   await dialog.getByText(STOP_UNKNOWN_DEPLOYMENT_CONFIRMATION, { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await dialog.waitFor({ state: "hidden" });
@@ -3536,9 +3107,7 @@ test("Agent detail says an Agent's versions are hidden, not missing, when none i
 });
 
 test("Agent detail reports a failed dedicated replacement as probably not serving", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Failed replacement", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Failed replacement");
   const agent = await fixture.createAgent(
     namespace.id,
     "Dedicated Agent",
@@ -3573,9 +3142,7 @@ test("Agent detail reports a failed dedicated replacement as probably not servin
 // Embedded activation selects the new version before its gateway is ready, so a failed
 // embedded redeploy leaves the failed version selected and nothing else serving (D225).
 test("Agent detail reports a failed selected version as probably not serving", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Failed selection", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Failed selection");
   const agent = await fixture.createAgent(namespace.id, "Embedded Agent", nativeValues("v1"));
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const selected = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
@@ -3615,10 +3182,10 @@ test("Agent detail reports a failed selected version as probably not serving", a
 // The API's message carries the next step, so occ and HTTP clients get it too (finding 1393);
 // the console shows that message once and adds only the link to the page that holds the fix.
 test("Deployment activity guides a failed model check or an unauthorized gateway cli", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Model check", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Model check");
   const { page } = await newPage(t, fixture);
+  const probeNextStep =
+    /^The startup model check failed\. No credential rejection was reported\..*rate limits and account\. With Codex, check that the provider is reachable\. After the fix, someone with deploy access can deploy a new version\.$/;
   const cases: {
     error: DeploymentError | null;
     nextStep: RegExp;
@@ -3635,11 +3202,10 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
           cause: { kind: "PROBE_STATUS", detail: "rate_limit" },
         },
       }),
-      nextStep:
-        /^The startup model check failed, but not for a rejected credential: .*, or, with Codex, an unreachable provider\. Check these and the provider account, then deploy a new version\.$/,
+      nextStep: probeNextStep,
       // The runtime's classified cause names why this check failed.
       cause:
-        "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota, then deploy a new version.",
+        "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota.",
     },
     {
       error: persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED", {
@@ -3651,7 +3217,7 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
           cause: { kind: "PROBE_STATUS", detail: "model_not_found" },
         },
       }),
-      nextStep: /^The startup model check failed/,
+      nextStep: probeNextStep,
       cause: "The model provider check reported a failure (model_not_found)",
       // The banner reads the failed version, even when the operator is viewing the draft.
       recoveryMessage:
@@ -3668,7 +3234,7 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
           cause: { kind: "PROBE_STATUS", detail: "error-event" },
         },
       }),
-      nextStep: /^The startup model check failed, but not for a rejected credential: /,
+      nextStep: probeNextStep,
       cause: "The model provider check reported a failure (error-event)",
     },
     {
@@ -3682,9 +3248,9 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
           cause: { kind: "PROBE_STATUS", detail: "billing" },
         },
       }),
-      nextStep: /^The startup model check failed, but not for a rejected credential: /,
+      nextStep: probeNextStep,
       cause:
-        "The model provider rejected the request: billing or credit problem (billing). Check the provider account's plan and credits, then deploy a new version.",
+        "The model provider rejected the request: billing or credit problem (billing). Check the provider account's plan and credits.",
     },
     // Finding 1600: a Codex check retried once ends its detail -attempt2. The advice
     // follows the token without the suffix, and the text says the retry also failed.
@@ -3692,7 +3258,7 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
       [
         [
           "rate_limit-attempt2",
-          "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota, then deploy a new version. The check was retried once and failed again.",
+          "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota. The check was retried once and failed again.",
         ],
         [
           "turn-failed-attempt2",
@@ -3709,7 +3275,7 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
           cause: { kind: "PROBE_STATUS", detail },
         },
       }),
-      nextStep: /^The startup model check failed, but not for a rejected credential: /,
+      nextStep: probeNextStep,
       cause,
     })),
     {
@@ -3741,7 +3307,12 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
     const recovery = page.getByRole("region", { name: "Deployment needs attention" });
     if (recoveryMessage) {
       await recovery.getByText(recoveryMessage, { exact: false }).waitFor();
-      assert.equal(await recovery.getByRole("link").first().textContent(), "Open Configuration");
+      assert.equal(
+        await recovery.getByRole("link").first().textContent(),
+        "Open Configuration draft",
+      );
+    } else if (error.code === "RUNTIME_MODEL_PROBE_FAILED") {
+      await recovery.getByText(error.message, { exact: false }).waitFor();
     }
     // A failed or timed-out model check leads as one; a refused gateway CLI does not.
     const lead = error.code.startsWith("RUNTIME_MODEL_PROBE_")
@@ -3762,7 +3333,9 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
     }
     assert.match(
       requiredText(
-        await recovery.getByRole("link", { name: "Open Configuration" }).getAttribute("href"),
+        await recovery
+          .getByRole("link", { name: "Open Configuration draft", exact: true })
+          .getAttribute("href"),
       ),
       new RegExp(`agents/${agent.id}\\?revision=draft&tab=configuration`),
     );
@@ -3775,9 +3348,7 @@ test("Deployment activity guides a failed model check or an unauthorized gateway
 });
 
 test("Agent detail keeps an embedded Agent's failed redeploy separate from serving", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Embedded redeploy", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Embedded redeploy");
   const agent = await fixture.createAgent(namespace.id, "Embedded Agent", nativeValues("v1"));
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const replacement = await fixture.deployAgent(namespace.id, agent.id);
@@ -3850,9 +3421,7 @@ const neutralDeployments = [
 ];
 
 test("Agent detail and list show superseded and stopped deployments as neutral, not failed", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Neutral deploys", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Neutral deploys");
   const { page } = await newPage(t, fixture);
   // Each Agent's recorded deployment error and detail page, by Agent name.
   const errors = new Map<string, DeploymentError>();
@@ -4018,9 +3587,7 @@ test("Agent detail and list show superseded and stopped deployments as neutral, 
 });
 
 test("Agent detail reads the selected version's deployment record once on load", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Single record read", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Single record read");
   const agent = await fixture.createAgent(namespace.id, "Single read Agent", nativeValues("v1"));
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
@@ -4177,6 +3744,8 @@ test("Agents list row actions stop and delete an Agent through the real API", as
   // Cancelling the confirmation sends nothing and returns focus to the row's icon.
   await stop.click();
   let dialog = page.getByRole("dialog", { name: "Stop Running Agent?" });
+  await expectConfirmationAgentId(dialog, running.id);
+  assert.equal(await dialog.getByText(draft.id, { exact: true }).count(), 0);
   await dialog
     .getByText(/Configuration, versions, Credentials, and workspace data are retained/)
     .waitFor();
@@ -4239,19 +3808,23 @@ test("Agents list row actions stop and delete an Agent through the real API", as
   assert.equal(stoppedData.desiredRuntimeState, "stopped");
   assert.equal(stoppedData.activeRevisionId, active.revision.id);
 
-  // Deletion names the kept Configuration and model Secret, then queues cleanup.
+  // Deletion names the kept Configuration and model Credential Source, then queues cleanup.
   await remove.click();
   dialog = page.getByRole("dialog", { name: "Delete Running Agent?" });
+  await expectConfirmationAgentId(dialog, running.id);
+  assert.equal(await dialog.getByText(draft.id, { exact: true }).count(), 0);
   await dialog
-    .getByText("The Configuration and model credential Secret stay in this Namespace.")
+    .getByText("The Configuration and model Credential Source stay in this Namespace.")
     .waitFor();
   const cli = `occ --namespace ${namespace.id}`;
   const configuration = dialog.getByText(`${cli} configuration delete ${running.configurationId}`);
   assert.equal(await configuration.isVisible(), false);
   await dialog.getByText("View separate cleanup commands").click();
   await configuration.waitFor();
-  assert.ok(running.harnessAuth?.method === "api_key");
-  await dialog.getByText(`${cli} secret delete ${running.harnessAuth.source.id}`).waitFor();
+  assert.ok(running.harnessAuth?.method === "credential_source");
+  await dialog
+    .getByText(`${cli} credential-source delete ${running.harnessAuth.sourceId}`)
+    .waitFor();
   const deleteResponse = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/${running.id}` &&
@@ -4393,9 +3966,7 @@ for (const action of ["Stop", "Delete"]) {
 // typed 409 shows the API's sentence, and a conflict the API does not explain keeps the list's own
 // sentence (findings 2538, 2561).
 test("Agents list row Stop and Delete show the API's 400 and 409 reasons", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Row refusals", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Row refusals");
   const agent = await fixture.createAgent(namespace.id, "Refused Row", nativeValues("row"));
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
@@ -4519,6 +4090,7 @@ test("Agents list row actions explain missing access and still report a refused 
   await dialog.waitFor();
   advice.release();
   await dialog.getByText(AGENT_STOP_DENIED).waitFor();
+  await expectConfirmationAgentId(dialog, agent.id);
   const confirm = dialog.getByRole("button", { name: "Stop Agent" });
   assert.equal(await confirm.isDisabled(), true);
   const cancel = dialog.getByRole("button", { name: "Cancel" });
@@ -4551,18 +4123,23 @@ test("Agents list row actions explain missing access and still report a refused 
     "the row's note line fits",
   );
   assert.equal(await note.getAttribute("title"), bothDenied);
-  assert.equal(
-    await stop.evaluate((node) => {
-      const id = node.getAttribute("aria-describedby")?.split(" ")[0];
-      if (id === undefined) {
-        throw new Error("Missing description ID");
-      }
-      return globalThis.document.getElementById(id)?.textContent;
-    }),
-    bothDenied,
+
+  // On a narrow desktop the table scrolls to the icons. Their full descriptions
+  // must stay inside the table even when the actions column is off screen.
+  await page.setViewportSize({ width: 800, height: 844 });
+  await row.getByRole("link", { name: "Guarded Agent", exact: true }).focus();
+  assert.ok(
+    await page.evaluate(
+      () => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth,
+    ),
+    "unavailable actions do not widen the page",
   );
-  assert.equal(await stop.isDisabled(), true);
-  assert.equal(await remove.isDisabled(), true);
+  for (const action of [stop, remove]) {
+    await expectReachableReason(page, action, bothDenied);
+    assert.equal(await page.getByRole("dialog").count(), 0);
+  }
+  assert.ok(await page.locator(".table-scroll").evaluate((node) => node.scrollLeft > 0));
+  assert.equal(await page.evaluate(() => globalThis.scrollX), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 
   // An operate grant shows after Refresh: Stop becomes available while Delete stays explained.

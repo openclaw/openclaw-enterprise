@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +122,70 @@ func TestCheckRecordedProvisioningDependency(t *testing.T) {
 			}
 			if _, err := readState(state.directory); err != nil {
 				t.Fatalf("check damaged recorded state: %v", err)
+			}
+		})
+	}
+}
+
+func TestCheckMissingRecordedStateGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		setup      func(t *testing.T, dir string)
+		incomplete bool
+	}{
+		{
+			name:  "absent state directory",
+			setup: func(*testing.T, string) {},
+		},
+		{
+			name: "empty state directory",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			incomplete: true,
+		},
+		{
+			name: "marker without state.json",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".openclaw-development"), []byte(stateMarker), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			incomplete: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "state")
+			tc.setup(t, dir)
+			t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", dir)
+			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "")
+			var out, errBuf bytes.Buffer
+			err := Check(context.Background(), Options{Repository: root, Out: &out, Err: &errBuf})
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("expected error to wrap fs.ErrNotExist, got %v", err)
+			}
+			message := err.Error()
+			if !strings.Contains(message, dir) {
+				t.Fatalf("expected error to identify state directory %q, got %v", dir, err)
+			}
+			if tc.incomplete {
+				if strings.Contains(message, "occ dev up") || strings.Contains(message, "occ dev down") {
+					t.Fatalf("neither command can recover incomplete state: %v", err)
+				}
+				if !strings.Contains(message, "OCC_DEVELOPMENT_STATE_DIRECTORY") {
+					t.Fatalf("expected guidance to check the selected state directory: %v", err)
+				}
+			} else if !strings.Contains(message, "occ dev up") {
+				t.Fatalf("missing state directory should advise startup: %v", err)
+			}
+			if out.Len() != 0 || errBuf.Len() != 0 {
+				t.Fatalf("unexpected output: out=%q err=%q", out.String(), errBuf.String())
 			}
 		})
 	}

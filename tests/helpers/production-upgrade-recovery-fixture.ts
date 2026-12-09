@@ -9,7 +9,9 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { startFakePostgres } from "./fake-postgres-server.ts";
 import { bashString, commandShim, startCommandServer } from "./fixture-command-server.ts";
+import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { listen } from "./listen.ts";
+import { createDoctorPodFixture } from "./upgrade-doctor-observations.ts";
 import { createRecoveryCommandHandler } from "./production-upgrade-recovery-commands.ts";
 import { evidenceFiles } from "./production-upgrade-recovery-evidence.ts";
 import { runPreflight, testCertificate } from "./production-upgrade-recovery-render.ts";
@@ -37,7 +39,14 @@ type FakePostgres = Awaited<ReturnType<typeof startFakePostgres>>;
 type DatabaseAnswer = NonNullable<NonNullable<Parameters<typeof startFakePostgres>[0]>["onQuery"]>;
 type PreflightDatabase = NonNullable<Parameters<typeof runPreflight>[4]>;
 
-type RecoveryNamespace = { metadata: { name: string; labels?: Record<string, string> } };
+type RecoveryNamespace = {
+  metadata: {
+    name: string;
+    labels?: Record<string, string>;
+    annotations?: Record<string, string>;
+  };
+  status?: { phase: "Active" | "Terminating" };
+};
 
 type ExecutionCluster = {
   namespaces: readonly RecoveryNamespace[];
@@ -56,7 +65,6 @@ type ChartValues = Record<string, unknown> & {
 
 type ComputeConfiguration = Record<string, unknown> & {
   network: Record<string, unknown>;
-  gatewayRouting: Record<string, unknown> & { gatewayName: string };
   runtime: Record<string, unknown>;
 };
 
@@ -76,9 +84,12 @@ type PluginDrivers = Record<string, unknown> | readonly unknown[];
 
 export type RecoveryFixtureOptions = {
   agent?: boolean;
+  agentExecutionMode?: "dedicated" | "embedded";
   release?: string;
   candidates?: boolean;
+  valuesExtension?: "json" | "yaml";
   controllerOnly?: boolean;
+  channelTransition?: boolean;
   continuity?: { before: object; after: object } | null;
   repositoryCredentials?: boolean;
   simulatePair?: boolean;
@@ -95,6 +106,7 @@ export type RecoveryFixtureOptions = {
   failBeforeHelmIntent?: boolean;
   kubernetesNamespaces?: readonly RecoveryNamespace[];
   kubernetesDenied?: boolean;
+  kubernetesNetworkPolicies?: Readonly<Record<string, readonly object[]>>;
   executionCluster?: ExecutionCluster | null;
   installationName?: string | null;
   inventoryNamespaces?: readonly unknown[] | null;
@@ -127,10 +139,12 @@ type RecoverySeed = {
   realChart: boolean;
   startupCheck: boolean;
   kubeconfig: string | null;
+  openShellTestToken: string | null;
   initActive: boolean;
 } & Pick<
   RecoveryFixtureOptions,
   | "agent"
+  | "agentExecutionMode"
   | "capabilityReplies"
   | "configurationValues"
   | "continuity"
@@ -173,12 +187,8 @@ function assertChartValues(value: unknown): asserts value is ChartValues {
 function assertChartInstallation(value: unknown): asserts value is ChartInstallation {
   const drivers = asRecord(asRecord(value)?.drivers);
   const configuration = asRecord(asRecord(drivers?.compute)?.configuration);
-  const routing = asRecord(configuration?.gatewayRouting);
   assert.ok(
-    configuration &&
-      asRecord(configuration.network) &&
-      asRecord(configuration.runtime) &&
-      typeof routing?.gatewayName === "string",
+    configuration && asRecord(configuration.network) && asRecord(configuration.runtime),
     "expected the production example Installation Compute configuration",
   );
 }
@@ -237,6 +247,7 @@ async function kubernetesApi(
   directory: string,
   namespaces: readonly RecoveryNamespace[],
   denied: boolean,
+  networkPolicies: Readonly<Record<string, readonly object[]>>,
   execution: ExecutionCluster | null,
 ) {
   const certificate = join(directory, "kubernetes-api.crt");
@@ -314,12 +325,49 @@ async function kubernetesApi(
           metadata: { name: "kube-system", uid },
         });
       } else if (url.pathname === "/api/v1/namespaces") {
-        // Only label-existence selectors, which is what Compute preflight sends.
-        const keys = (url.searchParams.get("labelSelector") ?? "").split(",").filter(Boolean);
-        const items = namespaces.filter((namespace) =>
-          keys.every((label) => label in (namespace.metadata.labels ?? {})),
+        const selectors = (url.searchParams.get("labelSelector") ?? "").split(",").filter(Boolean);
+        const items = namespaces.filter(({ metadata }) =>
+          selectors.every((selector) => {
+            const [label, value] = selector.split("=");
+            return value === undefined
+              ? label! in (metadata.labels ?? {})
+              : metadata.labels?.[label!] === value;
+          }),
         );
         reply(200, { kind: "NamespaceList", apiVersion: "v1", metadata: {}, items });
+      } else if (url.pathname.startsWith("/api/v1/namespaces/")) {
+        const namespace = namespaces.find(
+          ({ metadata }) => url.pathname === `/api/v1/namespaces/${metadata.name}`,
+        );
+        if (namespace) {
+          reply(200, { apiVersion: "v1", kind: "Namespace", ...namespace });
+        } else {
+          reply(404, { kind: "Status", apiVersion: "v1", status: "Failure", code: 404 });
+        }
+      } else if (url.pathname === "/apis/networking.k8s.io/v1") {
+        reply(200, {
+          apiVersion: "v1",
+          kind: "APIResourceList",
+          groupVersion: "networking.k8s.io/v1",
+          resources: [
+            { kind: "NetworkPolicy", name: "networkpolicies", namespaced: true, verbs: ["list"] },
+          ],
+        });
+      } else if (
+        url.pathname.startsWith("/apis/networking.k8s.io/v1/namespaces/") &&
+        url.pathname.endsWith("/networkpolicies")
+      ) {
+        const items = networkPolicies[url.pathname.split("/")[5]!];
+        if (!items) {
+          reply(403, { kind: "Status", apiVersion: "v1", status: "Failure", code: 403 });
+          return;
+        }
+        reply(200, {
+          kind: "NetworkPolicyList",
+          apiVersion: "networking.k8s.io/v1",
+          metadata: {},
+          items,
+        });
       } else {
         reply(404, { kind: "Status", apiVersion: "v1", status: "Failure", code: 404 });
       }
@@ -380,7 +428,9 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       agent = false,
       release = "oce",
       candidates = false,
+      valuesExtension = "json",
       controllerOnly = false,
+      channelTransition = false,
       continuity = null,
       repositoryCredentials = false,
       simulatePair = false,
@@ -388,6 +438,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       workerPlacement = "container",
       collector = null,
       chart = null,
+      agentExecutionMode = chart ? "dedicated" : "embedded",
       preflightResults = null,
       recoveryHooks = false,
       initializationResources,
@@ -397,6 +448,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       failBeforeHelmIntent = false,
       kubernetesNamespaces = [],
       kubernetesDenied = false,
+      kubernetesNetworkPolicies = {},
       executionCluster = null,
       installationName = "Production",
       inventoryNamespaces = null,
@@ -416,9 +468,12 @@ export function createRecoveryFixture(tools: RecoveryTools) {
     }: RecoveryFixtureOptions = {},
   ) {
     const directory = await mkdtemp(join(tmpdir(), "occ-upgrade-recovery-"));
+    const valuesFile = `values.${valuesExtension}`;
+    const candidateValuesFile = `candidate-${valuesFile}`;
     const bin = join(directory, "bin");
     await mkdir(bin);
     const commands: string[] = [];
+    const stopRequests: (readonly string[])[] = [];
     let upgradeProcess: ChildProcess | undefined;
     let interrupted = false;
     let database: (FakePostgres & PreflightDatabase) | undefined;
@@ -428,6 +483,39 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       handle: (request) => {
         const { command, args } = request;
         commands.push(command);
+        if (channelTransition && command === "occ" && args.includes("agent")) {
+          if (args.includes("revision") && args.includes("--check-retain-harness-overrides")) {
+            request.io.stdout(
+              JSON.stringify({
+                namespaceId: "ns_test",
+                agentId: "agt_test",
+                id: "rev_old",
+                canRetainHarnessOverrides: true,
+              }),
+            );
+            return request.io.exit(0);
+          }
+          if (args.includes("stop")) {
+            // End the accepted control at the real helper's guarded Stop submission.
+            stopRequests.push(args);
+            request.io.stderr("fixture reached guarded Agent Stop\n");
+            return request.io.exit(1);
+          }
+          if (args.includes("get")) {
+            request.io.stdout(
+              JSON.stringify({
+                id: "agt_test",
+                namespaceId: "ns_test",
+                name: "Mail triage",
+                status: "active",
+                configurationId: "cfg_agt_test",
+                activeRevisionId: "rev_old",
+                desiredRuntimeState: "running",
+              }),
+            );
+            return request.io.exit(0);
+          }
+        }
         if (
           (preflightFault?.mode === "interrupt" || preflightFault?.mode === "interrupt-hard") &&
           !interrupted &&
@@ -454,18 +542,27 @@ export function createRecoveryFixture(tools: RecoveryTools) {
         { mode: 0o700 },
       );
     }
-    if (failBeforeHelmIntent) {
-      // A direct wrapper keeps the caller's descriptors intact. The command
-      // server closes fd 3, which the preflight Python reads.
-      const marker = join(directory, "fail-before-helm-intent");
+    if (channelTransition || failBeforeHelmIntent) {
+      // Preserve fd 3 for preflight Python calls that the command server cannot forward.
+      // The worker Job still reads policies through the Kubernetes SDK against the fixture API.
+      const skipEnvoyProbe = channelTransition
+        ? `if [[ "$1" == scripts/setup-channel-egress && "$2" == check ]]; then
+  exit 0
+fi
+`
+        : "";
+      const marker = bashString(join(directory, "fail-before-helm-intent"));
+      const failIntentRecord = failBeforeHelmIntent
+        ? `if [[ "$1" == scripts/upgrade-helm-state.py && "$2" == record && -f ${marker} ]]; then
+  rm -f ${marker}
+  exit 9
+fi
+`
+        : "";
       await writeFile(
         join(bin, "python3"),
         `#!${shimTools.bash}
-if [[ "$1" == "scripts/upgrade-helm-state.py" && "$2" == "record" && -f ${bashString(marker)} ]]; then
-  rm -f ${bashString(marker)}
-  exit 9
-fi
-exec ${bashString(tools.realPython)} "$@"
+${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
 `,
         { mode: 0o700 },
       );
@@ -544,7 +641,9 @@ exec ${bashString(tools.realPython)} "$@"
         },
       },
     });
+    let installationKey = "installation.yaml";
     let api: Awaited<ReturnType<typeof kubernetesApi>> | null = null;
+    let openShellTestToken: string | null = null;
     if (chart) {
       // The release's example values and Installation, rendered by the real chart.
       const example = async (name: string): Promise<unknown> =>
@@ -575,11 +674,9 @@ exec ${bashString(tools.realPython)} "$@"
         directory,
         kubernetesNamespaces,
         kubernetesDenied,
+        kubernetesNetworkPolicies,
         executionCluster,
       );
-      // The example's Gateway namespace must follow this fixture's Helm release.
-      compute.gatewayRouting.gatewayNamespace = "system";
-      exampleValues.gatewayRouting.gatewayName = compute.gatewayRouting.gatewayName;
       compute.authentication = {
         mode: "kubeconfig",
         kubeconfigPath: api.kubeconfig,
@@ -588,15 +685,22 @@ exec ${bashString(tools.realPython)} "$@"
       if (executionCluster) {
         // The experimental two-cluster profile: the same kubeconfig selects the
         // execution stand-in, with documentation-range endpoint CIDRs.
-        compute.gatewayRouting.hostname = "gateway.example.test";
-        exampleValues.gatewayRouting.hostname = compute.gatewayRouting.hostname;
+        exampleValues.gatewayRouting.private = {
+          ...asRecord(exampleValues.gatewayRouting.private),
+          hostname: "gateway.example.test",
+        };
         compute.executionCluster = {
           authentication: {
             mode: "kubeconfig",
             kubeconfigPath: api.kubeconfig,
             context: "execution",
           },
-          harnessRouting: { ...compute.gatewayRouting, hostname: "harness.example.test" },
+          harnessRouting: {
+            gatewayName: "oce-agent-gateways",
+            gatewayNamespace: "system",
+            envoyNamespace: "envoy-gateway-system",
+            hostname: "harness.example.test",
+          },
           network: {
             dns: compute.network.dns,
             harnessEndpointCidrs: ["192.0.2.2/32"],
@@ -605,8 +709,28 @@ exec ${bashString(tools.realPython)} "$@"
           },
         };
       }
+      if (agent && agentExecutionMode === "dedicated" && !executionCluster) {
+        // Automatic deployments need a Sandbox. Managed OpenShell is single-cluster
+        // and owns Harness identity, so Compute must not project ServicePrincipals.
+        compute.servicePrincipalCredentials = { mode: "disabled" };
+        const { backend, drivers } = createCredentialProxyInstallationConfiguration();
+        openShellTestToken = join(directory, "openshell-test-token");
+        await writeFile(openShellTestToken, "fixture-only");
+        // The image runs as a different user. Only this synthetic file is mounted.
+        await chmod(openShellTestToken, 0o644);
+        backend[0].configuration.auth.path = openShellTestToken;
+        exampleInstallation.backend = backend;
+        exampleInstallation.drivers.sandbox = drivers.sandbox;
+        exampleInstallation.drivers.credential_proxy = drivers.credential_proxy;
+        exampleInstallation.drivers.token_service = drivers.token_service;
+      }
       // Apply case-specific changes after constructing a consistent release baseline.
-      values = JSON.stringify(chart.values ? chart.values(exampleValues) : exampleValues);
+      const chartValues = chart.values ? chart.values(exampleValues) : exampleValues;
+      const key = asRecord(chartValues.installation)?.key;
+      if (typeof key === "string") {
+        installationKey = key;
+      }
+      values = JSON.stringify(chartValues);
       installation = JSON.stringify(chart.installation(exampleInstallation));
       // Protocol-only dependency: it supplies rows, never decides identity or
       // enforces SQL. Real PostgreSQL and packaged-image qualification are separate.
@@ -639,6 +763,7 @@ exec ${bashString(tools.realPython)} "$@"
         }),
       };
     }
+    const runtimePod = createDoctorPodFixture(runtime);
     const state = {
       release,
       continuity,
@@ -646,6 +771,7 @@ exec ${bashString(tools.realPython)} "$@"
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
       kubeconfig: api?.kubeconfig ?? null,
+      openShellTestToken,
       preflightResults,
       recoveryHooks,
       initializationResources,
@@ -688,6 +814,11 @@ exec ${bashString(tools.realPython)} "$@"
       worker: 1,
       controller,
       agent,
+      agentExecutionMode,
+      ...(agent &&
+        agentExecutionMode === "dedicated" && {
+          revisionPods: [runtimePod(), runtimePod({ containerName: "agent" })],
+        }),
       workerPlacement,
       simulatePair,
       capabilityReplies,
@@ -707,7 +838,7 @@ exec ${bashString(tools.realPython)} "$@"
           annotations: { "openclaw.dev/installation-id": "ins_test", retained: "yes" },
         },
         data: {
-          "installation.yaml": Buffer.from(installation).toString("base64"),
+          [installationKey]: Buffer.from(installation).toString("base64"),
           retained: "cHJlc2VydmVk",
         },
       },
@@ -718,7 +849,7 @@ exec ${bashString(tools.realPython)} "$@"
     for (const [name, content] of Object.entries({
       kubeconfig: "cluster-config",
       key: "key",
-      "values.json": values,
+      [valuesFile]: values,
       "installation.json": installation,
     })) {
       await writeFile(join(directory, name), content, { mode: 0o600 });
@@ -738,7 +869,7 @@ exec ${bashString(tools.realPython)} "$@"
           { id: "codex-plugin", configuration: { catalogSource: "openai-curated" } },
         ];
       }
-      await writeFile(join(directory, "candidate-values.json"), JSON.stringify(candidateValues), {
+      await writeFile(join(directory, candidateValuesFile), JSON.stringify(candidateValues), {
         mode: 0o600,
       });
       await writeFile(
@@ -758,7 +889,7 @@ exec ${bashString(tools.realPython)} "$@"
       "--release",
       release,
       "--values",
-      join(directory, "values.json"),
+      join(directory, valuesFile),
       "--installation",
       join(directory, "installation.json"),
       ...(controllerOnly ? ["--controller-image", newController] : ["--runtime-image", runtime]),
@@ -767,7 +898,7 @@ exec ${bashString(tools.realPython)} "$@"
       ...(candidates
         ? [
             "--candidate-values",
-            join(directory, "candidate-values.json"),
+            join(directory, candidateValuesFile),
             "--candidate-installation",
             join(directory, "candidate-installation.json"),
           ]
@@ -797,6 +928,7 @@ exec ${bashString(tools.realPython)} "$@"
       directory,
       ...evidenceFiles(evidence),
       commands,
+      stopRequests,
       databaseSessions: database?.sessions ?? [],
       runIdentityCheck: async (
         component: "api" | "worker",
@@ -868,7 +1000,11 @@ exec ${bashString(tools.realPython)} "$@"
       executionReads: api?.executionReads ?? [],
       accessReviews: api?.reviews ?? [],
       run: (...extra: string[]) => {
-        const result = execute(script, [...args, ...extra], {
+        const entrypoint = channelTransition
+          ? join(repository, "scripts/upgrade-channel-egress")
+          : script;
+        const invocation = channelTransition ? ["run", ...args, ...extra] : [...args, ...extra];
+        const result = execute(entrypoint, invocation, {
           cwd: repository,
           env: { ...env, ...environment },
         });

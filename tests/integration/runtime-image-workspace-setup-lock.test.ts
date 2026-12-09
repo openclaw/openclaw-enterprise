@@ -10,8 +10,8 @@ import type { AgentRevision, ComputeRevisionContext } from "../../packages/contr
 import {
   createHarnessConfiguration,
   withStubbedProviderEndpoint,
-} from "../helpers/harness-configuration.mjs";
-import { cpuScaledImageTimeoutMs } from "../helpers/image-smoke-timeout.mjs";
+} from "../helpers/harness-configuration.ts";
+import { cpuScaledImageTimeoutMs } from "../helpers/image-smoke-timeout.ts";
 import { docker, runDocker } from "../helpers/runtime-image-docker.ts";
 import { image, imageTestOptions, runtimeImageModel } from "../helpers/runtime-image-startup.ts";
 
@@ -255,6 +255,7 @@ test(
         id: `rev-setup-lock-${number}-${randomUUID()}`,
         namespaceId: namespace.id,
         agentId,
+        development: true,
         revision: number,
         backendId: null,
         configurationId: `cfg-setup-lock-${randomUUID()}`,
@@ -287,7 +288,6 @@ test(
         },
       },
       harnessAuth: { method: "runtime" },
-      secretEnvironment: [],
     });
     t.after(async () => {
       const result = await driver.deleteNamespace(namespace);

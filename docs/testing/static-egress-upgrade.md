@@ -1,5 +1,9 @@
 # Qualify retained static credentials across a controller upgrade
 
+This procedure applies to the retired protected egress Driver. Use the
+[earlier checkout](https://github.com/openclaw/openclaw-enterprise/tree/b206e5f876e875be91186b0f9afd6b0134dcb260)
+to reproduce it.
+
 Use the [connected static-egress lane](static-egress.md#select-the-prepared-connected-lane)
 with an admitting controller A and the bundled retirement candidate B. Keep one
 test process, provider listener, database, Namespace and running Agent across

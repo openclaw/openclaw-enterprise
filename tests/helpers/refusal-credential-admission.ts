@@ -43,47 +43,42 @@ export const STANDING_APPROVAL_POLICY_CHANGED =
   "This Agent's standing repository approval no longer matches team policy. Remove it (this needs Agent administer on the Agent) and approve the current scope again, or deploy after an Installation administrator restores the policy.";
 // A rejected model credential for a caller whose permission answer denies the Agent update that
 // fixes it names the grant it lacks, the grants that fix it and who gives them (finding D750): the
-// failure banner, the draft's deploy line, the deployment record and the Agents list (D752). A
-// Secret-backed credential can also be replaced in place with Secret update on its Secret.
-// Deploying needs Agent deploy, and Secret operate on that Secret, unless the answer denies deploy.
+// failure banner, the draft's deploy line, the deployment record and the Agents list (D752).
+// Deploying separately needs Agent deploy, unless the answer already denies it.
 const CREDENTIAL_CHOICE_NEEDS = {
   update: "Agent update on this Agent, which your access does not include",
   configurationRead:
     "Configuration read on this Agent's Configuration, which your access does not include",
   sources:
-    "operate on each Secret and credential source this Agent and its Configuration bind, which your access does not include",
+    "operate on each Credential Source this Agent and its Configuration bind, which your access does not include",
   serviceAccount:
-    "operate on each Secret and credential source this Agent and its Configuration bind, and read on the ServiceAccount it uses for Harness authentication; your access does not include all of them",
+    "operate on each Credential Source this Agent and its Configuration bind, and read on the ServiceAccount it uses for Harness authentication; your access does not include all of them",
 };
 export interface CredentialRejectionAccess {
   gap: keyof typeof CREDENTIAL_CHOICE_NEEDS;
-  secretBacked: boolean;
   deploy?: boolean;
 }
 
 const credentialFixGrants = (
-  { secretBacked, gap, deploy }: CredentialRejectionAccess,
+  { gap, deploy }: CredentialRejectionAccess,
   then: "deploy a new version" | "deploy again",
 ): string => {
-  const choose = `another credential needs ${CREDENTIAL_CHOICE_NEEDS[gap]}.`;
-  const fix = secretBacked
-    ? `Replacing its Secret's value needs Secret update on that Secret; choosing ${choose}`
-    : `Choosing ${choose}`;
+  const fix = `Choosing another credential needs ${CREDENTIAL_CHOICE_NEEDS[gap]}.`;
   const deploying =
     deploy === false
       ? "Deploying needs Agent deploy on this Agent, which your access does not include."
       : deploy === true
-        ? `Then ${then}${secretBacked ? ", which also needs Secret operate on that Secret" : ""}.`
-        : `Then ${then}, which needs Agent deploy on this Agent${secretBacked ? " and Secret operate on that Secret" : ""}.`;
+        ? `Then ${then}.`
+        : `Then ${then}, which needs Agent deploy on this Agent.`;
   return `${fix} ${deploying} Ask an Installation administrator for whichever of these grants your access does not include.`;
 };
 export const modelCredentialRejectedAsk = (access: CredentialRejectionAccess): string =>
-  `The model provider rejected this version's credential (HTTP 401 or 403). ${credentialFixGrants(access, "deploy a new version")}`;
+  `Model authentication failed when this version started. ${credentialFixGrants(access, "deploy a new version")}`;
 export const modelCredentialRejectedReadOnly = (access: CredentialRejectionAccess): string =>
-  `The last deployment's model credential was rejected. ${credentialFixGrants(access, "deploy again")}`;
+  `Model authentication failed during a previous deployment. ${credentialFixGrants(access, "deploy again")}`;
 // The recorded failure once the Agent binds another credential than the failed version (D752).
 export const MODEL_CREDENTIAL_REJECTED_REPLACED =
-  "The model provider rejected this version's credential (HTTP 401 or 403). The Agent now uses a different credential, which the next deployment uses.";
+  "Model authentication failed when this version started. The draft's authentication settings have since changed.";
 export const SERVICE_ACCOUNT_NO_BACKEND_BINDING =
   "ChatGPT service-account authentication needs the Agent's Backend set to the Installation's ChatGPT Backend and an account credential issued there. Set the Agent's backendId, or bind a service account with an issued credential.";
 export const SERVICE_ACCOUNT_BACKEND_MISMATCH =
@@ -93,8 +88,3 @@ export const WITHDRAWAL_NO_ACTIVE_VERSION =
   "The Agent has no active version, so it has no credential withdrawals. Deploy the Agent first.";
 export const WITHDRAWAL_NOT_FOUND =
   "The Agent's active version has no withdrawal for this credential source: either the version does not use it, or no withdrawal was requested for it.";
-// Credential Gateway refusals that name the Installation setting and who changes it (D763).
-export const CREDENTIAL_GATEWAY_NOT_CONFIGURED =
-  "This Installation has no Credential Gateway, so credential sources are unavailable. An Installation administrator must select the OpenShell Credential Gateway Driver; see https://docs-enterprise.openclaw.org/reference/credential-sources/";
-export const CREDENTIAL_SOURCE_DRIVER_CHANGED =
-  "The selected Credential Gateway Driver did not register this credential source. Bind a replacement registered through the selected driver. To update or delete this source, an Installation administrator must first re-select the driver that registered it.";

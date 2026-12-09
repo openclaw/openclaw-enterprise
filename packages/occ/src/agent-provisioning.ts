@@ -1,26 +1,30 @@
 import type {
+  AgentNetworkProxy,
   HarnessAuthBinding,
   HarnessExecutionMode,
   InitialWorkspaceFiles,
   OpenClawConfigurationDocument,
   PluginDesiredState,
   PluginApprovers,
-  RepositoryBindingRequest,
   RepositoryAccess,
   SecretBindings,
 } from "@openclaw-enterprise/contracts";
 import {
   normalizeHarnessAuthBinding,
+  normalizeAgentNetworkProxy,
   normalizeInitialWorkspaceFiles,
   normalizeSecretBindings,
   normalizeWorkspaceDefaultsId,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import { ScopeViolationError, SecretBindingValidationError } from "./errors.ts";
-import type { AgentProvisioningRecord } from "./state/agent-provisioning.ts";
-import type { ControllerWork } from "./state/controller-work.ts";
-import { controllerWorkLeaseActive } from "./state/controller-work.ts";
+import {
+  ResourceStateConflictError,
+  ScopeViolationError,
+  SecretBindingValidationError,
+} from "./errors.ts";
+import type { AgentProvisioningRecord } from "./ports/agent-provisioning.ts";
+import { controllerWorkLeaseActive, type ControllerWork } from "./controller-work.ts";
 
 export type AgentProvisioningStatus = "queued" | "running" | "failed" | "succeeded";
 
@@ -31,6 +35,7 @@ export interface AgentProvisioningConfigurationInput {
 }
 
 export interface ProvisionAgentInput {
+  readonly development?: boolean;
   readonly requestId: string;
   readonly namespaceId: string;
   readonly name: string;
@@ -41,9 +46,9 @@ export interface ProvisionAgentInput {
   readonly harnessAuth?: HarnessAuthBinding | null;
   readonly executionMode?: HarnessExecutionMode;
   readonly gatewayManagedMode?: boolean;
+  readonly networkProxy?: AgentNetworkProxy;
   readonly plugins?: PluginDesiredState;
   readonly pluginApprovers?: PluginApprovers;
-  readonly repositoryBindings?: readonly RepositoryBindingRequest[];
   readonly repositoryAccess?: RepositoryAccess;
 }
 
@@ -292,4 +297,69 @@ export function canonicalProvisioningJson(input: unknown): string {
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([key, value]) => `${JSON.stringify(key)}:${canonicalProvisioningJson(value)}`)
     .join(",")}}`;
+}
+
+export function validExecutionMode(value: unknown): value is HarnessExecutionMode {
+  return value === "embedded" || value === "dedicated";
+}
+
+export function normalizeGatewayManagedMode(value: unknown, defaultValue?: boolean): boolean {
+  const mode = value === undefined ? defaultValue : value;
+  if (typeof mode !== "boolean") {
+    throw new ScopeViolationError("The Agent Gateway managed mode must be a boolean.");
+  }
+  return mode;
+}
+
+export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>): {
+  readonly configuration: AgentProvisioningConfigurationInput;
+  readonly harnessAuth: HarnessAuthBinding | null;
+  readonly executionMode: HarnessExecutionMode;
+  readonly development: boolean;
+  readonly gatewayManagedMode: boolean;
+  readonly networkProxy?: AgentNetworkProxy;
+} {
+  const plan = asRecord(record.plan);
+  let configuration: AgentProvisioningConfigurationInput;
+  try {
+    configuration = normalizeProvisioningConfiguration(plan?.configuration);
+  } catch (error) {
+    // A stored plan that no longer validates is not the caller's invalid request.
+    if (error instanceof SecretBindingValidationError) {
+      throw new ResourceStateConflictError(
+        "The accepted Configuration bindings are no longer valid. Select Credential Sources instead. Submit a new Agent provisioning request.",
+      );
+    }
+    throw error;
+  }
+  const executionMode = plan?.executionMode;
+  if (!validExecutionMode(executionMode)) {
+    throw new ScopeViolationError("The provisioning execution mode is invalid.");
+  }
+  let networkProxy: Readonly<AgentNetworkProxy> | undefined;
+  if (plan?.networkProxy !== undefined) {
+    try {
+      networkProxy = normalizeAgentNetworkProxy(plan.networkProxy);
+    } catch {
+      throw new ResourceStateConflictError(
+        "The accepted provisioning plan's Network proxy is no longer valid. Submit a new Agent provisioning request.",
+      );
+    }
+  }
+  let harnessAuth: HarnessAuthBinding | null;
+  try {
+    harnessAuth = normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null);
+  } catch {
+    throw new ResourceStateConflictError(
+      "The accepted Harness authentication is no longer valid. Submit a new Agent provisioning request with a Credential Source.",
+    );
+  }
+  return {
+    configuration,
+    harnessAuth,
+    executionMode,
+    development: plan?.development === true,
+    gatewayManagedMode: normalizeGatewayManagedMode(plan?.gatewayManagedMode, true),
+    ...(networkProxy === undefined ? {} : { networkProxy }),
+  };
 }

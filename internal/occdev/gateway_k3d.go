@@ -27,14 +27,8 @@ const (
 	developmentEnvoyNamespace   = "envoy-gateway-system"
 )
 
-type developmentRoutingEndpoint struct {
-	gatewayNamespace string
-	hostname         string
-	endpointPort     int
-}
-
 type composeDevelopmentRouting struct {
-	endpoint          developmentRoutingEndpoint
+	endpointPort      int
 	podCIDR           string
 	trustedProxyCIDRs []string
 	reference         string
@@ -152,28 +146,100 @@ func developmentCRDEstablished(data []byte) (bool, error) {
 	return false, nil
 }
 
+var transientKubectlCRDErrorFragments = []string{
+	"unable to connect to the server",
+	"was refused",
+	"connection refused",
+	"connection reset by peer",
+	"broken pipe",
+	": eof",
+	"unexpected eof",
+	"i/o timeout",
+	"tls handshake timeout",
+	"client.timeout",
+	"http2: client connection lost",
+	"context deadline exceeded",
+	"serviceunavailable",
+	"currently unable to handle the request",
+	"toomanyrequests",
+	"apiserver not ready",
+	"server could not find the requested resource",
+	"error from server (timeout)",
+	"request did not complete within requested timeout",
+	"error from server (internalerror)",
+	"etcdserver:",
+}
+
+func isTransientKubectlCRDError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	for _, fragment := range transientKubectlCRDErrorFragments {
+		if strings.Contains(lower, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
+type boundedBuffer struct {
+	limit int
+	buf   bytes.Buffer
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - b.buf.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			b.buf.Write(p[:remaining])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
 func (r *runner) waitDevelopmentCRDEstablished(
 	ctx context.Context,
 	name string,
 	timeout time.Duration,
 ) error {
-	return poll(ctx, timeout, func(ctx context.Context) (bool, error) {
-		data, err := r.output(ctx, "kubectl", "get", "crd", name, "--ignore-not-found", "-o", "json")
+	args := []string{"get", "crd", name, "--ignore-not-found", "-o", "json"}
+	var lastErr error
+	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
+		cmd := r.command(ctx, "kubectl", args...)
+		stderr := &boundedBuffer{limit: 4096}
+		cmd.Stderr = stderr
+		started := time.Now()
+		data, err := cmd.Output()
+		r.commandTiming("kubectl", args, started, err)
 		if err != nil {
-			return false, err
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			wrapped := fmt.Errorf("kubectl %s failed: %w", strings.Join(args, " "), err)
+			if isTransientKubectlCRDError(stderr.buf.String()) {
+				lastErr = wrapped
+				return false, nil
+			}
+			return false, wrapped
 		}
-		if len(bytes.TrimSpace(data)) == 0 {
+		lastErr = nil
+		data = bytes.TrimSpace(data)
+		if len(data) == 0 {
 			return false, nil
 		}
 		return developmentCRDEstablished(data)
 	})
+	if err != nil && lastErr != nil && ctx.Err() == nil {
+		return fmt.Errorf("%w (last error: %v)", err, lastErr)
+	}
+	return err
 }
 
 // K3s installs its Gateway API CRDs asynchronously through its bundled add-on.
 // Their objects and Established conditions can appear in separate observations.
 func (r *runner) waitDevelopmentGatewayAPICRDs(ctx context.Context, timeout time.Duration) (result error) {
 	defer func() {
-		if result == nil {
+		if result == nil || ctx.Err() != nil {
 			return
 		}
 		diagnosticCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
@@ -183,8 +249,16 @@ func (r *runner) waitDevelopmentGatewayAPICRDs(ctx context.Context, timeout time
 		_ = r.run(diagnosticCtx, "kubectl", "-n", "kube-system", "get", "jobs,pods", "-o", "wide")
 		_ = r.run(diagnosticCtx, "kubectl", "-n", "kube-system", "describe", "pods", "-l", "job-name=helm-install-traefik-crd")
 	}()
+	deadline := time.Now().Add(timeout)
 	for _, crd := range []string{"gatewayclasses.gateway.networking.k8s.io", "gateways.gateway.networking.k8s.io", "httproutes.gateway.networking.k8s.io", "referencegrants.gateway.networking.k8s.io"} {
-		if err := r.waitDevelopmentCRDEstablished(ctx, crd, timeout); err != nil {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("wait for k3s Gateway API CRD %s to be established: %w", crd, err)
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("wait for k3s Gateway API CRD %s to be established: development readiness: %w", crd, context.DeadlineExceeded)
+		}
+		if err := r.waitDevelopmentCRDEstablished(ctx, crd, remaining); err != nil {
 			return fmt.Errorf("wait for k3s Gateway API CRD %s to be established: %w", crd, err)
 		}
 	}
@@ -264,7 +338,7 @@ func (r *runner) installDevelopmentRoutingControllers(ctx context.Context, state
 func configureDevelopmentRouting(
 	state *developmentState,
 	trustedProxyCIDRs []string,
-	endpoint developmentRoutingEndpoint,
+	compose *composeDevelopmentRouting,
 ) error {
 	path := filepath.Join(state.directory, "installation.yaml")
 	data, err := os.ReadFile(path)
@@ -293,18 +367,17 @@ func configureDevelopmentRouting(
 	}
 	delete(network, "gatewayClients")
 	network["gatewayTrustedProxyCidrs"] = append([]string(nil), trustedProxyCIDRs...)
-	routing := map[string]any{
-		"gatewayName":      developmentGatewayName,
-		"gatewayNamespace": endpoint.gatewayNamespace,
-		"envoyNamespace":   developmentEnvoyNamespace,
+	// Helm injects routing into its controllers. Compose runs them outside
+	// Helm and reaches the same private listener through the k3d NodePort.
+	if compose != nil {
+		compute["gatewayRouting"] = map[string]any{
+			"gatewayName":      developmentGatewayName,
+			"gatewayNamespace": developmentGatewayNamespace,
+			"envoyNamespace":   developmentEnvoyNamespace,
+			"hostname":         compose.nodeContainer,
+			"endpointPort":     compose.endpointPort,
+		}
 	}
-	if endpoint.hostname != "" {
-		routing["hostname"] = endpoint.hostname
-	}
-	if endpoint.endpointPort != 0 {
-		routing["endpointPort"] = endpoint.endpointPort
-	}
-	compute["gatewayRouting"] = routing
 	data, err = yaml.Marshal(installation)
 	if err != nil {
 		return err
@@ -408,7 +481,7 @@ func (r *runner) composeServiceAddress(
 	state *developmentState,
 	service string,
 ) (string, error) {
-	id, err := r.composeOutput(ctx, state, "ps", "--all", "-q", service)
+	id, err := r.composeServiceID(ctx, state, service)
 	if err != nil {
 		return "", err
 	}
@@ -446,10 +519,12 @@ func composeDevelopmentRoutingValues(
 			"enabled":          true,
 			"gatewayClassName": "eg",
 			"gatewayName":      developmentGatewayName,
-			"hostname":         routing.endpoint.hostname,
 			"serviceType":      "NodePort",
-			"apiKeySecretName": "occ-private-gateway-key",
-			"remoteNodeCidrs":  remoteNodeCIDRs,
+			"private": map[string]any{
+				"hostname":         routing.nodeContainer,
+				"apiKeySecretName": "occ-private-gateway-key",
+				"remoteNodeCidrs":  remoteNodeCIDRs,
+			},
 		},
 	}
 }
@@ -584,10 +659,6 @@ func (r *runner) prepareComposeDevelopmentRouting(
 		return nil, err
 	}
 	routing := &composeDevelopmentRouting{
-		endpoint: developmentRoutingEndpoint{
-			gatewayNamespace: developmentGatewayNamespace,
-			hostname:         nodeContainer,
-		},
 		podCIDR:       podCIDR,
 		reference:     reference,
 		postgresCIDR:  postgresAddress + "/32",
@@ -601,7 +672,7 @@ func (r *runner) prepareComposeDevelopmentRouting(
 	if err != nil {
 		return nil, err
 	}
-	routing.endpoint.endpointPort, err = r.composeGatewayNodePort(ctx)
+	routing.endpointPort, err = r.composeGatewayNodePort(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -627,6 +698,10 @@ func (r *runner) finalizeComposeDevelopmentRouting(
 	}
 	remote := []string{controller + "/32", worker + "/32", routing.nodeCIDR}
 	if err := r.applyComposeDevelopmentRouting(ctx, state, routing, remote, "gateway-routing"); err != nil {
+		return err
+	}
+	items := developmentManagedSupervisorPolicies(openShellGatewayNamespace, developmentGatewayNamespace, "", remote)
+	if err := r.writeAndApply(ctx, state, "managed-openshell-connectivity", map[string]any{"apiVersion": "v1", "kind": "List", "items": items}); err != nil {
 		return err
 	}
 	trustedProxyCIDRs, err := r.waitDevelopmentRouting(ctx, developmentGatewayNamespace, routing.podCIDR, timeout)

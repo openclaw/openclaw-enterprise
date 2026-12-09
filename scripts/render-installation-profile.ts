@@ -1,8 +1,12 @@
 /// <reference lib="es2024.string" />
-import type { ChannelEgressOptions } from "../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
+import type {
+  ChannelEgressOptions,
+  ChannelUpstreamProxyEndpoint,
+} from "../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
+import { proxyAddressForbidden } from "../apps/controller/src/drivers/compute/kubernetes/channel-proxy-address.ts";
+import { normalizeAgentNetworkProxy } from "../packages/contracts/src/agent-network-proxy.ts";
 import { oidcEnrollmentPolicy } from "../apps/controller/src/auth/oidc-enrollment.ts";
 import { createHash } from "node:crypto";
-import dns from "node:dns/promises";
 import { statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -21,7 +25,7 @@ import {
   openAiBaseUrlSpellingMessage,
 } from "../apps/controller/src/drivers/openai-endpoint.ts";
 import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
-import { imageReferenceProblem } from "../packages/occ/src/image-reference.ts";
+import { sha256ImageReferenceProblem } from "../packages/occ/src/image-reference.ts";
 import {
   preparedRepositoryBackend,
   preparedRepositoryInstallation,
@@ -33,7 +37,6 @@ interface SignInValues {
   clientIdKey?: string;
   clientSecretKey?: string;
   allowedDomains?: unknown[];
-  egressCidrs?: unknown[];
   issuer?: string;
   authorizationUrl?: string;
   tokenUrl?: string;
@@ -70,13 +73,11 @@ interface RepositoryValues {
   tlsSecretName?: string;
   publicCaSecretName?: string;
   serviceName?: string | undefined;
-  upstreamCidrs?: unknown[];
 }
 interface ChatGptValues {
   enabled: boolean;
   secretName: string;
   key: string;
-  providerCidr: string;
 }
 interface SecretValues {
   bootstrap: { adminEmail: string; credentials: { secretName: string } };
@@ -84,7 +85,7 @@ interface SecretValues {
   repositoryCredentials: RepositoryValues;
   backend?: { chatgpt: ChatGptValues };
   logging: { collector: { enabled: boolean } };
-  gatewayRouting: { apiKeySecretName: string };
+  gatewayRouting: { private: { apiKeySecretName: string } };
   auth: ExternalSignInValues;
 }
 interface Driver {
@@ -102,6 +103,7 @@ interface NetworkPeer {
 }
 
 interface ProfileValues extends SecretValues {
+  strandsBox?: { workerReadiness: true };
   images: { controller: string };
   installation: { name: string };
   auth: ExternalSignInValues & { baseUrl: string };
@@ -109,7 +111,6 @@ interface ProfileValues extends SecretValues {
   database: { cidrs: unknown[]; caSecretName?: string; caKey?: string; caMountPath?: string };
   api: {
     clients: { namespace: string; podLabels: InputRecord }[];
-    modelDiscoveryCidrs: unknown[];
     trustedProxy?: { preset: string; cidrs: unknown[]; clientAddressHeader?: string };
   };
   cluster: { cidrs: unknown[] };
@@ -118,7 +119,7 @@ interface ProfileValues extends SecretValues {
   gatewayRouting: {
     enabled: boolean;
     gatewayClassName: string;
-    apiKeySecretName: string;
+    private: { apiKeySecretName: string };
     envoyNamespace: string;
   };
   metrics: {
@@ -140,6 +141,7 @@ interface ResourceRequests {
   limits: { cpu: string; memory: string };
 }
 interface ComputeConfiguration {
+  stockTenantAdmission?: StockTenantAdmission;
   authentication: { mode: string };
   images: { gateway: string; agent: string; requireImmutableDigest: boolean };
   resources: {
@@ -152,11 +154,13 @@ interface ComputeConfiguration {
     gatewayPort: number;
     gatewayTrustedProxyCidrs: unknown[];
     pluginStatusProxySourceCidrs: unknown[];
+    providerHarness?: { mode: "namespace"; port: 18790 };
     repositoryCredentials?: NetworkPeer;
     publicGithubRead?: NetworkPeer & { address: string };
   };
-  gatewayRouting: { gatewayName: string; gatewayNamespace: string; envoyNamespace: string };
-  servicePrincipalCredentials: { mode: string; audience: string; expirationSeconds: number };
+  servicePrincipalCredentials:
+    | { mode: "disabled" }
+    | { mode: "projectedServiceAccountToken"; audience: string; expirationSeconds: number };
   runtime: {
     gatewayStorageClassName: string;
     nodeSelector: InputRecord;
@@ -178,7 +182,9 @@ interface RenderedInstallation {
     iam: Driver;
     compute: { id: string; configuration: ComputeConfiguration };
     secret: KubernetesDriver;
+    token_service: Driver;
     service_account?: Driver;
+    sandbox?: Driver;
   };
   repository?: ReturnType<typeof preparedRepositoryInstallation>;
 }
@@ -220,7 +226,7 @@ interface OutputFiles {
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
 const profilesDir = resolve(repoRoot, "deploy/profiles");
-const allowedProfiles = new Set(["openclaw", "codex"]);
+const allowedProfiles = new Set(["openclaw", "codex", "stock-box"]);
 const dnsSubdomain = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
 // Kubernetes Service names are DNS-1035 labels. The chart refuses any other
 // repositoryCredentials.serviceName.
@@ -243,16 +249,9 @@ const secretKeyRule = {
   validate: isKubernetesSecretKey,
   description: "a Kubernetes Secret key of at most 253 characters",
 };
-// Every image field takes a reference Kubernetes can pull, pinned to a lowercase SHA-256
-// digest. controllerImage and repository.image reach the chart; runtime.image reaches only
-// KubernetesComputeDriver (installation.yaml images.gateway and images.agent). The chart,
-// Compute and the image tools apply the same imageReferenceProblem rule.
-const digestImage = /@sha256:[a-f0-9]{64}$/;
-// Kubernetes refuses to pull a reference its parser refuses (InvalidImageName), such as one
-// with an uppercase repository path. Uppercase may appear only in the registry host (the first
-// component, when a / follows it) and in the tag.
+// Keep a field-specific diagnostic for uppercase repository paths.
 function pullableImageReference(value: string) {
-  const problem = imageReferenceProblem(value);
+  const problem = sha256ImageReferenceProblem(value);
   if (problem === "uppercase-repository") {
     return "repository path must be lowercase; Kubernetes refuses to pull an uppercase one. Only the registry host and the tag may use uppercase.";
   }
@@ -285,7 +284,7 @@ function fail(message: string): never {
 }
 
 function usage() {
-  return `Usage: node scripts/render-installation-profile.ts --profile openclaw|codex \\
+  return `Usage: node scripts/render-installation-profile.ts --profile openclaw|codex|stock-box \\
   --input <site-inputs.json> --out-dir <rendered-directory>
 
 The renderer writes values.yaml, installation.yaml, and preflight.json. Missing
@@ -1098,13 +1097,7 @@ function signInProvider(source: InputRecord, name: string, diagnostics: Errors) 
       nonempty: false,
     });
   }
-  if (source.egressCidrs !== undefined) {
-    rendered.egressCidrs = stringArray(source, [...path, "egressCidrs"], diagnostics, {
-      validate: isIpv4Cidr,
-      description: "an IPv4 CIDR with a prefix from 1 through 32",
-      nonempty: false,
-    });
-  }
+
   return rendered;
 }
 
@@ -1321,15 +1314,27 @@ function wellFormedText(value: unknown, path: string, diagnostics: Errors) {
   }
 }
 
-function buildInput(rawInput: unknown, diagnostics: Errors) {
+function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
   wellFormedText(rawInput, "", diagnostics);
   const input = record(rawInput, "input", diagnostics);
+  const isStockBox = profile === "stock-box";
   closed(
     input,
     "input",
-    ["controlPlane", "runtime", "channels", "codex", "repository", "publicGithubRead", "presets"],
+    isStockBox
+      ? ["controlPlane", "runtime", "channels", "stockBox", "presets"]
+      : [
+          "controlPlane",
+          "runtime",
+          "channels",
+          "codex",
+          "repository",
+          "publicGithubRead",
+          "presets",
+        ],
     diagnostics,
   );
+  const stockBox = isStockBox ? section(input, "stockBox", diagnostics) : undefined;
   const controlPlane = section(input, "controlPlane", diagnostics);
   const runtime = section(input, "runtime", diagnostics);
   const channels = section(input, "channels", diagnostics, false);
@@ -1343,7 +1348,12 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
     diagnostics,
   );
   const presets = section(input, "presets", diagnostics, false);
-  closed(presets, "presets", ["includeDefaults", "files"], diagnostics);
+  closed(
+    presets,
+    "presets",
+    isStockBox ? ["includeDefaults"] : ["includeDefaults", "files"],
+    diagnostics,
+  );
   closed(
     controlPlane,
     "controlPlane",
@@ -1389,13 +1399,19 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
       "nodeSelector",
       "gatewayNodeSelector",
       "transportSecretPrefix",
-      "codexSeccompProfile",
-      "modelProvider",
+      ...(isStockBox ? [] : ["codexSeccompProfile", "modelProvider"]),
     ],
     diagnostics,
   );
-  closed(channels, "channels", ["managedEgress", "excludedCidrs"], diagnostics);
-  closed(codex, "codex", ["managedServiceAccounts", "modelDiscoveryCidrs"], diagnostics);
+  closed(
+    channels,
+    "channels",
+    isStockBox
+      ? ["managedEgress"]
+      : ["managedEgress", "excludedCidrs", "upstreamProxies", "proxyTrust"],
+    diagnostics,
+  );
+  closed(codex, "codex", ["managedServiceAccounts"], diagnostics);
   closed(
     repository,
     "repository",
@@ -1411,7 +1427,6 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
       "tlsSecretName",
       "publicCaSecretName",
       "serviceName",
-      "upstreamCidrs",
     ],
     diagnostics,
   );
@@ -1438,7 +1453,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
   closed(
     google,
     "controlPlane.google",
-    ["secretName", "clientIdKey", "clientSecretKey", "allowedDomains", "egressCidrs"],
+    ["secretName", "clientIdKey", "clientSecretKey", "allowedDomains"],
     diagnostics,
   );
   const oidc = section(controlPlane, "oidc", diagnostics, false);
@@ -1456,7 +1471,6 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
       "clientSecretKey",
       "tokenAuth",
       "displayName",
-      "egressCidrs",
     ],
     diagnostics,
   );
@@ -1471,11 +1485,12 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
   closed(
     managedServiceAccounts,
     "codex.managedServiceAccounts",
-    ["workspaceId", "adminSecretName", "adminSecretKey", "providerCidr", "credentialTtlSeconds"],
+    ["workspaceId", "adminSecretName", "adminSecretKey", "credentialTtlSeconds"],
     diagnostics,
   );
 
   return {
+    stockBox,
     controlPlane,
     runtime,
     channels,
@@ -1505,16 +1520,10 @@ const signInSecretDefaults = {
   google: "occ-google-login",
   oidc: "occ-oidc-login",
 };
-// The chart's default Gateway name (openclaw.gatewayRouting.gatewayName): the profile
-// never sets gatewayRouting.gatewayName, so Compute's routing must use this exact name.
-function chartGatewayName(releaseName: string) {
-  return `${releaseName}-agent-gateways`.slice(0, 63).replace(/-$/, "");
-}
-// The Secrets the chart generates for gateway routing when gatewayRouting.tlsSecretName is
-// unset, as the profile leaves it: the leaf certificate (openclaw.gatewayRouting.tlsSecretName)
-// and the root CA (openclaw.gatewayRouting.rootSecretName, named after the hashed Gateway).
+// The profile leaves private TLS to Helm. Reserve both generated Secret names
+// so a credential cannot overwrite the leaf certificate or its root CA.
 function chartGatewaySecretNames(releaseName: string, namespace: string) {
-  const gatewayName = chartGatewayName(releaseName);
+  const gatewayName = `${releaseName}-agent-gateways`.slice(0, 63).replace(/-$/, "");
   const routeLabel = sha256Hex(`${namespace}/${gatewayName}`).slice(0, 12);
   return {
     tls: `${gatewayName}-tls`.slice(0, 63).replace(/-$/, ""),
@@ -1557,7 +1566,7 @@ function dedicatedSecrets(
         ]
       : []),
     ["controlPlane.databaseCa.secretName", values.database.caSecretName, "ca"],
-    ["controlPlane.gatewayApiKeySecretName", values.gatewayRouting.apiKeySecretName],
+    ["controlPlane.gatewayApiKeySecretName", values.gatewayRouting.private.apiKeySecretName],
     ...Object.entries(signInSecretDefaults)
       .filter(([name]) => values.auth[name as "google" | "oidc"] !== undefined)
       .map(
@@ -1664,6 +1673,184 @@ function collectorExporter(loggingCollector: InputRecord, enabled: boolean, diag
   return rendered;
 }
 
+// The renderer must run before workspace packages are installed. Keep the
+// managed name calculation in step with Kubernetes Compute's managedNamespaceName,
+// UUIDv4 for NamespaceId, and lowercase 8-4-4-4-12 hex UUID for Kubernetes UIDs.
+const stockNamespaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const stockKubeUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+interface StockTenantAdmission {
+  namespaceId: string;
+  namespaceName: string;
+  namespaceUid: string;
+  policyVersion: "v1.36";
+}
+
+function configureStockBox(
+  stock: InputRecord,
+  values: ProfileValues,
+  installation: RenderedInstallation,
+  releaseName: string,
+  namespace: string,
+  diagnostics: Diagnostics,
+) {
+  const compute = installation.drivers.compute.configuration;
+  const phase = stock.phase;
+  const common = ["phase", "companionImage", "policyVersion"];
+  if (phase !== "bootstrap" && phase !== "bound") {
+    diagnostics.errors.push("stockBox.phase must be bootstrap or bound.");
+  } else {
+    closed(
+      stock,
+      "stockBox",
+      [
+        ...common,
+        ...(phase === "bound"
+          ? ["namespaceId", "namespaceName", "namespaceUid"]
+          : ["bootstrapNamespace"]),
+      ],
+      diagnostics,
+    );
+  }
+  if (stock.policyVersion !== "v1.36") {
+    diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
+  }
+  const companionImage = asString(stock, ["stockBox", "companionImage"], diagnostics, {
+    validate: pullableImageReference,
+    description: "an immutable image reference with a SHA-256 digest",
+  });
+  if (
+    companionImage.includes("@") &&
+    compute.images.gateway.includes("@") &&
+    companionImage.split("@").at(-1) === compute.images.gateway.split("@").at(-1)
+  ) {
+    diagnostics.errors.push(
+      "stockBox.companionImage must have a different digest from runtime.image.",
+    );
+  }
+
+  const selector = compute.runtime.nodeSelector;
+  const arch = selector["kubernetes.io/arch"];
+  if ((arch !== "arm64" && arch !== "amd64") || selector["kubernetes.io/os"] !== "linux") {
+    diagnostics.errors.push(
+      "runtime.nodeSelector must select kubernetes.io/os linux and kubernetes.io/arch arm64 or amd64.",
+    );
+  }
+  // Require the selector to identify a qualified pool. Only the operator
+  // can verify that NodeRestriction is active and the nodes are qualified.
+  if (
+    !Object.keys(selector).some((key) => {
+      const prefix = key.split("/")[0];
+      return (
+        key.includes("/") &&
+        (prefix === "node-restriction.kubernetes.io" ||
+          prefix?.endsWith(".node-restriction.kubernetes.io"))
+      );
+    }) ||
+    Object.values(selector).some((value) => value === "")
+  ) {
+    diagnostics.errors.push(
+      "runtime.nodeSelector requires a protected node-restriction.kubernetes.io pool label and nonempty values.",
+    );
+  }
+
+  let target = "";
+  if (phase === "bound") {
+    const namespaceId = asString(stock, ["stockBox", "namespaceId"], diagnostics, {
+      validate: (id) => id.startsWith("ns_") && stockNamespaceUuid.test(id.slice(3)),
+      description: "an OCE Namespace ID (ns_ plus a lowercase UUIDv4)",
+    });
+    target = asString(stock, ["stockBox", "namespaceName"], diagnostics, namespaceRule);
+    if (target !== `oce-${sha256Hex(namespaceId).slice(0, 15)}`) {
+      diagnostics.errors.push(
+        "stockBox.namespaceName must match the managed name for stockBox.namespaceId.",
+      );
+    }
+    const namespaceUid = asString(stock, ["stockBox", "namespaceUid"], diagnostics, {
+      pattern: stockKubeUid,
+      description: "the live Kubernetes namespace UID (lowercase UUID)",
+    });
+    compute.stockTenantAdmission = {
+      namespaceId,
+      namespaceName: target,
+      namespaceUid,
+      policyVersion: "v1.36",
+    };
+  } else if (phase === "bootstrap") {
+    target = asString(stock, ["stockBox", "bootstrapNamespace"], diagnostics, namespaceRule);
+    if (!target.startsWith("stock-box-unused-")) {
+      diagnostics.errors.push(
+        "stockBox.bootstrapNamespace must start with stock-box-unused- and name an unused namespace.",
+      );
+    }
+  }
+  if (
+    target &&
+    [namespace, values.gatewayRouting.envoyNamespace, values.dns.namespace].includes(target)
+  ) {
+    diagnostics.errors.push("stockBox must not target the control-plane, Envoy or DNS namespace.");
+  }
+
+  values.strandsBox = { workerReadiness: true };
+  compute.images.agent = companionImage;
+  compute.network.providerHarness = { mode: "namespace", port: 18790 };
+  compute.servicePrincipalCredentials = { mode: "disabled" };
+  compute.runtime.modelProvider = {
+    protocol: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    supportsStandaloneWebSearch: false,
+  };
+  installation.drivers.sandbox = {
+    id: "strands-box-sandbox",
+    configuration: {
+      kubernetes: {
+        stockLauncher: { namespace: target },
+        seccompProfile: "oce-strands-box-v0.3.1.json",
+        nodeSelector: selector,
+        controlPlanePeer: {
+          namespace,
+          podLabels: {
+            "app.kubernetes.io/name": "openclaw-enterprise",
+            "app.kubernetes.io/instance": releaseName,
+            "app.kubernetes.io/component": "worker",
+          },
+        },
+      },
+      policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+    },
+  };
+
+  diagnostics.warnings.push(
+    "File validation only. Do not deploy an Agent or deliver credentials until the operator verifies the live tenant and admission protections.",
+  );
+  diagnostics.prerequisites.push(
+    "Verify Kubernetes 1.36, a single cluster, a qualified protected Linux node pool, stock Box node profiles and the companion built from the selected Gateway digest.",
+    "Block launches and material delivery. Verify no RuntimeClass exemption and no alternate writers. Keep the independent freeze and all effective protections on any failure or unknown outcome.",
+  );
+  if (phase === "bootstrap") {
+    diagnostics.prerequisites.push(
+      `Verify ${target} is absent. Never create or register it. Keep managed tenants Restricted.`,
+    );
+    diagnostics.nextSteps.push(
+      `Prepare ${namespace}/occ-installation-startup from installation.yaml and the database, auth and routing Secrets. Leave the bootstrap Secret name unused for occ to create.`,
+      `Run occ installation install --release ${releaseName} --chart deploy/helm/openclaw-enterprise --kube-namespace ${namespace} --values values.yaml --receipt <fresh-receipt-directory> with the reviewed kubeconfig and context.`,
+      "Verify the Installation and images. Use occ namespace list to select the empty default Namespace created at bootstrap. Once its Restricted backing Namespace exists, grant the tenant API and Worker RoleBindings before waiting for ready.",
+      "Record the OCE ID, backing name, live UID and Gateway membership. Render bound in a separate directory for the same release and images. Keep the tenant Restricted through guard installation.",
+    );
+  } else if (phase === "bound") {
+    diagnostics.prerequisites.push(
+      `Verify ${target} is the original empty managed tenant. Check the Installation, release, image digests and reviewed startup Secret transition, including any immutable Secret successor and chart reference.`,
+    );
+    diagnostics.nextSteps.push(
+      "Follow docs/guides/deploy/strands-box-installation.md: verify the authenticated Installation ID, bind the startup Secret, and prepare offline with node scripts/prepare-stock-box-transition.ts --input /private/request.json --out-dir /private/NEW.",
+      `Freeze competing writers, drain API and unbound Workers, settle managedFields ownership of all six PSA labels on ${target}, and pin enforce/audit/warn versions to v1.36 using atomic UID and resourceVersion JSON Patch tests.`,
+      "While still Restricted, install and verify both the independently controlled reserve and primary guard sets on every serving API server (Pods, scheduling, and tenant lock) via trusted audit records.",
+      "Have the pinned operator switch enforce alone to Baseline v1.36 (keeping audit and warn Restricted at v1.36), verify live stock admission and denials, and create successor-secret.json once.",
+      `Run helm upgrade ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values /private/NEW/api-values.json --wait, verify the hook, mounted Secret bytes, and zero bound Workers, then run the second upgrade with worker-values.json.`,
+      "To retire or recover, stop Agents, drain writers, restore enforce to Restricted with atomic UID/resourceVersion tests, prepare an unbind transition, and retire the tenant lock only after unbound verification.",
+    );
+  }
+}
+
 function buildRendered(
   profile: Profile,
   parsed: ReturnType<typeof buildInput>,
@@ -1702,12 +1889,10 @@ function buildRendered(
     description: NAME_RULE,
   });
   const controllerImage = asString(controlPlane, ["controlPlane", "controllerImage"], diagnostics, {
-    pattern: digestImage,
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
   const runtimeImage = asString(runtime, ["runtime", "image"], diagnostics, {
-    pattern: digestImage,
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
@@ -1776,8 +1961,83 @@ function buildRendered(
     channels,
     ["channels", "managedEgress"],
     diagnostics,
-    true,
+    profile.name !== "stock-box",
   );
+  if (profile.name === "stock-box" && managedEgressEnabled) {
+    diagnostics.errors.push("channels.managedEgress must be disabled for stock-box.");
+  }
+  const exclusions = managedEgressEnabled
+    ? (stringArray(channels, ["channels", "excludedCidrs"], diagnostics, {
+        validate: isCidr,
+        description: "a canonical installation network CIDR",
+      }) as string[])
+    : [];
+  const upstreamProxies: ChannelUpstreamProxyEndpoint[] = [];
+  if (channels.upstreamProxies !== undefined) {
+    if (!Array.isArray(channels.upstreamProxies) || channels.upstreamProxies.length > 32) {
+      diagnostics.errors.push("channels.upstreamProxies must contain at most 32 endpoints.");
+    } else {
+      for (const [index, raw] of channels.upstreamProxies.entries()) {
+        const path = `channels.upstreamProxies[${index}]`;
+        const endpoint = record(raw, path, diagnostics);
+        closed(endpoint, path, ["url", "addresses"], diagnostics);
+        let url = "";
+        try {
+          url = normalizeAgentNetworkProxy({ url: endpoint.url }).url;
+        } catch {
+          diagnostics.errors.push(
+            `${path}.url must be an HTTP or HTTPS endpoint without credentials.`,
+          );
+        }
+        const addresses = stringArray(
+          endpoint,
+          ["channels", `upstreamProxies[${index}]`, "addresses"],
+          diagnostics,
+          {
+            validate: (value) => {
+              const address = value.endsWith("/32") ? value.slice(0, -3) : "";
+              return isIP(address) === 4 && !proxyAddressForbidden(address, exclusions);
+            },
+            description: "an approved IPv4 /32 outside metadata and cluster infrastructure ranges",
+          },
+        ) as string[];
+        if (addresses.length > 16 || new Set(addresses).size !== addresses.length) {
+          diagnostics.errors.push(
+            `${path}.addresses must contain 1 to 16 unique IPv4 /32 addresses.`,
+          );
+        }
+        if (upstreamProxies.some((entry) => entry.url === url)) {
+          diagnostics.errors.push(`${path}.url must be unique.`);
+        }
+        upstreamProxies.push({ url, addresses });
+      }
+    }
+  }
+  let proxyTrust: ChannelEgressOptions["proxyTrust"];
+  if (channels.proxyTrust !== undefined) {
+    const trust = record(channels.proxyTrust, "channels.proxyTrust", diagnostics);
+    closed(trust, "channels.proxyTrust", ["caSecretName", "caKey"], diagnostics);
+    proxyTrust = {
+      caSecretName: asString(
+        trust,
+        ["channels", "proxyTrust", "caSecretName"],
+        diagnostics,
+        namespaceRule,
+      ),
+      caKey: asString(trust, ["channels", "proxyTrust", "caKey"], diagnostics, {
+        pattern: /^[-._A-Za-z0-9]+$/,
+        description: "a Kubernetes Secret key",
+      }),
+    };
+  }
+  if (
+    (!managedEgressEnabled || upstreamProxies.length === 0) &&
+    (upstreamProxies.length > 0 || proxyTrust !== undefined)
+  ) {
+    diagnostics.errors.push(
+      "Channel proxy inputs require managed egress and at least one upstream endpoint.",
+    );
+  }
   const channelEgress: ChannelEgressOptions | undefined = managedEgressEnabled
     ? {
         gatewayName: "openclaw-channel-egress",
@@ -1788,10 +2048,9 @@ function buildRendered(
         listenerPortEnd: 10062,
         occListenerPort: 10000,
         inspectionPort: 19004,
-        excludedCidrs: stringArray(channels, ["channels", "excludedCidrs"], diagnostics, {
-          validate: isCidr,
-          description: "a canonical installation network CIDR",
-        }) as string[],
+        excludedCidrs: exclusions,
+        ...(upstreamProxies.length === 0 ? {} : { upstreamProxies }),
+        ...(proxyTrust === undefined ? {} : { proxyTrust }),
       }
     : undefined;
   if (profile.name === "openclaw" && Object.keys(codex).length > 0) {
@@ -1951,14 +2210,6 @@ function buildRendered(
     },
     api: {
       clients: clientSelectors(controlPlane, diagnostics),
-      modelDiscoveryCidrs:
-        profile.name === "codex" && codex.modelDiscoveryCidrs !== undefined
-          ? stringArray(codex, ["codex", "modelDiscoveryCidrs"], diagnostics, {
-              validate: (value) => isIpv4Cidr(value, 32),
-              description: "an IPv4 /32 CIDR",
-              nonempty: false,
-            })
-          : [],
       ...(controlPlane.trustedProxy === undefined
         ? {}
         : { trustedProxy: renderTrustedProxy(trustedProxy, diagnostics) }),
@@ -1989,12 +2240,14 @@ function buildRendered(
         diagnostics,
         resourceNameRule,
       ),
-      apiKeySecretName: asString(
-        controlPlane,
-        ["controlPlane", "gatewayApiKeySecretName"],
-        diagnostics,
-        resourceNameRule,
-      ),
+      private: {
+        apiKeySecretName: asString(
+          controlPlane,
+          ["controlPlane", "gatewayApiKeySecretName"],
+          diagnostics,
+          resourceNameRule,
+        ),
+      },
       envoyNamespace,
     },
     metrics: {
@@ -2043,9 +2296,7 @@ function buildRendered(
   };
 
   const installation: RenderedInstallation = {
-    occ: {
-      cluster: clusterName,
-    },
+    occ: { cluster: clusterName },
     ...(observabilityUrl === undefined ? {} : { observability: { url: observabilityUrl } }),
     backend: [],
     presets: {
@@ -2100,7 +2351,7 @@ function buildRendered(
               limits: { cpu: "4", memory: "6Gi" },
             },
             namespace: {
-              quota: { pods: "10" },
+              quota: { pods: "20" },
               containerDefaults: {
                 requests: { cpu: "100m", memory: "128Mi" },
                 limits: { cpu: "4", memory: "2Gi" },
@@ -2124,11 +2375,6 @@ function buildRendered(
               diagnostics,
               { warnWide: true },
             ),
-          },
-          gatewayRouting: {
-            gatewayName: chartGatewayName(releaseName),
-            gatewayNamespace: namespace,
-            envoyNamespace,
           },
           servicePrincipalCredentials: {
             mode: "projectedServiceAccountToken",
@@ -2173,6 +2419,7 @@ function buildRendered(
           authentication: { mode: "inCluster" },
         },
       },
+      token_service: { id: "occ", configuration: {} },
     },
   };
 
@@ -2195,12 +2442,6 @@ function buildRendered(
               diagnostics,
               secretKeyRule,
             ) ?? "admin-key",
-          providerCidr: asString(
-            managedServiceAccounts,
-            ["codex", "managedServiceAccounts", "providerCidr"],
-            diagnostics,
-            { validate: (value) => isIpv4Cidr(value, 32), description: "an IPv4 /32 CIDR" },
-          ),
         },
       };
       installation.backend.push({
@@ -2254,7 +2495,6 @@ function buildRendered(
         resourceNameRule,
       ),
       image: asString(repository, ["repository", "image"], diagnostics, {
-        pattern: digestImage,
         validate: pullableImageReference,
         description: "an immutable image reference with a SHA-256 digest",
       }),
@@ -2297,10 +2537,6 @@ function buildRendered(
       serviceName: optionalString(repository, ["repository", "serviceName"], diagnostics, {
         validate: (value) => value.length <= 63 && dns1035Label.test(value),
         description: "a Kubernetes Service DNS-1035 label of at most 63 characters",
-      }),
-      upstreamCidrs: stringArray(repository, ["repository", "upstreamCidrs"], diagnostics, {
-        validate: isIpv4Cidr,
-        description: "an IPv4 CIDR",
       }),
     } satisfies RepositoryValues;
     values.repositoryCredentials = credentials;
@@ -2386,11 +2622,11 @@ function buildRendered(
       );
     }
     diagnostics.prerequisites.push(
-      "Hosted discovery and codex_pat runtime tokens stored later as Namespace Secrets or entered in the Console; the renderer does not create or verify those credentials.",
+      "Register a Credential Source in the Agent Namespace. Hosted discovery needs a supported account Source. Select a static Source for direct model delivery.",
     );
     if (Object.keys(managedServiceAccounts).length === 0) {
       diagnostics.warnings.push(
-        "Managed ChatGPT service-account issuance is not configured; Codex Agents must use an existing codex_pat token until backend provisioning is supplied and verified.",
+        "Managed ChatGPT service-account issuance is not configured. You can enroll an existing Codex PAT as a static Credential Source.",
       );
     } else {
       diagnostics.prerequisites.push(
@@ -2418,12 +2654,16 @@ function buildRendered(
     );
   }
 
-  diagnostics.nextSteps.push(
-    `Create or update the ${namespace}/occ-installation-startup Secret from installation.yaml.`,
-    `Precreate the ${namespace}/${values.bootstrap.credentials.secretName} Secret with admin-password and admin-service-key before installing Helm.`,
-    `Run helm upgrade --install ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values values.yaml.`,
-    "Verify authenticated OCC access with the retained service key after initialization.",
-  );
+  if (parsed.stockBox !== undefined) {
+    configureStockBox(parsed.stockBox, values, installation, releaseName, namespace, diagnostics);
+  } else {
+    diagnostics.nextSteps.push(
+      `Create or update the ${namespace}/occ-installation-startup Secret from installation.yaml.`,
+      `Precreate the ${namespace}/${values.bootstrap.credentials.secretName} Secret with admin-password and admin-service-key before installing Helm.`,
+      `Run helm upgrade --install ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values values.yaml.`,
+      "Verify authenticated OCC access with the retained service key after initialization.",
+    );
+  }
 
   const backendIds = new Set();
   for (const backend of installation.backend) {
@@ -2449,56 +2689,6 @@ function buildRendered(
     },
     installation,
   };
-}
-
-async function resolveHostedDiscoveryCidrs(
-  profile: Profile,
-  parsed: ReturnType<typeof buildInput>,
-  values: ReturnType<typeof buildRendered>["values"],
-  diagnostics: Diagnostics,
-) {
-  const hostedDiscovery = profile.installation.drivers.plugin.some(
-    (entry) =>
-      entry.id === "codex-plugin" && (entry.configuration?.catalogSource ?? "hosted") === "hosted",
-  );
-  if (!hostedDiscovery) {
-    return;
-  }
-  const hosts = ["auth.openai.com", "chatgpt.com"];
-  diagnostics.prerequisites.push(
-    "Verify API Pods can reach auth.openai.com and chatgpt.com on HTTPS using their actual DNS and translated destinations before testing hosted discovery in the Console.",
-  );
-  if (parsed.codex.modelDiscoveryCidrs !== undefined) {
-    if (values.api.modelDiscoveryCidrs.length === 0) {
-      diagnostics.warnings.push(
-        "codex.modelDiscoveryCidrs is explicitly empty: supply external API HTTPS policy for auth.openai.com and chatgpt.com; Helm grants no discovery egress.",
-      );
-    }
-    return;
-  }
-  // Independent resolvers ignore process-level DNS settings unless copied. Keep
-  // those settings while bounding queries; explicit operator CIDRs stay offline.
-  const resolver = new dns.Resolver({ timeout: 1500, tries: 1 });
-  resolver.setServers(dns.getServers());
-  const answers = await Promise.allSettled(hosts.map((host) => resolver.resolve4(host)));
-  const addresses: string[] = [];
-  answers.forEach((answer, index) => {
-    if (answer.status === "rejected") {
-      diagnostics.errors.push(
-        `Hosted Codex discovery could not resolve IPv4 addresses for ${hosts[index]}. Rerender with DNS access or supply codex.modelDiscoveryCidrs with reviewed IPv4 /32 destinations.`,
-      );
-    } else {
-      addresses.push(...answer.value);
-    }
-  });
-  if (diagnostics.errors.length === 0) {
-    values.api.modelDiscoveryCidrs = [...new Set(addresses)]
-      .sort()
-      .map((address) => `${address}/32`);
-    diagnostics.warnings.push(
-      "Hosted discovery egress is a DNS snapshot from the renderer host. Verify it matches API Pod destinations, and rerender then upgrade Helm when addresses change.",
-    );
-  }
 }
 
 async function writePreflight(
@@ -2536,7 +2726,7 @@ function sameProfileFile(input: string, output: string) {
 // It never writes to stdout or stderr or exits; a refusal without a preflight rejects.
 export async function renderInstallationProfile(args: RenderArguments) {
   if (!allowedProfiles.has(args.profile!)) {
-    fail("--profile must be one of: openclaw, codex.");
+    fail("--profile must be one of: openclaw, codex, stock-box.");
   }
   if (args.input === undefined) {
     fail("--input is required.");
@@ -2564,12 +2754,8 @@ export async function renderInstallationProfile(args: RenderArguments) {
     readProfile(args.profile!),
     readJson(resolve(args.input), "input"),
   ]);
-  const parsed = buildInput(rawInput, diagnostics);
+  const parsed = buildInput(rawInput, diagnostics, profile.name);
   const { values, installation } = buildRendered(profile, parsed, diagnostics);
-
-  if (diagnostics.errors.length === 0) {
-    await resolveHostedDiscoveryCidrs(profile, parsed, values, diagnostics);
-  }
 
   if (diagnostics.errors.length === 0) {
     const installationYaml = renderYaml(installation);

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
-import { getJob, getSteps, parseWorkflow } from "./ci-prepare-inputs.ts";
+import { getJob, getSteps, parseActionSteps, parseWorkflow } from "./ci-prepare-inputs.ts";
 
 const matrixJobs = ["local-installation", "qa", "openshell"] as const;
 type EventName = "pull_request" | "push" | "schedule" | "workflow_dispatch";
@@ -23,6 +23,7 @@ function evaluate(expression: unknown, context: object): unknown {
       // Actions label comparisons ignore case.
       contains: (list: string[], value: string) =>
         list.some((entry) => entry.toLowerCase() === value.toLowerCase()),
+      always: () => true,
       format: (text: string, value: string) => text.replace("{0}", value),
       fromJSON: JSON.parse,
       ...context,
@@ -36,6 +37,16 @@ function bash(script: string, cwd: string, overrides: NodeJS.ProcessEnv) {
   return spawnSync("bash", args, { cwd, encoding: "utf8", env });
 }
 
+function parseOutputs(output: string) {
+  const stepOutputs: Record<string, string> = {};
+  for (const entry of output.trimEnd().split("\n")) {
+    const at = entry.indexOf("=");
+    assert.ok(at > 0, "Expected name=value in GITHUB_OUTPUT");
+    stepOutputs[entry.slice(0, at)] = entry.slice(at + 1);
+  }
+  return stepOutputs;
+}
+
 function qaRow(
   installation: "compose" | "kubernetes",
   preset: "Codex" | "OpenClaw",
@@ -46,14 +57,14 @@ function qaRow(
 }
 const fullQa = [
   qaRow("compose", "Codex", "console-secrets,agent-audit,http-chat", false),
-  qaRow("kubernetes", "Codex", "console-secrets,http-chat", false),
+  qaRow("kubernetes", "Codex", "console-secrets,http-chat,gateway-startup-credentials", false),
   qaRow("kubernetes", "OpenClaw", "http-chat", true),
   qaRow("compose", "OpenClaw", "http-chat", true),
 ];
 
 const manifestDirectory = "scripts/ci/test-suites";
 
-function parseManifest(text: string): { files: { path: string }[] } {
+function parseManifest(text: string): { files: { path: string; expectedTests?: unknown }[] } {
   const value: unknown = JSON.parse(text);
   const manifest = asRecord(value);
   const files = manifest?.files;
@@ -79,18 +90,20 @@ async function createPrMerge(repo: string, root: string) {
   git(source, "config", "user.email", "fixture@example.invalid");
 
   await mkdir(join(source, manifestDirectory), { recursive: true });
-  async function copyManifest(lane: "dev-up-k3d" | "openshell") {
+  async function copyManifest(lane: string) {
     const path = join(manifestDirectory, lane + ".json");
     const text = await readFile(join(repo, path), "utf8");
     await writeFile(join(source, path), text);
-    const manifest = parseManifest(text);
-    return manifest.files.map(({ path }) => path);
+    return parseManifest(text).files;
   }
+  const openshellFiles = await copyManifest("openshell");
   const full = {
-    "local-installation": await copyManifest("dev-up-k3d"),
+    "local-installation": (await copyManifest("dev-up-k3d")).map(({ path }) => path),
     qa: fullQa,
-    openshell: await copyManifest("openshell"),
+    openshell: openshellFiles.map(({ path }) => path),
   };
+  await copyManifest("gateway-routing");
+  await copyManifest("qa-matrix");
   git(source, "add", ".");
   git(source, "commit", "-m", "base");
   git(source, "checkout", "-b", "feature");
@@ -127,7 +140,7 @@ async function createPrMerge(repo: string, root: string) {
   for (const parent of [base, head]) {
     assert.notEqual(spawnSync("git", ["cat-file", "-e", parent], { cwd: checkout }).status, 0);
   }
-  return { checkout, base, head, sha, full };
+  return { checkout, base, head, sha, full, openshellFiles };
 }
 
 export function registerAdvisoryCases(repo: string) {
@@ -141,6 +154,73 @@ export function registerAdvisoryCases(repo: string) {
     assert.ok(selected && ordinary);
     return { workflow, selected, ordinary };
   }
+  test("advisory image preparation uses Buildx cache only for Docker QA", async (t) => {
+    const { workflow } = await loadAdvisoryWorkflow();
+    const action = parseActionSteps(
+      await readFile(join(repo, ".github/actions/run-ci-lane/action.yml"), "utf8"),
+    );
+    const mode = action.find(({ id }) => id === "image-mode");
+    const builder = action.find(({ id }) => id === "builder");
+    const cache = action.find(({ id }) => id === "image-cache");
+    const prepare = asRecord(action.find(({ id }) => id === "prepare-lane")?.env);
+    assert.ok(mode && typeof mode.run === "string" && builder && cache && prepare);
+    const output = join(await fixture(t), "outputs");
+    for (const [job, lane, useCache] of [
+      ["podman", "dev-up-podman", false],
+      ["podman", "qa-matrix", false],
+      ["qa", "qa-matrix", true],
+    ] as const) {
+      const caller = getSteps(getJob(workflow, job)).find(
+        ({ uses }) => uses === "./.github/actions/run-ci-lane",
+      );
+      const args = asRecord(caller?.with);
+      assert.ok(args && typeof args.profile === "string");
+      const selectedLane = job === "podman" ? evaluate(args.lane, { matrix: { lane } }) : args.lane;
+      assert.equal(selectedLane, lane);
+      const inputs = {
+        lane,
+        profile: args.profile,
+        "test-file": args["test-file"] ?? "",
+        "suite-view": "default",
+        "runtime-artifact-id": "",
+      };
+      const modeEnv = asRecord(mode.env);
+      assert.ok(modeEnv);
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(modeEnv)) {
+        const resolved = evaluate(value, { inputs });
+        assert.ok(typeof resolved === "string");
+        env[key] = resolved;
+      }
+      await writeFile(output, "");
+      const selected = bash(mode.run, repo, { ...env, GITHUB_OUTPUT: output });
+      assert.equal(selected.status, 0, selected.stderr);
+      const outputs = parseOutputs(await readFile(output, "utf8"));
+      assert.equal(outputs["source-build"], String(lane === "qa-matrix"));
+      const context = {
+        inputs,
+        steps: { "image-mode": { outputs } },
+        startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+      };
+      const builds = evaluate(builder.if, context);
+      const exposes = evaluate(cache.if, context);
+      const label = job + "/" + lane;
+      assert.equal(builds, useCache, label + " Buildx");
+      assert.equal(exposes, useCache, label + " cache credentials");
+      const steps = {
+        ...context.steps,
+        builder: { outputs: { name: builds ? "qa-builder" : "" } },
+        "image-cache": { outcome: exposes ? "success" : "skipped" },
+      };
+      assert.equal(evaluate(prepare.OCC_CI_IMAGE_CACHE, { steps }), useCache ? "1" : "", label);
+      assert.equal(
+        evaluate(prepare.BUILDX_BUILDER, { steps }),
+        useCache ? "qa-builder" : "",
+        label,
+      );
+    }
+  });
+
   test("advisory labels select only requested jobs and bind focused proof to the PR merge", async (t) => {
     const { workflow, selected, ordinary } = await loadAdvisoryWorkflow();
     const eligibility = getJob(workflow, "eligibility");
@@ -148,6 +228,25 @@ export function registerAdvisoryCases(repo: string) {
     const selector = getSteps(eligibility).find(({ id }) => id === "selection")?.run;
     assert.ok(typeof selector === "string" && selector);
     const prEnv = "integration-qa-pr";
+    const gateway = getJob(workflow, "oidc-agent-chat");
+    const gatewaySteps = getSteps(gateway);
+    const gatewayAction = gatewaySteps.find(({ id }) => id === "native-browser-lane");
+    const media = gatewaySteps.find(({ name }) => name === "Retain native browser review media");
+    const mediaMissing = asRecord(media?.with)?.["if-no-files-found"];
+    const gatewayFile = asRecord(gatewayAction?.with)?.["test-file"];
+    assert.deepEqual(workflow.permissions, { contents: "read" });
+    assert.equal(eligibility.environment, undefined);
+    assert.equal(gateway.environment, prEnv);
+    assert.equal(gatewayAction?.uses, "./.github/actions/run-ci-lane");
+    assert.partialDeepStrictEqual(gatewayAction?.with, {
+      lane: "gateway-routing",
+      profile: "full",
+    });
+    const podman = getJob(workflow, "podman");
+    assert.equal(podman.needs, "eligibility");
+    assert.deepEqual(asRecord(podman.strategy)?.matrix, {
+      lane: ["dev-up-podman", "qa-matrix"],
+    });
     const local = getJob(workflow, "local-installation");
     const shard = "${{ matrix.shard }}";
     const file = "${{ matrix.file }}";
@@ -176,13 +275,19 @@ export function registerAdvisoryCases(repo: string) {
       });
     }
     const root = await fixture(t);
-    const { base, head, sha, checkout, full } = await createPrMerge(repo, root);
+    const { base, head, sha, checkout, full, openshellFiles } = await createPrMerge(repo, root);
     const event = (
       labels: readonly string[],
-      { author = "contributor", repo = "example/oce", baseSha = base } = {},
+      {
+        author = "contributor",
+        repo = "example/oce",
+        baseSha = base,
+        testFile = undefined,
+      }: { author?: string; repo?: string; baseSha?: string; testFile?: string | undefined } = {},
     ) => ({
       action: "synchronize",
       number: 7,
+      inputs: testFile === undefined ? undefined : { test_file: testFile },
       pull_request: {
         user: { login: author },
         labels: labels.map((name) => ({ name })),
@@ -238,13 +343,34 @@ export function registerAdvisoryCases(repo: string) {
         summary: await readFile(summary, "utf8"),
       };
     };
-    const keycloakOnly = {
-      "local-installation": ["tests/integration/dev-up-k3d-keycloak-real.test.ts"],
-    };
-    const openshell = ["tests/integration/local-first-agent-openshell-real.test.mjs"];
+    const keycloakFile = "tests/integration/dev-up-k3d-keycloak-real.test.ts";
+    const keycloakOnly = { "local-installation": [keycloakFile] };
+    const openshellFile = "tests/integration/local-first-agent-openshell-real.test.mjs";
+    const openshell = [openshellFile];
     const modelOnly = { qa: [qaRow("kubernetes", "OpenClaw", "model-ui", true)] };
     const keycloakModel = { ...keycloakOnly, ...modelOnly };
-    type Selection = [labels: string[], expected: Partial<typeof full>, name?: EventName];
+    const routingFile = "tests/integration/harness-topology-k3d-routing-real.test.mjs";
+    const browserFile = "tests/integration/oidc-agent-chat-k3d-real.test.ts";
+    const qaFile = "tests/integration/qa-matrix-real.test.mjs";
+    const ranked = openshellFiles
+      .map(({ path, expectedTests }) => ({
+        path,
+        count: Array.isArray(expectedTests) ? expectedTests.length : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+    const largest = ranked[0]?.path;
+    const first = full.openshell[0];
+    assert.ok(first && largest);
+    const scheduled = { ...full, openshell: [...full.openshell] };
+    scheduled.openshell[0] = largest;
+    scheduled.openshell[full.openshell.indexOf(largest)] = first;
+    type Selection = [
+      labels: string[],
+      expected: Partial<typeof full>,
+      name?: EventName,
+      input?: string,
+      gatewaySelection?: { file: string; media: boolean },
+    ];
     const cases: Selection[] = [
       [["Full-QA", model], full],
       [["QA-Keycloak-Installation", "qa-OpenClaw-model-ui"], keycloakModel],
@@ -258,31 +384,64 @@ export function registerAdvisoryCases(repo: string) {
       [[compose, keycloak, model], { openshell, ...keycloakModel }],
       [["full-qa"], full],
       [["full-qa", compose, keycloak, model], full],
-      [[], full, "schedule"],
+      [[], scheduled, "schedule"],
       [[], full, "workflow_dispatch"],
+      [[], full, "workflow_dispatch", ""],
+      [[], full, "workflow_dispatch", "all"],
+      [[], {}, "workflow_dispatch", routingFile, { file: routingFile, media: false }],
+      [[], {}, "workflow_dispatch", browserFile, { file: browserFile, media: true }],
+      [[], { openshell }, "workflow_dispatch", openshellFile],
+      [[], keycloakOnly, "workflow_dispatch", keycloakFile],
+      [[], { qa: fullQa }, "workflow_dispatch", qaFile],
+      [[], scheduled, "schedule", routingFile],
+      [[keycloak], keycloakOnly, "pull_request", routingFile],
       [[], { ...full, "local-installation": [] }, "push"],
+      [[], { ...full, "local-installation": [] }, "push", routingFile],
     ];
-    for (const [labels, expected, name = "pull_request"] of cases) {
+    for (const [labels, expected, name = "pull_request", testFile, gatewaySelection] of cases) {
       const isFull = name !== "pull_request" || labels.some((s) => s.toLowerCase() === "full-qa");
-      const payload = event(labels);
+      const payload = event(labels, { testFile });
       const ctx = context(payload, name);
       assert.equal(evaluate(eligibility.if, ctx), true);
       const result = await run(payload, name);
       assert.equal(result.status, 0, result.stderr);
-      const stepOutputs: Record<string, string> = {};
-      for (const entry of result.output.trimEnd().split("\n")) {
-        const at = entry.indexOf("=");
-        assert.ok(at > 0, "Expected name=value in GITHUB_OUTPUT");
-        stepOutputs[entry.slice(0, at)] = entry.slice(at + 1);
-      }
+      const stepOutputs = parseOutputs(result.output);
       const selection = { ...ctx, steps: { selection: { outputs: stepOutputs } } };
       const declaredOutputs = asRecord(eligibility.outputs);
       assert.ok(declaredOutputs);
       const outputs = Object.fromEntries(
-        Object.entries(declaredOutputs).map(([key, expr]) => [key, evaluate(expr, selection)]),
+        Object.entries(declaredOutputs).map(([key, expr]) => [
+          key,
+          evaluate(expr, selection) ?? "",
+        ]),
       );
       const jobContext = { ...ctx, needs: { eligibility: { outputs } } };
-      assert.equal(evaluate(getJob(workflow, "oidc-agent-chat").if, jobContext), isFull);
+      const selectedManual = name === "workflow_dispatch" && testFile && testFile !== "all";
+      const gatewayEnabled = selectedManual ? gatewaySelection !== undefined : isFull;
+      assert.equal(evaluate(gateway.if, jobContext), gatewayEnabled);
+      assert.equal(
+        evaluate(podman.if, jobContext),
+        isFull && !selectedManual,
+        [name, ...labels, testFile, "podman"].filter(Boolean).join("/"),
+      );
+      if (gatewayEnabled) {
+        assert.equal(
+          gatewayFile === undefined ? "" : evaluate(gatewayFile, jobContext),
+          gatewaySelection?.file ?? "",
+          "The selected gateway file must reach the existing lane action",
+        );
+        for (const outcome of ["success", "failure"]) {
+          const mediaContext = {
+            ...jobContext,
+            steps: { "native-browser-lane": { outcome } },
+          };
+          assert.equal(evaluate(media?.if, mediaContext), true);
+          assert.equal(
+            evaluate(mediaMissing, mediaContext),
+            outcome === "success" && gatewaySelection?.media !== false ? "error" : "warn",
+          );
+        }
+      }
       for (const group of matrixJobs) {
         const job = getJob(workflow, group);
         const label = [name, ...labels, group].join("/");
@@ -341,25 +500,109 @@ export function registerAdvisoryCases(repo: string) {
       assert.match(group, allowed ? /pr-7/ : /run-123/);
     }
     const bot = "dependabot[bot]";
+    const manual = context(event([], { testFile: routingFile }), "workflow_dispatch");
     for (const ctx of [
       context(event([])),
       context(event([keycloak], { repo: "fork/oce" })),
+      context(event(["full-qa"], { repo: "fork/oce" })),
       context(event([keycloak]), "pull_request", bot),
       context(event([keycloak], { author: bot })),
       { ...context(event([]), "push"), vars: { QA_ADVISORY_ON_PUSH: "false" } },
+      context(event([], { testFile: routingFile }), "workflow_dispatch", bot),
+      { ...manual, github: { ...manual.github, ref: "refs/heads/feature" } },
     ]) {
       assert.equal(evaluate(eligibility.if, ctx), false);
     }
-    async function assertRefused(selection: ReturnType<typeof run>, reason: string) {
+    async function assertRefused(
+      selection: ReturnType<typeof run>,
+      reason: string,
+      diagnostic?: RegExp,
+    ) {
       const result = await selection;
       assert.notEqual(result.status, 0, reason);
       assert.equal(result.output, "", reason);
+      assert.equal(result.summary, "", reason);
+      if (diagnostic) {
+        assert.match(result.stderr, diagnostic, reason);
+      }
+      return result;
+    }
+    for (const path of [
+      "tests/integration/unregistered.test.ts",
+      routingFile + " ",
+      routingFile + "\nqa=true",
+    ]) {
+      await assertRefused(
+        run(event([], { testFile: path }), "workflow_dispatch"),
+        "Invalid test_file",
+        /test_file|selected file|manifest/i,
+      );
+    }
+    await assertRefused(
+      run(event([], { testFile: routingFile }), "workflow_dispatch", {
+        GITHUB_REF: "refs/heads/feature",
+      }),
+      "Selected manual run from a branch",
+    );
+    const openshellManifest = join(checkout, manifestDirectory, "openshell.json");
+    const registeredOpenshell = await readFile(openshellManifest, "utf8");
+    try {
+      const manifest = parseManifest(registeredOpenshell);
+      // The first tied maximum trades slots with the first row; neither other row moves.
+      const [firstFile, middle, firstMax, secondMax] = full.openshell;
+      assert.ok(firstFile && middle && firstMax && secondMax);
+      await writeFile(
+        openshellManifest,
+        JSON.stringify({
+          ...manifest,
+          files: [
+            { path: firstFile },
+            { path: middle, expectedTests: ["single case"] },
+            { path: firstMax, expectedTests: ["first case", "second case"] },
+            { path: secondMax, expectedTests: ["third case", "fourth case"] },
+          ],
+        }),
+      );
+      const tied = await run(event([]), "schedule");
+      assert.equal(tied.status, 0, tied.stderr);
+      const matrix = tied.output.split("\n").find((line) => line.startsWith("openshell-matrix="));
+      assert.ok(matrix);
+      const rows = asRecord(JSON.parse(matrix.slice("openshell-matrix=".length)))?.include;
+      assert.ok(Array.isArray(rows));
+      assert.deepEqual(
+        rows.map((row: unknown) => asRecord(row)?.file),
+        [firstMax, middle, firstFile, secondMax],
+      );
+
+      manifest.files.push({ path: routingFile });
+      await writeFile(openshellManifest, JSON.stringify(manifest));
+      await assertRefused(
+        run(event([], { testFile: routingFile }), "workflow_dispatch"),
+        "Ambiguous file across advisory jobs",
+        /must match exactly one file/,
+      );
+    } finally {
+      await writeFile(openshellManifest, registeredOpenshell);
     }
     await assertRefused(
       run(event([keycloak]), "pull_request", { GITHUB_SHA: head }),
       "Wrong checkout SHA",
     );
-    await assertRefused(run(event([model], { baseSha: head })), "Wrong event base");
+    const mismatch = await assertRefused(
+      run(event([model], { baseSha: head })),
+      "Wrong event base",
+    );
+    assert.ok(
+      mismatch.stdout.includes(
+        `::error title=PR merge parent mismatch::checkout=${sha} event_base=${head} event_head=${head} parent_count=2 first_parent=${base} second_parent=${head}`,
+      ),
+    );
+    const malformed = await assertRefused(
+      run(event([model], { baseSha: "invalid\n::notice::untrusted" })),
+      "Malformed event base",
+    );
+    assert.match(malformed.stdout, /event_base=invalid /);
+    assert.doesNotMatch(malformed.stdout, /::notice::untrusted/);
     // Full selection must reject an empty manifest; focused selection requires its fixed file.
     const notKeycloak = (path: string) => !path.includes("keycloak");
     for (const [lane, labels, keep, reason] of [
@@ -394,40 +637,80 @@ export function registerAdvisoryCases(repo: string) {
       OCC_TEST_QA_OPENAI_MODEL: "${{ matrix.focused && vars.OCC_TEST_OPENAI_MODEL || '' }}",
       OCC_TEST_QA_SOURCE_SHA: "${{ matrix.focused && github.sha || 'working-tree' }}",
     });
+    const podman = getJob(workflow, "podman");
+    const podmanStep = getSteps(podman).find(
+      ({ name }) => name === "Materialize selected QA credentials",
+    );
+    assert.ok(podmanStep);
+    assert.equal(podman.environment, "integration-qa-pr");
+    assert.equal(podmanStep.if, "matrix.lane == 'qa-matrix'");
+    assert.deepEqual(podmanStep.env, openai);
+    const podmanEnv = asRecord(podman.env);
+    assert.ok(podmanEnv);
+    assert.partialDeepStrictEqual(podmanEnv, {
+      OCC_TEST_QA_CONTAINER_ENGINE: "podman",
+      OCC_TEST_QA_SANDBOX_DRIVER: "openshell",
+      OCC_TEST_QA_INSTALLATION: "compose",
+      OCC_TEST_QA_PRESET: "OpenClaw",
+      OCC_TEST_QA_SCENARIOS: "model-ui",
+      OCC_TEST_QA_OPENAI_MODEL: "${{ vars.OCC_TEST_OPENAI_MODEL }}",
+    });
     const root = await fixture(t);
     const cases = [
       ["", "model", 1],
       ["key", " ", 1],
       ["synthetic-key", "synthetic-model", 0],
     ] as const;
-    assert.ok(typeof selected.run === "string" && selected.run);
-    for (const [index, [key, model, expected]] of cases.entries()) {
-      const runRoot = join(root, String(index));
-      await mkdir(runRoot);
-      const environment = join(runRoot, "environment");
-      const result = bash(selected.run, repo, {
-        RUNNER_TEMP: runRoot,
-        GITHUB_ENV: environment,
-        OPENAI_API_KEY: key,
-        CODEX_ACCESS_TOKEN: "",
-        OCC_TEST_QA_INSTALLATION: "kubernetes",
-        OCC_TEST_QA_PRESET: "OpenClaw",
-        OCC_TEST_QA_SCENARIOS: "model-ui",
-        OCC_TEST_QA_OPENAI_MODEL: model,
-      });
-      assert.equal(result.status, expected, result.stderr);
-      if (expected === 0) {
-        const entries = (await readFile(environment, "utf8")).trim();
-        const path = /^OCC_TEST_QA_OPENAI_KEY_FILE=(.+)\nOCC_TEST_QA_ARTIFACTS=.*$/.exec(
-          entries,
-        )?.[1];
-        assert.ok(path, "Expected exactly the key-file entry followed by the artifact entry");
-        assert.equal(await readFile(path, "utf8"), key);
-        assert.equal((await stat(path)).mode & 0o777, 0o600);
-        assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
-        assert.ok(!result.stdout.includes(key));
-      } else {
-        await assert.rejects(stat(join(runRoot, "qa-matrix-credentials")), { code: "ENOENT" });
+    // Run both real credential steps. The materializer selects the matrix and validates its
+    // required inputs before it can write the key-file path to GITHUB_ENV.
+    for (const [name, step, jobEnv] of [
+      [
+        "focused",
+        selected,
+        {
+          OCC_TEST_QA_INSTALLATION: "kubernetes",
+          OCC_TEST_QA_PRESET: "OpenClaw",
+          OCC_TEST_QA_SCENARIOS: "model-ui",
+        },
+      ],
+      [
+        "podman",
+        podmanStep,
+        Object.fromEntries(
+          Object.entries(podmanEnv).map(([key, value]) => {
+            assert.ok(typeof value === "string");
+            return [key, value];
+          }),
+        ),
+      ],
+    ] as const) {
+      assert.ok(typeof step.run === "string" && step.run);
+      for (const [index, [key, model, expected]] of cases.entries()) {
+        const runRoot = join(root, name + index);
+        await mkdir(runRoot);
+        const environment = join(runRoot, "environment");
+        const result = bash(step.run, repo, {
+          ...jobEnv,
+          RUNNER_TEMP: runRoot,
+          GITHUB_ENV: environment,
+          OPENAI_API_KEY: key,
+          CODEX_ACCESS_TOKEN: "",
+          OCC_TEST_QA_OPENAI_MODEL: model,
+        });
+        assert.equal(result.status, expected, result.stderr);
+        if (expected === 0) {
+          const entries = (await readFile(environment, "utf8")).trim();
+          const path = /^OCC_TEST_QA_OPENAI_KEY_FILE=(.+)\nOCC_TEST_QA_ARTIFACTS=.*$/.exec(
+            entries,
+          )?.[1];
+          assert.ok(path, "Expected exactly the key-file entry followed by the artifact entry");
+          assert.equal(await readFile(path, "utf8"), key);
+          assert.equal((await stat(path)).mode & 0o777, 0o600);
+          assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
+          assert.ok(!result.stdout.includes(key));
+        } else {
+          await assert.rejects(stat(join(runRoot, "qa-matrix-credentials")), { code: "ENOENT" });
+        }
       }
     }
   });

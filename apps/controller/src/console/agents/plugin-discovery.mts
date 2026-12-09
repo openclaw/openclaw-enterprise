@@ -1,4 +1,8 @@
-import type { PluginCatalogEntry, PluginCatalogPage } from "@openclaw-enterprise/contracts";
+import type {
+  AgentPluginCredentialSlot,
+  PluginCatalogEntry,
+  PluginCatalogPage,
+} from "@openclaw-enterprise/contracts";
 import { type RequestOptions, requestFailure } from "../api-client.mjs";
 import {
   type CatalogDirection,
@@ -14,6 +18,7 @@ import { describeFailure, namespacePath } from "./list.mjs";
 
 export interface PluginDiscoveryContext {
   namespaceId: string;
+  installationAdmin?: boolean | null;
   // Discovery is a read-only POST. The view owner uses this flag when deciding whether to retain it.
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;
   isCurrent(): boolean;
@@ -21,30 +26,51 @@ export interface PluginDiscoveryContext {
 }
 
 type Message = string | (() => string);
+const managedAccessAdvice =
+  "Tool discovery requires Agent edit access and permission to use the selected credential. Choose Recheck access.";
+
 type CatalogRequest = { cursor?: string; q?: string } | { pluginId: string };
+type DiscoveryRetryAction = "Load plugins" | "Load tools" | "Retry tools";
+type DiscoveryEntry = CatalogEntry & { retryAfterConflict?: true | undefined };
 
 interface PluginDiscoveryOptions extends Pick<
   PluginFieldsOptions,
-  "input" | "saveHint" | "createApproverField"
+  "input" | "saveHint" | "createApproverField" | "renderAccountConnection" | "savedAgent"
 > {
   context: PluginDiscoveryContext;
   canDiscover(): boolean;
   canPrefetch?(): boolean;
+  isCheckingCapabilities?(): boolean;
   isPending(): boolean;
   unavailableMessage: Message;
   catalogPath?: string;
   // Create Agent adds the discovery credential. An existing Agent's path identifies its saved one.
   requestBody(body: CatalogRequest): unknown;
-  deniedMessage?: Message;
+  onCatalogPage?(page: PluginCatalogPage): void;
+  onCatalogRetired?(): void;
+  applyRecheckedCapabilities?(response: unknown): boolean;
+  deniedMessage: Message;
   unsupportedMessage?: string;
   availableMessage?: Message;
+}
+
+function isDiscoveryConflict(error: ReturnType<typeof requestFailure>) {
+  return error.status === 409 && error.code === "RESOURCE_CONFLICT";
+}
+
+function discoveryConflictMessage(action: DiscoveryRetryAction) {
+  return `Plugin discovery could not finish with the current setup. Choose ${action} to try again.`;
 }
 
 function discoveryError(
   error: ReturnType<typeof requestFailure>,
   deniedMessage: Message,
   unsupportedMessage: string,
+  retryAction: DiscoveryRetryAction,
 ) {
+  if (isDiscoveryConflict(error)) {
+    return withRequestId(discoveryConflictMessage(retryAction), error.requestId);
+  }
   if (error.status === 403) {
     return typeof deniedMessage === "function" ? deniedMessage() : deniedMessage;
   }
@@ -74,33 +100,51 @@ export function createPluginDiscovery({
   input,
   canDiscover,
   canPrefetch = () => false,
+  isCheckingCapabilities = () => false,
   isPending,
   unavailableMessage,
   saveHint,
   catalogPath = `${namespacePath(context.namespaceId)}/agents/plugins`,
   requestBody,
-  deniedMessage = "Plugin discovery requires Agent create permission in this Namespace. Saved selections can still be edited.",
+  onCatalogPage,
+  onCatalogRetired,
+  applyRecheckedCapabilities,
+  deniedMessage,
   unsupportedMessage = "This Installation's Plugin Driver does not offer catalog browsing. You can edit configured selections or JSON, or ask an operator to select a catalog-capable Driver.",
   availableMessage = "Load plugins available to this credential. Your plugin selections stay unchanged.",
   createApproverField,
+  renderAccountConnection,
+  savedAgent,
 }: PluginDiscoveryOptions) {
   let generation = 0;
   let prefetched = false;
+  let catalogAccountsAvailable = false;
   let searchTimer: number | undefined;
   let requests = new AbortController();
-  let catalog: Pick<PluginFieldCatalog, "status" | "message" | "nextCursor" | "setup"> = {
+  // Keep the managed recovery path available after clearing the active refusal.
+  let managedRecovery = false;
+  let currentRefusal: { requestId: string | undefined } | undefined;
+  const retryAccessAdvice = () => withRequestId(managedAccessAdvice, currentRefusal?.requestId);
+  let catalog: Pick<
+    PluginFieldCatalog,
+    "status" | "message" | "nextCursor" | "setup" | "reloadRequired" | "access"
+  > = {
     status: "idle",
     nextCursor: null,
   };
-  const entries = new Map<string, CatalogEntry>();
+  const canLoad = () => !catalog.access && canDiscover();
+  const entries = new Map<string, DiscoveryEntry>();
   let pageIds: string[] = [];
   let cursors: (string | null)[] = [null];
   let query = "";
   let pageIndex = 0;
   const fields = createPluginFields({
     input,
+    catalog: catalogSnapshot(),
     ...(saveHint !== undefined ? { saveHint } : {}),
     ...(createApproverField ? { createApproverField } : {}),
+    ...(renderAccountConnection ? { renderAccountConnection } : {}),
+    ...(savedAgent ? { savedAgent: true } : {}),
     onLoadPlugins: (direction, q) => {
       if (direction === "search") {
         scheduleSearch(q);
@@ -109,27 +153,39 @@ export function createPluginDiscovery({
       }
     },
     onCancelDiscovery: cancel,
+    ...(applyRecheckedCapabilities && { onRecheckAccess: (slot) => void recheckAccess(slot) }),
     onLoadTools: (id, connection) => void loadTools(id, connection),
   });
 
-  function render() {
-    const canLoad = canDiscover();
-    const statusMessage = canLoad ? availableMessage : unavailableMessage;
-    fields.setCatalog({
+  function catalogSnapshot(): PluginFieldCatalog {
+    const available = canLoad();
+    const statusMessage = available ? availableMessage : unavailableMessage;
+    return {
       ...catalog,
       entries: pageIds.map((id) => entries.get(id)).filter((entry) => entry !== undefined),
       knownEntries: [...entries.values()],
       pageNumber: pageIndex + 1,
       hasPrevious: pageIndex > 0,
-      canLoad,
+      canLoad: available,
+      accountsAvailable: !!savedAgent || catalogAccountsAvailable,
+      // Keep the check with its availability result during a policy-only redraw.
+      checkingCapabilities: isCheckingCapabilities(),
+      canRecheck:
+        managedRecovery &&
+        (available || catalog.access === "denied" || catalog.access === "checking"),
       message:
         catalog.message ?? (typeof statusMessage === "function" ? statusMessage() : statusMessage),
-    });
+    };
+  }
+
+  function render(transition?: "refusal") {
+    fields.setCatalog(catalogSnapshot(), transition);
   }
 
   function update() {
     render();
-    if (!prefetched && catalog.status === "idle" && canPrefetch() && canDiscover()) {
+    // Background prefetch must leave a retained search alone until the picker uses it.
+    if (!query && !prefetched && catalog.status === "idle" && canPrefetch() && canLoad()) {
       if (!context.isCurrent() || isPending()) {
         return;
       }
@@ -154,27 +210,154 @@ export function createPluginDiscovery({
     }
   }
 
+  function invalidateHostedDetails(failedId: string, message: string) {
+    // Hosted details share the catalog binding. Keep row identities for manual retry and
+    // discard old tool data, including results that were still in flight at the conflict.
+    invalidateRequests();
+    for (const { id, name, remoteId, managedTools } of entries.values()) {
+      if (remoteId) {
+        const toolError = id === failedId ? message : discoveryConflictMessage("Retry tools");
+        entries.set(id, {
+          id,
+          name,
+          remoteId,
+          managedTools,
+          tools: null,
+          toolError,
+          retryAfterConflict: true,
+        });
+      }
+    }
+    render();
+  }
+
+  function resetCatalogPage(state: typeof catalog = { status: "idle", nextCursor: null }) {
+    pageIds = [];
+    cursors = [null];
+    pageIndex = 0;
+    catalog = state;
+  }
+
+  function retireDiscovery(error: ReturnType<typeof requestFailure>, managed = false) {
+    const deleting = savedAgent && error.status === 409 && error.code === "AGENT_DELETING";
+    if (!deleting && error.status !== 403) {
+      return false;
+    }
+    // In Create, a managed tool refusal can be specific to the selected account.
+    if (managed && !savedAgent) {
+      return false;
+    }
+    if (deleting) {
+      retireCatalog(
+        withRequestId(
+          "Plugin discovery is unavailable while this Agent is being deleted.",
+          error.requestId,
+        ),
+        "deleting",
+      );
+    } else if (managed || managedRecovery) {
+      managedRecovery = true;
+      currentRefusal = { requestId: error.requestId };
+      retireCatalog(retryAccessAdvice(), "denied");
+    } else {
+      catalogAccountsAvailable = false;
+      onCatalogRetired?.();
+      const denial = typeof deniedMessage === "function" ? deniedMessage() : deniedMessage;
+      retireCatalog(withRequestId(`${denial} Choose Load plugins to try again.`, error.requestId));
+    }
+    render("refusal");
+    return true;
+  }
+
+  function retireCatalog(message: string, access?: PluginFieldCatalog["access"]) {
+    invalidateRequests();
+    entries.clear();
+    resetCatalogPage({
+      status: "error",
+      nextCursor: null,
+      reloadRequired: true,
+      message,
+      ...(access && { access }),
+    });
+  }
+
+  async function recheckAccess(slot?: AgentPluginCredentialSlot) {
+    if (!applyRecheckedCapabilities || !managedRecovery || !context.isCurrent() || isPending()) {
+      return;
+    }
+    if (slot ? !fields.canRecheckAccounts(slot) : catalog.access !== "denied") {
+      return;
+    }
+
+    retireCatalog("Checking plugin access and account eligibility.", "checking");
+    render();
+    const current = generation;
+    const isCurrent = () => context.isCurrent() && current === generation;
+    try {
+      const response = await context.request(`${catalogPath}/capabilities`, {
+        signal: requests.signal,
+      });
+      if (!isCurrent()) {
+        return;
+      }
+      if (applyRecheckedCapabilities(response)) {
+        currentRefusal = undefined;
+        delete catalog.access;
+        catalog.message =
+          "Access rechecked. Choose Load plugins to discover available plugins again.";
+      } else {
+        catalog.access = "denied";
+        catalog.message = `${retryAccessAdvice()} Plugin capabilities could not be confirmed for this setup.`;
+      }
+    } catch (cause) {
+      if (!isCurrent()) {
+        return;
+      }
+      const error = requestFailure(cause);
+      if (error.status === 401) {
+        context.onExpired();
+      } else if (!((error.status === 409 || !currentRefusal) && retireDiscovery(error))) {
+        catalog.access = "denied";
+        catalog.message = `${retryAccessAdvice()} ${withRequestId("Access could not be rechecked.", error.requestId)}`;
+      }
+    } finally {
+      if (isCurrent()) {
+        render();
+      }
+    }
+  }
+
   function cancel() {
     const pending = searchTimer !== undefined || catalog.status === "loading";
     invalidateRequests();
+    if (catalog.access === "checking") {
+      catalog.access = "denied";
+      catalog.message = retryAccessAdvice();
+    }
     if (pending) {
-      pageIds = [];
-      cursors = [null];
-      pageIndex = 0;
-      catalog = { status: "idle", nextCursor: null, setup: catalog.setup };
+      resetCatalogPage(
+        catalog.reloadRequired
+          ? { ...catalog, status: "error" }
+          : { status: "idle", nextCursor: null, setup: catalog.setup },
+      );
     }
     render();
   }
 
   function scheduleSearch(q: string) {
+    query = q.trim();
+    if (catalog.access) {
+      return;
+    }
+    if (catalog.reloadRequired) {
+      // Keep the recovery action explicit while still retaining the latest query.
+      cancel();
+      return;
+    }
     // Invalidate on input, before the delay, so an older response cannot fill this query.
     invalidateRequests();
-    query = q.trim();
-    pageIds = [];
-    cursors = [null];
-    pageIndex = 0;
-    catalog = { status: "idle", nextCursor: null, setup: catalog.setup };
-    if (context.isCurrent() && canDiscover() && !isPending()) {
+    resetCatalogPage({ status: "idle", nextCursor: null, setup: catalog.setup });
+    if (context.isCurrent() && canLoad() && !isPending()) {
       catalog.status = "loading";
       searchTimer = setTimeout(() => {
         // A form submission or tab change can prevent this deferred read from starting.
@@ -195,12 +378,11 @@ export function createPluginDiscovery({
     invalidateRequests();
     entries.clear();
     prefetched = false;
+    catalogAccountsAvailable = false;
+    onCatalogRetired?.();
     query = "";
     fields.resetSearch();
-    pageIds = [];
-    cursors = [null];
-    pageIndex = 0;
-    catalog = { status: "idle", nextCursor: null };
+    resetCatalogPage();
     update();
   }
 
@@ -212,7 +394,7 @@ export function createPluginDiscovery({
     const queryChanged = search !== query;
     if (
       !context.isCurrent() ||
-      !canDiscover() ||
+      !canLoad() ||
       isPending() ||
       (catalog.status === "loading" && searchTimer === undefined && !queryChanged)
     ) {
@@ -220,10 +402,7 @@ export function createPluginDiscovery({
     }
     if (queryChanged) {
       query = search;
-      cursors = [null];
-      pageIndex = 0;
-      pageIds = [];
-      catalog = { status: "idle", nextCursor: null };
+      resetCatalogPage(catalog.reloadRequired ? catalog : undefined);
     }
     let nextPageIndex = pageIndex;
     let cursor = cursors[nextPageIndex];
@@ -261,10 +440,13 @@ export function createPluginDiscovery({
       for (const entry of page.plugins) {
         entries.set(entry.id, entry);
       }
+      catalogAccountsAvailable = true;
+      onCatalogPage?.(page);
       pageIds = page.plugins.map((entry) => entry.id);
       cursors = [...cursors.slice(0, nextPageIndex), cursor ?? null];
       pageIndex = nextPageIndex;
       catalog = { status: "ready", nextCursor: page.nextCursor, setup: page.setup };
+      return page;
     } catch (cause) {
       if (!context.isCurrent() || active !== generation) {
         return;
@@ -274,10 +456,17 @@ export function createPluginDiscovery({
         context.onExpired();
         return;
       }
+      if (retireDiscovery(error)) {
+        return;
+      }
+      if (isDiscoveryConflict(error)) {
+        entries.clear();
+        resetCatalogPage({ status: "error", nextCursor: null, reloadRequired: true });
+      }
       catalog = {
         ...catalog,
         status: "error",
-        message: discoveryError(error, deniedMessage, unsupportedMessage),
+        message: discoveryError(error, deniedMessage, unsupportedMessage, "Load plugins"),
       };
     } finally {
       if (context.isCurrent() && active === generation) {
@@ -288,7 +477,13 @@ export function createPluginDiscovery({
 
   async function loadTools(id: string, connection?: ManagedToolConnection) {
     const entry = entries.get(id);
-    if (!canDiscover() || isPending() || catalog.status === "loading" || !entry) {
+    if (
+      !context.isCurrent() ||
+      !canLoad() ||
+      isPending() ||
+      catalog.status === "loading" ||
+      !entry
+    ) {
       return;
     }
     const pending: ManagedToolDiscovery | undefined = connection && {
@@ -301,7 +496,11 @@ export function createPluginDiscovery({
       if (!entry.remoteId || entry.toolStatus === "loading") {
         return;
       }
-      entries.set(id, { ...entry, toolStatus: "loading", toolError: undefined });
+      entries.set(id, {
+        ...entry,
+        toolStatus: "loading",
+        toolError: entry.retryAfterConflict ? entry.toolError : undefined,
+      });
     }
     const active = generation;
     const currentEntry = () => {
@@ -319,12 +518,17 @@ export function createPluginDiscovery({
         readOnly: true,
         signal: requests.signal,
         body: connection
-          ? { pluginId: id, managedConnection: connection }
+          ? { ...(requestBody({ pluginId: id }) as object), managedConnection: connection }
           : requestBody({ pluginId: entry.remoteId! }),
-      })) as PluginCatalogEntry;
+      })) as PluginCatalogEntry | null | undefined;
       const current = currentEntry();
       if (!current) {
         return;
+      }
+      if (detail?.id !== id) {
+        throw Object.assign(new Error("Plugin details do not match the selected plugin."), {
+          code: "PLUGIN_DISCOVERY_INVALID_RESPONSE",
+        });
       }
       entries.set(
         id,
@@ -333,14 +537,27 @@ export function createPluginDiscovery({
               ...current,
               managedTools: { ...pending, status: "loaded", tools: detail.tools ?? [] },
             }
-          : { ...current, ...detail, toolStatus: "loaded", toolError: undefined },
+          : {
+              ...current,
+              ...detail,
+              toolStatus: "loaded",
+              toolError: undefined,
+              retryAfterConflict: undefined,
+            },
       );
     } catch (cause) {
+      if (!context.isCurrent() || active !== generation) {
+        return;
+      }
+      const error = requestFailure(cause);
+      // A newer account replaces the result marker, but the refusal can apply to the Agent.
+      if (retireDiscovery(error, !!pending)) {
+        return;
+      }
       const current = currentEntry();
       if (!current) {
         return;
       }
-      const error = requestFailure(cause);
       if (error.status === 401) {
         context.onExpired();
         return;
@@ -353,7 +570,12 @@ export function createPluginDiscovery({
         pending
           ? "Authenticated tool discovery is unavailable for this connection."
           : unsupportedMessage,
+        pending ? "Load tools" : "Retry tools",
       );
+      if (!pending && isDiscoveryConflict(error)) {
+        invalidateHostedDetails(id, message);
+        return;
+      }
       entries.set(
         id,
         pending
@@ -367,6 +589,5 @@ export function createPluginDiscovery({
     }
   }
 
-  render();
-  return { fields, reset, update };
+  return { fields, reset, update, refreshCatalog: () => loadCatalog("refresh") };
 }

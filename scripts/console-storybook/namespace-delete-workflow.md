@@ -10,17 +10,19 @@ They do not prove backend authorization, persistence, or infrastructure cleanup.
 2. Open **Delete confirmation mobile** at 390 × 844. The confirmation is a
    bottom sheet; both actions and the Namespace ID fit without horizontal scrolling.
 3. In **Delete blocked by resources**, inspect resource counts and IDs. Two
-   Configurations and the Secret are not listed: the simulated caller cannot
-   read them, so the dialog counts them without IDs. Open Agents or Secrets in
+   Configurations and the Credential Source are not listed: the simulated caller cannot
+   read them, so the dialog counts them without IDs. Open Agents or Credentials in
    the same Namespace. Expand the Configuration commands. Closing the dialog
    does not delete resources.
-4. In **Delete permission denied**, the icon looks disabled, with a visible
-   reason: only an Installation administrator can delete a Namespace. Press Tab
-   to focus the icon; its description reads the reason, its focus ring is not
-   faded, and Enter opens nothing. In **Delete blocked by a Restriction**, an
-   Installation administrator's reason names the Restriction instead.
-   **Delete permission changed** shows a refusal after an advisory permission
-   answer. **Delete request pending** holds dismissal until the write settles.
+4. In **Delete permission denied**, the icon looks disabled and explains that
+   Namespace delete is required. A known nonadministrator is asked to have an
+   Installation administrator check access. Press Tab to focus the icon. Its
+   description reads the reason, its focus ring is not faded, and Enter opens
+   nothing. In **Delete blocked by a Restriction**, the simulated administrator
+   is advised to check access and whether an IAM Restriction applies. The
+   permission answer does not identify the cause. **Delete permission changed**
+   shows a refusal after an advisory permission answer. **Delete request pending**
+   holds dismissal until the write settles.
 5. **Delete outcome unknown** requires **Refresh status** before another
    deletion request. **Delete Retry** keeps status and deliberate
    retry controls on an already deleting Namespace.
