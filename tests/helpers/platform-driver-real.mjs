@@ -493,12 +493,15 @@ export async function verifyPlatformDriver(t) {
   assert.deepEqual(detached.revision.platformDrivers, []);
   assert.equal((await policy()).length, 0);
   const audit = await f.pool.query(
-    "SELECT details,actor_id FROM occ.audit_events WHERE action='openclaw.agents.platform.cleanup' AND resource_id=$1 ORDER BY occurred_at,ctid",
+    "SELECT details,actor_id FROM occ.audit_events WHERE action='openclaw.agents.platform.cleanup' AND resource_id=$1 ORDER BY (details->>'cleanupSequence')::integer",
     [deployed.revision.id],
   );
   assert.deepEqual(
-    audit.rows.map((e) => e.details.driverId),
-    ["data", "test-credentials"],
+    audit.rows.map((e) => [e.details.cleanupSequence, e.details.driverId]),
+    [
+      [1, "data"],
+      [2, "test-credentials"],
+    ],
   );
   assert.ok(audit.rows.every((e) => e.actor_id));
   t.diagnostic(

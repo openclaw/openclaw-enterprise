@@ -192,6 +192,7 @@ on terminal candidate failure.
 with an exhausted, unpublished deployment. `releasePlatform` closes credentials and stops
 the exact revision. Compute deletes its copies and NetworkPolicy.
 Worker `cleanupPlatform` calls the saved registrations in reverse order.
+Each audit event records its one-based `cleanupSequence` within the revision.
 Retired imports remain until their consumers drain.
 
 ## Debugging and Verification

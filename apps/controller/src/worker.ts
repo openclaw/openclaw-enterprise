@@ -2968,7 +2968,7 @@ export class ControllerWorker {
         return;
       }
       const namespace = await unit.namespaces.findNamespace(namespaceId);
-      for (const frozen of [...revision.platform!].reverse()) {
+      for (const [index, frozen] of [...revision.platform!].reverse().entries()) {
         const { driver, context } = this.platformContext(namespace!, revision, frozen);
         await driver.cleanupRevision(context);
         await unit.audit.append({
@@ -2977,7 +2977,7 @@ export class ControllerWorker {
           outcome: "success",
           action: "openclaw.agents.platform.cleanup",
           resource: { kind: "agent_revision", namespaceId, id: revision.id },
-          details: { driverId: driver.id },
+          details: { driverId: driver.id, cleanupSequence: index + 1 },
         });
       }
       await unit.agents.savePlatformState(namespaceId, agentId, {
