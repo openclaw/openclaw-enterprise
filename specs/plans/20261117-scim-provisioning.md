@@ -31,7 +31,7 @@ The controller authenticates SCIM requests and verifies signed OIDC claims at si
 
 - [x] **Storage and isolation.** Keep one stable SCIM group ID for the linked OpenClaw group across renames. Enforce `externalId` uniqueness per source and resource type. Serialize user deletion with membership changes and commit audit records atomically.
 - [ ] **Capability and discovery.** Require an authorized administrator to enable Groups explicitly through the Console or administrator API after migration; default to disabled even on upgrade. Expose Group schema, ResourceType and routes consistently across replicas only when enabled. Verify token revocation covers every Group route.
-- [x] **Group matching.** On first sync, trim leading and trailing whitespace and compare names without regard to case within the installation. Use the single match, create a group if none match, or return `409 Conflict` without changes if several match. Use the returned SCIM ID for subsequent changes. No manual mapping is required or available.
+- [x] **Group matching.** On first sync, trim leading and trailing whitespace and compare names without regard to case within the installation. Use the single match or create a group if none match. If multiple groups match or if syncing the only match would remove the recovery administrator’s [last Installation admin grant](../../docs/guides/deploy/scim-users.md#groups-and-memberships), OpenClaw returns `409 Conflict` and leaves all groups unchanged. Use the returned SCIM ID for subsequent changes. No manual mapping is required or available.
 - [x] **Groups API.** Implement discovery, filtering, pagination, read-only membership lists on users, and atomic membership changes. A replacement removes omitted members, including local additions; incremental changes affect only the listed members. Validate additions and replacements against the same installation and directory. Ignore nested groups. A filtered removal of an absent member succeeds, including after user deletion.
 - [x] **Authorization boundary.** Verify that synced members inherit permissions from existing OpenClaw role bindings. An empty replacement removes all members. An IdP group deletion ends synchronization but preserves the OpenClaw group, members, bindings, and access. Neither operation changes account activation or sessions.
 - [ ] **Interoperability and rollout.** Set connector-informed limits, run a real IdP Group sync and reconciliation cycle, test failure/retry and concurrent deletion, and document capability disablement, retained data and re-enablement.
@@ -75,7 +75,7 @@ The [RFC’s unresolved questions](../rfcs/20261117-scim-provisioning.md#unresol
 
 Before rollout, record the following results:
 
-- **AC-5 and AC-7:** Confirm recovery sign-in after restoring a backup. Check session revocation and Group availability across replicas.
+- **AC-5 and AC-7:** Verify that the same recovery administrator can sign in locally without the IdP after each of the following: migration, rollback, a provider change, and backup restoration. Check session revocation and Group availability across replicas.
 - **AC-6 and AC-10:** With a dedicated IdP and HTTPS staging installation, verify token rotation, offboarding during an active session, [retry ordering](../../docs/guides/deploy/scim-users.md#recover-from-a-lost-response), and group reconciliation after re-enablement.
 
 ## Manual Notes
