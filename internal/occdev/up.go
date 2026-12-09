@@ -141,11 +141,6 @@ func Up(ctx context.Context, opts Options) (result error) {
 		r.env["OCC_AGENT_NATIVE_ADMIN_ENABLED"] = strconv.FormatBool(sandboxDriver == "openshell")
 		r.env["OCC_DEVELOPMENT_BROWSER_TLS_CERT"] = filepath.Join(directory, "browser-tls.crt")
 		r.env["OCC_DEVELOPMENT_BROWSER_TLS_KEY"] = filepath.Join(directory, "browser-tls.key")
-	} else if r.env["OCC_DEVELOPMENT_BROWSER_PORT"] != "" {
-		// The native-admin browser domain routes through the profile's in-cluster
-		// gateway relay; an external gateway has none, so fail closed here instead
-		// of silently ignoring the selection.
-		return fmt.Errorf("OCC_DEVELOPMENT_BROWSER_PORT requires the profile's in-cluster OpenShell gateway; unset it to use an external gateway")
 	}
 
 	if err := validateClusterName(state.Cluster); err != nil {
@@ -209,23 +204,6 @@ func Up(ctx context.Context, opts Options) (result error) {
 	r.env["OCC_DEVELOPMENT_INSTALLATION_CONFIG"] = filepath.Join(directory, "installation.yaml")
 	r.env["OCC_DEVELOPMENT_KUBECONFIG"] = filepath.Join(directory, "container-kubeconfig")
 	r.env["OCC_DEVELOPMENT_NETWORK_NAME"] = state.ComposeProject + "_development"
-	// The Compose control plane always mounts a client-secret file beside the
-	// kubeconfig; it is empty unless an external OpenShell gateway is selected.
-	// The path must be set before the Compose configuration is configuration below; the
-	// file itself is written once the state directory exists.
-	secret := []byte("")
-	var caBundle []byte
-	if state.openShellExternal != nil {
-		if secret, err = os.ReadFile(state.openShellExternal.clientSecretPath); err != nil {
-			return fmt.Errorf("read the OpenShell OIDC client secret: %w", err)
-		}
-		if state.openShellExternal.caPath != "" {
-			if caBundle, err = os.ReadFile(state.openShellExternal.caPath); err != nil {
-				return fmt.Errorf("read the OpenShell external CA bundle: %w", err)
-			}
-		}
-	}
-	r.env["OCC_DEVELOPMENT_OPENSHELL_CLIENT_SECRET"] = filepath.Join(directory, "openshell-client-secret")
 	configuration, err := r.resolveCompose(ctx, state)
 	if err != nil {
 		return err
@@ -240,14 +218,10 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	if sandboxDriver == "openshell" {
-		if state.openShellExternal == nil {
-			if err := addComposeGatewayRouting(configuration, state); err != nil {
-				return err
-			}
-			if err := validateComposeNativeAdmin(configuration, state); err != nil {
-				return err
-			}
-		} else if err := addComposeExternalOpenShell(configuration, state); err != nil {
+		if err := addComposeGatewayRouting(configuration, state); err != nil {
+			return err
+		}
+		if err := validateComposeNativeAdmin(configuration, state); err != nil {
 			return err
 		}
 	}
@@ -295,17 +269,6 @@ func Up(ctx context.Context, opts Options) (result error) {
 	lock, err := lockState(directory)
 	if err != nil {
 		return err
-	}
-	// The controller and worker containers run as a non-root user, so the mounted
-	// secret is readable like the kubeconfig and installation beside it; the state
-	// directory itself is private to this developer.
-	if err := exclusiveWrite(filepath.Join(directory, "openshell-client-secret"), secret, 0644); err != nil {
-		return err
-	}
-	if caBundle != nil {
-		if err := exclusiveWrite(filepath.Join(directory, "openshell-ca.crt"), caBundle, 0644); err != nil {
-			return err
-		}
 	}
 	started, clusterAttempted, clusterCreationFailed, keyWritten := false, false, false, false
 	defer func() {
@@ -473,7 +436,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 					return err
 				}
 			}
-			if sandboxDriver == "openshell" && state.openShellExternal == nil {
+			if sandboxDriver == "openshell" {
 				r.progress("openshell-gateway")
 				fmt.Fprintf(r.opts.Out, "Installing the deployment OpenShell gateway in Namespace %s...\n", openShellGatewayNamespace)
 				if err := r.installOpenShellGateway(ctx, state, openShellAssets, openShellGatewayNamespace, time.Duration(timeout)*time.Second); err != nil {
@@ -546,7 +509,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	openShellGatewayAddress := ""
-	if sandboxDriver == "openshell" && state.openShellExternal == nil {
+	if sandboxDriver == "openshell" {
 		openShellGatewayAddress, err = r.openShellGatewayAddress(ctx, openShellGatewayNamespace)
 		if err != nil {
 			return err
