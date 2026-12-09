@@ -5,7 +5,6 @@ import {
 } from "./github-repository-admission.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
 
 import {
   isNativeStagedRepositoryRevision,
@@ -24,6 +23,7 @@ import {
   type OpenClawController,
   type PlatformStateStore,
 } from "@openclaw-enterprise/occ";
+import { raceAbortSignal } from "@openclaw-enterprise/utils";
 import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
@@ -32,6 +32,7 @@ import {
   kubernetesNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../drivers/compute/kubernetes/index.ts";
+import { validateStockRevision } from "../drivers/sandbox/strands-box/model.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { withComputeAbortSignal } from "../drivers/compute/operation-context.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
@@ -55,6 +56,7 @@ import {
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const STATIC_UPDATE_PROBE_TIMEOUT_MS = 15_000;
 
 /** The Worker must be able to read the bound value for Compute. */
 export function gatewayStartupSourceDelivery(
@@ -133,6 +135,7 @@ export async function installTokenServiceDriver(
     readonly role?: "api" | "worker";
     readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
     readonly logger?: OccLogger;
+    readonly staticUpdateProbeTimeoutMs?: number;
   } = {},
 ): Promise<OCCTokenServiceDriver | OpenShellTokenServiceDriver | undefined> {
   const selection = drivers?.installation.drivers.token_service;
@@ -301,32 +304,54 @@ export async function installTokenServiceDriver(
       );
     }
     // A failed or retiring interceptor can still hold its Compute-owned startup copy.
-    if (targets.length > 0) {
-      const compute = drivers.computeDriver;
-      if (
-        !(compute instanceof KubernetesComputeDriver) ||
-        targets.some((target) => compute.id !== target.computeId)
-      ) {
-        throw new DependencyUnavailableError("Cannot verify retirement of the model credential.");
-      }
-      if (
-        await withComputeAbortSignal(signal, () =>
-          compute.hasStagedHarnessSecret(source.namespaceId, targets),
-        )
-      ) {
-        throw new ResourceStateConflictError("Retire the target before replacing its credential.");
-      }
-    }
-    if (box) {
-      try {
-        await box.requireSourceUnused(source, signal);
-      } catch (error) {
-        if (error instanceof CredentialWithdrawalRefusedError) {
+    if (targets.length > 0 || box) {
+      const probeTimeout = AbortSignal.timeout(
+        options.staticUpdateProbeTimeoutMs ?? STATIC_UPDATE_PROBE_TIMEOUT_MS,
+      );
+      const probeSignal = AbortSignal.any([signal, probeTimeout]);
+      const runProbe = async <T>(work: () => Promise<T>): Promise<T> => {
+        try {
+          return await raceAbortSignal(probeSignal, work);
+        } catch (error) {
+          if (probeTimeout.aborted && !signal.aborted) {
+            throw new DependencyUnavailableError(
+              "Timed out verifying retirement of the static credential.",
+            );
+          }
+          throw error;
+        }
+      };
+      if (targets.length > 0) {
+        const compute = drivers.computeDriver;
+        if (
+          !(compute instanceof KubernetesComputeDriver) ||
+          targets.some((target) => compute.id !== target.computeId)
+        ) {
+          throw new DependencyUnavailableError("Cannot verify retirement of the model credential.");
+        }
+        if (
+          await runProbe(() =>
+            withComputeAbortSignal(probeSignal, () =>
+              compute.hasStagedHarnessSecret(source.namespaceId, targets),
+            ),
+          )
+        ) {
           throw new ResourceStateConflictError(
             "Retire the target before replacing its credential.",
           );
         }
-        throw error;
+      }
+      if (box) {
+        try {
+          await runProbe(() => box.requireSourceUnused(source, probeSignal));
+        } catch (error) {
+          if (error instanceof CredentialWithdrawalRefusedError) {
+            throw new ResourceStateConflictError(
+              "Retire the target before replacing its credential.",
+            );
+          }
+          throw error;
+        }
       }
     }
   });
@@ -360,7 +385,9 @@ export async function installTokenServiceDriver(
         proxyDriverId: delivery.id,
         tokenServiceInstanceId: instanceId,
         deliveryDriverRef: drivers.credentialDeliveryRegistration?.ref,
-        matchesDriver: isDeepStrictEqual,
+        // A Driver configuration change does not withdraw a running revision's authority
+        // as long as the live sandbox policy still admits the revision's saved endpoints.
+        matchesDriver: sameStagedDriverAcrossConfiguration,
         defaultWarningEvent: "credential-source.delivery-recipient-warning",
         requireReadyNamespace: true,
       });
@@ -388,6 +415,14 @@ export async function installTokenServiceDriver(
           return refuseRenewal("revision_or_source_invalid", warningEvent);
         }
         const { agent, revision, deployment, source } = resolved;
+        try {
+          validateStockRevision(revision, {
+            ...sandbox.stockPolicyCapabilities,
+            allowActionsDownloads: sandbox.networkEgressMode === "public-https-443",
+          });
+        } catch {
+          return refuseRenewal("revision_or_source_invalid", warningEvent);
+        }
         const pushedBinding = deployment.bindings.find(
           ({ sourceRef: bound }) =>
             bound.namespaceId === sourceRef.namespaceId && bound.id === sourceRef.id,

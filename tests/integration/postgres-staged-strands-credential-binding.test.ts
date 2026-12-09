@@ -2210,6 +2210,56 @@ test(
           hold.mock.restore();
           await interrupted;
         }
+        // Re-bind peer.controller as the active API owner for peerProxy and exercise
+        // POST /credentials/push while sibling directBoxAgent has its linearSource grant revoked.
+        await installTokenServiceDriver(peer.controller, withCustody(peer.drivers), state);
+        const pushNotifications: Parameters<
+          StrandsBoxCredentialProxyDriver["notifyCredentialUpdated"]
+        >[0][] = [];
+        const peerNotify = peerProxy.notifyCredentialUpdated.bind(peerProxy);
+        const recordPush = subtest.mock.method(
+          peerProxy,
+          "notifyCredentialUpdated",
+          async (...args: Parameters<typeof peerNotify>) => {
+            pushNotifications.push(args[0]);
+            return peerNotify(...args);
+          },
+        );
+        try {
+          // sources: "all" skips static nativeSource on Strands Box and scopes linearSource
+          // delivery to peerAgent's active revision without failing on sibling directBoxAgent.
+          const pushAll = await request(
+            "POST",
+            `${peerPath}/credentials/push`,
+            { sources: "all" },
+            200,
+            peer.app,
+          );
+          assert.deepEqual(pushAll, {
+            results: [{ sourceId: linearSource.id, outcome: "succeeded" }],
+          });
+          assert.deepEqual(pushNotifications.at(-1)?.recipient, {
+            agentId: peerAgent.id,
+            revisionId: peerRevision.id,
+          });
+          assert.deepEqual(
+            readRefreshSecret(both, harness.harnessName),
+            refreshAfterUnrelatedDenial,
+          );
+          // Explicit static Source push still reports delivery_failed on Strands Box.
+          const pushStatic = await request(
+            "POST",
+            `${peerPath}/credentials/push`,
+            { sources: [nativeSource.id] },
+            200,
+            peer.app,
+          );
+          assert.deepEqual(pushStatic, {
+            results: [{ sourceId: nativeSource.id, outcome: "delivery_failed" }],
+          });
+        } finally {
+          recordPush.mock.restore();
+        }
         // Stop only the peer. Its fixture contains a snapshot of the original
         // Box, whose copy was unchanged throughout both delivery attempts.
         await withWorker(peer.drivers, async () => {

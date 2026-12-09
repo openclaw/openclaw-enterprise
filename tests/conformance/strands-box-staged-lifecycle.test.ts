@@ -2869,7 +2869,7 @@ test(
       const deadline = new AbortController();
       const pending = assert.rejects(
         proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, deadline.signal),
-        /Cannot write the Box credential refresh Secret/,
+        (error: unknown) => (error as Error | undefined)?.name === "AbortError",
       );
       await Promise.all([stalled.promise, deliveredToPeer.promise]);
       deadline.abort();
@@ -4051,7 +4051,13 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   return {
     authorize,
     store,
+    installation,
+    runtime,
+    grantOptions,
     grantDriver,
+    grantProxy,
+    registration,
+    instanceId,
     combinedRevision,
     modelSource,
     namespaceId,
@@ -4184,4 +4190,423 @@ test("strandsBoxAgentModelGrant refuses draft plugins or networkProxy and maps r
     () => check({ ...combinedRevision, networkProxy: { url: "http://proxy.internal:3128" } }),
     ResourceStateConflictError,
   );
+});
+
+test("Strands Box notifyCredentialUpdated bounds non-cooperative renewalAuthorizer and fences late Secret writes", async (t) => {
+  const boxA = await stagedDirectBox(t, 1);
+  const sourceRef = boxA.oauth[0]!.binding.sourceRef;
+  const boxB = await stagedDirectBox(t, 1, sourceRef.id);
+  for (const [key, resource] of boxB.resources) {
+    boxA.resources.set(key, resource);
+  }
+  boxA.pods.push(...boxB.pods);
+
+  const agentA = boxA.context.revision.agentId;
+  const stalledAuthA = Promise.withResolvers<boolean>();
+  let stallA = true;
+  boxA.proxy.bindRenewalAuthorizer(async (_source, agentId) => {
+    if (agentId === agentA && stallA) {
+      // Intentionally ignore signal to simulate a non-cooperative PostgreSQL/IAM stall.
+      return stalledAuthA.promise;
+    }
+    return true;
+  });
+
+  const refreshSecret = (name: string) =>
+    boxA.resources.get(`Secret/${name}-refresh`) as V1Secret | undefined;
+  const deliveredVersion = (name: string) => {
+    const encoded = refreshSecret(name)?.data?.["tokens.json"];
+    return (
+      encoded && JSON.parse(Buffer.from(encoded, "base64").toString()).tokens[sourceRef.id].version
+    );
+  };
+
+  const expiry = new Date(Date.now() + 3_600_000).toISOString();
+  const v1 = randomUUID();
+  let resolveCount = 0;
+  const resolveV1 = async () => {
+    resolveCount += 1;
+    return { version: v1, credential: "token-" + v1, expiresAt: expiry };
+  };
+
+  const startedAt = performance.now();
+  await assert.rejects(
+    boxA.proxy.notifyCredentialUpdated(
+      { sourceRef, version: v1 },
+      resolveV1,
+      AbortSignal.timeout(40),
+    ),
+    (error: unknown) => (error as Error | undefined)?.name === "TimeoutError",
+  );
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 5_000, `expected bounded abort, took ${elapsedMs}ms`);
+  assert.equal(deliveredVersion(boxB.name), v1);
+  assert.equal(deliveredVersion(boxA.name), undefined);
+  const resolvesAfterReject = resolveCount;
+
+  // Resolving Box A's hung renewalAuthorizer after abort must NOT invoke resolve() or write Box A's Secret.
+  stalledAuthA.resolve(true);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(resolveCount, resolvesAfterReject);
+  assert.equal(deliveredVersion(boxA.name), undefined);
+
+  // Subsequent renewals on the Source still advance Box B cleanly.
+  const v2 = randomUUID();
+  const resolveV2 = async () => ({ version: v2, credential: "token-" + v2, expiresAt: expiry });
+  stallA = false;
+  await boxA.proxy.notifyCredentialUpdated({ sourceRef, version: v2 }, resolveV2, t.signal);
+  assert.equal(deliveredVersion(boxB.name), v2);
+  assert.equal(deliveredVersion(boxA.name), v2);
+});
+
+test("Strands Box notifyCredentialUpdated scopes delivery to recipient when provided and rejects malformed recipient", async (t) => {
+  const boxA = await stagedDirectBox(t, 1);
+  const sourceRef = boxA.oauth[0]!.binding.sourceRef;
+  const boxB = await stagedDirectBox(t, 1, sourceRef.id);
+  for (const [key, resource] of boxB.resources) {
+    boxA.resources.set(key, resource);
+  }
+  boxA.pods.push(...boxB.pods);
+
+  const agentA = boxA.context.revision.agentId;
+  const revA = boxA.context.revision.id;
+  const agentB = boxB.context.revision.agentId;
+  const authorizedAgents: string[] = [];
+  boxA.proxy.bindRenewalAuthorizer(async (_source, agentId) => {
+    authorizedAgents.push(agentId);
+    return agentId === agentA;
+  });
+
+  const refreshSecret = (name: string) =>
+    boxA.resources.get(`Secret/${name}-refresh`) as V1Secret | undefined;
+  const deliveredVersion = (name: string) => {
+    const encoded = refreshSecret(name)?.data?.["tokens.json"];
+    return (
+      encoded && JSON.parse(Buffer.from(encoded, "base64").toString()).tokens[sourceRef.id].version
+    );
+  };
+
+  const expiry = new Date(Date.now() + 3_600_000).toISOString();
+  const v1 = randomUUID();
+  await assert.rejects(
+    boxA.proxy.notifyCredentialUpdated(
+      { sourceRef, version: v1 },
+      async () => ({ version: v1, credential: "token-" + v1, expiresAt: expiry }),
+      t.signal,
+    ),
+    /Stop the Strands Box execution/,
+  );
+  assert.equal(deliveredVersion(boxA.name), v1);
+  assert.equal(deliveredVersion(boxB.name), undefined);
+  assert.ok(authorizedAgents.includes(agentB));
+
+  // Targeted retry scoped to Box A updates ONLY Box A, never authorizes or writes Box B, and resolves cleanly.
+  authorizedAgents.length = 0;
+  const v2 = randomUUID();
+  await boxA.proxy.notifyCredentialUpdated(
+    { sourceRef, version: v2, recipient: { agentId: agentA, revisionId: revA } },
+    async () => ({ version: v2, credential: "token-" + v2, expiresAt: expiry }),
+    t.signal,
+  );
+  assert.equal(deliveredVersion(boxA.name), v2);
+  assert.equal(deliveredVersion(boxB.name), undefined);
+  assert.ok(authorizedAgents.length > 0);
+  assert.ok(authorizedAgents.every((agentId) => agentId === agentA));
+
+  // Malformed empty recipient is refused before resolving credential material.
+  let resolved = 0;
+  await assert.rejects(
+    boxA.proxy.notifyCredentialUpdated(
+      { sourceRef, version: v2, recipient: { agentId: "", revisionId: revA } },
+      async () => {
+        resolved += 1;
+        return { version: v2, credential: "token-" + v2, expiresAt: expiry };
+      },
+      t.signal,
+    ),
+    /Strands Box credential delivery does not match the admitted execution/,
+  );
+  assert.equal(resolved, 0);
+});
+
+test("Strands Box renewal authorizer allows additive policy.network.endpoints changes and refuses removed endpoints", async (t) => {
+  const fixture = await createBoxRenewalAuthorizerFixture(t);
+  const { store, installation, runtime, grantOptions, grantDriver, agentId, revisionId, oauthRef } =
+    fixture;
+
+  async function installWithEndpoints(
+    endpoints: readonly { readonly host: string; readonly ports: readonly number[] }[],
+  ) {
+    const updatedOptions = {
+      ...grantOptions,
+      policy: {
+        ...grantOptions.policy,
+        network: {
+          ...grantOptions.policy.network,
+          endpoints: [...endpoints],
+        },
+      },
+    };
+    assert.deepEqual(StrandsBoxSandboxDriver.validateConfiguration(updatedOptions), []);
+    const updatedSandbox = new StrandsBoxSandboxDriver(updatedOptions, {
+      managed: true,
+      id: grantDriver.id,
+      authentication: { mode: "inCluster" },
+      routing: gatewayRouting,
+      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    });
+    const updatedProxy = new StrandsBoxCredentialProxyDriver(updatedSandbox);
+    const updatedRegistration = new InstalledDriver(
+      {
+        id: updatedSandbox.id,
+        implementation: updatedSandbox.implementation,
+        configuration: updatedOptions,
+      },
+      { capabilities: { sandbox: updatedSandbox, credential_proxy: updatedProxy } },
+    );
+    const renewalBinding = t.mock.method(updatedProxy, "bindRenewalAuthorizer");
+    const controller = new OpenClawController(installation, {
+      state: store,
+      driverConfigurations: [
+        {
+          capability: "sandbox",
+          driverId: updatedSandbox.id,
+          implementation: "strands-box",
+          definition: {
+            configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
+            validateConfiguration: StrandsBoxSandboxDriver.validateConfiguration,
+            configurationContributions: [SandboxNetworkPolicyConfiguration],
+          },
+        },
+      ],
+    });
+    controller.installDriver(
+      new InstalledDriver(
+        { id: "allow-iam", implementation: "test/iam", configuration: {} },
+        {
+          capabilities: {
+            iam: {
+              capability: "iam",
+              id: "allow-iam",
+              implementation: "test/iam",
+              async lookupIdentity() {
+                return undefined;
+              },
+              async authorize() {
+                return {
+                  driverId: "allow-iam",
+                  allowed: true,
+                  reason: "test",
+                  evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
+                };
+              },
+            },
+          },
+        },
+      ),
+      ["iam"],
+    );
+    controller.installDriver(updatedRegistration, ["sandbox", "credential_proxy"]);
+    await installTokenServiceDriver(
+      controller,
+      {
+        ...runtime,
+        nativeCredentialDelivery: {
+          kind: "strands-box",
+          sandbox: updatedSandbox,
+          proxy: updatedProxy,
+        },
+        sandboxDriver: updatedSandbox,
+        sandboxRegistration: updatedRegistration,
+        credentialDeliveryRegistration: updatedRegistration,
+      },
+      store,
+    );
+    const [authorize] = renewalBinding.mock.calls[0]!.arguments;
+    renewalBinding.mock.restore();
+    return { authorize, configurationId: updatedRegistration.ref.configurationId };
+  }
+
+  // 1. Additive endpoint change alters configurationId but keeps running Box renewals authorized.
+  const expanded = await installWithEndpoints([
+    ...grantOptions.policy.network.endpoints,
+    { host: "api.extra.example", ports: [443] },
+  ]);
+  assert.notEqual(expanded.configurationId, fixture.registration.ref.configurationId);
+  assert.equal(
+    await expanded.authorize(oauthRef, agentId, revisionId, t.signal),
+    true,
+    "adding a new host to policy.network.endpoints must keep running Box renewals authorized",
+  );
+
+  // 2. Removing an endpoint host used by the running Box revision immediately refuses renewals.
+  const narrowed = await installWithEndpoints(
+    grantOptions.policy.network.endpoints.filter((endpoint) => endpoint.host !== "api.linear.app"),
+  );
+  assert.equal(
+    await narrowed.authorize(oauthRef, agentId, revisionId, t.signal),
+    false,
+    "removing a host used by the running Box revision must refuse renewals",
+  );
+});
+
+test("staticUpdateGuard bounds hung Kubernetes probes with DependencyUnavailableError and OCCTokenServiceDriver skips redundant static push when requiresRuntimeRetirementForStaticUpdate is true", async (t) => {
+  const fixture = await createBoxRenewalAuthorizerFixture(t);
+  const { store, installation, runtime, grantDriver, grantProxy, registration, namespaceId } =
+    fixture;
+
+  // Create an unbound static Source so targets.length === 0 and box.requireSourceUnused runs directly.
+  const controller = new OpenClawController(installation, {
+    state: store,
+    driverConfigurations: [
+      {
+        capability: "sandbox",
+        driverId: grantDriver.id,
+        implementation: "strands-box",
+        definition: {
+          configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
+          validateConfiguration: StrandsBoxSandboxDriver.validateConfiguration,
+          configurationContributions: [SandboxNetworkPolicyConfiguration],
+        },
+      },
+    ],
+  });
+  controller.installDriver(registration, ["sandbox", "credential_proxy"]);
+  const installedOwner = await installTokenServiceDriver(
+    controller,
+    {
+      ...runtime,
+      nativeCredentialDelivery: {
+        kind: "strands-box",
+        sandbox: grantDriver,
+        proxy: grantProxy,
+      },
+      sandboxDriver: grantDriver,
+      sandboxRegistration: registration,
+      credentialDeliveryRegistration: registration,
+    },
+    store,
+    { staticUpdateProbeTimeoutMs: 40 },
+  );
+  assert.ok(installedOwner instanceof OCCTokenServiceDriver);
+
+  const staticSource = await installedOwner.createSource(
+    {
+      type: "static",
+      namespaceId,
+      name: "Probe timeout static",
+      secret: "initial-static-secret-1234",
+      config: {},
+      lifecycleConfig: { settings: {} },
+    },
+    t.signal,
+  );
+  const sourceInstance = {
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: staticSource.id },
+    tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+  };
+
+  // (1) Hung K8s probe inside staticUpdateGuard times out promptly with DependencyUnavailableError.
+  const hungProbe = t.mock.method(
+    grantProxy,
+    "requireSourceUnused",
+    async () => new Promise<void>(() => undefined),
+  );
+  try {
+    const startedAt = performance.now();
+    await assert.rejects(
+      installedOwner.updateSource(
+        sourceInstance,
+        { secret: "rotated-static-secret-5678" },
+        t.signal,
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof DependencyUnavailableError);
+        assert.match(error.message, /Timed out verifying retirement of the static credential/);
+        return true;
+      },
+    );
+    const elapsedMs = performance.now() - startedAt;
+    assert.ok(elapsedMs < 5_000, `expected bounded staticUpdateGuard probe, took ${elapsedMs}ms`);
+  } finally {
+    hungProbe.mock.restore();
+  }
+
+  // (2) OCCTokenServiceDriver.updateSource skips post-commit notifyCredentialUpdated when
+  // requiresRuntimeRetirementForStaticUpdate === true, and calls it when undefined.
+  const secretDriver = createTestSecretDriver();
+  const instanceId = randomUUID();
+  const localStore = new InMemoryPlatformState();
+  await localStore.transact(async (unit) => {
+    await unit.installations.createInstallation(installation);
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ",
+      storeIdentity: "local-store",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "static-push-test",
+      status: "ready",
+      createdAt: new Date().toISOString(),
+    });
+  });
+
+  let boxNotifyCalls = 0;
+  const boxOwner = new OCCTokenServiceDriver(
+    "occ",
+    installation.id,
+    secretDriver,
+    instanceId,
+    localStore,
+    {
+      requiresRuntimeRetirementForStaticUpdate: true,
+      async notifyCredentialUpdated() {
+        boxNotifyCalls += 1;
+      },
+    },
+  );
+  const boxStatic = await boxOwner.createSource(
+    {
+      type: "static",
+      namespaceId,
+      name: "Box static",
+      secret: "box-static-initial-1234",
+      config: {},
+      lifecycleConfig: { settings: {} },
+    },
+    t.signal,
+  );
+  await boxOwner.updateSource(
+    {
+      sourceRef: { kind: "credential_source", namespaceId, id: boxStatic.id },
+      tokenServiceInstanceId: instanceId,
+    },
+    { secret: "box-static-rotated-5678" },
+    t.signal,
+  );
+  assert.equal(boxNotifyCalls, 0);
+
+  let liveNotifyCalls = 0;
+  const liveOwner = new OCCTokenServiceDriver(
+    "occ",
+    installation.id,
+    secretDriver,
+    instanceId,
+    localStore,
+    {
+      async notifyCredentialUpdated() {
+        liveNotifyCalls += 1;
+      },
+    },
+  );
+  await liveOwner.updateSource(
+    {
+      sourceRef: { kind: "credential_source", namespaceId, id: boxStatic.id },
+      tokenServiceInstanceId: instanceId,
+    },
+    { secret: "box-static-rotated-9012" },
+    t.signal,
+  );
+  assert.equal(liveNotifyCalls, 1);
 });

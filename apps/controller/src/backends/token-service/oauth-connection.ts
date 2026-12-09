@@ -22,7 +22,7 @@ import {
   type OAuthTokenCustody,
 } from "@openclaw-enterprise/occ";
 import { setTimeout as delay } from "node:timers/promises";
-import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString, raceAbortSignal } from "@openclaw-enterprise/utils";
 import { createRefreshAttempt } from "./oauth-refresh-attempt.ts";
 
 type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret">;
@@ -766,12 +766,15 @@ export class OAuthAccountTokens {
           this.notifyRenewed !== undefined
         ) {
           const notifiedVersion = outcome.schedule.version;
+          const notifyRenewed = this.notifyRenewed;
           const deliverySignal = AbortSignal.any([
             signal,
             AbortSignal.timeout(this.deliveryTimeoutMs),
           ]);
           try {
-            await this.notifyRenewed(ref, notifiedVersion, deliverySignal);
+            await raceAbortSignal(deliverySignal, () =>
+              notifyRenewed(ref, notifiedVersion, deliverySignal),
+            );
           } catch (error) {
             // Keep the old scheduled version due for redelivery of the committed grant.
             // Shared writes wait for failure before waking a second sender.
@@ -804,7 +807,7 @@ export class OAuthAccountTokens {
                 await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
               })
               .catch(() => undefined);
-            throw error instanceof CredentialDeliveryFailedError
+            throw error instanceof CredentialDeliveryFailedError || deliverySignal.aborted
               ? new CredentialDeliveryFailedError(credentialUpdated === true)
               : error;
           }

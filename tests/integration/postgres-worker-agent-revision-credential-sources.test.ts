@@ -3100,12 +3100,14 @@ cases.revisionTest(
     const push = (sources: "all" | string[]) =>
       app.inject({ method: "POST", url: pushPath, headers, payload: { sources } });
     let notifications = 0;
+    const receivedNotifications: Parameters<typeof nativeProxy.notifyCredentialUpdated>[0][] = [];
     let resolutions = 0;
     let resolutionFailure: Error | undefined;
     const notify = nativeProxy.notifyCredentialUpdated.bind(nativeProxy);
     const resolve = tokenService.resolveCredential.bind(tokenService);
     nativeProxy.notifyCredentialUpdated = (...args) => {
       notifications += 1;
+      receivedNotifications.push(args[0]);
       return notify(...args);
     };
     tokenService.resolveCredential = (...args) => {
@@ -3179,6 +3181,10 @@ cases.revisionTest(
       resolutionFailure = new Error(`Controlled resolver failure ${privateFailure}`);
       const failedResolution = await push([source.id]);
       expectResult(failedResolution, "resolution_failed");
+      assert.deepEqual(receivedNotifications.at(-1)?.recipient, {
+        agentId: owner.id,
+        revisionId: revision.id,
+      });
       resolutionFailure = undefined;
       assert.equal(gateway.updates.length, 0);
 
@@ -3207,6 +3213,7 @@ cases.revisionTest(
       gateway.setStale(true);
       const failedRenewal = await tokenService.maintainOAuthSources(4);
       assert.equal(failedRenewal.deliveryFailed, true);
+      assert.equal(receivedNotifications.at(-1)?.recipient, undefined);
       const committed = await resolve(sourceInstance, context.signal);
       assert.equal(committed.credential, replacement);
       assert.notEqual(committed.version, initial.version);
@@ -3252,6 +3259,10 @@ cases.revisionTest(
       gateway.setStale(false);
       const recovered = await push("all");
       expectResult(recovered, "succeeded");
+      assert.deepEqual(receivedNotifications.at(-1)?.recipient, {
+        agentId: owner.id,
+        revisionId: revision.id,
+      });
       assert.equal(gateway.updates.length, 3);
       assert.equal(gateway.provider()?.id, preparedProvider.id);
       assert.equal(gateway.provider()?.config.oce_source_version, committed.version);

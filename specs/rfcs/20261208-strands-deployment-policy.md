@@ -199,6 +199,27 @@ the operator to review existing grants before removing the list.
 Keep renewal with the Source owner. The Box Driver must distinguish failed
 deliveries so OCC can retry them independently.
 
+Add optional `recipient?: { agentId, revisionId }` on
+`CredentialUpdateNotification` and optional
+`requiresRuntimeRetirementForStaticUpdate?: true` on `CredentialProxyDriver`:
+
+- **Omitted `recipient`** (Source-wide default for TokenService renewal or
+  rotation): update every serving copy for `sourceRef`.
+- **Provided `recipient`** (operator-triggered retry via
+  `POST /namespaces/:namespaceId/agents/:agentId/credentials/push`): per-revision
+  copy proxies such as Strands Box narrow delivery and recipient authorization to
+  copies matching `{ agentId, revisionId }` instead of fanning out to sibling
+  Boxes; OCC-custody shared-Provider proxies (`OpenShellCredentialProxyDriver`
+  with `nativeSourceOwner === false`) still authorize every Sandbox with active
+  configuration attached to the shared Provider before mutating it; native
+  OpenShell custody (`nativeSourceOwner === true`) checks the authoritative
+  native Provider read-only without running OCC's recipient loop.
+- **`requiresRuntimeRetirementForStaticUpdate: true`**: signals that static
+  credentials are projected immutably at startup. Operator retries with
+  `sources: "all"` skip static Sources (while explicit `sources: [staticId]`
+  still reports `delivery_failed`), and TokenService skips post-commit static
+  push notifications after `staticUpdateGuard` verifies runtime retirement.
+
 Use `subject: "agent"` for explicit whole-Agent approval in new policy. Translate
 it to `ANY_EXECUTABLE` where a Driver needs that representation. Never infer
 this approval from a missing executable or widen a saved rule.

@@ -226,7 +226,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   private readonly mintRetryAt = new Map<string, number>();
   private staticUpdateGuard?: StaticUpdateGuard;
   private readonly credentialProxy:
-    Pick<CredentialProxyDriver, "notifyCredentialUpdated"> | undefined;
+    | Pick<
+        CredentialProxyDriver,
+        "notifyCredentialUpdated" | "requiresRuntimeRetirementForStaticUpdate"
+      >
+    | undefined;
 
   constructor(
     id: string,
@@ -234,7 +238,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     store: SecretDriver,
     tokenServiceInstanceId: string,
     state: PlatformStateStore,
-    credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">,
+    credentialProxy?: Pick<
+      CredentialProxyDriver,
+      "notifyCredentialUpdated" | "requiresRuntimeRetirementForStaticUpdate"
+    >,
     oauth?: OAuthAccountTokens,
     githubAppIssuerOptions?: GitHubAppIssuerOptions,
     githubApp?: GitHubAppPolicy,
@@ -646,7 +653,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       },
       { readCommitted: true },
     );
-    if (version) {
+    if (version && !this.credentialProxy?.requiresRuntimeRetirementForStaticUpdate) {
       await this.notifyCredentialUpdated(source, version, signal);
     }
     return updated;
