@@ -29,10 +29,8 @@ occ_json=(/secure/occ/bin/occ --output json)
 
 ## Record the release and its configuration
 
-From the repository root, use Bash, yq v4, and jq to capture the live release
-and compare its configuration with the protected files. Set the inputs above
-first and keep shell tracing disabled. The subshell stops if a read or comparison
-fails; read failures exit 2 without printing configuration.
+From the repository root, use Bash, yq v4 and jq with tracing off.
+Capture the Installation ID and YAML together.
 
 ```bash
 (
@@ -44,20 +42,29 @@ fails; read failures exit 2 without printing configuration.
   OCC_INSTALLATION_SECRET="$(yq -er '.installation.secretName // "occ-installation-startup"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   OCC_INSTALLATION_KEY="$(yq -er '.installation.key // "installation.yaml"' "$BASELINE/live-values.yaml" 2>/dev/null)"
   "${kube[@]}" -n openclaw-system get secret "$OCC_INSTALLATION_SECRET" -o json 2>/dev/null |
-    jq '{installationId: .metadata.annotations["openclaw.dev/installation-id"]}' 2>/dev/null >"$BASELINE/installation-secret.json"
-  "${kube[@]}" -n openclaw-system get secret "$OCC_INSTALLATION_SECRET" -o json 2>/dev/null |
-    jq -ej --arg key "$OCC_INSTALLATION_KEY" '.data[$key] | strings | @base64d' 2>/dev/null >"$BASELINE/live-installation.yaml"
+    jq -esj --arg key "$OCC_INSTALLATION_KEY" '
+      select(length == 1) | .[0] |
+      (.data[$key] | strings | @base64d) as $config |
+      ({installationId: .metadata.annotations["openclaw.dev/installation-id"]} | tojson),
+      "\n", $config
+    ' 2>/dev/null | {
+      IFS= read -r metadata
+      printf '%s\n' "$metadata" >"$BASELINE/installation-secret.json"
+      cat >"$BASELINE/live-installation.yaml"
+    }
   scripts/compare-upgrade-baseline /secure/occ/installation.yaml "$BASELINE/live-installation.yaml" || exit "$?"
 )
 ```
 
 The comparison prints `Configurations match.` and exits 0 for equal mappings,
-including `{}`. It ignores field order and formatting; scalar types and array
-order must match. Each file must contain exactly one YAML mapping. Exit 1 means
-configuration drift: reconcile the files before maintenance. Exit 2 means a
-missing, unreadable, empty, invalid, nonmapping, or multiple-document input, or a
-parser failure. Correct the input or tool setup and retry. The comparison does
-not print paths or configuration or write parsed data to disk.
+including `{}`. Formatting and field order may differ. Scalar types and array
+order must match. [Preserve external inputs](production-installation-changes.md#preserve-the-inputs-for-each-release)
+after both comparisons pass.
+
+Exit 1 indicates drift. Reconcile the files before maintenance. Exit 2 signals
+a read or parser failure, or an input without exactly one valid YAML mapping.
+Correct the cause and retry in a fresh baseline directory. The comparison
+prints no paths or configuration and keeps parsed data in memory.
 
 `installation-secret.json` records the `openclaw.dev/installation-id`
 annotation. When it is missing, [bind the Installation once](production-upgrade.md#bind-the-installation-once)
