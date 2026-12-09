@@ -65,13 +65,17 @@ and returns the legacy response; clients must accept both shapes and treat omitt
 metrics as unknown. An upgraded controller confirms the preference with
 `Preference-Applied: audit-monitoring=extended`.
 
-The `archive` field reports
-`available`, `missing`, `read_only`, `full`, `unavailable`, or `disabled`,
-plus the location ID and observed filesystem capacity. A host-path provisioner
-may expose the whole node filesystem instead of the claim quota. A pending claim or
-unreachable service reports `unavailable`. These are point-in-time observations,
-not a promise that the next write will succeed. With audit off, inspect the claim
-and archive Pod directly; the private service exposes a status-only endpoint at
+With archive storage off, `archive.state` is `disabled`. The API skips the archive
+probe and still reports database usage and delivery health. The archive location,
+capacity, forecast and progress are unknown.
+
+With storage enabled, `archive.state` is `available`, `missing`, `read_only`, `full`
+or `unavailable`. A pending claim or unreachable service reports `unavailable`.
+The response includes the location ID and any observed filesystem capacity.
+A host-path provisioner may expose the whole node filesystem instead of the claim
+quota. A successful probe cannot guarantee the next write will succeed.
+With audit collection off, inspect the claim and archive Pod directly.
+The private service exposes a status-only endpoint at
 `/internal/audit-archive/status`.
 
 During an upgrade, an older archive service can omit newer status fields. OCE

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/b64c40f7-caa4-4660-a71f-b680b2a9dfc8"
+last_updated_session: "authoring-run/9e46f731-06c7-47e0-9064-468dee84af41"
 ---
 
 # Audit ledger flow
@@ -40,7 +40,9 @@ graph TD
   Writer -->|Failure| Health
   Health -->|Writer later recovers| Gap["Gap observation"]
   Gap --> Writer
-  Status["Authorized storage status request"] --> Archive["Query isolated archive reader"]
+  Status["Authorized storage request"] -->|Disabled| Disabled["Report disabled and database usage"]
+  Disabled --> Result
+  Status -->|Enabled| Archive["Query archive reader"]
   Archive -->|Volume or writer unavailable| ArchiveFailure["Report archive unavailable"]
   Archive -->|Probe succeeds| ArchiveStatus["Report capacity and writer status"]
   ArchiveFailure --> Recheck["Recheck session and Installation grant"]
@@ -223,21 +225,25 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
-Installation status requires a human session and `administer`. Health remains independent
-of ledger writes. Only a top-level `Prefer: audit-monitoring=extended` entry opts into monitoring;
-malformed quotes retain the legacy response. Deleted-Agent discovery requires Namespace
-read, exact `read_audit`, and retained denies; it returns no content.
+Installation status requires a human session and `administer`. Health is independent
+of ledger writes. Only a top-level `Prefer: audit-monitoring=extended` selects extra
+metrics. Malformed quotes preserve the default. Deleted-Agent discovery requires
+Namespace read and exact `read_audit`, respects retained denies and returns no content.
 
 ### 8. Archive status does not gate Agent work
 
-`audit-archive.yaml` opts into one StatefulSet replica. Helm waits for its Pod. The reader mounts the retained disk read-only. Under the writer lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
-`fetchArchiveStatus` rejects inconsistent capacity or timestamps and preserves validated
-worker progress across local faults. `ArchiveCapacitySamples` retains one sample.
+When enabled, `audit-archive.yaml` runs one StatefulSet replica. Helm `--wait`
+includes its Pod. The reader mounts the retained disk read-only. Under the writer
+lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter`
+probes capacity and atomically publishes synced files without replacement.
+`handleAuditPolicyOperation` rechecks authority after I/O. `fetchArchiveStatus`
+rejects inconsistent capacity or timestamps and preserves valid worker progress
+across local faults. `ArchiveCapacitySamples` retains one sample.
 
 ## Debugging and Verification
 
-- Inspect independent `audit.delivery_health` diagnostics, PostgreSQL ledger capacity, and the archive status field.
-- Check business State and work claims before retrying an uncertain operation; absence of audit evidence is not proof that it did not run.
+- Inspect `audit.delivery_health`, PostgreSQL capacity and archive status.
+- Check business State and claims before retrying. Missing evidence cannot rule out execution.
 - Run disposable PostgreSQL, HTTP and audit conformance fixtures.
 
 ## Related docs
@@ -252,6 +258,8 @@ worker progress across local faults. `ArchiveCapacitySamples` retains one sample
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 20:27: Trace opt-in archive monitoring. (authoring-run/9e46f731-06c7-47e0-9064-468dee84af41 - 7e45c4144fd697c5cba5998668ca8af991b934bd)
 
 - 2026-12-08 20:04: Trace the opt-in StatefulSet and volume identity. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 
