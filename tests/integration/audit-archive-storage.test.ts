@@ -30,6 +30,7 @@ import {
   renderProductionChart,
   productionValues,
 } from "../helpers/production-chart.ts";
+import { availablePort } from "../helpers/available-port.ts";
 import { loadYaml } from "../helpers/kubernetes-yaml.ts";
 
 function port(server: Server): number {
@@ -727,10 +728,7 @@ test(
     const parent = await mkdtemp(join(tmpdir(), "oce-archive-lock-"));
     const directory = join(parent, "volume");
     await mkdir(directory);
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const writerPort = port(probe);
-    await close(probe);
+    const writerPort = await availablePort();
     const flock = join(parent, "flock");
     await writeFile(
       flock,
