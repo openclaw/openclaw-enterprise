@@ -16,6 +16,7 @@ import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
 import {
   canonicalizeRepositoryRequests,
+  currentRepositoryRequest,
   isAllowedOpenShellGitBinary,
 } from "./repository-requests.ts";
 import {
@@ -109,8 +110,12 @@ export function narrowOpenShellRepositoryRoutes(
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
-    const request = githubPullRequestCreationRequest(repository);
-    return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
+    // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
+    const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
+    const allowed = admitted.find((saved) =>
+      isDeepStrictEqual(currentRepositoryRequest(saved), request),
+    );
+    return allowed ? [allowed] : [];
   });
   const git = openShellRepositoryCredentialRequests(grants);
   const issues =

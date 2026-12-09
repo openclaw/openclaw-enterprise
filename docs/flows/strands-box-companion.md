@@ -155,10 +155,14 @@ ownership and the verified expiry without rereading Source values. Expiry yields
 normally times out in 15 minutes.
 
 Credential Proxy verifies stored material after a lost reply. After each confirmed
-startup write, the Sandbox Driver patches one launcher Pod annotation so the kubelet
-projects the file at once. A refused patch, or one unanswered within 10 s, is
-ignored; the periodic sync still delivers the file. Sandbox can adopt a
-matching release after expiry. Replacement launchers reject it. After a POST starts,
+`-material` or `-release` write, the Sandbox Driver patches the launcher Pod's
+`openclaw.dev/strands-box-projection` annotation so kubelet projects the file at once.
+Best-effort patch failures (missing Pod, refusal, transient error, or the 10 s
+per-request timeout) are ignored, leaving delivery to kubelet's periodic resync.
+Caller or owner cancellation (`AbortSignal` aborted before or during the patch)
+propagates instead of being swallowed; retries recover from the already-created
+retained `-material` or `-release` object. Sandbox can adopt a matching release
+after expiry. Replacement launchers reject it. After a POST starts,
 [Stop or withdrawal](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send)
 can still race with material delivery or Box startup. Stop and redeploy to
 replace the seed. Confirm Pod and credential removal before settling withdrawal.
