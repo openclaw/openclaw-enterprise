@@ -108,7 +108,7 @@ without acquiring platform-resource ownership or permission to select itself.
 | `InferenceDriver`       | Perform authorized inference against an admitted external-provider model or local model source without exposing provider credentials, secret values, or reusable model credentials to Agent workloads.               |
 | `ComputeDriver`         | Ensure Namespace infrastructure, store authorized account credentials, and reconcile each Agent's gateway and Harness in their selected runtime targets with matching Namespace, Agent, and Agent revision IDs.      |
 | `SandboxDriver`         | Enforce and verify the complete admitted containment policy before an Agent workload can execute Agent turns.                                                                                                        |
-| `SecretDriver`          | Store Namespace-owned secret material and validate safe delivery references. KubernetesSecretDriver is the default.                                                                                                  |
+| `SecretDriver`          | Store internal Source and Client values for OCC TokenService. KubernetesSecretDriver is the default.                                                                                                                 |
 | `TokenServiceDriver`    | Register managed Sources and own their credential custody and lifecycle.                                                                                                                                             |
 | `CredentialProxyDriver` | Prepare and withdraw delivery for admitted bindings and configure credential injection.                                                                                                                              |
 | `ChannelDriver`         | Realize authorized Namespace-local messaging operations while the messaging provider retains independent authorization and credentials.                                                                              |
@@ -138,16 +138,12 @@ the experimental configuration and lifecycle contract.
 OCC authorizes account creation and credential issuance separately before any
 provider or Kubernetes side effect. The concrete Driver creates the provider
 account, then privately binds its Backend, Driver, account, and workspace
-identifiers to the exact OCC account and Namespace. Credential issuance persists the provider credential
-identifier privately for exact deletion and future rotation or reconciliation;
-the public account contains only a generic credential kind and opaque
-same-Namespace Secret reference. API-side Compute creates the account-owned
-canonical Secret. Worker-side Compute materializes the admitted token and
-workspace into a runtime Secret used only by the dedicated Codex workload
-for that Agent revision; see [Secret delivery](safeguards.md#secret-access). Operations through a Backend fail closed when provider
-authority, the exact private binding, tenant-local Secret authority, or
-compatible dedicated execution is unavailable. OAuth refresh and automated
-rotation remain deferred.
+identifiers to the exact OCC account and Namespace. When it issues a credential,
+OCC registers a Source in that Namespace. The account exposes the Source ID.
+The issuer keeps the provider identifiers it needs for revocation. To use the
+credential, select the Source and authorize it for the Agent. See
+[ServiceAccount delivery](../flows/service-account-driver-credential-delivery.md)
+and [credential access](safeguards.md#secret-access).
 
 One Installation-selected `InferenceDriver` may support server-approved OpenAI
 or other provider models and local model sources. The immutable admitted Agent

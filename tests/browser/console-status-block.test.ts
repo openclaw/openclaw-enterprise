@@ -19,7 +19,6 @@ import {
   login,
   nativeValues,
   newPage,
-  selectSecret,
   statusTone,
   grantStaleConfigurationUpdate,
 } from "./console-agents-browser-helpers.ts";
@@ -407,34 +406,24 @@ test("Notices and the sign-in alert", async (t) => {
   );
 });
 
-const SECRET_ACCESS_REFUSED =
-  /^Authentication source saved, but the request to grant this Agent access to the selected Secret was refused\. /;
-
 test("Authentication source save outcomes", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
 
-  // A draft Agent's Credentials tab, in a Namespace of its own, with an API key Secret chosen
-  // for its authentication source.
-  async function authenticationSourcePage(
-    t: TestContext,
-    name: string,
-    { harnessId }: { harnessId?: string } = {},
-  ) {
+  // A draft Agent's Credentials tab has a different saved Source staged for authentication.
+  async function authenticationSourcePage(t: TestContext, name: string) {
     const namespace = await fixture.createNamespace(`Status ${name}`, { ready: true });
-    const agent = await fixture.createAgent(
+    const agent = await fixture.createAgent(namespace.id, `Status ${name}`, nativeValues(name), {
+      executionMode: "dedicated",
+    });
+    const source = await fixture.createStaticSource(
       namespace.id,
-      `Status ${name}`,
-      nativeValues(name, harnessId ? { harnessId } : {}),
-      harnessId ? { executionMode: "dedicated" } : undefined,
+      "Status credential",
+      "synthetic-status-key",
     );
-    const secret = await fixture.createSecret(namespace.id, "Status key", "synthetic-status-key");
     const { page } = await newPage(t, fixture, { browser });
     await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-    if (!harnessId) {
-      await page.getByLabel("Authentication source").selectOption("api_key");
-      await selectSecret(page, "API key Secret", secret);
-    }
+    await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
     const save = page.getByRole("button", { name: "Save authentication source" });
     // The form's own feedback line, its last child.
     const feedback = page
@@ -445,6 +434,7 @@ test("Authentication source save outcomes", async (t) => {
     return {
       namespace,
       agent,
+      source,
       page,
       save,
       feedback,
@@ -455,12 +445,18 @@ test("Authentication source save outcomes", async (t) => {
   // Saving the Credentials tab's authentication source showed its refusal in the grey hint line
   // that also carries progress, unfocused (finding 1966).
   await t.test("a refused authentication source save is a focused danger block", async (t) => {
-    const { namespace, agent, page, save } = await authenticationSourcePage(t, "auth");
+    const { namespace, agent, source, page, save } = await authenticationSourcePage(t, "auth");
     // Saved elsewhere while this tab was open: the save's preflight read refuses it.
     const changed = await fixture.request(
       "PATCH",
       `/namespaces/${namespace.id}/agents/${agent.id}`,
-      { body: { configurationId: agent.configurationId, harnessAuth: null } },
+      {
+        body: {
+          configurationId: agent.configurationId,
+          harnessAuth: { method: "credential_source", sourceId: source.id },
+          credentialSources: [{ sourceId: source.id }],
+        },
+      },
     );
     assert.equal(changed.status, 200);
     await save.click();
@@ -496,60 +492,6 @@ test("Authentication source save outcomes", async (t) => {
       assert.deepEqual(await lineState(feedback), quietStatus("Saving authentication…"));
       read.release();
       await refusal.waitFor();
-    },
-  );
-
-  // Incomplete fields the form cannot catch (a ChatGPT sign-in not finished) refuse the save too.
-  await t.test(
-    "an authentication source save without its ChatGPT sign-in is a focused alert",
-    async (t) => {
-      const { page, save, feedback } = await authenticationSourcePage(t, "auth-oauth", {
-        harnessId: "codex",
-      });
-      await page.getByLabel("Authentication source").selectOption("device_login");
-      await save.click();
-      const refusal = page
-        .getByRole("alert")
-        .filter({ hasText: "Complete ChatGPT sign-in before saving." });
-      await refusal.waitFor();
-      assert.deepEqual(
-        await lineState(feedback),
-        dangerAlert("Complete ChatGPT sign-in before saving."),
-      );
-      assert.equal((await refusalView(refusal)).focused, true, "the refusal has focus");
-    },
-  );
-
-  // A saved source whose Secret grant was refused is a warning, also when the tab is rebuilt.
-  await t.test(
-    "an authentication source saved with its Secret grant refused stays a warning alert",
-    async (t) => {
-      const { namespace, page, save, feedback } = await authenticationSourcePage(t, "auth-grant");
-      await page.route(`${fixture.origin}/namespaces/${namespace.id}/iam/**`, forbidden);
-      await save.click();
-      const warning = page.getByRole("alert").filter({ hasText: SECRET_ACCESS_REFUSED });
-      await warning.waitFor();
-      const state = await lineState(feedback);
-      assert.deepEqual(
-        { ...state, text: SECRET_ACCESS_REFUSED.test(state.text) },
-        { className: "status", tone: "warning", role: "alert", text: true },
-      );
-      assertPaint(await statusPaint(warning), "warning", "refused Secret grant");
-      assert.equal((await refusalView(warning)).focused, true, "the warning has focus");
-
-      await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-      await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-      // The rebuilt tab repeats the shared grant warning (finding 2259).
-      const kept = page.getByRole("alert").filter({
-        hasText:
-          "Authentication source saved, but the request to grant this Agent access to the selected Secret was refused. Granting it needs Installation administration access: ask an Installation administrator to open this Agent's Credentials and select Save authentication source. Select Retry credential access once you have that access.",
-      });
-      await kept.waitFor();
-      assert.deepEqual(await statusTone(kept), {
-        className: "status",
-        tone: "warning",
-        role: "alert",
-      });
     },
   );
 

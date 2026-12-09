@@ -25,7 +25,7 @@ import { discoverMcpAuthorization } from "../../apps/controller/src/connections/
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { signedInHeaders } from "../helpers/production-sign-in.mjs";
@@ -604,15 +604,27 @@ test(
       const saved = await pool.query(
         `SELECT state,
            EXISTS (SELECT 1 FROM occ.iam_access_bindings
-             WHERE resource_id=$1 AND identity_subject_id=$2) AS owned,
-           EXISTS (SELECT 1 FROM occ.audit_events WHERE resource_id=$1
-             AND action='openclaw.namespaces.connections.complete' AND outcome='success') AS audited
+             WHERE resource_id=$1 AND identity_subject_id=$2) AS owned
          FROM occ.credential_sources WHERE id=$1`,
         [id, principal.id],
       );
-      assert.deepEqual(saved.rows, [
-        { state: retire ? "deleting" : "ready", owned: !retire, audited: !retire },
-      ]);
+      assert.deepEqual(saved.rows, [{ state: retire ? "deleting" : "ready", owned: !retire }]);
+      const successCount = async () =>
+        (
+          await pool.query(
+            `SELECT id FROM occ.audit_events WHERE resource_id=$1
+             AND action='openclaw.namespaces.connections.complete' AND outcome='success'`,
+            [id],
+          )
+        ).rows.length;
+      if (!retire) {
+        await waitUntil("consent completion record", async () => (await successCount()) > 0);
+      }
+      await waitUntil(
+        "consent observations to settle",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
+      assert.equal(await successCount(), retire ? 0 : 1);
       await state.transact(({ credentialSources }) =>
         credentialSources.deleteCredentialSource(namespaceId, id),
       );
@@ -750,7 +762,6 @@ test(
     };
     assert.deepEqual(await eligible(namespaceId), [global.id, scoped.json().data.id].sort());
     assert.deepEqual(await eligible(peer.json().data.id), [global.id]);
-    assert.equal((await inject("GET", `/namespaces/${namespaceId}/secrets`)).json().data.length, 0);
     const beforePublic = register.mock.calls.length;
     const pub = await inject("POST", "/credential-clients", {
       kind: "oauth2",
@@ -1107,7 +1118,10 @@ test(
   requiresPostgres,
   async (t) => {
     assert.ok(databaseUrl);
-    const proxy = await commitAckProxy(databaseUrl);
+    const proxy = await commitAckProxy(databaseUrl, {
+      transactionStatement:
+        "SELECT * FROM occ.oauth_clients WHERE id=$1 AND cleanup_after IS NULL FOR UPDATE",
+    });
     t.after(() => proxy.close());
     const { controller, inject, pool, state } = await createPostgresAgentApp(t, {
       ...options,
@@ -1137,18 +1151,22 @@ test(
     });
     assert.equal(response.statusCode, 503, response.body);
     assert.ok(proxy.observedCommit);
-    const audit = await pool.query(
-      `SELECT attempted.actor_id AS requester, completed.actor_id AS writer
-       FROM occ.audit_events attempted JOIN occ.audit_events completed
-         ON attempted.details->'__occAuditMetadata'->>'requestId'=completed.details->'__occAuditMetadata'->>'requestId'
-       WHERE attempted.details->>'credentialClientId'=$1 AND attempted.details->>'phase'='requested'
-         AND completed.details->>'credentialClientId'=$1 AND completed.details->>'phase' IS NULL AND completed.outcome='success'`,
-      [client.id],
+    await waitUntil(
+      "rotation observation delivery",
+      () => state.auditDelivery.health().queuedEvents === 0,
     );
+    const audit = await pool.query(
+      `SELECT details->>'phase' AS phase, actor_id
+       FROM occ.audit_events WHERE details->>'credentialClientId'=$1
+         AND details->'__occAuditMetadata'->>'requestId'=$2 AND outcome='success'`,
+      [client.id, response.json().meta.requestId],
+    );
+    // Only the acknowledged request can be recorded as successful.
     assert.equal(audit.rowCount, 1);
-    assert.equal(audit.rows[0].requester, audit.rows[0].writer);
+    assert.equal(audit.rows[0].phase, "requested");
+    assert.ok(audit.rows[0].actor_id);
 
-    // An unknown audit commit cannot switch references or retire material still used by the client.
+    // An uncertain completion cannot switch references or retire material in use.
     assert.deepEqual([...core.secrets.keys()], secretNames);
     await controller.cleanupCredentialClients();
     assert.equal(core.secrets.size, 1);
@@ -1191,6 +1209,7 @@ test(
       outcome: "failure",
       reason_code: "CREDENTIAL_CLIENT_CLEANUP_RETRY",
     };
+    await waitUntil("cleanup retry record", async () => (await cleanupAudit()).length > 0);
     assert.deepEqual(await cleanupAudit(), [retry]);
     const hidden = await inject("GET", "/credential-clients");
     assert.equal(hidden.statusCode, 200, hidden.body);
@@ -1203,6 +1222,7 @@ test(
     await controller.cleanupCredentialClients();
     assert.equal(core.secrets.size, 0);
     await controller.cleanupCredentialClients();
+    await waitUntil("cleanup success record", async () => (await cleanupAudit()).length >= 2);
     assert.deepEqual(await cleanupAudit(), [
       retry,
       { ...cleanupEvidence, outcome: "success", reason_code: null },
@@ -1225,6 +1245,8 @@ test(
     const { controller, inject, state } = await createPostgresAgentApp(t, {
       ...options,
       transportDatabaseUrl: proxy.url,
+      // Interrupt only the creation transaction, without unrelated idle sockets.
+      poolOptions: { max: 1 },
     });
     const recovery = await createBackendFixture(t);
     const { pool } = recovery;
@@ -1243,6 +1265,10 @@ test(
     const original = await inject("POST", "/credential-clients", input);
     assert.equal(original.statusCode, 201, original.body);
     const stage = core.createNamespacedSecret.bind(core);
+    await waitUntil(
+      "original client observations to settle",
+      () => state.auditDelivery.health().queuedEvents === 0,
+    );
     const stagedClientId = randomUUID();
     t.mock.method(
       core,
@@ -1287,12 +1313,15 @@ test(
       return remaining.rowCount === 0 ? true : undefined;
     });
     assert.equal(core.secrets.size, 2);
-    const cleanup = await pool.query(
-      `SELECT actor_id, outcome, details->'__occAuditMetadata'->>'requestId' AS request_id
+    const cleanup = await waitFor("worker cleanup record", async () => {
+      const result = await pool.query(
+        `SELECT actor_id, outcome, details->'__occAuditMetadata'->>'requestId' AS request_id
        FROM occ.audit_events WHERE action = 'openclaw.credential_clients.cleanup'
          AND details->>'credentialClientId' = $1`,
-      [expired.rows[0].id],
-    );
+        [expired.rows[0].id],
+      );
+      return result.rowCount ? result : undefined;
+    });
     assert.deepEqual(cleanup.rows, [
       { actor_id: "unresolved", outcome: "success", request_id: null },
     ]);
