@@ -62,9 +62,9 @@ import type { GatewayRuntimeAuditGrant } from "@openclaw-enterprise/occ";
 import {
   requireConfiguration,
   ConfigurationValidationError,
-  codexHostedSelections,
   hasTextOnlyPluginSkills,
   importedPluginDigest,
+  isCodexGatewaySkillSelection,
 } from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
 import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
@@ -799,8 +799,10 @@ interface PluginRuntimeSnapshot {
 
 // Codex reports hosted plugin installations. Its Gateway verifies imported skills separately.
 function statusPluginSelections(revision: AgentRevision) {
-  const selections = revision.plugins?.plugins ?? {};
-  return revision.harness.id === "codex" ? codexHostedSelections(selections) : selections;
+  const state = revision.plugins;
+  return state && !isCodexGatewaySkillSelection(state.driver, revision.harness, state.plugins)
+    ? state.plugins
+    : {};
 }
 
 // Gateway and Harness derive the same MCP endpoint, alias and selected tools from the

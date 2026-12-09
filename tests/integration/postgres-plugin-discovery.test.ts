@@ -23,10 +23,7 @@ import { OpenClawController, type UpdateAgentInput } from "../../packages/occ/sr
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
-import {
-  CodexPluginDriver,
-  OCCPluginDriver,
-} from "../../apps/controller/src/drivers/plugin/index.ts";
+import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   managedCliInstalls,
@@ -535,7 +532,7 @@ test(
     assert.equal(await native.activateTokenServiceInstance(owner.id, storeIdentity), instanceId);
     installSelectedSandboxDrivers(native, runtime);
     const realPluginDriver = new OCCPluginDriver();
-    native.installPluginDrivers([realPluginDriver, new CodexPluginDriver()]);
+    native.installPluginDrivers([realPluginDriver]);
     const app = createApp(native);
     const model = await inject(
       "POST",
@@ -1545,7 +1542,7 @@ test(
     );
 
     await t.test(
-      "a Codex Agent with an API key discovers only releases with text skills",
+      "a Codex Agent with an API key discovers OCC text skills without a hosted Plugin Driver",
       async () => {
         // The same Namespace already has executable and MCP-only releases. PostgreSQL
         // must also distinguish a binary companion from text with the same file mode.
@@ -1576,15 +1573,18 @@ test(
         const catalog = `${path}/agents/${created.json().data.id}/plugins`;
         const calls = importedMethods.length;
         // Before deployment the Agent has no delegation to use its model Source.
-        // Requesting that Source explicitly must still enforce the operate grant.
+        // Namespace discovery must be independent of that Source and refuse it as input.
         const denied = await inject(
           "POST",
           catalog,
-          { credentialSource: { kind: "credential_source", namespaceId, id: modelId } },
+          {
+            catalog: "namespace",
+            credentialSource: { kind: "credential_source", namespaceId, id: modelId },
+          },
           app,
         );
-        assert.equal(denied.statusCode, 403, denied.body);
-        const listed = await inject("POST", catalog, {}, app);
+        assert.equal(denied.statusCode, 400, denied.body);
+        const listed = await inject("POST", catalog, { catalog: "namespace" }, app);
         assert.equal(listed.statusCode, 200, listed.body);
         const entries = listed.json().data.plugins;
         assert.deepEqual(

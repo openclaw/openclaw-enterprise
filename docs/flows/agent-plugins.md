@@ -34,6 +34,7 @@ graph TD
   E0 -->|credentialSource| E1
   D1 -->|stored source or managed connection| D2["Caller Source operate"] --> D6["Select Harness catalog"]
   D1 -->|no credential| D6
+  D6 -->|Namespace skills| D5
   D6 -->|unsupported| D7["Unsupported"]
   D6 -->|credentialless catalog| D4["Call PluginDriver"]
   D6 -->|TokenService Source| D9["Check Source and owner, then resolve"]
@@ -74,7 +75,7 @@ graph TD
 
 ### Publish a Namespace release
 
-[Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins`. The Driver inspects uploads, pinned GitHub archives or MCP URLs. [Publication](../../packages/occ/src/plugin-releases.ts) verifies both hashes and commits release and audit together. Selection requires Namespace `read`.
+[Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins`. The Driver inspects uploads, pinned GitHub archives or MCP URLs. [Publication](../../packages/occ/src/plugin-releases.ts) verifies both hashes and commits release and audit together. Selection requires Namespace `read`. On dedicated Codex, `catalog: "namespace"` lists `occ-plugin` text skills without native discovery.
 
 ### Credential-scoped discovery
 
@@ -117,10 +118,10 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 On save, OCC checks `operate`, Template and slot eligibility for [Driver-reported Sources](../../packages/occ/src/plugin-credential-bindings.ts). Deployment rechecks caller and Agent authority, intersects reviewed requests with the approved Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-Worker checks Driver–Harness compatibility. Gateway and Worker verify Compute descriptors.
+Worker checks the pinned Driver. Dedicated Codex accepts `occ-plugin` only for imported skills.
 
 - **CLI packages.** Gateway loads skills. The [Google Plugin](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates discovery from credential requests. [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects requests with the Source Template. A Gmail GET subtree includes messages and attachments. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the selected projection to its Provider key. The worker passes that placeholder in tool data to the `gog` launcher. OpenShell injects the bearer on admitted requests. See [Google enforcement limits](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
-- **Imported skills.** Compute verifies Namespace release pins and registers the read-only Gateway directory in `skills.load.extraDirs`. Codex excludes imports from account requests, artifact grants and native installs. [Workspace precedence](../reference/namespace-plugin-releases.md#skill-selection) applies.
+- **Imported skills.** Compute verifies pins and registers `skills.load.extraDirs` on the Gateway. Codex skips native installs and grants. [Workspace precedence](../reference/namespace-plugin-releases.md#skill-selection) applies.
 - **Hosted MCP.** Digest and name identify servers. Worker advertises selected tools. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
 - **Hosted Codex plugins.** OCC adds [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests) to OAuth or PAT model bindings with `hostedAccountPresentation`. OpenShell denies `HEAD`. Codex installs enabled packages and verifies policy.
 
@@ -304,7 +305,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 - 2026-12-09 01:41: Trace GitHub and MCP imports. (authoring-run/8f99fd67-8ea3-41aa-b06c-8e686d79e6f4 - 5d3d0c8bfd27637091134369ab3c2afabd0a6100)
 
-- 2026-12-09 01:32: Trace Gateway skill delivery on Codex. (authoring-run/0842c065-e640-434f-b464-9af217026bb6 - b63d2bae6b5dd7f051647b91290fc20bb7724c4d)
+- 2026-12-09 01:32: Trace independent OCC skill delivery on Codex. (authoring-run/0842c065-e640-434f-b464-9af217026bb6 - b63d2bae6b5dd7f051647b91290fc20bb7724c4d)
 
 - 2026-12-08 23:11: Trace Codex package inspection before publication. (authoring-run/320a820f-86bd-47eb-9e0e-5bbca9334a33 - 96c2c856147ef3f2f4dbc4c9f6c562ecb08924f3)
 - 2026-12-07 22:26: Trace hosted requests for both Codex logins. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)

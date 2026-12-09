@@ -1642,6 +1642,7 @@ export class OpenClawController {
     namespaceId: string,
     input: PluginDiscoveryCredential & {
       readonly harnessId: string;
+      readonly catalog?: "namespace";
       readonly cursor?: string;
       readonly q?: string;
     },
@@ -1724,6 +1725,7 @@ export class OpenClawController {
     namespaceId: string,
     agentId: string,
     input: {
+      readonly catalog?: "namespace";
       readonly cursor?: string;
       readonly q?: string;
       readonly credentialSource?: CredentialSourceReference;

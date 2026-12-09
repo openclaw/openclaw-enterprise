@@ -14,7 +14,7 @@ import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./s
 import { isDeepStrictEqual } from "node:util";
 import {
   ANY_EXECUTABLE,
-  codexHostedSelections,
+  isCodexGatewaySkillSelection,
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
   assertExecutionAdmission,
@@ -93,6 +93,7 @@ import {
 } from "./agent-harness-topology.ts";
 import {
   pluginOwner,
+  pluginCatalogHarnessId,
   validatePluginSettings,
   type createAgentPluginValidation,
 } from "./agent-plugin-validation.ts";
@@ -1566,7 +1567,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       const driver =
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
-          ? dependencies.pluginDriver(requestedHarness.id, true)
+          ? dependencies.pluginDriver(
+              pluginCatalogHarnessId(requestedHarness.id, lockedAgent.plugins),
+              true,
+            )
           : undefined;
       const releases =
         driver && lockedAgent.plugins
@@ -1859,13 +1863,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : undefined);
       const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
       const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
-      // Gateway skills do not install artifacts or make requests on the Codex account.
-      const hostedPlugins =
-        dedicatedCodex && pluginState ? codexHostedSelections(pluginState.plugins) : {};
-      const hasEnabledHostedPlugin = Object.values(hostedPlugins).some(({ enabled }) => enabled);
+      // The Gateway loads OCC skills locally. Only native selections need artifact access.
+      const hasEnabledPlugin =
+        !(
+          pluginState &&
+          isCodexGatewaySkillSelection(pluginState.driver, revisionHarness, pluginState.plugins)
+        ) && Object.values(pluginState?.plugins ?? {}).some(({ enabled }) => enabled);
       const hostedAccountRequests =
-        supportsHostedAccount && hasEnabledHostedPlugin
-          ? driver?.hostedAccountRequests?.(hostedPlugins)
+        dedicatedCodex && supportsHostedAccount && hasEnabledPlugin && pluginState
+          ? driver?.hostedAccountRequests?.(pluginState.plugins)
           : undefined;
       const reservedEnvironments = reservedDeploymentEnvironments(
         secretBindings,
@@ -1952,7 +1958,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
         // Installation's credential-free artifact rules for each declared Codex executable.
         ...(dedicatedCodex &&
-          (supportsHostedAccount || !hasEnabledHostedPlugin) && {
+          (supportsHostedAccount || !hasEnabledPlugin) && {
             pluginArtifactConsumer: hostedAccountRequests?.length
               ? (credentialDeployment?.injectionPolicies.find(
                   ({ bindingRef }) => bindingRef === "model",

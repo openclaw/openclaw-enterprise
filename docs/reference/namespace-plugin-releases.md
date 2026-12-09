@@ -33,21 +33,23 @@ A published release retains `SKILL.md`, supporting files, and executable modes. 
 The Agent selects a published digest. Direct URL import requires the OpenClaw Plugin Driver and creates a Namespace release.
 Agent-owned MCP instances remain a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
 
-Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and the
-matching Plugin Driver. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
+Use Kubernetes Compute with a dedicated OpenClaw or Codex Agent and
+the `occ-plugin` Driver. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
 release in the Agent's Namespace. A new publication does not change a running
 Agent. Select its digest and deploy a new Agent revision to change the files or
 server descriptors. Removing a release takes effect on the next deployment.
 
 ## Skill selection
 
-On dedicated Codex, select a release with `{"enabled": true}`. The release must
+On dedicated Codex, browse the [Namespace catalog](drivers/plugin.md#package-import) and select a release with `{"enabled": true}`. The release must
 include at least one skill. Every skill must contain `SKILL.md` and only
 non-executable UTF-8 files without NUL bytes. Each supporting file can contain
 up to 256 KiB. OCC rejects conflicting skill names across enabled releases.
 A mixed release contributes its skills only. Codex rejects imported server
 bindings and tool overrides. No hosted plugin account is required for these
-skills. A model credential is still required.
+skills. A model credential is still required. The Gateway can load these files
+with only `occ-plugin` installed. Native Codex plugins use `codex-plugin` separately.
+An Agent cannot mix the two catalogs, even if some selections are disabled.
 
 The Gateway registers the reconstructed directory in `skills.load.extraDirs`.
 Companion reads use `skills_read` with the skill name and relative path, subject

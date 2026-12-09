@@ -6496,7 +6496,33 @@ List or search available plugins for Agent creation using the selected Driver; c
 
 **Content type:** `application/json`
 
-Schema: `object or object`.
+**Required fields: `harnessId`, `credentialSource`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `credentialSource` | `object` | Yes | Exact OCC credential source reference. Shape: `{ "kind": "credential_source", "namespaceId": "ns_...", "id": "cs_..." }`. |
+| `credentialSource.id` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `credentialSource.kind` | `"credential_source"` | Yes | — |
+| `credentialSource.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**Required fields: `harnessId`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `harnessId` | `"openclaw" or "codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "namespace"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"namespace"` | Yes | List only imported skills available to Codex in this Namespace without using a hosted account. |
+| `harnessId` | `"codex"` | Yes | — |
+| `q` | `string` | No | max length: 1024 |
 
 Example request
 ```json
@@ -9822,6 +9848,8 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 
 **Content type:** `application/json`
 
+**Optional fields: `credentialSource`, `cursor`, `q`**
+
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `credentialSource` | `object` | No | Exact OCC credential source reference. Shape: `{ "kind": "credential_source", "namespaceId": "ns_...", "id": "cs_..." }`. |
@@ -9829,6 +9857,13 @@ List or search plugins for an active Agent; caller needs Agent read/update. Host
 | `credentialSource.kind` | `"credential_source"` | Yes | — |
 | `credentialSource.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `cursor` | `string` | No | min length: 1; max length: 8192 |
+| `q` | `string` | No | max length: 1024 |
+
+**`catalog: "namespace"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `catalog` | `"namespace"` | Yes | List only imported skills available to Codex in this Namespace without using a hosted account. |
 | `q` | `string` | No | max length: 1024 |
 
 Example request

@@ -373,8 +373,15 @@ export async function checkCodexImportedSkills(
   ];
   const deploy = (
     selected: readonly ImportedPluginSkill[],
-    hosted: PluginDesiredState = {},
-    selection: PluginDesiredSelection = { enabled: true },
+    {
+      driver = { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      native = {},
+      selection = { enabled: true },
+    }: {
+      driver?: NonNullable<AgentRevision["plugins"]>["driver"];
+      native?: PluginDesiredState;
+      selection?: PluginDesiredSelection;
+    } = {},
   ) => {
     const content = {
       format: "claude" as const,
@@ -391,8 +398,8 @@ export async function checkCodexImportedSkills(
     return createFixture({
       revision: {
         plugins: {
-          driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
-          plugins: { ...hosted, [id]: selection },
+          driver,
+          plugins: { ...native, [id]: selection },
           importedReleases: {
             [id]: { digest, name: content.name, mcpServers: content.mcpServers },
           },
@@ -411,10 +418,22 @@ export async function checkCodexImportedSkills(
     deploy([inventorySkill("inventory-count", "bad\0text")]).prepare,
     /require text-only skills/,
   );
-  // A persisted revision must not smuggle imported server policy through a native selection.
+  // Persisted revisions must keep the hosted Codex path separate from Gateway skills.
+  const hosted = { id: "codex-plugin", implementation: "occ/codex-plugin" };
+  const native = { "codex-plugin:example": { enabled: true } };
+  await assert.rejects(deploy(skills, { driver: hosted }).prepare, /plugin selections are invalid/);
   await assert.rejects(
-    deploy(skills, {}, { enabled: true, driverPolicy: { servers: {} } }).prepare,
+    deploy(skills, { driver: hosted, native }).prepare,
     /plugin selections are invalid/,
+  );
+  await assert.rejects(deploy(skills, { native }).prepare, /require an OpenClaw Harness/);
+  await assert.rejects(
+    deploy(skills, { driver: { id: "other", implementation: "occ/openclaw-plugin" } }).prepare,
+    /require an OpenClaw Harness/,
+  );
+  await assert.rejects(
+    deploy(skills, { selection: { enabled: true, driverPolicy: { servers: {} } } }).prepare,
+    /require an OpenClaw Harness/,
   );
   const fixture = deploy(skills);
   assert.equal((await fixture.prepare()).ready, false);
@@ -461,21 +480,11 @@ export async function checkCodexImportedSkills(
     /does not match this Agent revision/,
   );
 
-  // The Harness reports only its hosted plugin. A skills-only deployment must skip that
-  // report, while the mixed deployment requires it without waiting for any imported IDs.
-  async function finishDeployment(deployment: DedicatedDeployFixture) {
-    deployment.markWorkloadsReady();
-    await deployment.prepare();
-    deployment.state.connected = true;
-    assert.equal((await deployment.prepare()).ready, true);
-  }
-  await finishDeployment(fixture);
-  const mixed = deploy(skills, {
-    "codex-plugin:example": { enabled: true, toolDefaults: { approval: "provider_default" } },
-  });
-  assert.equal((await mixed.prepare()).ready, false);
-  assert.equal(allowsPeerStatus(mixed), true);
-  await finishDeployment(mixed);
+  // No native plugins were selected, so deployment must finish without a Harness install report.
+  fixture.markWorkloadsReady();
+  await fixture.prepare();
+  fixture.state.connected = true;
+  assert.equal((await fixture.prepare()).ready, true);
 }
 
 async function checkImportedSelection(

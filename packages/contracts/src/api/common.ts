@@ -508,6 +508,13 @@ const PluginCatalogPageFields = {
   cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
   q: Type.Optional(Type.String({ maxLength: 1024 })),
 };
+const NamespacePluginCatalogFields = {
+  catalog: Type.Literal("namespace", {
+    description:
+      "List only imported skills available to Codex in this Namespace without using a hosted account.",
+  }),
+  q: PluginCatalogPageFields.q,
+};
 const PluginCatalogDetailsFields = {
   harnessId: PluginCatalogHarnessId,
   pluginId: Type.String({ minLength: 1, maxLength: 256 }),
@@ -520,6 +527,10 @@ export const DiscoverAgentPluginsBody = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(PluginCatalogPageFields, { additionalProperties: false }),
+  Type.Object(
+    { harnessId: Type.Literal("codex"), ...NamespacePluginCatalogFields },
+    { additionalProperties: false },
+  ),
 ]);
 
 export const DiscoverAgentPluginDetailsBody = Type.Union([
@@ -540,14 +551,17 @@ export const DiscoverAgentPluginDetailsBody = Type.Union([
   Type.Object(PluginCatalogDetailsFields, { additionalProperties: false }),
 ]);
 
-export const DiscoverSavedAgentPluginsBody = Type.Object(
-  {
-    credentialSource: Type.Optional(CredentialSourceReference),
-    cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
-    q: Type.Optional(Type.String({ maxLength: 1024 })),
-  },
-  { additionalProperties: false },
-);
+export const DiscoverSavedAgentPluginsBody = Type.Union([
+  Type.Object(
+    {
+      credentialSource: Type.Optional(CredentialSourceReference),
+      cursor: PluginCatalogPageFields.cursor,
+      q: PluginCatalogPageFields.q,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(NamespacePluginCatalogFields, { additionalProperties: false }),
+]);
 
 export const DiscoverSavedAgentPluginDetailsBody = Type.Union([
   Type.Object(
