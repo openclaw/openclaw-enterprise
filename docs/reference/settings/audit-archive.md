@@ -93,7 +93,9 @@ and Helm rollback cannot enforce this guard. An offline render (`helm template`,
 Argo CD) cannot read the previous state either, so nothing stops it from dropping
 publication. The events of a purge are then deleted in PostgreSQL, but the purge
 does not complete until a writer runs again. A disk containing segments without
-a matching `volume-identity.json` requires operator investigation. The writer will not adopt it.
+a matching `volume-identity.json` requires operator investigation. The writer will not adopt it:
+an identity file of another Installation or volume, or segments without an identity file, stop
+the writer with `AUDIT_ARCHIVE_VOLUME_MISMATCH`.
 
 ### Provision the writer
 
@@ -137,6 +139,9 @@ capacity and progress are unknown.
 
 With storage enabled, `archive.state` is `available`, `missing`, `read_only`, `full`
 or `unavailable`. A pending claim or unreachable service reports `unavailable`.
+`state` describes only the volume. A writer that refuses to publish, for example with
+`AUDIT_ARCHIVE_VOLUME_MISMATCH`, shows its reason code in `progress.reasonCode` while
+`state` can still read `available`. Monitoring must read both fields.
 The response includes the location ID and any observed filesystem capacity.
 A host-path provisioner may expose the whole node filesystem instead of the claim
 quota. A successful probe cannot guarantee the next write will succeed.

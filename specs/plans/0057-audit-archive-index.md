@@ -196,3 +196,5 @@ non-superuser creator.
   in the one archive Pod, and Argo CD installations may publish.
 - 2026-12-09 20:30 UTC: the app role may run `occ.audit_archive_settled()`, so a purge
   status shows `AUDIT_ARCHIVE_NOT_SETTLED` while it waits for the archive.
+- 2026-12-09 22:59 UTC: a database that has not verified a volume refuses one that
+  holds segments without an identity file, with `AUDIT_ARCHIVE_VOLUME_MISMATCH`.
