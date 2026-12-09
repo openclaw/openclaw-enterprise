@@ -9,7 +9,6 @@ import { createContext, runInContext } from "node:vm";
 import { readOpenclawSource } from "../../scripts/lib/openclaw-source.ts";
 import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { MANAGED_GATEWAY_RUNTIME_ENTRYPOINT as DOCKER_MANAGED_GATEWAY_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import { GATEWAY_RUNTIME_ENTRYPOINT as KUBERNETES_GATEWAY_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { resolveConfiguredHarnessId } from "../../packages/occ/src/index.ts";
 import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
@@ -610,16 +609,12 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
       // Keep the real packaged Gateway and Codex plugin; replace only the native peer
       // at its authenticated WebSocket boundary. The network-none container cannot
       // call a provider, and the peer deliberately refuses before any model turn.
-      // Managed mode, the default for a new Agent: OpenClaw reads the configuration as
-      // externally managed. A first start with a writable configuration applies OpenClaw's
-      // config migrations (openclaw/openclaw#209939). They move this projection's
-      // models.providers.codex rows to models.providers.openai and keep its codex/<model>
-      // refs, so sessions_spawn refuses those models.
-      // TODO: also prove this with managed mode off, once the Dedicated Codex projection
-      // survives that migration (#8504).
+      // The Gateway starts with a writable configuration and no managed-mode launcher,
+      // so OpenClaw's first-start config migrations run: the projection's
+      // nativeCodexRouting opt-in (openclaw/openclaw#216474) keeps its
+      // models.providers.codex catalog and codex/<model> refs executable through them.
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
-        entrypoint: DOCKER_MANAGED_GATEWAY_RUNTIME_ENTRYPOINT,
         waitUntilReady: false,
         extraEnvironment: ["APP_SERVER_URL=ws://127.0.0.1:4500", "OPENCLAW_DEBUG=1"],
       });
@@ -699,13 +694,11 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         approvalPolicy: "on-request",
         remoteWorkspaceRoot: "/sandbox/enterprise",
       });
-      // Managed mode keeps the projected models.providers.codex rows through the first
-      // start, as in the subagent case above. Without them the approval gets no answer.
-      // TODO: also prove this with managed mode off, once the Dedicated Codex projection
-      // survives OpenClaw's first-start config migration (#8504).
+      // Unmanaged, as in the subagent case above: the first start applies OpenClaw's
+      // config migrations, and the projection's nativeCodexRouting opt-in keeps its
+      // codex/<model> refs selectable so the approval reaches a reviewer.
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
-        entrypoint: DOCKER_MANAGED_GATEWAY_RUNTIME_ENTRYPOINT,
         waitUntilReady: false,
         extraEnvironment: ["APP_SERVER_URL=ws://127.0.0.1:4500"],
       });

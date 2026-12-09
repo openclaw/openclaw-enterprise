@@ -3256,9 +3256,12 @@ function logOverriddenSettings(settings) {
 // model itself, so here those rows only name models: fields that override the
 // transport, start a local service, or make Codex declare that fallback are
 // dropped, and an authored transport becomes the unreachable stub. A built-in
-// run then has no model to call.
+// run then has no model to call. nativeCodexRouting is not a transport
+// override but the migration marker that keeps this explicit catalog and its
+// codex/<model> refs through OpenClaw's first-start config migrations, so it
+// survives the pin.
 const CODEX_PROVIDER_STUB_URL = "http://127.0.0.1:9";
-const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime"]);
+const CODEX_PROVIDER_KEPT_KEYS = new Set(["models", "maxTokens", "agentRuntime", "nativeCodexRouting"]);
 const CODEX_MODEL_KEPT_KEYS = new Set([
   "id", "name", "reasoning", "input", "cost", "contextWindow", "contextTokens",
   "maxTokens", "thinkingLevelMap", "agentRuntime", "mediaInput", "metadataSource",
