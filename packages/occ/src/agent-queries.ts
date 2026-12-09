@@ -196,6 +196,15 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       ) {
         return { agent, endpoint: { status: "unavailable" } };
       }
+      // The worker commits the stop before it shuts down the Gateway. The active
+      // pointer can still name that Gateway when it sends its final SSE frame.
+      const replacement = await state.agents.findPredecessorReplacement(
+        agent.namespaceId,
+        agent.id,
+      );
+      if (replacement?.predecessorRevisionId === revision.id && replacement.phase === "stopping") {
+        return { agent, endpoint: { status: "unavailable" } };
+      }
       // Box cannot detach its model key in place, so a pending withdrawal of
       // that required binding denies new chats until Stop retires the Pod.
       // Other Drivers and optional Sources keep their existing chat behavior.
