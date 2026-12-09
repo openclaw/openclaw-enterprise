@@ -1669,6 +1669,76 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     assert.equal(capabilities.data.driver.id, driver.id);
     assert.equal(capabilities.data.hostedCredential, "api_key");
 
+    // A saved Codex Agent bound to a hosted PAT Source still lets an operator without
+    // Source operate permission browse Namespace skills while blocking hosted discovery.
+    const patAgent = await create(ns.id, "codex", {});
+    assert.equal(patAgent.status, 201, JSON.stringify(patAgent.body));
+    const { source: patSource } = await enrollStaticSource(
+      controller.fixture,
+      ns.id,
+      "codex-pat-without-operate",
+      "synthetic-codex-pat",
+      "codex-pat",
+    );
+    const patAttached = await controller.request("PATCH", `${nsPath}/agents/${patAgent.data.id}`, {
+      body: {
+        configurationId: patAgent.data.configurationId,
+        harnessAuth: { method: "credential_source", sourceId: patSource.id },
+        credentialSources: [{ sourceId: patSource.id }],
+      },
+    });
+    assert.equal(patAttached.status, 200, JSON.stringify(patAttached.body));
+    const savedAdminPermissions = admin.permissions;
+    admin.permissions = admin.permissions.filter(
+      ({ action, resourceKind }) => !(action === "operate" && resourceKind === "credential_source"),
+    );
+    try {
+      const patCatalog = `${nsPath}/agents/${patAgent.data.id}/plugins`;
+      assertApiError(await controller.request("POST", patCatalog, { body: {} }), 403, "FORBIDDEN");
+      const patLocal = await controller.request("POST", patCatalog, {
+        body: { catalog: "namespace" },
+      });
+      assert.equal(patLocal.status, 200, JSON.stringify(patLocal.body));
+      assert.deepEqual(
+        patLocal.data.plugins.map((plugin) => plugin.id),
+        [id],
+      );
+      assert.equal(patLocal.data.plugins[0].policyScope, "enablement_only");
+      const patDetails = await controller.request("POST", `${patCatalog}/details`, {
+        body: { pluginId: id },
+      });
+      assert.equal(patDetails.status, 200, JSON.stringify(patDetails.body));
+      assert.deepEqual(patDetails.data, patLocal.data.plugins[0]);
+      await assert.rejects(
+        () =>
+          controller.fixture.controller.discoverAgentPlugins(
+            controller.fixture.principal.id,
+            ns.id,
+            { harnessId: "codex", catalog: "namespace", cursor: "opaque" },
+          ),
+        /does not accept credentials or pagination cursors/,
+      );
+      await assert.rejects(
+        () =>
+          controller.fixture.controller.discoverSavedAgentPlugins(
+            controller.fixture.principal.id,
+            ns.id,
+            patAgent.data.id,
+            {
+              catalog: "namespace",
+              credentialSource: {
+                kind: "credential_source",
+                namespaceId: ns.id,
+                id: patSource.id,
+              },
+            },
+          ),
+        /does not accept credentials or pagination cursors/,
+      );
+    } finally {
+      admin.permissions = savedAdminPermissions;
+    }
+
     // Removing OCC must also remove access to an otherwise valid, published selection.
     controller.fixture.controller.selectDriver("plugin", hosted.id);
     assertApiError(await list({ catalog: "namespace" }), 501, "NOT_IMPLEMENTED");

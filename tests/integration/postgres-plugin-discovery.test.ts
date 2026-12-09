@@ -1601,6 +1601,55 @@ test(
           calls,
           "skill discovery must not contact the MCP server",
         );
+
+        // Pre-upgrade releases stored without hasTextOnlySkills must still filter accurately,
+        // and reads must never expose the internal metadata flag.
+        const loaded = await state.read((view) =>
+          view.pluginReleases.find(namespaceId, mixed.digest),
+        );
+        assert.ok(loaded);
+        assert.equal(Object.hasOwn(loaded, "hasTextOnlySkills"), false);
+        const legacyTextDigest = "1".repeat(64);
+        const legacyBinaryDigest = "2".repeat(64);
+        const legacyText = { ...loaded, name: "Legacy text", digest: legacyTextDigest };
+        const legacyBinary = {
+          ...loaded,
+          name: "Legacy binary",
+          digest: legacyBinaryDigest,
+          skills: [
+            {
+              name: "legacy-binary",
+              files: [
+                ...loaded.skills[0]!.files,
+                {
+                  path: "references/bin.dat",
+                  contentBase64: Buffer.from("bin\0dat").toString("base64"),
+                  executable: false,
+                },
+              ],
+            },
+          ],
+        };
+        for (const legacy of [legacyText, legacyBinary]) {
+          await pool.query(
+            `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document)
+             VALUES ($1, $2, $3, $4::jsonb)`,
+            [namespaceId, legacy.digest, principal.id, JSON.stringify(legacy)],
+          );
+        }
+        const legacyListed = await inject("POST", catalog, { catalog: "namespace" }, app);
+        assert.equal(legacyListed.statusCode, 200, legacyListed.body);
+        assert.deepEqual(
+          legacyListed
+            .json()
+            .data.plugins.map(({ id }: { id: string }) => id)
+            .sort(),
+          [mixed.id, `occ-import:${legacyTextDigest}`].sort(),
+        );
+        const legacyLoaded = await state.read((view) =>
+          view.pluginReleases.find(namespaceId, legacyTextDigest),
+        );
+        assert.deepEqual(legacyLoaded, legacyText);
       },
     );
 
