@@ -389,6 +389,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "KUBERNETES_SECRET_WRITE_FORBIDDEN":
       return "Kubernetes refused access to a Secret this version needs (HTTP 403 Forbidden), so the controller did not retry. Ask a platform operator to check the worker's tenant RoleBindings for secrets and any admission policy or ResourceQuota, then deploy again.";
     case "REVISION_SNAPSHOT_CONFLICT":
+    case "REVISION_SNAPSHOT_CONFLICT_RUNTIME_RETAINED":
       return "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.";
     case "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED":
       return SandboxRepositoryRecipientUnverifiedError.description;

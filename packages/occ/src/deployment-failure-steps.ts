@@ -39,6 +39,7 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     REPOSITORY_SESSION_NO_LONGER_CURRENT: "deploy-again",
     REPOSITORY_SESSION_RECOVERY_UNSAFE: "deploy-again",
     REVISION_SNAPSHOT_CONFLICT: "deploy-again",
+    REVISION_SNAPSHOT_CONFLICT_RUNTIME_RETAINED: "deploy-again",
     SANDBOX_ADMISSION_LIMIT_REACHED: "deploy-again",
     SANDBOX_GATEWAY_UNAVAILABLE: "deploy-again",
 
