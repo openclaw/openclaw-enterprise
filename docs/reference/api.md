@@ -4067,7 +4067,6 @@ Response with Prefer: audit-monitoring=extended
       "usedBytes": 2147483648
     },
     "databaseBytes": 8388608,
-    "installationEventsPerSecond": null,
     "metadata": {
       "auditEventsRelationBytes": 1048576,
       "descriptorsRelationBytes": 65536,

@@ -180,7 +180,6 @@ export function createAgentAuditReader({
       return {
         scope: "installation_database" as const,
         databaseBytes: usage.databaseBytes,
-        installationEventsPerSecond: null,
         metadata: {
           auditEventsRelationBytes: usage.auditEventsRelationBytes,
           descriptorsRelationBytes: usage.descriptorsRelationBytes,

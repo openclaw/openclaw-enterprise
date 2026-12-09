@@ -58,7 +58,7 @@ on-demand checks.
 
 When Control Plane audit is enabled, an authorized administrator can call
 `GET /installation/audit-storage-status`. Its default response retains the legacy shape.
-Send `Prefer: audit-monitoring=extended` for database size, throughput, archive usage,
+Send `Prefer: audit-monitoring=extended` for database size, archive usage,
 forecast and progress. The same preference enables delivery metrics on
 `GET /installation/audit-delivery-health`. An older controller ignores the header
 and returns the legacy response; clients must accept both shapes and treat omitted

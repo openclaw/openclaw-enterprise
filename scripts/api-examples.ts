@@ -1129,7 +1129,6 @@ export const monitoringResponseExamples = {
   getInstallationAuditStorageStatus: {
     ...responseExamples.getInstallationAuditStorageStatus,
     databaseBytes: 8388608,
-    installationEventsPerSecond: null,
     archive: {
       ...responseExamples.getInstallationAuditStorageStatus.archive,
       usedBytes: 2147483648,

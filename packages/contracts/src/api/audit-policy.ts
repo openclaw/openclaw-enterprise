@@ -153,7 +153,6 @@ const storageMonitoringResponse = Type.Object(
       {
         scope: Type.Literal("installation_database"),
         databaseBytes: byteCount,
-        installationEventsPerSecond: Type.Null(),
         archive: Type.Object(
           {
             state: Type.Enum([
@@ -229,11 +228,7 @@ const storageMonitoringResponse = Type.Object(
 );
 
 const storageData = storageMonitoringResponse.properties.data;
-const legacyStorageData = Type.Omit(
-  storageData,
-  ["databaseBytes", "installationEventsPerSecond", "archive"],
-  closed,
-);
+const legacyStorageData = Type.Omit(storageData, ["databaseBytes", "archive"], closed);
 const legacyStorageResponse = Type.Object(
   {
     data: Type.Object(

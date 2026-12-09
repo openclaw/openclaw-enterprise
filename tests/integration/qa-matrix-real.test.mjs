@@ -195,7 +195,6 @@ async function verifyAgentAudit(f, agent) {
   ).data;
   const health = (await request(admin, "GET", "/installation/audit-delivery-health", 200)).data;
   assert.ok(storage.databaseBytes > 0);
-  assert.equal(storage.installationEventsPerSecond, null);
   assert.equal(health.scope, "controller_process");
   await request(session, "GET", "/installation/audit-storage-status", 403);
   await request(session, "GET", "/installation/audit-delivery-health", 403);

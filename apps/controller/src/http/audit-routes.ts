@@ -240,12 +240,7 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
       if (extended) {
         return status;
       }
-      const {
-        databaseBytes: _database,
-        installationEventsPerSecond: _rate,
-        archive,
-        ...legacy
-      } = status;
+      const { databaseBytes: _database, archive, ...legacy } = status;
       const { state, locationId, availableBytes, totalBytes } = archive;
       return { ...legacy, archive: { state, locationId, availableBytes, totalBytes } };
     };

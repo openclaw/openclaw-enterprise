@@ -44,7 +44,6 @@ export async function checkAuditCapturePolicy(
     initialStorage.json().data.databaseBytes >=
       initialStorage.json().data.metadata.totalRelationBytes,
   );
-  assert.equal(initialStorage.json().data.installationEventsPerSecond, null);
   assert.equal(initialStorage.json().data.protectedContent.capacityState, "disabled");
   assert.equal(initialStorage.json().data.protectedContent.policyCapacityBytes, null);
   const namespace = `/namespaces/${namespaceId}/audit-capture-policy`;
