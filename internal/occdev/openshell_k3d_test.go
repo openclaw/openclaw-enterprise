@@ -91,10 +91,9 @@ const hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 // The lifecycle is real; all external commands are inert fixtures. HTTP is
 // refused separately because routing downloads do not use the command runner.
 type k3dOrderingTransport struct {
-	requests        atomic.Int32
-	startedFile     string
-	waitFor         string
-	certManagerOnly bool
+	requests    atomic.Int32
+	startedFile string
+	waitFor     string
 }
 
 func (transport *k3dOrderingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -114,12 +113,6 @@ func (transport *k3dOrderingTransport) RoundTrip(request *http.Request) (*http.R
 		}
 	}
 	transport.requests.Add(1)
-	// Keep the Envoy download in flight until the cert-manager refusal cancels
-	// it, so the selected controller is deterministic rather than a race.
-	if transport.certManagerOnly && strings.Contains(request.URL.Path, "/envoyproxy/") {
-		<-request.Context().Done()
-		return nil, request.Context().Err()
-	}
 	return nil, errors.New("fixture routing download refused")
 }
 
@@ -258,7 +251,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			if scenario == "danger-full-access overlaps runtime and routing" {
 				t.Setenv("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "danger-full-access")
 			}
-			transport := &k3dOrderingTransport{certManagerOnly: true}
+			transport := &k3dOrderingTransport{}
 			chartResult := "exit 45"
 			if scenario == "routing and rollback failure" {
 				transport.waitFor = filepath.Join(root, "preparing-assets")
@@ -427,7 +420,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			}
 			wantMeasurement := fmt.Sprintf("[occ-dev-startup] primary_stage=%s cleanup_failed=%t parent_context_done=%t", primary, cleanupFailed, scenario == "cancelled")
 			if primary == "routing" {
-				wantMeasurement += " routing_operation=manifest-download routing_controller=cert-manager"
+				wantMeasurement += " routing_operation=manifest-download routing_controller=envoy-gateway"
 			}
 			if strings.Count(output.String(), "[occ-dev-startup]") != 1 || !strings.HasSuffix(output.String(), wantMeasurement+"\n") {
 				t.Fatalf("missing safe startup result %q in %s", wantMeasurement, &output)
@@ -703,9 +696,8 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 			if mode == "danger-full-access" {
 				t.Setenv("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "danger-full-access")
 				transport := &k3dOrderingTransport{
-					startedFile:     routingStarted,
-					waitFor:         runtimeTagDone,
-					certManagerOnly: true,
+					startedFile: routingStarted,
+					waitFor:     runtimeTagDone,
 				}
 				previousTransport := http.DefaultTransport
 				http.DefaultTransport = transport

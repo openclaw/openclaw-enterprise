@@ -147,6 +147,13 @@ true
 {{- include "openclaw.validateResourceName" (dict "label" "vaultPrivateStore.caConfigMapName" "value" .Values.vaultPrivateStore.caConfigMapName) -}}
 {{- end -}}
 {{- end -}}
+{{- if and (hasKey .Values.controlPlaneAudit "tlsMode") (not (kindIs "invalid" .Values.controlPlaneAudit.tlsMode)) -}}
+{{- include "openclaw.requireString" (dict "label" "controlPlaneAudit.tlsMode" "value" .Values.controlPlaneAudit.tlsMode) -}}
+{{- end -}}
+{{- $auditTlsMode := default "cert-manager" .Values.controlPlaneAudit.tlsMode -}}
+{{- if not (has $auditTlsMode (list "cert-manager" "existingSecret")) -}}
+{{- fail "controlPlaneAudit.tlsMode must be cert-manager or existingSecret" -}}
+{{- end -}}
 {{- if and (hasKey .Values.controlPlaneAudit "requireDisclosureReceipt") (not (kindIs "bool" .Values.controlPlaneAudit.requireDisclosureReceipt)) -}}{{- fail "controlPlaneAudit.requireDisclosureReceipt must be a boolean" -}}{{- end -}}
 {{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
 {{- if not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}{{- fail "controlPlaneAudit.contentEncryptionSecretName must be a string" -}}{{- end -}}
@@ -513,7 +520,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if .Values.gatewayRouting.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-api-key" -}}
-{{- if or (not .Values.gatewayRouting.private.issuerRef.name) .Values.gatewayRouting.private.caSecretName -}}
+{{- $gatewayPrivate := default dict .Values.gatewayRouting.private -}}
+{{- $gatewayTlsMode := toString (default "cert-manager" $gatewayPrivate.tlsMode) -}}
+{{- $chartManagedCA := and (eq $gatewayTlsMode "cert-manager") (not (default dict $gatewayPrivate.issuerRef).name) -}}
+{{- if or $chartManagedCA $gatewayPrivate.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-ca" -}}
 {{- end -}}
 {{- end -}}
@@ -698,7 +708,11 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $roles = append $roles (list "controlPlaneAudit.openShellExporterSecret" .Values.controlPlaneAudit.openShellExporterSecret) -}}
 {{- end -}}
 {{- end -}}
-{{- if and $routing.enabled (not $routing.private.issuerRef.name) -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
+{{- if $routing.enabled -}}
+{{- $gatewayTlsMode := default "cert-manager" $routing.private.tlsMode -}}
+{{- $chartManagedCA := and (eq $gatewayTlsMode "cert-manager") (not $routing.private.issuerRef.name) -}}
+{{- if $chartManagedCA -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
+{{- end -}}
 {{- $roles = concat $roles (list (list "installation.secretName" .Values.installation.secretName) (list "database.secretName" .Values.database.secretName) (list "auth.secretName" .Values.auth.secretName)) -}}
 {{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
 {{- $roles = append $roles (list "controlPlaneAudit.contentEncryptionSecretName" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}

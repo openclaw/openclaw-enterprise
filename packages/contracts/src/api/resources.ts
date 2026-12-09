@@ -152,7 +152,11 @@ export const PluginPackagePreviewResponse = Type.Object(
         name: Type.String(),
         version: Type.Optional(Type.String()),
         description: Type.Optional(Type.String()),
-        format: Type.Union([Type.Literal("agent-plugins"), Type.Literal("claude")]),
+        format: Type.Union([
+          Type.Literal("agent-plugins"),
+          Type.Literal("claude"),
+          Type.Literal("codex"),
+        ]),
         digest: pluginDigest,
         archiveSha256: pluginDigest,
         skills: Type.Array(Type.String()),
