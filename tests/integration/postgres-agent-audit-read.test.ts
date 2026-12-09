@@ -19,7 +19,10 @@ import { disclosureChecks } from "./postgres-agent-audit-disclosure-case.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
-import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
+import {
+  checkAuditCapturePolicy,
+  checkAuditMetadataRetention,
+} from "./postgres-audit-policy-case.ts";
 import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
 import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
@@ -727,5 +730,95 @@ test(
     assert.deepEqual(matches(requestId), []);
     assert.deepEqual(matches(accepted.meta.requestId), [accepted.data.id]);
     assert.deepEqual(matches(read.response.json().meta.requestId), []);
+  },
+);
+
+test(
+  "Metadata retention requires authority, a current version and a committed receipt",
+  {
+    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+    timeout: 90_000,
+  },
+  async (t) => {
+    const verifiedMigrationUrl = disposableMigrationUrl(
+      migrationUrl,
+      /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
+    );
+    const fixture = await createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      requestAudit: true,
+      appOptions: { agentAuditCursorSecret: authSecret },
+    });
+    const target = await fixture.deployAgent("Metadata retention");
+    await checkAuditMetadataRetention(fixture, target, verifiedMigrationUrl);
+  },
+);
+
+test(
+  "A restarted controller resumes expiry and warns before the OpenShell writer reaches its tier",
+  {
+    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+    timeout: 60_000,
+  },
+  async (t) => {
+    const verifiedMigrationUrl = disposableMigrationUrl(
+      migrationUrl,
+      /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
+    );
+    const retentionPath = "/installation/audit-retention-policy";
+    const fixture = await createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      appOptions: { agentAuditCursorSecret: authSecret },
+    });
+    const before = await fixture.inject("GET", retentionPath);
+    const policy = await fixture.inject("PUT", retentionPath, {
+      expectedVersion: before.json().data.metadata.version,
+      confirmHistoryExpiry: true,
+      retentionDays: 1,
+    });
+    assert.equal(policy.statusCode, 200, policy.body);
+    await fixture.app.close();
+
+    // The stopped controller cannot clean up the historic event. A fresh controller
+    // must use the saved policy and resume cleanup during normal startup.
+    const expired = `aud_${randomUUID()}`;
+    await fixture.pool.query(
+      `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome)
+       VALUES($1,now()-interval '2 days','mutation',$2,'audit.retention.restart','installation',$3,'success')`,
+      [expired, fixture.principal.id, fixture.controller.installation.id],
+    );
+    // Include vacuum-created maps in the initial physical allocation before
+    // configuring the warning tier. The restarted controller may write an access event.
+    await withPool(verifiedMigrationUrl, (owner) =>
+      owner.query("VACUUM (TRUNCATE FALSE) occ.audit_events, occ.audit_content_descriptors"),
+    );
+    const measured = await fixture.pool.query("SELECT occ.audit_metadata_used_bytes() AS bytes");
+    const cap = Math.ceil(Number(measured.rows[0].bytes) / 0.7);
+    const limited = await createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      appOptions: { agentAuditCursorSecret: authSecret },
+      poolOptions: { options: `-c occ.control_plane_audit_max_bytes=${cap}` },
+    });
+    const saved = await limited.inject("GET", retentionPath);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(saved.json().data.metadata, policy.json().data.metadata);
+    await waitUntil(
+      "the restarted controller expires metadata using the saved policy",
+      async () =>
+        (await fixture.pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [expired]))
+          .rowCount === 0,
+    );
+    const response = await limited.inject("GET", "/installation/audit-storage-status");
+    assert.equal(response.statusCode, 200, response.body);
+    const { metadata } = response.json().data;
+    assert.equal(metadata.maxBytes, cap);
+    assert.equal(metadata.maxBytesSource, "configured");
+    assert.equal(metadata.writerThresholdStatus.openShell.state, "approaching");
+    assert.equal(metadata.writerThresholdStatus.allEvents.state, "available");
+    assert.ok(metadata.writerThresholdStatus.openShell.remainingBytes > 0);
+    assert.equal(metadata.writerThresholdStatus.openShell.estimatedSecondsToThreshold, null);
   },
 );

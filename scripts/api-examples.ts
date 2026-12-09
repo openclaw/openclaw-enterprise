@@ -452,6 +452,11 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditRetentionPolicy: {
+    retentionDays: 365,
+    expectedVersion: null,
+    confirmHistoryExpiry: true,
+  },
   updateInstallationAuditCapturePolicy: {
     enabled: true,
     allowNamespaceOverride: true,
@@ -689,6 +694,9 @@ export const responseExamples = {
     writer: {
       state: "healthy",
       queuedEvents: 0,
+      oldestQueuedAgeMs: null,
+      deliveredEvents: 14,
+      deliveryEventsPerSecond: 0.25,
       queuedBytes: 0,
       failedDeliveries: 0,
       lostEvents: 0,
@@ -696,24 +704,67 @@ export const responseExamples = {
       lostContentItems: 0,
       unconfirmedContentItems: 0,
     },
+    cleanup: {
+      expiry: {
+        lastSuccessAt: time,
+        lastFailureAt: null,
+        consecutiveFailures: 0,
+        removedRows: 0,
+        moreWork: false,
+      },
+      purge: {
+        lastSuccessAt: time,
+        lastFailureAt: null,
+        consecutiveFailures: 0,
+        removedRows: 0,
+        moreWork: false,
+      },
+    },
   },
   getInstallationAuditStorageStatus: {
     scope: "installation_database",
+    measuredAt: time,
     metadata: {
       auditEventsRelationBytes: 1048576,
       descriptorsRelationBytes: 65536,
       totalRelationBytes: 1114112,
       maxBytes: 1073741824,
       maxBytesSource: "default",
+      estimatedLiveEvents: 100,
+      estimatedDeadEvents: 0,
+      estimatedGrowthBytesPerSecond: null,
       writerThresholdPercent: {
         openShell: 75,
         gatewayRuntime: 90,
         descriptors: 90,
         allEvents: 100,
       },
+      writerThresholdStatus: {
+        openShell: {
+          state: "available",
+          remainingBytes: 804194304,
+          estimatedSecondsToThreshold: null,
+        },
+        gatewayRuntime: {
+          state: "available",
+          remainingBytes: 965255987,
+          estimatedSecondsToThreshold: null,
+        },
+        descriptors: {
+          state: "available",
+          remainingBytes: 965255987,
+          estimatedSecondsToThreshold: null,
+        },
+        allEvents: {
+          state: "available",
+          remainingBytes: 1072627712,
+          estimatedSecondsToThreshold: null,
+        },
+      },
     },
     protectedContent: {
       usedBytes: 0,
+      remainingBytes: null,
       policyCapacityBytes: null,
       capacityState: "disabled",
       capturePolicyVersion: "off",
@@ -721,6 +772,10 @@ export const responseExamples = {
   },
   getInstallationAuditRetentionPolicy: {
     metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  updateInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: 365, version: uuid, updatedBy: id("prn"), updatedAt: time },
     protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
   },
   getInstallationAuditCapturePolicy: {

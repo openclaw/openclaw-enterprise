@@ -11,10 +11,11 @@ type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string) {
   const client = new pg.Client({ connectionString: migrationUrl });
   const blocker = new pg.Client({ connectionString: migrationUrl });
-  const installation = fixture.controller.installation.id;
   const first = `agt_${randomUUID()}`;
   const second = `agt_${randomUUID()}`;
   const expired = `aud_${randomUUID()}`;
+  const retentionPath = "/installation/audit-retention-policy";
+  let restorePolicy: { expectedVersion: string; retentionDays: number | null } | undefined;
   fixture.state.stopAuditLifecycle();
   await client.connect();
   await blocker.connect();
@@ -40,10 +41,18 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
       "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now()-interval '3 days','mutation','fixture','reconcile',$2,'namespace',$2,'success')",
       [expired, namespace],
     );
-    await client.query(
-      "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')",
-      [installation, randomUUID()],
-    );
+    const policy = await fixture.inject("GET", retentionPath);
+    assert.equal(policy.statusCode, 200, policy.body);
+    const shortened = await fixture.inject("PUT", retentionPath, {
+      expectedVersion: policy.json().data.metadata.version,
+      retentionDays: 1,
+      confirmHistoryExpiry: true,
+    });
+    assert.equal(shortened.statusCode, 200, shortened.body);
+    restorePolicy = {
+      expectedVersion: shortened.json().data.metadata.version,
+      retentionDays: policy.json().data.metadata.retentionDays,
+    };
     await blocker.query("BEGIN");
     await blocker.query(
       "SELECT pg_advisory_xact_lock(hashtextextended('occ-agent-audit-purge:'||$1,0))",
@@ -82,12 +91,11 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
     );
   } finally {
     await blocker.query("ROLLBACK").catch(() => {});
-    await client
-      .query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
-        installation,
-      ])
-      .catch(() => {});
     await blocker.end();
     await client.end();
+    if (restorePolicy) {
+      const restored = await fixture.inject("PUT", retentionPath, restorePolicy);
+      assert.equal(restored.statusCode, 200, restored.body);
+    }
   }
 }

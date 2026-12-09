@@ -153,7 +153,7 @@ import {
 } from "./managed-credential-sources.ts";
 
 import type { AgentAuditMessageDisclosure } from "./agent-audit-reader.ts";
-import type { AgentAuditSelection } from "./ports/agent-audit.ts";
+import type { AgentAuditSelection, AuditMetadataRetention } from "./ports/agent-audit.ts";
 import {
   type AuthorityFence,
   type AuthorizationSnapshot as DeployAgentAuthorization,
@@ -574,6 +574,25 @@ export class OpenClawController {
       principalId,
       holdSession,
       observation,
+    );
+  }
+
+  updateInstallationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    update: import("@openclaw-enterprise/contracts").UpdateAuditMetadataRetention,
+    receipt: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      previous: AuditMetadataRetention,
+      saved: AuditMetadataRetention,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.updateInstallationAuditRetentionPolicy(
+      principalId,
+      holdSession,
+      update,
+      receipt,
     );
   }
 

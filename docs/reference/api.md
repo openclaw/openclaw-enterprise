@@ -91,7 +91,7 @@ the paths.
 | [Authentication](#authentication) | 31 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
-| [Installation](#installation) | 15 operations |
+| [Installation](#installation) | 16 operations |
 | [Namespaces](#namespaces) | 10 operations |
 | [Agents](#agents) | 66 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
@@ -4426,6 +4426,7 @@ Browser consent completion page
 | [`PUT /installation/audit-capture-policy`](#put-installationauditcapturepolicy) | Set explicit Installation audit capture bounds |
 | [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer health |
 | [`GET /installation/audit-retention-policy`](#get-installationauditretentionpolicy) | Get configured audit retention without changing evidence |
+| [`PUT /installation/audit-retention-policy`](#put-installationauditretentionpolicy) | Set version-checked audit metadata retention |
 | [`GET /installation/audit-storage-status`](#get-installationauditstoragestatus) | Get current audit storage usage and effective writer thresholds |
 | [`POST /installation/bootstrap`](#post-installationbootstrap) | Bootstrap the singleton Installation |
 | [`GET /installation/deployment-inventory`](#get-installationdeploymentinventory) | Get the complete authorized Agent deployment inventory |
@@ -4714,13 +4715,29 @@ Get this controller process's audit writer health
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
+| `data.cleanup` | `object` | Yes | — |
+| `data.cleanup.expiry` | `object` | Yes | — |
+| `data.cleanup.expiry.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.cleanup.expiry.lastFailureAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.expiry.lastSuccessAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.expiry.moreWork` | `boolean or null` | Yes | — |
+| `data.cleanup.expiry.removedRows` | `integer or null` | Yes | — |
+| `data.cleanup.purge` | `object` | Yes | — |
+| `data.cleanup.purge.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.cleanup.purge.lastFailureAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.purge.lastSuccessAt` | `string (date-time) or null` | Yes | — |
+| `data.cleanup.purge.moreWork` | `boolean or null` | Yes | — |
+| `data.cleanup.purge.removedRows` | `integer or null` | Yes | — |
 | `data.scope` | `"controller_process"` | Yes | — |
 | `data.writer` | `object` | Yes | — |
+| `data.writer.deliveredEvents` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
+| `data.writer.deliveryEventsPerSecond` | `number or null` | Yes | — |
 | `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
 | `data.writer.firstFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.writer.lostContentItems` | `integer` | Yes | minimum: 0 |
 | `data.writer.lostEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.oldestQueuedAgeMs` | `integer or null` | Yes | — |
 | `data.writer.queuedBytes` | `integer` | Yes | minimum: 0 |
 | `data.writer.queuedEvents` | `integer` | Yes | minimum: 0 |
 | `data.writer.reasonCode` | `string` | No | max length: 64 |
@@ -4734,11 +4751,30 @@ Example response
 ```json
 {
   "data": {
+    "cleanup": {
+      "expiry": {
+        "consecutiveFailures": 0,
+        "lastFailureAt": null,
+        "lastSuccessAt": "2026-10-01T12:00:00.000Z",
+        "moreWork": false,
+        "removedRows": 0
+      },
+      "purge": {
+        "consecutiveFailures": 0,
+        "lastFailureAt": null,
+        "lastSuccessAt": "2026-10-01T12:00:00.000Z",
+        "moreWork": false,
+        "removedRows": 0
+      }
+    },
     "scope": "controller_process",
     "writer": {
+      "deliveredEvents": 14,
+      "deliveryEventsPerSecond": 0.25,
       "failedDeliveries": 0,
       "lostContentItems": 0,
       "lostEvents": 0,
+      "oldestQueuedAgeMs": null,
       "queuedBytes": 0,
       "queuedEvents": 0,
       "state": "healthy",
@@ -4814,6 +4850,94 @@ Example response
 }
 ```
 
+#### `PUT /installation/audit-retention-policy`
+
+<span id="put-installationauditretentionpolicy"></span>
+
+Set version-checked audit metadata retention
+
+**Operation ID:** `updateInstallationAuditRetentionPolicy`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `confirmHistoryExpiry` | `boolean` | No | — |
+| `expectedVersion` | `string or null` | Yes | — |
+| `retentionDays` | `integer or null` | Yes | — |
+
+Example request
+```json
+{
+  "confirmHistoryExpiry": true,
+  "expectedVersion": null,
+  "retentionDays": 365
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.metadata` | `object` | Yes | — |
+| `data.metadata.retentionDays` | `integer or null` | Yes | — |
+| `data.metadata.updatedAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.metadata.updatedBy` | `string` | No | max length: 100 |
+| `data.metadata.version` | `string or null` | Yes | — |
+| `data.protectedContent` | `object` | Yes | — |
+| `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.protectedContent.newContentRetentionDays` | `integer or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "metadata": {
+      "retentionDays": 365,
+      "updatedAt": "2026-10-01T12:00:00.000Z",
+      "updatedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+      "version": "123e4567-e89b-42d3-a456-426614174000"
+    },
+    "protectedContent": {
+      "capturePolicyVersion": "off",
+      "newContentRetentionDays": null
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `GET /installation/audit-storage-status`
 
 <span id="get-installationauditstoragestatus"></span>
@@ -4846,9 +4970,13 @@ Get current audit storage usage and effective writer thresholds
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
+| `data.measuredAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.metadata` | `object` | Yes | — |
 | `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
 | `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |
+| `data.metadata.estimatedDeadEvents` | `integer or null` | Yes | — |
+| `data.metadata.estimatedGrowthBytesPerSecond` | `number or null` | Yes | — |
+| `data.metadata.estimatedLiveEvents` | `integer or null` | Yes | — |
 | `data.metadata.maxBytes` | `integer or null` | Yes | — |
 | `data.metadata.maxBytesSource` | `"default" or "configured" or "unknown"` | Yes | — |
 | `data.metadata.totalRelationBytes` | `integer or null` | Yes | — |
@@ -4857,10 +4985,28 @@ Get current audit storage usage and effective writer thresholds
 | `data.metadata.writerThresholdPercent.descriptors` | `90` | Yes | — |
 | `data.metadata.writerThresholdPercent.gatewayRuntime` | `90` | Yes | — |
 | `data.metadata.writerThresholdPercent.openShell` | `75` | Yes | — |
+| `data.metadata.writerThresholdStatus` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
 | `data.protectedContent` | `object` | Yes | — |
 | `data.protectedContent.capacityState` | `"configured" or "disabled"` | Yes | — |
 | `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
 | `data.protectedContent.policyCapacityBytes` | `integer or null` | Yes | — |
+| `data.protectedContent.remainingBytes` | `integer or null` | Yes | — |
 | `data.protectedContent.usedBytes` | `integer or null` | Yes | — |
 | `data.scope` | `"installation_database"` | Yes | — |
 | `meta` | `object` | Yes | — |
@@ -4870,9 +5016,13 @@ Example response
 ```json
 {
   "data": {
+    "measuredAt": "2026-10-01T12:00:00.000Z",
     "metadata": {
       "auditEventsRelationBytes": 1048576,
       "descriptorsRelationBytes": 65536,
+      "estimatedDeadEvents": 0,
+      "estimatedGrowthBytesPerSecond": null,
+      "estimatedLiveEvents": 100,
       "maxBytes": 1073741824,
       "maxBytesSource": "default",
       "totalRelationBytes": 1114112,
@@ -4881,12 +5031,35 @@ Example response
         "descriptors": 90,
         "gatewayRuntime": 90,
         "openShell": 75
+      },
+      "writerThresholdStatus": {
+        "allEvents": {
+          "estimatedSecondsToThreshold": null,
+          "remainingBytes": 1072627712,
+          "state": "available"
+        },
+        "descriptors": {
+          "estimatedSecondsToThreshold": null,
+          "remainingBytes": 965255987,
+          "state": "available"
+        },
+        "gatewayRuntime": {
+          "estimatedSecondsToThreshold": null,
+          "remainingBytes": 965255987,
+          "state": "available"
+        },
+        "openShell": {
+          "estimatedSecondsToThreshold": null,
+          "remainingBytes": 804194304,
+          "state": "available"
+        }
       }
     },
     "protectedContent": {
       "capacityState": "disabled",
       "capturePolicyVersion": "off",
       "policyCapacityBytes": null,
+      "remainingBytes": null,
       "usedBytes": 0
     },
     "scope": "installation_database"

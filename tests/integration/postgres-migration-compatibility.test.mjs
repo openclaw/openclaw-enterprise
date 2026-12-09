@@ -1923,6 +1923,7 @@ test(
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
+      [135, "preAuditMetadataRetention"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -9055,6 +9056,58 @@ test(
         .rows[0].count,
       1,
       "audit retention cannot remove business State",
+    );
+
+    // Expiry and ordinary vacuum can free reusable space while the physical
+    // guard still counts the allocated table, TOAST and index pages.
+    const measureBytes = async () =>
+      Number((await db.app.query("SELECT occ.audit_metadata_used_bytes() AS bytes")).rows[0].bytes);
+    const expire = async () =>
+      (await db.app.query("SELECT occ.expire_audit_metadata(100) AS count")).rows[0].count;
+    const append = (id, old) =>
+      db.app.query(
+        `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome,details)
+       SELECT $1, now() - make_interval(days => $3), 'mutation', 'fixture',
+         'ordinary.write', 'installation', $2, 'success',
+         jsonb_build_object('synthetic', (SELECT string_agg(md5(random()::text),'') FROM generate_series(1,120)))`,
+        [id, installation, old ? 2 : 0],
+      );
+    const recent = `aud_${randomUUID()}`;
+    await append(recent, false);
+    await db.migrator.query(
+      "VACUUM (TRUNCATE FALSE) occ.audit_events, occ.audit_content_descriptors",
+    );
+    const syntheticCap = (await measureBytes()) + 128 * 1024;
+    await db.app.query("SELECT set_config('occ.control_plane_audit_max_bytes',$1,false)", [
+      String(syntheticCap),
+    ]);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      for (let row = 0; row < 3; row++) {
+        await append(`aud_${randomUUID()}`, true);
+      }
+      assert.equal(await expire(), 3);
+      await db.migrator.query(
+        "VACUUM (TRUNCATE FALSE) occ.audit_events, occ.audit_content_descriptors",
+      );
+      assert.ok((await measureBytes()) < syntheticCap);
+    }
+    for (let row = 0; row < 100 && (await measureBytes()) < syntheticCap; row++) {
+      await append(`aud_${randomUUID()}`, true);
+    }
+    assert.ok((await measureBytes()) >= syntheticCap);
+    assert.ok((await expire()) > 0);
+    await db.migrator.query(
+      "VACUUM (TRUNCATE FALSE) occ.audit_events, occ.audit_content_descriptors",
+    );
+    assert.ok((await measureBytes()) >= syntheticCap);
+    const refill = `aud_${randomUUID()}`;
+    await assert.rejects(append(refill, false), { code: "53400" });
+    await db.migrator.query("VACUUM FULL occ.audit_events, occ.audit_content_descriptors");
+    assert.ok((await measureBytes()) < syntheticCap);
+    await append(refill, false);
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [recent])).rowCount,
+      1,
     );
   },
 );

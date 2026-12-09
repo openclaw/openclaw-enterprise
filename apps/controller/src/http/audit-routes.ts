@@ -5,6 +5,7 @@ import type {
   NamespaceAuditCapturePolicy,
   OccApiRoute,
   ResourceRef,
+  UpdateAuditMetadataRetention,
 } from "@openclaw-enterprise/contracts";
 import type {
   DeployAgentAuthorization,
@@ -32,6 +33,7 @@ import type { RequestContext, RequestOperation } from "./types.ts";
 const AUDIT_POLICY_OPERATIONS = new Set<string>([
   "getInstallationAuditDeliveryHealth",
   "getInstallationAuditRetentionPolicy",
+  "updateInstallationAuditRetentionPolicy",
   "getInstallationAuditStorageStatus",
   "getInstallationAuditCapturePolicy",
   "updateInstallationAuditCapturePolicy",
@@ -231,6 +233,28 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
                 {
                   healthScope: "controller_process",
                   writerState: (saved as { writer: { state: string } }).writer.state,
+                },
+                decision,
+              ),
+          );
+        }
+        if (operation.operationId === "updateInstallationAuditRetentionPolicy") {
+          return controller.updateInstallationAuditRetentionPolicy(
+            context.actorId,
+            fence,
+            body as UpdateAuditMetadataRetention,
+            (decision, target, previous, saved) =>
+              options.createPolicyEvent(
+                operation,
+                request,
+                context,
+                target,
+                "mutation",
+                {
+                  previousMetadataRetentionDays: previous.retentionDays,
+                  previousMetadataRetentionVersion: previous.version,
+                  metadataRetentionDays: saved.retentionDays,
+                  metadataRetentionVersion: saved.version,
                 },
                 decision,
               ),

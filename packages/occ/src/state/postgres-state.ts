@@ -363,6 +363,10 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.auditLifecycle.stop();
   }
 
+  auditCleanupHealth() {
+    return this.auditLifecycle.health();
+  }
+
   wakeAuditLifecycle(): void {
     this.auditLifecycle.wake();
   }

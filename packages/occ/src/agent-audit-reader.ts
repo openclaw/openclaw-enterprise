@@ -12,6 +12,7 @@ import type {
   InstallationAuditCapturePolicy,
   NamespaceAuditCapturePolicy,
   ResourceRef,
+  UpdateAuditMetadataRetention,
 } from "@openclaw-enterprise/contracts";
 
 import type {
@@ -28,6 +29,8 @@ import {
 } from "./errors.ts";
 import type {
   AgentAuditSelection,
+  AuditMetadataRetention,
+  AuditStorageUsage,
   AgentAuditState,
   DeletedAgentPosition,
 } from "./ports/agent-audit.ts";
@@ -51,6 +54,39 @@ interface AgentAuditReaderDependencies {
   readonly hasAuthorizationOverride: boolean;
 }
 
+const auditWriterThresholdPercent = {
+  openShell: 75,
+  gatewayRuntime: 90,
+  descriptors: 90,
+  allEvents: 100,
+} as const;
+
+function capacityThreshold(
+  used: number | null,
+  cap: number | null,
+  percent: number,
+  growth: number | null,
+) {
+  if (used === null || cap === null) {
+    return { state: "unknown" as const, remainingBytes: null, estimatedSecondsToThreshold: null };
+  }
+  // PostgreSQL compares integer bytes against the floored threshold.
+  const threshold = Number((BigInt(cap) * BigInt(percent)) / 100n);
+  const warning = Number((BigInt(cap) * BigInt(percent - 10)) / 100n);
+  const remainingBytes = Math.max(0, threshold - used);
+  const seconds = growth === null ? null : Math.ceil(remainingBytes / growth);
+  return {
+    state:
+      used >= threshold
+        ? ("reached" as const)
+        : used >= warning
+          ? ("approaching" as const)
+          : ("available" as const),
+    remainingBytes,
+    estimatedSecondsToThreshold: seconds !== null && seconds <= 365 * 86_400 ? seconds : null,
+  };
+}
+
 export function createAgentAuditReader({
   installationId,
   platformState,
@@ -62,7 +98,12 @@ export function createAgentAuditReader({
     principalId: string,
     namespaceId: string | undefined,
     holdSession: AuthorityFence,
-    work: (state: AgentAuditState<PlatformUnitOfWork>, unit: PlatformUnitOfWork) => Promise<T>,
+    work: (
+      state: AgentAuditState<PlatformUnitOfWork>,
+      unit: PlatformUnitOfWork,
+      decision: AuthorizationSnapshot,
+      target: ResourceRef,
+    ) => Promise<T>,
     observation?: (decision: AuthorizationSnapshot, target: ResourceRef, result: T) => AuditEvent,
   ) {
     const state = auditState;
@@ -98,7 +139,7 @@ export function createAgentAuditReader({
         if (namespaceId !== undefined && !(await state.holdNamespace(unit, namespaceId))) {
           throw new ScopeViolationError("The Namespace is unavailable.");
         }
-        const result = await work(state, unit);
+        const result = await work(state, unit, decision, target);
         if (observation) {
           try {
             await unit.audit.append(observation(decision, target, result));
@@ -138,9 +179,30 @@ export function createAgentAuditReader({
       principalId,
       undefined,
       holdSession,
-      async (state) => ({ scope: "controller_process" as const, writer: state.deliveryHealth() }),
+      async (state) => ({
+        scope: "controller_process" as const,
+        writer: state.deliveryHealth(),
+        cleanup: state.cleanupHealth(),
+      }),
       observation,
     );
+  }
+
+  async function retentionView(
+    state: AgentAuditState<PlatformUnitOfWork>,
+    unit: PlatformUnitOfWork,
+    metadata: AuditMetadataRetention,
+  ) {
+    const capture = await state.installationPolicy(unit, installationId);
+    return {
+      metadata,
+      protectedContent: {
+        newContentRetentionDays: capture.policy.enabled
+          ? capture.policy.contentRetentionDays
+          : null,
+        capturePolicyVersion: capture.version,
+      },
+    };
   }
 
   function installationAuditRetentionPolicy(
@@ -156,45 +218,143 @@ export function createAgentAuditReader({
       principalId,
       undefined,
       holdSession,
-      async (state, unit) => {
-        const metadata = await state.metadataRetention(unit, installationId);
-        const capture = await state.installationPolicy(unit, installationId);
-        return {
-          metadata,
-          protectedContent: {
-            newContentRetentionDays: capture.policy.enabled
-              ? capture.policy.contentRetentionDays
-              : null,
-            capturePolicyVersion: capture.version,
-          },
-        };
-      },
+      async (state, unit) =>
+        retentionView(state, unit, await state.metadataRetention(unit, installationId)),
       observation,
     );
+  }
+
+  async function updateInstallationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    update: UpdateAuditMetadataRetention,
+    receipt: (
+      decision: AuthorizationSnapshot,
+      target: ResourceRef,
+      previous: AuditMetadataRetention,
+      saved: AuditMetadataRetention,
+    ) => AuditEvent,
+  ) {
+    const result = await withPolicyAuthority(
+      principalId,
+      undefined,
+      holdSession,
+      async (state, unit, decision, target) => {
+        await state.lockMetadataRetention(unit, installationId);
+        const current = await state.metadataRetention(unit, installationId);
+        if (current.version !== update.expectedVersion) {
+          throw new ResourceStateConflictError(
+            "Audit metadata retention changed. Read the current policy and retry.",
+          );
+        }
+        const days = update.retentionDays;
+        if (days === current.retentionDays) {
+          return { view: await retentionView(state, unit, current), changed: false };
+        }
+        if (
+          days !== null &&
+          (current.retentionDays === null || days < current.retentionDays) &&
+          update.confirmHistoryExpiry !== true
+        ) {
+          throw new ResourceStateConflictError(
+            "Shorter audit metadata retention can expire existing history. Set confirmHistoryExpiry to true to proceed.",
+          );
+        }
+        const saved = await state.saveMetadataRetention(unit, installationId, principalId, days);
+        // The lifecycle can remove history immediately after commit. Require the attributable
+        // policy receipt in that same transaction so expiry never follows an unaudited change.
+        await state.recordRetentionChange(unit, receipt(decision, target, current, saved));
+        return { view: await retentionView(state, unit, saved), changed: true };
+      },
+    );
+    if (result.changed) {
+      auditState?.wakeLifecycle();
+    }
+    return result.view;
+  }
+
+  // Keep an interval baseline across frequent requests and invalidate it on any
+  // observed decrease or change to the capacity measurement.
+  let latestStorage: AuditStorageUsage | undefined;
+  let previousStorage: AuditStorageUsage | undefined;
+  let observedStorage: AuditStorageUsage | undefined;
+
+  function storageGrowth(usage: AuditStorageUsage): number | null {
+    const observed = observedStorage;
+    const measured = Date.parse(usage.measuredAt);
+    if (observed && measured < Date.parse(observed.measuredAt)) {
+      return null;
+    }
+    observedStorage = usage;
+    const elapsed = latestStorage ? (measured - Date.parse(latestStorage.measuredAt)) / 1000 : 0;
+    if (
+      !observed ||
+      !latestStorage ||
+      elapsed > 300 ||
+      usage.sampleIdentity !== observed.sampleIdentity ||
+      usage.maxBytes === null ||
+      usage.maxBytes !== observed.maxBytes ||
+      usage.maxBytesSource !== observed.maxBytesSource ||
+      usage.totalRelationBytes === null ||
+      (usage.auditEventsRelationBytes ?? -1) < (observed.auditEventsRelationBytes ?? 0) ||
+      (usage.descriptorsRelationBytes ?? -1) < (observed.descriptorsRelationBytes ?? 0)
+    ) {
+      latestStorage = usage;
+      previousStorage = undefined;
+      return null;
+    }
+    if (elapsed >= 60) {
+      previousStorage = latestStorage;
+      latestStorage = usage;
+    }
+    if (
+      !previousStorage ||
+      previousStorage.totalRelationBytes === null ||
+      usage.totalRelationBytes <= previousStorage.totalRelationBytes
+    ) {
+      return null;
+    }
+    const span = (measured - Date.parse(previousStorage.measuredAt)) / 1000;
+    return span <= 300
+      ? (usage.totalRelationBytes - previousStorage.totalRelationBytes) / span
+      : null;
   }
 
   function installationAuditStorageStatus(principalId: string, holdSession: AuthorityFence) {
     return withPolicyAuthority(principalId, undefined, holdSession, async (state, unit) => {
       const usage = await state.storageUsage(unit, installationId);
       const capture = await state.installationPolicy(unit, installationId);
+      const growth = storageGrowth(usage);
+      const threshold = (percent: number) =>
+        capacityThreshold(usage.totalRelationBytes, usage.maxBytes, percent, growth);
+      const contentCap = capture.policy.enabled ? capture.policy.capacityBytes : null;
       return {
         scope: "installation_database" as const,
+        measuredAt: usage.measuredAt,
         metadata: {
           auditEventsRelationBytes: usage.auditEventsRelationBytes,
           descriptorsRelationBytes: usage.descriptorsRelationBytes,
           totalRelationBytes: usage.totalRelationBytes,
           maxBytes: usage.maxBytes,
           maxBytesSource: usage.maxBytesSource,
-          writerThresholdPercent: {
-            openShell: 75,
-            gatewayRuntime: 90,
-            descriptors: 90,
-            allEvents: 100,
+          writerThresholdPercent: auditWriterThresholdPercent,
+          writerThresholdStatus: {
+            openShell: threshold(auditWriterThresholdPercent.openShell),
+            gatewayRuntime: threshold(auditWriterThresholdPercent.gatewayRuntime),
+            descriptors: threshold(auditWriterThresholdPercent.descriptors),
+            allEvents: threshold(auditWriterThresholdPercent.allEvents),
           },
+          estimatedLiveEvents: usage.estimatedLiveEvents,
+          estimatedDeadEvents: usage.estimatedDeadEvents,
+          estimatedGrowthBytesPerSecond: growth,
         },
         protectedContent: {
           usedBytes: usage.encryptedUsedBytes,
-          policyCapacityBytes: capture.policy.enabled ? capture.policy.capacityBytes : null,
+          policyCapacityBytes: contentCap,
+          remainingBytes:
+            contentCap === null || usage.encryptedUsedBytes === null
+              ? null
+              : Math.max(0, contentCap - usage.encryptedUsedBytes),
           capacityState: capture.policy.enabled ? ("configured" as const) : ("disabled" as const),
           capturePolicyVersion: capture.version,
         },
@@ -647,6 +807,7 @@ export function createAgentAuditReader({
     readAgentAuditContent,
     installationAuditDeliveryHealth,
     installationAuditRetentionPolicy,
+    updateInstallationAuditRetentionPolicy,
     installationAuditStorageStatus,
     installationCapturePolicy,
     namespaceCapturePolicy,

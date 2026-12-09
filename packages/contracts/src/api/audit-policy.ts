@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import {
   InstallationAuditCapturePolicySchema,
   NamespaceAuditCapturePolicySchema,
@@ -50,6 +50,21 @@ export const NamespaceAuditPolicyResponse = Type.Object(
   closed,
 );
 
+const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const nullableCount = Type.Union([count, Type.Null()]);
+const nullableRate = Type.Union([Type.Number({ minimum: 0 }), Type.Null()]);
+const nullableTimestamp = Type.Union([Timestamp, Type.Null()]);
+const cleanupBatchHealth = Type.Object(
+  {
+    lastSuccessAt: nullableTimestamp,
+    lastFailureAt: nullableTimestamp,
+    consecutiveFailures: count,
+    removedRows: nullableCount,
+    moreWork: Type.Union([Type.Boolean(), Type.Null()]),
+  },
+  closed,
+);
+
 export const InstallationAuditDeliveryHealthResponse = Type.Object(
   {
     data: Type.Object(
@@ -60,6 +75,9 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
             state: Type.Enum(["healthy", "delayed", "gap"]),
             queuedEvents: Type.Integer({ minimum: 0 }),
             queuedBytes: Type.Integer({ minimum: 0 }),
+            oldestQueuedAgeMs: nullableCount,
+            deliveredEvents: count,
+            deliveryEventsPerSecond: nullableRate,
             failedDeliveries: Type.Integer({ minimum: 0 }),
             lostEvents: Type.Integer({ minimum: 0 }),
             unconfirmedEvents: Type.Integer({ minimum: 0 }),
@@ -71,6 +89,7 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
           },
           closed,
         ),
+        cleanup: Type.Object({ expiry: cleanupBatchHealth, purge: cleanupBatchHealth }, closed),
       },
       closed,
     ),
@@ -78,6 +97,16 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
   },
   closed,
 );
+
+export const UpdateAuditMetadataRetentionSchema = Type.Object(
+  {
+    retentionDays: Type.Union([Type.Integer({ minimum: 1, maximum: 3652424 }), Type.Null()]),
+    expectedVersion: Type.Union([version, Type.Null()]),
+    confirmHistoryExpiry: Type.Optional(Type.Boolean()),
+  },
+  closed,
+);
+export type UpdateAuditMetadataRetention = Static<typeof UpdateAuditMetadataRetentionSchema>;
 
 export const InstallationAuditRetentionPolicyResponse = Type.Object(
   {
@@ -107,22 +136,31 @@ export const InstallationAuditRetentionPolicyResponse = Type.Object(
   closed,
 );
 
-const byteCount = Type.Union([
-  Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
-  Type.Null(),
-]);
+const writerThreshold = Type.Object(
+  {
+    state: Type.Enum(["available", "approaching", "reached", "unknown"]),
+    remainingBytes: nullableCount,
+    estimatedSecondsToThreshold: nullableCount,
+  },
+  closed,
+);
+
 export const InstallationAuditStorageStatusResponse = Type.Object(
   {
     data: Type.Object(
       {
         scope: Type.Literal("installation_database"),
+        measuredAt: Timestamp,
         metadata: Type.Object(
           {
-            auditEventsRelationBytes: byteCount,
-            descriptorsRelationBytes: byteCount,
-            totalRelationBytes: byteCount,
-            maxBytes: byteCount,
+            auditEventsRelationBytes: nullableCount,
+            descriptorsRelationBytes: nullableCount,
+            totalRelationBytes: nullableCount,
+            maxBytes: nullableCount,
             maxBytesSource: Type.Enum(["default", "configured", "unknown"]),
+            estimatedLiveEvents: nullableCount,
+            estimatedDeadEvents: nullableCount,
+            estimatedGrowthBytesPerSecond: nullableRate,
             writerThresholdPercent: Type.Object(
               {
                 openShell: Type.Literal(75),
@@ -132,13 +170,23 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
               },
               closed,
             ),
+            writerThresholdStatus: Type.Object(
+              {
+                openShell: writerThreshold,
+                gatewayRuntime: writerThreshold,
+                descriptors: writerThreshold,
+                allEvents: writerThreshold,
+              },
+              closed,
+            ),
           },
           closed,
         ),
         protectedContent: Type.Object(
           {
-            usedBytes: byteCount,
-            policyCapacityBytes: byteCount,
+            usedBytes: nullableCount,
+            policyCapacityBytes: nullableCount,
+            remainingBytes: nullableCount,
             capacityState: Type.Enum(["configured", "disabled"]),
             capturePolicyVersion: version,
           },

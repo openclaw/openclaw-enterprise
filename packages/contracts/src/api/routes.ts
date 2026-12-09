@@ -38,6 +38,7 @@ import {
   InstallationAuditDeliveryHealthResponse,
   InstallationAuditRetentionPolicyResponse,
   InstallationAuditStorageStatusResponse,
+  UpdateAuditMetadataRetentionSchema,
 } from "./audit-policy.ts";
 import {
   InstallationAuditCapturePolicySchema,
@@ -572,6 +573,26 @@ export const occApiRoutes = [
       response: {
         200: InstallationAuditRetentionPolicyResponse,
         ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "updateInstallationAuditRetentionPolicy",
+    method: "PUT",
+    path: "/installation/audit-retention-policy",
+    action: "audit.retention_policy.updated",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Set version-checked audit metadata retention",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: UpdateAuditMetadataRetentionSchema,
+      response: {
+        200: InstallationAuditRetentionPolicyResponse,
+        ...createErrors,
         501: ErrorResponseRef,
       },
     },
