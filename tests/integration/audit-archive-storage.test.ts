@@ -26,7 +26,6 @@ import {
   fetchArchiveStatus,
   startArchiveService,
 } from "../../apps/controller/src/audit-archive/service.ts";
-import { cpuScaledImageTimeoutMs } from "../helpers/image-smoke-timeout.ts";
 import {
   parseProductionChart,
   renderProductionChart,
@@ -244,8 +243,10 @@ test("archive chart isolates the retained claim and separates writer and reader 
       ["reader", true],
     ],
   );
-  assert.deepEqual(containers[0]!.command, ["/bin/sh"]);
-  assert.deepEqual(containers[0]!.args, ["apps/controller/src/archive-writer-lock.sh"]);
+  for (const container of containers) {
+    assert.equal(container.command, undefined);
+    assert.deepEqual(container.args, ["apps/controller/src/archive-storage.mjs", container.name]);
+  }
   // Wait for the reader to listen without making readiness perform a disk write.
   const reader = containers[1]!;
   const probePort = reader.readinessProbe?.tcpSocket?.port;
@@ -625,37 +626,6 @@ test(
       writer.writeImmutable("primary", "batch.parquet", Buffer.from("replacement")),
       { code: "EEXIST" },
     );
-  },
-);
-
-// Docker can spend most of this budget copying the image on a small runner.
-// The fixture bounds each lock and status transition separately.
-const archiveImageTimeoutMs = cpuScaledImageTimeoutMs(40_000);
-test(
-  "the packaged archive writer retries a lock outage and holds the exclusive lock across exec",
-  { skip: !process.env.OCC_TEST_PRODUCTION_IMAGE, timeout: archiveImageTimeoutMs + 5_000 },
-  async () => {
-    const proof = await readFile("tests/fixtures/archive-writer-lock.mjs", "utf8");
-    const { stdout } = await promisify(execFile)(
-      "docker",
-      [
-        "run",
-        "--rm",
-        "--pull=never",
-        "--network=none",
-        "--read-only",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--tmpfs",
-        "/archive:rw,uid=1000,gid=1000,mode=0700,size=8m",
-        process.env.OCC_TEST_PRODUCTION_IMAGE!,
-        "--input-type=module",
-        "--eval",
-        proof,
-      ],
-      { timeout: archiveImageTimeoutMs },
-    );
-    assert.match(stdout, /exclusive writer recovered/);
   },
 );
 

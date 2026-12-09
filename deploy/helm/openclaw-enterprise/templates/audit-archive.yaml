@@ -58,12 +58,7 @@ spec:
         {{- range $role := list "writer" "reader" }}
         - name: {{ $role }}
           image: {{ $.Values.images.controller | quote }}
-          {{- if eq $role "writer" }}
-          command: ["/bin/sh"]
-          args: [apps/controller/src/archive-writer-lock.sh]
-          {{- else }}
-          args: [apps/controller/src/archive-storage.mjs, reader]
-          {{- end }}
+          args: [apps/controller/src/archive-storage.mjs, {{ $role }}]
           securityContext:
             {{- include "openclaw.containerSecurity" $ | nindent 12 }}
           resources:

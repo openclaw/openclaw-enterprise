@@ -5,8 +5,9 @@ import { createArchiveWriter } from "@openclaw-enterprise/occ";
 const identityKey = "archive-identity.json";
 const scratch = /^\.oce-archive-(?:write|probe)-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 
-// Only the writer holding .writer.lock may initialize a volume or reap scratch
-// files. A published hard link survives deletion of its temporary name.
+// Only the writer may initialize a volume or reap scratch files. Kubernetes
+// runs one Pod of the StatefulSet identity at a time, and the volume is
+// ReadWriteOnce. A published hard link survives deletion of its temporary name.
 export async function prepareArchiveVolume(
   directory: string,
   locationId: string,
@@ -29,7 +30,7 @@ export async function prepareArchiveVolume(
     // Prove the whole disk is safe to initialize before modifying any entry.
     for await (const entry of await opendir(directory)) {
       if (
-        (entry.isFile() && (entry.name === ".writer.lock" || scratch.test(entry.name))) ||
+        (entry.isFile() && scratch.test(entry.name)) ||
         (entry.isDirectory() && entry.name === "lost+found")
       ) {
         continue;
