@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -7,7 +6,7 @@ import {
   type SecretDriver,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError, SecretBackendMissingError } from "@openclaw-enterprise/occ";
-import { asRecord } from "@openclaw-enterprise/utils";
+import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { vaultConfiguration, type VaultSecretDriverConfiguration } from "./vault-configuration.ts";
 import { VaultHTTP, VaultResponseError } from "./vault-http.ts";
@@ -47,9 +46,7 @@ export class VaultSecretDriver implements SecretDriver {
   }
 
   private path(kind: "data" | "metadata", ref: PrivateSecretRef): string {
-    const key = createHash("sha256")
-      .update(JSON.stringify([ref.installationId, ref.id]))
-      .digest("hex");
+    const key = sha256Hex(JSON.stringify([ref.installationId, ref.id]));
     return `${this.configuration.mount}/${kind}/${this.configuration.prefix}/${key}`;
   }
 
