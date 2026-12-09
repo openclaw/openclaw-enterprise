@@ -15,10 +15,10 @@ images; individual Agents cannot choose implementations.
    shows a complete YAML document with the required OCC and Driver settings.
    If you need embedded OpenClaw on existing Linux hosts with credentials
    supplied on those hosts, start with [SSH Compute](ssh-compute.md) instead.
-2. Select the required Configuration, IAM, Compute, and Secret implementations.
-   The table lists each capability and its allowed choices. Omit optional
-   Sandbox, Credential Proxy, TokenService, ServiceAccount, Plugin, and Repo
-   selections unless you need them. Staged delivery through a Proxy requires
+2. Select Configuration, IAM, and Compute. Include the Kubernetes Secret Driver
+   unless you select [OpenShell TokenService](../credential-sources/openshell.md).
+   Select Sandbox, Credential Proxy, TokenService, ServiceAccount, Plugin,
+   and Repo only when needed. Staged delivery through a Proxy requires
    a compatible Sandbox, Credential Proxy, and TokenService.
 3. Set `OCC_CONFIG_PATH` to the absolute path of that trusted YAML and select
    `NODE_ENV=development` or `NODE_ENV=production` explicitly. Run the API and
@@ -52,7 +52,7 @@ in either mode.
 | `channel`          | [ChannelDriver](channel.md)                                                 | Optional bundled `slack-channel`; see [Channel Driver selection](channel.md#installation-selection).                                                                  |
 | `iam`              | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                               |
 | `compute`          | [ComputeDriver](compute.md)                                                 | Required in Installation YAML; bundled Kubernetes, bundled SSH, or installed package.                                                                                 |
-| `secret`           | [SecretDriver](secret.md)                                                   | Required in trusted Installation YAML, including SSH; bundled Kubernetes only.                                                                                        |
+| `secret`           | [SecretDriver](secret.md)                                                   | Required unless OpenShell TokenService owns credentials. Only the bundled Kubernetes Driver is supported.                                                             |
 | `sandbox`          | [SandboxDriver](sandbox.md)                                                 | Optional. OpenShell, [Strands Box](strands-box.md), and installed Sandbox packages require bundled Kubernetes Compute.                                                |
 | `credential_proxy` | [CredentialProxyDriver](credential-proxy.md#interface)                      | Optional. Select an explicit `id` and `implementation` for a compatible Sandbox.                                                                                      |
 | `token_service`    | [TokenServiceDriver][token-service-contract]                                | Optional. Choose `occ` for Installation-private Secret storage or [`openshell`](../credential-sources/openshell.md) for Gateway custody. Both use `{}` configuration. |
@@ -140,7 +140,7 @@ membership, and composition injects the Backend into the concrete member.
 The generic Driver contract has no Backend identity field. All declared members
 are required and must match the selected registry `(capability, id)`. The bundled ChatGPT Backend requires its selected
 ServiceAccount Driver; the bundled GitHub Backend requires its selected Repo
-Driver. The OpenShell Backend requires its Sandbox Driver. For
+Driver. The OpenShell Backend serves its Sandbox Driver, TokenService or both. For
 [OpenShell custody](../credential-sources/openshell.md#configure-the-installation),
 select `openshell` for `token_service` in both the Installation and the Backend.
 For OCC custody, omit the Backend's `token_service` member. The Installation

@@ -1,3 +1,4 @@
+import type { SandboxDeploymentNetworkGrant } from "../../sandbox-deployment-network.ts";
 import type { RepositoryNetworkPolicy } from "../../repository-network-policy.ts";
 import type {
   CredentialDeploymentTarget,
@@ -240,6 +241,8 @@ export type HarnessExecutionModeSupport =
   | { readonly supported: false; readonly reason?: string };
 
 export interface SandboxNetworkPolicyScope {
+  /** Verified integration grants; never ordinary Agent additions. Unsupported Drivers must refuse. */
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly repositoryCredentials?: boolean;
   /**
    * Staged plugin downloads use this executable. `ANY_EXECUTABLE` (`"/**"`) qualifies and keeps

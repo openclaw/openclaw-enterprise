@@ -587,7 +587,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
     if (keyedAuth !== null && keyedAuth !== undefined) {
       assertRecord(keyedAuth);
     }
-    assert.equal(keyedAuth?.method, "api_key");
+    assert.equal(keyedAuth?.method, "credential_source");
     const { agent: unkeyed } = await createSlackAgent(fixture, namespace, {
       name: "Unkeyed Agent",
       slug: "unkeyed",

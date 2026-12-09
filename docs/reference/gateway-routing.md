@@ -67,7 +67,7 @@ leaves the serving revision's routes intact. Dedicated replacement has a
 backend, Compute withdraws obsolete routes and their authentication exceptions.
 If the write fails after withdrawal, access can stay closed until retry even
 if the old Pod still runs. Runtime audit adds a private path per revision for
-[message lookup](../flows/audit-ledger.md#8-an-analyst-opens-the-user-message-for-a-turn).
+[message lookup](../flows/audit-ledger.md#5-evidence-reads-retain-exact-authorization).
 
 ### Native node endpoint
 
@@ -190,6 +190,10 @@ their Harness workloads also need replacement when that trust changes.
 Listener renewal under the existing CA does not require changing OCC trust.
 
 ## Routing configuration
+
+Set `gatewayRouting.envoyImage` to an approved digest reference to pin the
+Gateway data plane in the chart's EnvoyProxy. Omit it to leave image selection
+to Envoy Gateway. This setting is independent of the channel egress image.
 
 When Helm runs OCC, configure routing **only in Helm values**. Startup rejects
 `drivers.compute.configuration.gatewayRouting` in the Installation, even when

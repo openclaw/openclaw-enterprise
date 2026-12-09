@@ -85,7 +85,8 @@ rules:
     resources: [configmaps, serviceaccounts, services, resourcequotas, limitranges]
     verbs: [get, list, create, patch, delete]
   # patch: an annotation on a running Harness or Gateway Pod syncs its workspace
-  # node setup or binding volume at once.
+  # node setup or binding volume at once; on a Strands Box launcher Pod, its
+  # startup Secret or release ConfigMap.
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, patch]

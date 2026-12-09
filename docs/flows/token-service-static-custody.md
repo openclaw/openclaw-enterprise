@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
 updated: 2026-12-04
-last_updated_session: authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74
+last_updated_session: authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec
 ---
 
 # Managed static credential source custody flow
@@ -48,15 +48,21 @@ graph TD
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`
 
 At startup, OCC binds the selected TokenService instance to its store and
-the PostgreSQL Source catalog. Each Source keeps the instance that created it.
-Changing Driver selection does not transfer its credentials.
+the PostgreSQL Source catalog. OCC reads the owning TokenService instance
+from each Source record. No Namespace Secret lookup is needed. Changing the
+selected Driver does not transfer credentials.
 
 - OCC TokenService uses the selected [Secret Driver](../reference/drivers/secret.md#source-and-client-storage)
   directly. The API and Worker check the same store identity marker. TokenService
   passes the Installation ID and the Source address to `create`, `withValue`,
   `update` and `delete`. The address includes the owning Namespace.
-- OpenShell TokenService uses its own Provider store and binds the Provider
-  resolver to the selected OpenShell Credential Proxy.
+- OpenShell TokenService uses its own Provider store. It binds the native
+  resolver only when the matching Sandbox and Credential Proxy are present.
+
+For OpenShell, [Namespace reconciliation](../../packages/occ/src/namespace-lifecycle.ts)
+records the cleanup owner before [Workspace setup](../../apps/controller/src/backends/openshell/workspace.ts).
+The Sandbox runs that step when selected. Otherwise TokenService runs it.
+Teardown checks the saved owner even after the last credential retires.
 
 ### 2. Create the Source
 
@@ -88,7 +94,12 @@ OCC authorizes exact DELETE, refuses blocking references, and commits `deleting`
 
 `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`
 
-An authorized Agent draft can bind a ready same-Namespace Source by ID without resolving credentials. Admission can freeze its approved model route in a revision. During deployment, the Worker provisions an idle Sandbox, the Proxy attaches the Provider, and the Sandbox applies the admitted credential policy before the Harness starts. Source creation and draft binding do not establish runtime credential delivery or a model turn. The [credential lifecycle flow](credential-source-lifecycle.md#4-resolve-the-source-at-dispatch) owns deployment details.
+A draft can bind a ready Source in its Namespace with the exact grants. For
+native delivery, the Worker provisions the Sandbox and the Proxy attaches the
+Provider before the Harness starts. For an [Embedded model](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw),
+the [Worker](../../apps/controller/src/worker.ts) checks the revision, grants
+and static Source around an operator read. Compute stages the value in the
+revision Secret. The Provider stays in OpenShell when Compute removes the copy.
 
 ## Debugging and Verification
 
@@ -106,6 +117,10 @@ Run `node --test tests/integration/postgres-staged-agent-credential-binding.test
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 20:08: Trace Workspace ownership and Embedded startup without native attachment. (authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec - 3419b61ba44a048995c3f51d9510e5757dfc9bc4)
+
+- 2026-12-04 18:33: Explain how OCC finds the Source owner after removing obsolete Namespace Secret links. (authoring-run/09e2669e-000c-4e54-bf93-a5adec2a067c - 5627ba0d5c251b992ccb77f853b3b4f49f9faac3)
 
 - 2026-12-04 09:18: Trace the selected storage owner and the address OCC TokenService uses. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 327ce796f7ba2302759f79bed8789ee3392217b2)
 

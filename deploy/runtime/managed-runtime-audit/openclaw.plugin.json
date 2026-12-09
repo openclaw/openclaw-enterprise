@@ -1,7 +1,7 @@
 {
   "id": "oce-runtime-audit",
   "name": "Runtime audit",
-  "description": "Report managed runtime activity and record admission for covered Gateway tools.",
+  "description": "Report managed runtime activity without blocking tool execution.",
   "activation": { "onStartup": true },
   "configSchema": {
     "type": "object",
