@@ -266,32 +266,40 @@ test(
     await migrator.query("UPDATE occ.private_secret_receipts SET version=4 WHERE owner_id=$1", [
       ownerKey,
     ]);
-    await assert.rejects(
-      () =>
-        state.transact(async () => {
-          await store.delete(ref);
-          throw new Error("Abort the owner commit after confirmed Vault retirement.");
-        }),
-      { message: "Abort the owner commit after confirmed Vault retirement." },
+    // Fail the real Source retirement transaction after Vault accepts its tombstone.
+    // The static owner must issue only one backend retirement write, so the retry can
+    // confirm that exact next version without adopting unrelated material.
+    await migrator.query(
+      "ALTER TABLE occ.private_secret_receipts ADD CONSTRAINT vault_refuse_retirement CHECK (version < 5) NOT VALID",
     );
+    try {
+      const failed = await inject("DELETE", `${base}/${source.id}`);
+      assert.ok(failed.statusCode >= 400, failed.body);
+    } finally {
+      await migrator.query(
+        "ALTER TABLE occ.private_secret_receipts DROP CONSTRAINT vault_refuse_retirement",
+      );
+    }
     assert.equal((await receipt()).version, 4);
     const retired = await admin("GET", `${configuration.mount}/data/${path}`);
     assert.equal(retired.data?.retired, true);
     assert.equal(retired.data?.value, undefined);
-    // A retry recognizes only the next marker with the same owner and key creation time.
-    await store.delete(ref);
-    await store.delete(ref);
+    const metadataBeforeRetry = await admin("GET", `${configuration.mount}/metadata/${path}`);
+    assert.equal(metadataBeforeRetry.current_version, 5);
+    const retried = await inject("DELETE", `${base}/${source.id}`);
+    assert.equal(retried.statusCode, 204, retried.body);
+    assert.equal((await receipt()).version, 5);
     await assert.rejects(
       () => store.withValue(ref, async () => undefined),
       DependencyUnavailableError,
     );
     const metadata = await admin("GET", `${configuration.mount}/metadata/${path}`);
+    assert.equal(metadata.current_version, 5);
     assert.ok(
       Object.entries(metadata.versions ?? {}).every(
         ([version, value]) => Number(version) === 5 || (value as { destroyed: boolean }).destroyed,
       ),
     );
-    assert.equal((await inject("DELETE", `${base}/${source.id}`)).statusCode, 204);
 
     // A lost create response leaves an unregistered record. Only the test administrator
     // removes it after proving that neither an owner row nor a receipt committed.

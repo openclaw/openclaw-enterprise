@@ -55,11 +55,12 @@ also identifies the purpose and the OAuth issuer or GitHub App ID.
 
 The API creates or reads the store identity marker. The Worker reads it at
 startup. Keep this marker and the existing addresses when updating the Driver.
-Kubernetes stores these values in the
+The Kubernetes Driver stores these values in the
 [Installation storage namespace](kubernetes-secret.md#tokenservice-private-custody).
+The [Vault Driver](vault-private-store.md) uses a dedicated KV v2 prefix.
 
-When OCC retires a static Source, it erases the value before deletion. A retry can
-finish if `update` reports `SecretBackendMissingError` for a confirmed absent address.
+When OCC retires a static Source, it calls `delete` once per attempt. The Driver
+erases the value and confirms absence. An already absent value counts as deleted.
 An unknown outcome keeps retirement pending. For a GitHub App Source, OCC retains a revocation marker
 until the metadata transaction commits. Removing that marker afterward is best effort.
 

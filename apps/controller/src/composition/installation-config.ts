@@ -898,6 +898,7 @@ const STRANDS_STOCK_MODEL_ID = "strands-box-sandbox-stock-model-credential-previ
 
 export async function loadInstallationConfiguration(options: {
   readonly mode: "development" | "production";
+  readonly processRole?: "api" | "worker";
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly packageRoot?: string;
   readonly startupConfiguration?: StartupConfigurationSnapshot;
@@ -1545,6 +1546,7 @@ async function composeInstallationConfiguration(
     secretBundle?.create(secret.configuration, {
       id: secret.id,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
+      role: options.processRole,
     });
   let sandboxRegistration: InstalledDriver | undefined;
   let credentialDeliveryRegistration: InstalledDriver | undefined;

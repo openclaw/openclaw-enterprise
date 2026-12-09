@@ -7,6 +7,7 @@ import type { VaultSecretDriverConfiguration } from "./vault-configuration.ts";
 interface SecretDriverSelection {
   readonly id: string;
   readonly installationSecretNamespace?: string | undefined;
+  readonly role?: "api" | "worker" | undefined;
 }
 
 interface BundledSecretDriver {

@@ -105,6 +105,8 @@ version and saves the new version with the owner state.
 
 OCC authorizes exact DELETE, refuses blocking references, and commits `deleting` and retirement intent. It releases its locks before Driver calls. If a Proxy is selected, OCC asks it to retire the owned delivery copy and profile first. If that call fails, the Source stays `deleting` and TokenService keeps custody for a retry. After retirement succeeds, or when no Proxy is selected, TokenService locks the Namespace and Source in its own transaction, rechecks references, erases private material, and deletes the Source and its IAM bindings. TokenService returns the actual removed AccessBindings, and OCC records them in completion audit separately. An uncertain removal can leave `deleting` for retry. If TokenService commits before completion audit fails, the Source and its exact IAM bindings are gone. A retry can return `403` if the caller lost delete authority, or `404` if still authorized. Retirement intent remains.
 
+TokenService calls the selected Driver’s `delete` method once per static Source retirement attempt.
+The Kubernetes Driver erases the value before the API requests deletion.
 Vault replaces the credential with a marker that identifies its owner.
 The Driver verifies that no older value remains and retains the receipt so
 a retry can confirm retirement.

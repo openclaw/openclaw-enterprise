@@ -31,7 +31,6 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   ResourceStateConflictError,
-  SecretBackendMissingError,
   PostgresCommitOutcomeUnknownError,
   CredentialDeliveryFailedError,
   ScopeViolationError,
@@ -1342,15 +1341,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
               // Keep the marker until the Source transaction commits so a retry can see retirement.
               await this.store.update(stored, removedCredential);
               return;
-            }
-            try {
-              await this.store.update(stored, removedCredential);
-            } catch (error) {
-              // A retry can follow a completed backend delete. Never recreate a retired
-              // Source just to erase it again. Only confirmed absence permits cleanup.
-              if (!(error instanceof SecretBackendMissingError)) {
-                throw error;
-              }
             }
             signal.throwIfAborted();
             await this.store.delete(stored);

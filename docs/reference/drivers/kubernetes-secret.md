@@ -67,7 +67,7 @@ Keep tenant workloads and tenant RoleBindings out of this namespace.
 
 The Driver creates one Opaque Secret per private address. A Source address identifies its Namespace and Source. A Client address identifies the Client in its registered scope. Before using or deleting a Secret, the Driver checks the Installation ID, private address and Driver identity. Kubernetes checks the resource version on replacement and deletion.
 
-The Driver checks for absence after a requested deletion. While Kubernetes holds the object for deletion, the Driver refuses to use or replace it. See [how OCC retires Source material](secret.md#source-and-client-storage).
+The API replaces the value with a removal marker before it requests deletion. This erases the credential even if a finalizer delays deletion. The Worker uses its existing read and delete permissions for cleanup. The Driver checks for absence after a requested deletion. While Kubernetes holds the object for deletion, the Driver refuses to use or replace it. See [how OCC retires Source material](secret.md#source-and-client-storage).
 
 If Kubernetes returns an object that fails ownership checks, the Driver requests deletion
 with the returned UID and resource version. These checks protect a replacement or changed
