@@ -1,9 +1,15 @@
 # OIDC controller settings
 
-`auth.oidc.enabled` enables generic OpenID Connect sign-in for the API. It requires
-the [single-controller external sign-in profile](../authentication/external-sign-in.md#external-sign-in-profile)
-and a recovery account. Use [Enable OIDC sign-in](../../guides/deploy/oidc-sign-in.md)
-for setup.
+Generic OpenID Connect sign-in requires the
+[single-controller external sign-in profile](../authentication/external-sign-in.md#external-sign-in-profile)
+and `OCC_AUTH_RECOVERY_USER_ID`. Configure one unnamed provider with the flat
+variables below, or set [named providers](#multiple-oidc-providers) in the API
+environment. The Helm chart and installation profile configure only the unnamed
+provider. For setup, see [Enable OIDC sign-in](../../guides/deploy/oidc-sign-in.md).
+
+## Single OIDC provider
+
+In Helm, set `auth.oidc.enabled` to `true` and supply these values.
 
 | Variable                                                     | Helm value                                          | Behavior                                                                                                               |
 | ------------------------------------------------------------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -28,10 +34,55 @@ profile uses `controlPlane.oidc.enrollment`. Without it, each identity needs
 an existing attachment or SCIM binding. Enabling SCIM blocks account creation
 and group enrollment at sign-in. Any configured admission claim still applies.
 
-The operator selects each endpoint independently. The API sends the client secret only to the
-configured token URL, fetches keys only from the configured JWKS URL, and refuses HTTP redirects.
-The browser visits the configured authorization URL; the API does not fetch it. The issuer still
-must match the signed ID token exactly.
+## Startup checks for both configurations
+
+For `OIDC_PROVIDER_SETTINGS_INVALID`, follow the startup log's `reason`.
+Check each configured provider. The log omits configured names and values.
+
+Check existing installations before upgrading. Flat settings keep their routes.
+Startup now rejects unknown `OCC_AUTH_OIDC_*` variables. Remove unused names,
+including empty settings for unlisted providers. Check the issuer, endpoints,
+client ID and client secret for control characters. The API trims these values
+and rejects any remaining characters in Unicode category `C`.
+
+Startup also rejects duplicate Console button labels. Reserve “Google” when
+Google sign-in is enabled. The comparison collapses repeated ASCII spaces and
+uses Unicode simple case folding. A missing or blank flat label defaults to
+`single sign-on`.
+
+If startup fails without a specific reason, check these settings privately.
+Avoid logging the environment. If you use Google with flat OIDC, also review
+the lower [callback limits per provider](../authentication/external-sign-in.md#session-and-recovery-controls).
+
+Write the issuer without a port. It must match the signed `iss` exactly,
+including any trailing slash. The browser visits the configured authorization URL.
+The API sends the client secret only to the configured token URL, fetches keys
+only from the configured JWKS URL, and refuses HTTP redirects.
+
+## Multiple OIDC providers
+
+SCIM requires flat OIDC settings. A named provider cannot select the directory identity, even if it keeps the legacy callback.
+
+Set `OCC_AUTH_OIDC_PROVIDERS` to one to eight distinct keys in display order,
+for example `corp,partner-team`. Separate keys with commas and no spaces.
+Each key must match `^[a-z][a-z0-9-]{0,31}$`. Startup rejects a mix of flat
+and named provider variables, or two providers with the same issuer and client ID.
+
+Use the prefix `OCC_AUTH_OIDC_<KEY>_` for each provider. Uppercase the key and
+replace `-` with `_`. For example, `partner-team` uses
+`OCC_AUTH_OIDC_PARTNER_TEAM_ISSUER`. Apply the single-provider rules above
+with these suffixes.
+
+- Set `ISSUER`, `AUTHORIZATION_URL`, `TOKEN_URL`, `JWKS_URL`, `CLIENT_ID` and
+  `CLIENT_SECRET`. Supply the credentials through protected settings.
+- Optionally set `TOKEN_AUTH`, `SCOPES` and the `ENROLLMENT` JSON policy for this provider.
+  `DISPLAY_NAME` defaults to the key. An explicit blank label fails startup.
+- `LEGACY_CALLBACK` accepts `true` or `false` (default). At most one provider
+  can set `true`. This selects `oidc` in place of `oidc/<key>` for all three
+  [browser routes](../authentication/external-sign-in.md#browser-callback-and-audit).
+  Still use the key when [attaching identities](../../guides/deploy/oidc-sign-in.md#attach-and-detach).
+
+## Helm egress and CA trust
 
 The API uses the chart's unrestricted [control-plane egress](production.md#required-production-controller-environment).
 Rendering rejects invalid endpoint settings,
@@ -71,10 +122,10 @@ Change database CA material only during stopped maintenance, then replace the Po
 The init container combines the IdP bundle with the Gateway CA, when selected, in a
 memory volume with a 4 MiB size limit. The API reads it through `NODE_EXTRA_CA_CERTS`, extending
 Node's public roots process-wide for API clients using default trust, including
-token/JWKS requests. Clients with an explicit CA store keep that store. IdP roots
-are not added to workers, Jobs or Agents: the chart also sets `OCC_GATEWAY_CA_PATH`
-to the Gateway-only bundle (empty without one), and Harness node enrollment reads
-that instead of the combined bundle. An external Gateway issuer without a
+token/JWKS requests. Clients with an explicit CA store keep that store.
+The API startup preflight Job also uses the combined bundle. Workers, migration
+Jobs and Agents keep their own trust settings. Harness node enrollment reads
+the Gateway-only bundle at `OCC_GATEWAY_CA_PATH` (empty without a Gateway CA). An external Gateway issuer without a
 custom CA contributes no extra roots. With no OIDC CA values, existing chart trust
 wiring is unchanged. TLS verification and OIDC URL restrictions are unchanged.
 

@@ -2607,6 +2607,69 @@ exec "$0.fixture" "$@"
     await assertStoppedBeforeWriters(f);
   });
 
+  test("the upgrade checks API sign-in Secrets before stopping writers", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const withSecret = (clientSecret: string) =>
+      fixture(t, {
+        controllerOnly: true,
+        chart: {
+          installation: (installation) => installation,
+          values: (values) => ({
+            ...values,
+            auth: {
+              ...values.auth,
+              recoveryUserId: "existing-administrator",
+              oidc: {
+                enabled: true,
+                issuer: "https://sso.example.test",
+                authorizationUrl: "https://sso.example.test/authorize",
+                tokenUrl: "https://sso.example.test/token",
+                jwksUrl: "https://sso.example.test/jwks",
+                secretName: "sign-in",
+              },
+            },
+          }),
+          environmentSecrets: {
+            "sign-in": { "client-id": "fixture-login-client", "client-secret": clientSecret },
+          },
+        },
+      });
+
+    // Helm sees identical references. The API Job must catch the hidden character
+    // in the resolved value before the upgrade stops writers.
+    const invalid = await withSecret("fixture-login-\u200bcredential");
+    const failure = await runForFailure(invalid.run);
+    assert.equal(failure.code, 1);
+    assert.match(failure.stderr, /API sign-in check failed\. No OCC writer was stopped\./);
+    const log = await invalid.readEvidence("preflight-api.log");
+    assert.match(log, /^API sign-in check failed\.$/m);
+    assert.doesNotMatch(log, /installation-startup-ready/);
+    assert.doesNotMatch(
+      log + commandStdout(failure.error) + failure.stderr,
+      /fixture-login-|sso\.example\.test|OCC_AUTH_OIDC_CLIENT_SECRET|control characters/,
+    );
+    assert.match(
+      await invalid.readEvidence("preflight-worker.log"),
+      /^installation-startup-ready$/m,
+    );
+    assert.equal(existsSync(join(invalid.evidence, "startup-preflight-passed")), false);
+    assert.equal(existsSync(join(invalid.evidence, "prepared")), false);
+    const state = await assertStoppedBeforeWriters(invalid);
+    assert.equal(state.helmSubmissions ?? 0, 0);
+
+    // Recovery checks the database identity even when these sign-in settings fail.
+    assert.equal((await invalid.runIdentityCheck("api")).phase, "Succeeded");
+    const corrected = await withSecret("fixture-login-credential");
+    const result = await corrected.run("--preflight-only");
+    assert.match(result.stdout, /Preflight passed/);
+    const ready = await corrected.readEvidence("preflight-api.log");
+    assert.match(ready, /^installation-startup-ready$/m);
+    assert.doesNotMatch(ready + result.stdout + result.stderr, /fixture-login-/);
+    await assertStoppedBeforeWriters(corrected);
+  });
+
   test("startup preflight retains the failed API CA assembler's guidance", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
