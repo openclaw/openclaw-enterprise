@@ -1362,7 +1362,7 @@ async function assertRevisionDelegationBoundaries(context, topology) {
 // rules, and Envoy then answers 404. Reproduce that state on the real route: OCC must refuse
 // access instead of reporting it available, and recover when the same rules return. The API
 // reads the route with its scoped tenant role, so this also proves that grant.
-async function assertBrowserRouteRecovery(topology, nativePage) {
+async function assertBrowserRouteRecovery(context, topology, nativePage) {
   const route = await resource("httproute", topology.gatewayServiceName, topology.gatewayPlacement);
   const isBrowserRule = (rule) =>
     rule.matches?.some((match) => match.path?.value?.startsWith("/native-browser/")) === true;
@@ -1408,6 +1408,9 @@ async function assertBrowserRouteRecovery(topology, nativePage) {
       const refused = await health();
       assert.equal(refused.status, 503, "the native proxy must refuse an unpublished route");
       assert.equal(refused.error?.code, "DEPENDENCY_UNAVAILABLE");
+      context.diagnostic(
+        `browser rules withdrawn: status API ${refusedAccess.status} ${refusedAccess.error?.code}, Agent host ${refused.status} ${refused.error?.code}`,
+      );
     }
   } finally {
     await replaceRules(published);
@@ -1421,6 +1424,7 @@ async function assertBrowserRouteRecovery(topology, nativePage) {
     "native health through the restored browser rules",
     async () => (await health()).status === 200,
   );
+  context.diagnostic("browser rules restored: status API available, Agent host 200");
 }
 
 async function assertDelegationSecretRecovery(topology, nativePage, profileId) {
@@ -1646,7 +1650,7 @@ export async function runNativeAdminScenario(context) {
   const nativePerson = await nativeProfile(nativePage, "operator.admin");
   const previousDelegationKey = await assertRevisionDelegationBoundaries(context, topology);
   await assertDelegationSecretRecovery(topology, nativePage, nativePerson.id);
-  await assertBrowserRouteRecovery(topology, nativePage);
+  await assertBrowserRouteRecovery(context, topology, nativePage);
 
   const deepLink = new URL("/settings/advanced", status.origin);
   const deepLinkResponse = await nativePage.goto(deepLink.href);
