@@ -45,6 +45,10 @@ import {
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
 import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import {
+  OwnershipFailure,
+  RevisionSnapshotConflict,
+} from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
@@ -740,6 +744,73 @@ test("an audited Gateway keeps its exact immutable document from before conversa
       /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
     );
   }
+});
+
+test("a prepared revision's Gateway document refuses a changed Installation setting with a named conflict", async () => {
+  // Issue 8494: the Gateway document embeds network.gatewayTrustedProxyCidrs. A pass of the
+  // controller before that setting changed wrote the revision's immutable ConfigMap.
+  const earlier = dedicatedFirstDeployFixture();
+  await earlier.prepare();
+  const name = earlier.gateway
+    .read("Deployment", earlier.gatewayName)
+    .spec.template.spec.volumes.find(({ name }) => name === "openclaw-configuration")
+    .configMap.name;
+  const written = earlier.gateway.read("ConfigMap", name);
+  assert.deepEqual(JSON.parse(written.data["openclaw.json"]).gateway.trustedProxies, [
+    "10.42.0.0/16",
+  ]);
+
+  // The controller restarts with another setting and prepares the same revision again.
+  const fixture = dedicatedFirstDeployFixture({
+    network: { gatewayTrustedProxyCidrs: ["10.42.0.0/16", "10.44.0.0/16"] },
+  });
+  fixture.gateway.save(structuredClone(written));
+  await assert.rejects(fixture.prepare(), (error) => {
+    // The fixed code lets the worker fail the deployment at once; the log keeps the name.
+    assert.ok(error instanceof RevisionSnapshotConflict);
+    assert.equal(error.code, "REVISION_SNAPSHOT_CONFLICT");
+    // The Collector exports only the code, so it must differ from a foreign object's.
+    assert.deepEqual(fixture.driver.describePrepareRevisionFailure(error), {
+      code: "REVISION_SNAPSHOT_CONFLICT",
+      stage: "gateway_config_map",
+      errorClass: "RevisionSnapshotConflict",
+      message: `Refusing invalid immutable Kubernetes ConfigMap ${name}: its data differs from this revision's current rendering.`,
+    });
+    return true;
+  });
+  assert.deepEqual(
+    fixture.gateway.read("ConfigMap", name).data,
+    written.data,
+    "the immutable document is never rewritten",
+  );
+  // A new revision of the Agent renders into its own ConfigMap, so it can deploy.
+  const next = dedicatedFirstDeployFixture({
+    network: { gatewayTrustedProxyCidrs: ["10.42.0.0/16", "10.44.0.0/16"] },
+    revision: { id: "revision-after-installation-change" },
+  });
+  next.gateway.save(structuredClone(written));
+  await next.prepare();
+  assert.deepEqual(next.gateway.read("ConfigMap", name).data, written.data);
+  const nextName = next.gateway
+    .read("Deployment", next.gatewayName)
+    .spec.template.spec.volumes.find(({ name }) => name === "openclaw-configuration")
+    .configMap.name;
+  assert.notEqual(nextName, name);
+  assert.deepEqual(
+    JSON.parse(next.gateway.read("ConfigMap", nextName).data["openclaw.json"]).gateway
+      .trustedProxies,
+    ["10.42.0.0/16", "10.44.0.0/16"],
+  );
+
+  // An object that is not the Driver's immutable snapshot is no rendering conflict: it keeps
+  // the plain ownership refusal, which the worker retries as before.
+  fixture.gateway.save({ ...structuredClone(written), immutable: false });
+  await assert.rejects(fixture.prepare(), (error) => {
+    assert.ok(error instanceof OwnershipFailure);
+    assert.ok(!(error instanceof RevisionSnapshotConflict));
+    assert.equal(error.message, `Refusing invalid immutable Kubernetes ConfigMap ${name}.`);
+    return true;
+  });
 });
 
 test("dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry", async (t) => {

@@ -3181,6 +3181,27 @@ export function createAgentDetailScenarios({
         ],
         gap: "The failure is simulated; this story does not verify a live deployment.",
       },
+      // Issue 8494.
+      deploymentFailedSnapshotConflict: {
+        group: "Pages/Agent detail",
+        name: "New version failed, immutable configuration changed",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "REVISION_SNAPSHOT_CONFLICT",
+          message:
+            "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+        },
+        description:
+          "v7 failed because Compute refused its immutable configuration after an Installation setting changed. OCC's step table says deploying again helps, because a new version gets a new configuration, so the recovery offers Deploy again first.",
+        steps: [
+          "At 1440 and 390 wide, read the message ending with 'Deploy a new version.', with no 'check the failed version's logs' sentence after it. Its first sentence ends with REVISION_SNAPSHOT_CONFLICT in code.",
+          "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
+          "Select Deploy again: the draft opens with its Deploy new version in view and focused, without deploying.",
+        ],
+        gap: "The failure is simulated; this story does not verify a live deployment or the cluster's ConfigMap.",
+      },
       deploymentFailedCodexPolicy: {
         group: "Pages/Agent detail",
         name: "New version failed, incompatible Codex policy",
