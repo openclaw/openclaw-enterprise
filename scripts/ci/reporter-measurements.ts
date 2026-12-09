@@ -494,7 +494,6 @@ function safeMeasurement(value: unknown): object | undefined {
         "openshell-agent-sandbox-image",
         "openshell-agent-sandbox-apply",
         "openshell-agent-sandbox-rollout",
-        "openshell-workspace-render",
         "openshell-gateway-import",
         "openshell-sandbox-import",
         "openshell-supervisor-import",

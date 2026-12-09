@@ -88,19 +88,18 @@ the paths.
 
 | Resource | Operations |
 | --- | --- |
-| [Authentication](#authentication) | 23 operations |
+| [Authentication](#authentication) | 31 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
-| [Installation](#installation) | 10 operations |
-| [Namespaces](#namespaces) | 9 operations |
-| [Agents](#agents) | 62 operations |
+| [Installation](#installation) | 15 operations |
+| [Namespaces](#namespaces) | 10 operations |
+| [Agents](#agents) | 66 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
 | [Configurations](#configurations) | 4 operations |
 | [Credential sources](#credential-sources) | 6 operations |
 | [IAM](#iam) | 11 operations |
 | [Presets](#presets) | 5 operations |
-| [Secrets](#secrets) | 5 operations |
 | [Service accounts](#service-accounts) | 5 operations |
 
 ## Operations
@@ -129,6 +128,14 @@ the paths.
 | [`POST /api/auth/providers/oidc/start`](#post-apiauthprovidersoidcstart) | Start OIDC sign-in for an enrolled account |
 | [`GET /api/auth/recovery`](#get-apiauthrecovery) | Inspect the recovery account designation |
 | [`POST /api/auth/recovery`](#post-apiauthrecovery) | Move the recovery designation to another Installation administrator |
+| [`GET /api/auth/scim`](#get-apiauthscim) | Inspect SCIM configuration and prerequisites |
+| [`POST /api/auth/scim/disable`](#post-apiauthscimdisable) | Disable SCIM and resume the configured OIDC sign-in enrollment rules |
+| [`POST /api/auth/scim/enable`](#post-apiauthscimenable) | Enable SCIM provisioning |
+| [`POST /api/auth/scim/groups/disable`](#post-apiauthscimgroupsdisable) | Pause group synchronization and retain memberships |
+| [`POST /api/auth/scim/groups/enable`](#post-apiauthscimgroupsenable) | Enable directory group synchronization |
+| [`POST /api/auth/scim/token/issue`](#post-apiauthscimtokenissue) | Issue the first SCIM bearer token |
+| [`POST /api/auth/scim/token/revoke`](#post-apiauthscimtokenrevoke) | Revoke the SCIM bearer token |
+| [`POST /api/auth/scim/token/rotate`](#post-apiauthscimtokenrotate) | Rotate the SCIM bearer token |
 | [`POST /api/auth/service-keys`](#post-apiauthservicekeys) | Issue a service API key |
 | [`DELETE /api/auth/service-keys/{keyId}`](#delete-apiauthservicekeyskeyid) | Revoke a service API key |
 | [`GET /api/auth/session`](#get-apiauthsession) | Inspect authentication without revealing session tokens |
@@ -1181,6 +1188,852 @@ Example response
     "methodId": "method-recovery-password",
     "principalId": "principal-recovery-administrator",
     "userId": "user-recovery-admin"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /api/auth/scim`
+
+<span id="get-apiauthscim"></span>
+
+Inspect SCIM configuration and prerequisites
+
+**Operation ID:** `getScimConfiguration`
+
+**Permissions:** Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `ScimConfigurationStatus` | Yes | — |
+| `data.availability` | `object or object` | Yes | — |
+| `data.baseUrl` | `string` | Yes | — |
+| `data.capabilities` | `object` | Yes | — |
+| `data.capabilities.groups` | `boolean` | Yes | — |
+| `data.capabilities.users` | `true` | Yes | — |
+| `data.configured` | `boolean` | Yes | — |
+| `data.enabled` | `boolean` | Yes | — |
+| `data.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.oidc` | `object or null` | Yes | — |
+| `data.providerId` | `string or null` | Yes | — |
+| `data.sourceId` | `string or null` | Yes | — |
+| `data.token` | `object` | Yes | — |
+| `data.token.active` | `boolean` | Yes | — |
+| `data.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "availability": {
+      "available": true
+    },
+    "baseUrl": "https://control.example.com/scim/v2",
+    "capabilities": {
+      "groups": false,
+      "users": true
+    },
+    "configured": true,
+    "enabled": true,
+    "lastOperation": "issue",
+    "oidc": {
+      "clientId": "example-client",
+      "displayName": "Example identity provider",
+      "enrollment": {
+        "assignGroups": true,
+        "createAccount": true
+      },
+      "issuer": "https://identity.example.com"
+    },
+    "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sourceId": "directory",
+    "token": {
+      "active": true,
+      "generation": 1
+    },
+    "version": 2
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/disable`
+
+<span id="post-apiauthscimdisable"></span>
+
+Disable SCIM and resume the configured OIDC sign-in enrollment rules
+
+**Operation ID:** `disableScim`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 3
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": false,
+      "lastOperation": "disable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": false,
+        "generation": 3
+      },
+      "version": 4
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/enable`
+
+<span id="post-apiauthscimenable"></span>
+
+Enable SCIM provisioning
+
+**Operation ID:** `enableScim`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 0
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "enable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": false,
+        "generation": 0
+      },
+      "version": 1
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/groups/disable`
+
+<span id="post-apiauthscimgroupsdisable"></span>
+
+Pause group synchronization and retain memberships
+
+**Operation ID:** `disableScimGroups`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 3
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "groups.disable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 1
+      },
+      "version": 4
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/groups/enable`
+
+<span id="post-apiauthscimgroupsenable"></span>
+
+Enable directory group synchronization
+
+**Operation ID:** `enableScimGroups`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 2
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": true,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "groups.enable",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 1
+      },
+      "version": 3
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/token/issue`
+
+<span id="post-apiauthscimtokenissue"></span>
+
+Issue the first SCIM bearer token
+
+**Operation ID:** `issueScimToken`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 1
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.bearer` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "bearer": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "issue",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 1
+      },
+      "version": 2
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/token/revoke`
+
+<span id="post-apiauthscimtokenrevoke"></span>
+
+Revoke the SCIM bearer token
+
+**Operation ID:** `revokeScimToken`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 2
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "revoke",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": false,
+        "generation": 2
+      },
+      "version": 3
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /api/auth/scim/token/rotate`
+
+<span id="post-apiauthscimtokenrotate"></span>
+
+Rotate the SCIM bearer token
+
+**Operation ID:** `rotateScimToken`
+
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+
+Example request
+```json
+{
+  "expectedVersion": 2
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | Bad Request |
+| `401` | Unauthorized |
+| `403` | Forbidden |
+| `409` | Conflict |
+| `413` | Payload Too Large |
+| `415` | Unsupported Media Type |
+| `503` | Service Unavailable |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.bearer` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
+| `data.status.availability` | `object or object` | Yes | — |
+| `data.status.baseUrl` | `string` | Yes | — |
+| `data.status.capabilities` | `object` | Yes | — |
+| `data.status.capabilities.groups` | `boolean` | Yes | — |
+| `data.status.capabilities.users` | `true` | Yes | — |
+| `data.status.configured` | `boolean` | Yes | — |
+| `data.status.enabled` | `boolean` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
+| `data.status.oidc` | `object or null` | Yes | — |
+| `data.status.providerId` | `string or null` | Yes | — |
+| `data.status.sourceId` | `string or null` | Yes | — |
+| `data.status.token` | `object` | Yes | — |
+| `data.status.token.active` | `boolean` | Yes | — |
+| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | — |
+
+Example response
+```json
+{
+  "data": {
+    "bearer": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "status": {
+      "availability": {
+        "available": true
+      },
+      "baseUrl": "https://control.example.com/scim/v2",
+      "capabilities": {
+        "groups": false,
+        "users": true
+      },
+      "configured": true,
+      "enabled": true,
+      "lastOperation": "rotate",
+      "oidc": {
+        "clientId": "example-client",
+        "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
+        "issuer": "https://identity.example.com"
+      },
+      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sourceId": "directory",
+      "token": {
+        "active": true,
+        "generation": 2
+      },
+      "version": 3
+    }
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -3569,6 +4422,11 @@ Browser consent completion page
 | Operation | Summary |
 | --- | --- |
 | [`GET /installation`](#get-installation) | Get the singleton Installation |
+| [`GET /installation/audit-capture-policy`](#get-installationauditcapturepolicy) | Get the Installation audit capture policy |
+| [`PUT /installation/audit-capture-policy`](#put-installationauditcapturepolicy) | Set explicit Installation audit capture bounds |
+| [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer health |
+| [`GET /installation/audit-retention-policy`](#get-installationauditretentionpolicy) | Get configured audit retention without changing evidence |
+| [`GET /installation/audit-storage-status`](#get-installationauditstoragestatus) | Get current audit storage usage and effective writer thresholds |
 | [`POST /installation/bootstrap`](#post-installationbootstrap) | Bootstrap the singleton Installation |
 | [`GET /installation/deployment-inventory`](#get-installationdeploymentinventory) | Get the complete authorized Agent deployment inventory |
 | [`GET /installation/driver-configurations`](#get-installationdriverconfigurations) | Inspect selected Driver accepted startup values and configuration schemas |
@@ -3613,6 +4471,7 @@ Get the singleton Installation
 | `data.capabilities` | `object` | No | — |
 | `data.capabilities.agentProvisioning` | `object` | No | — |
 | `data.capabilities.agentProvisioning.executionModes` | `array<"embedded" or "dedicated">` | Yes | min items: 1; max items: 2 |
+| `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
 | `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
@@ -3659,6 +4518,378 @@ Example response
     "createdAt": "2026-10-01T12:00:00.000Z",
     "id": "ins_123e4567-e89b-42d3-a456-426614174000",
     "name": "Engineering"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/audit-capture-policy`
+
+<span id="get-installationauditcapturepolicy"></span>
+
+Get the Installation audit capture policy
+
+**Operation ID:** `getInstallationAuditCapturePolicy`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.policy` | `object or object` | Yes | — |
+| `data.updatedAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.updatedBy` | `string` | No | max length: 100 |
+| `data.version` | `string` | Yes | min length: 1; max length: 100 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "policy": {
+      "allowAuditDeletion": false,
+      "allowNamespaceOverride": false,
+      "enabled": false
+    },
+    "version": "off"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /installation/audit-capture-policy`
+
+<span id="put-installationauditcapturepolicy"></span>
+
+Set explicit Installation audit capture bounds
+
+**Operation ID:** `updateInstallationAuditCapturePolicy`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+**`enabled: false`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `allowAuditDeletion` | `boolean` | Yes | — |
+| `allowNamespaceOverride` | `boolean` | Yes | — |
+| `enabled` | `false` | Yes | — |
+
+**`enabled: true`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `allowAuditDeletion` | `boolean` | Yes | — |
+| `allowNamespaceOverride` | `boolean` | Yes | — |
+| `capacityBytes` | `integer` | Yes | minimum: 1; maximum: 9007199254740991 |
+| `contentRetentionDays` | `integer` | Yes | minimum: 1; maximum: 3652424 |
+| `enabled` | `true` | Yes | — |
+| `maxItemBytes` | `integer` | Yes | minimum: 1; maximum: 8388608 |
+
+Example request
+```json
+{
+  "allowAuditDeletion": false,
+  "allowNamespaceOverride": true,
+  "capacityBytes": 10485760,
+  "contentRetentionDays": 7,
+  "enabled": true,
+  "maxItemBytes": 65536
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.policy` | `object or object` | Yes | — |
+| `data.updatedAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.updatedBy` | `string` | No | max length: 100 |
+| `data.version` | `string` | Yes | min length: 1; max length: 100 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "policy": {
+      "allowAuditDeletion": false,
+      "allowNamespaceOverride": true,
+      "capacityBytes": 10485760,
+      "contentRetentionDays": 7,
+      "enabled": true,
+      "maxItemBytes": 65536
+    },
+    "updatedAt": "2026-10-01T12:00:00.000Z",
+    "updatedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+    "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/audit-delivery-health`
+
+<span id="get-installationauditdeliveryhealth"></span>
+
+Get this controller process's audit writer health
+
+**Operation ID:** `getInstallationAuditDeliveryHealth`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.scope` | `"controller_process"` | Yes | — |
+| `data.writer` | `object` | Yes | — |
+| `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
+| `data.writer.firstFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.writer.lostContentItems` | `integer` | Yes | minimum: 0 |
+| `data.writer.lostEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.queuedBytes` | `integer` | Yes | minimum: 0 |
+| `data.writer.queuedEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.reasonCode` | `string` | No | max length: 64 |
+| `data.writer.state` | `"healthy" or "delayed" or "gap"` | Yes | — |
+| `data.writer.unconfirmedContentItems` | `integer` | Yes | minimum: 0 |
+| `data.writer.unconfirmedEvents` | `integer` | Yes | minimum: 0 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "scope": "controller_process",
+    "writer": {
+      "failedDeliveries": 0,
+      "lostContentItems": 0,
+      "lostEvents": 0,
+      "queuedBytes": 0,
+      "queuedEvents": 0,
+      "state": "healthy",
+      "unconfirmedContentItems": 0,
+      "unconfirmedEvents": 0
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/audit-retention-policy`
+
+<span id="get-installationauditretentionpolicy"></span>
+
+Get configured audit retention without changing evidence
+
+**Operation ID:** `getInstallationAuditRetentionPolicy`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.metadata` | `object` | Yes | — |
+| `data.metadata.retentionDays` | `integer or null` | Yes | — |
+| `data.metadata.updatedAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.metadata.updatedBy` | `string` | No | max length: 100 |
+| `data.metadata.version` | `string or null` | Yes | — |
+| `data.protectedContent` | `object` | Yes | — |
+| `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.protectedContent.newContentRetentionDays` | `integer or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "metadata": {
+      "retentionDays": null,
+      "version": null
+    },
+    "protectedContent": {
+      "capturePolicyVersion": "off",
+      "newContentRetentionDays": null
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/audit-storage-status`
+
+<span id="get-installationauditstoragestatus"></span>
+
+Get current audit storage usage and effective writer thresholds
+
+**Operation ID:** `getInstallationAuditStorageStatus`
+
+**Permissions:** Requires a human session with administer permission on the Installation. Reports physical PostgreSQL audit-event and descriptor relation sizes including indexes, the controller connection's effective metadata cap and source-specific writer thresholds, and logical encrypted-payload usage against the current capture policy ceiling. Null byte counts mean unknown or unconfigured; disabling capture does not remove retained payloads. This separate database measurement does not run on the process health endpoint.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.metadata` | `object` | Yes | — |
+| `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
+| `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |
+| `data.metadata.maxBytes` | `integer or null` | Yes | — |
+| `data.metadata.maxBytesSource` | `"default" or "configured" or "unknown"` | Yes | — |
+| `data.metadata.totalRelationBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdPercent` | `object` | Yes | — |
+| `data.metadata.writerThresholdPercent.allEvents` | `100` | Yes | — |
+| `data.metadata.writerThresholdPercent.descriptors` | `90` | Yes | — |
+| `data.metadata.writerThresholdPercent.gatewayRuntime` | `90` | Yes | — |
+| `data.metadata.writerThresholdPercent.openShell` | `75` | Yes | — |
+| `data.protectedContent` | `object` | Yes | — |
+| `data.protectedContent.capacityState` | `"configured" or "disabled"` | Yes | — |
+| `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.protectedContent.policyCapacityBytes` | `integer or null` | Yes | — |
+| `data.protectedContent.usedBytes` | `integer or null` | Yes | — |
+| `data.scope` | `"installation_database"` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "metadata": {
+      "auditEventsRelationBytes": 1048576,
+      "descriptorsRelationBytes": 65536,
+      "maxBytes": 1073741824,
+      "maxBytesSource": "default",
+      "totalRelationBytes": 1114112,
+      "writerThresholdPercent": {
+        "allEvents": 100,
+        "descriptors": 90,
+        "gatewayRuntime": 90,
+        "openShell": 75
+      }
+    },
+    "protectedContent": {
+      "capacityState": "disabled",
+      "capturePolicyVersion": "off",
+      "policyCapacityBytes": null,
+      "usedBytes": 0
+    },
+    "scope": "installation_database"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -3719,6 +4950,7 @@ Example request
 | `data.capabilities` | `object` | No | — |
 | `data.capabilities.agentProvisioning` | `object` | No | — |
 | `data.capabilities.agentProvisioning.executionModes` | `array<"embedded" or "dedicated">` | Yes | min items: 1; max items: 2 |
+| `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
 | `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
@@ -4476,8 +5708,9 @@ Example response
 | [`DELETE /namespaces/{namespaceId}`](#delete-namespacesnamespaceid) | Begin or retry deletion of an empty Installation-owned Namespace |
 | [`GET /namespaces/{namespaceId}`](#get-namespacesnamespaceid) | Get an exact Installation-owned Namespace |
 | [`GET /namespaces/{namespaceId}/agent-capabilities`](#get-namespacesnamespaceidagentcapabilities) | Report the Installation capabilities that Agent creation in this Namespace needs, for a caller who may create Agents there |
+| [`GET /namespaces/{namespaceId}/audit-capture-policy`](#get-namespacesnamespaceidauditcapturepolicy) | Get the effective Namespace audit capture policy |
+| [`PUT /namespaces/{namespaceId}/audit-capture-policy`](#put-namespacesnamespaceidauditcapturepolicy) | Narrow capture in a permitted Namespace |
 | [`GET /namespaces/{namespaceId}/permissions`](#get-namespacesnamespaceidpermissions) | Report advisory primary IAM permissions on a readable Namespace, not authorization for a later operation |
-| [`GET /namespaces/{namespaceId}/permissions/secrets`](#get-namespacesnamespaceidpermissionssecrets) | Report the readable Secrets that the caller may not bind to a new Agent, not authorization for a later operation |
 | [`POST /namespaces/{namespaceId}/plugin-releases`](#post-namespacesnamespaceidpluginreleases) | Publish a reviewed plugin release in this Namespace |
 | [`POST /namespaces/{namespaceId}/plugin-releases/preview`](#post-namespacesnamespaceidpluginreleasespreview) | Inspect the components of a plugin package or marketplace entry |
 
@@ -4782,6 +6015,7 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.capabilities` | `object` | Yes | The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration. |
+| `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
 | `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
@@ -4840,6 +6074,160 @@ Example response
 }
 ```
 
+#### `GET /namespaces/{namespaceId}/audit-capture-policy`
+
+<span id="get-namespacesnamespaceidauditcapturepolicy"></span>
+
+Get the effective Namespace audit capture policy
+
+**Operation ID:** `getNamespaceAuditCapturePolicy`
+
+**Permissions:** Requires administer permission for Installation resources in the Installation. Requires read permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `installation` |
+| `read` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.effective` | `object or object` | Yes | — |
+| `data.installationVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.override` | `object or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "effective": {
+      "capacityBytes": 10485760,
+      "contentRetentionDays": 7,
+      "enabled": true,
+      "maxItemBytes": 65536,
+      "version": "123e4567-e89b-42d3-a456-426614174000"
+    },
+    "installationVersion": "123e4567-e89b-42d3-a456-426614174000",
+    "override": null
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /namespaces/{namespaceId}/audit-capture-policy`
+
+<span id="put-namespacesnamespaceidauditcapturepolicy"></span>
+
+Narrow capture in a permitted Namespace
+
+**Operation ID:** `updateNamespaceAuditCapturePolicy`
+
+**Permissions:** Requires administer permission for Installation resources in the Installation. Requires read permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `installation` |
+| `read` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `enabled` | `boolean` | Yes | — |
+
+Example request
+```json
+{
+  "enabled": false
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.effective` | `object or object` | Yes | — |
+| `data.installationVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.override` | `object or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "effective": {
+      "enabled": false,
+      "version": "123e4567-e89b-42d3-a456-426614174000.123e4567-e89b-42d3-a456-426614174000"
+    },
+    "installationVersion": "123e4567-e89b-42d3-a456-426614174000",
+    "override": {
+      "policy": {
+        "enabled": false
+      },
+      "updatedAt": "2026-10-01T12:00:00.000Z",
+      "updatedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+      "version": "123e4567-e89b-42d3-a456-426614174000"
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `GET /namespaces/{namespaceId}/permissions`
 
 <span id="get-namespacesnamespaceidpermissions"></span>
@@ -4883,8 +6271,6 @@ Report advisory primary IAM permissions on a readable Namespace, not authorizati
 | `data.installation` | `object` | Yes | — |
 | `data.installation.administer` | `boolean` | Yes | Whether the selected IAM Driver allows Installation administer now, which Installation-wide operations such as listing Backends need. The check targets the Installation, not this Namespace. Advisory only: a later authorization decision can still prevent the operation. |
 | `data.publishPlugins` | `boolean` | Yes | Whether the caller may publish plugin releases in this Namespace. |
-| `data.secrets` | `object` | Yes | — |
-| `data.secrets.create` | `boolean` | Yes | Whether the selected IAM Driver allows Secret creation in this Namespace now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -4899,63 +6285,7 @@ Example response
     "installation": {
       "administer": true
     },
-    "publishPlugins": true,
-    "secrets": {
-      "create": true
-    }
-  },
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-#### `GET /namespaces/{namespaceId}/permissions/secrets`
-
-<span id="get-namespacesnamespaceidpermissionssecrets"></span>
-
-Report the readable Secrets that the caller may not bind to a new Agent, not authorization for a later operation
-
-**Operation ID:** `getNamespaceSecretPermissions`
-
-**Permissions:** Requires read permission on the requested Namespace.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `read` | `namespace` | `requested` |
-
-##### Parameters
-
-| Name | In | Type | Required | Constraints | Example |
-| --- | --- | --- | --- | --- | --- |
-| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `200` | OK |
-| `400` | The request does not match the operation contract. |
-| `401` | The caller did not provide valid credentials. |
-| `403` | The caller is not allowed to perform this operation. |
-| `404` | The requested platform resource was not found. |
-| `500` | The platform request could not be completed. |
-| `503` | A required dependency is unavailable. |
-
-**`200` response body:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.operateDenied` | `array<string>` | Yes | Readable Namespace Secrets the caller cannot operate, sorted by ID. Direct Harness authentication requires permission to operate the selected Secret. Only callers with Agent create permission receive this advice. |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-
-Example response
-```json
-{
-  "data": {
-    "operateDenied": []
+    "publishPlugins": true
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -5187,7 +6517,10 @@ Example response
 | [`DELETE /namespaces/{namespaceId}/agents/{agentId}`](#delete-namespacesnamespaceidagentsagentid) | Begin or retry deletion of the requested Agent and its Agent revisions |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}`](#get-namespacesnamespaceidagentsagentid) | Get an exact Namespace-owned Agent |
 | [`PATCH /namespaces/{namespaceId}/agents/{agentId}`](#patch-namespacesnamespaceidagentsagentid) | Replace an exact Namespace-owned Agent's editable draft |
+| [`GET /namespaces/{namespaceId}/agents/{agentId}/audit-deletion`](#get-namespacesnamespaceidagentsagentidauditdeletion) | Read the status of a deleted Agent audit deletion request |
+| [`POST /namespaces/{namespaceId}/agents/{agentId}/audit-deletion`](#post-namespacesnamespaceidagentsagentidauditdeletion) | Request deletion of retained audit records for one deleted Agent |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/audit-events`](#get-namespacesnamespaceidagentsagentidauditevents) | List audit metadata for one Agent |
+| [`GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/content/{ref}`](#get-namespacesnamespaceidagentsagentidauditeventsauditeventidcontentref) | Read protected content for one exact Agent audit event |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message`](#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage) | Read the message or tool details linked to an Agent audit event |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/automations`](#get-namespacesnamespaceidagentsagentidautomations) | List an Agent's native cron automations |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/automations`](#post-namespacesnamespaceidagentsagentidautomations) | Create a native cron automation for an Agent |
@@ -5210,8 +6543,7 @@ Example response
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/native-admin/confirm`](#post-namespacesnamespaceidagentsagentidnativeadminconfirm) | Confirm a native Agent browser challenge |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/native-admin/launch`](#post-namespacesnamespaceidagentsagentidnativeadminlaunch) | Create a browser-bound native Agent launch |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/permissions`](#get-namespacesnamespaceidagentsagentidpermissions) | Report advisory primary IAM permissions on a readable Agent, not authorization for a later operation |
-| [`GET /namespaces/{namespaceId}/agents/{agentId}/permissions/secrets`](#get-namespacesnamespaceidagentsagentidpermissionssecrets) | Report the readable Secrets that the caller may not bind to a readable Agent, not authorization for a later operation |
-| [`POST /namespaces/{namespaceId}/agents/{agentId}/plugins`](#post-namespacesnamespaceidagentsagentidplugins) | List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Secret or Source with the corresponding caller and Agent operate grants |
+| [`POST /namespaces/{namespaceId}/agents/{agentId}/plugins`](#post-namespacesnamespaceidagentsagentidplugins) | List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Source with the corresponding caller and Agent operate grants |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/plugins/capabilities`](#get-namespacesnamespaceidagentsagentidpluginscapabilities) | Read selected Plugin Driver policy capabilities for an active Agent with caller Agent read/update permission |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/plugins/details`](#post-namespacesnamespaceidagentsagentidpluginsdetails) | Read plugin details for an active Agent with Agent read/update access. Hosted discovery uses the Agent's bound credential. Managed MCP discovery requires caller Source operate access or a valid saved Plugin binding with the Agent's Source operate grant |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/repository-approval-scopes`](#get-namespacesnamespaceidagentsagentidrepositoryapprovalscopes) | Review resolved repository scope before explicitly approving it |
@@ -5231,6 +6563,8 @@ Example response
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/workspace/files/{name}`](#get-namespacesnamespaceidagentsagentidworkspacefilesname) | Read an allowed workspace file from one active Agent |
 | [`PUT /namespaces/{namespaceId}/agents/{agentId}/workspace/files/{name}`](#put-namespacesnamespaceidagentsagentidworkspacefilesname) | Create or replace an allowed workspace file for one active Agent |
 | [`POST /namespaces/{namespaceId}/channel-directory/lookup`](#post-namespacesnamespaceidchanneldirectorylookup) | Search a channel directory using an authorized Credential Source |
+| [`GET /namespaces/{namespaceId}/deleted-agents`](#get-namespacesnamespaceiddeletedagents) | Discover authorized deleted Agents from durable tombstones |
+| [`GET /namespaces/{namespaceId}/deleted-agents/{agentId}`](#get-namespacesnamespaceiddeletedagentsagentid) | Read one authorized deleted Agent tombstone |
 | [`GET /native-admin/return/{agentKey}`](#get-nativeadminreturnagentkey) | Resolve an authorized Agent from a copied native chat link |
 
 #### `POST /agents/{agentId}/chat`
@@ -5391,16 +6725,17 @@ Example response
       "backendId": null,
       "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
       "createdAt": "2026-10-01T12:00:00.000Z",
+      "credentialSources": [
+        {
+          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+        }
+      ],
       "desiredRuntimeState": "stopped",
       "executionMode": "dedicated",
       "gatewayManagedMode": true,
       "harnessAuth": {
-        "method": "api_key",
-        "source": {
-          "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-          "kind": "secret",
-          "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-        }
+        "method": "credential_source",
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
       },
       "id": "agt_123e4567-e89b-42d3-a456-426614174000",
       "name": "Documentation assistant",
@@ -5423,7 +6758,7 @@ Create a Namespace-owned Agent
 
 **Operation ID:** `createAgent`
 
-**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source listed in credentialSources or selected for Harness authentication, a Plugin connection or the network proxy. Requires operate permission on each Credential Source bound by the selected Configuration.
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires operate permission on each Credential Source listed in credentialSources or selected for Harness authentication, a Plugin connection or the network proxy. Requires operate permission on each Credential Source bound by the selected Configuration.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -5431,8 +6766,6 @@ Create a Namespace-owned Agent
 | `administer` | `installation` | `installation` (when `gatewayManagedMode` is `false`) |
 | `administer` | `installation` | `installation` |
 | `read` | `configuration` | `requested` |
-| `read` | `service_account` | `requested` (when associated) |
-| `operate` | `secret` | `requested` (when bound) |
 | `operate` | `credential_source` | `request_body` (when bound) |
 | `operate` | `credential_source` | `requested` (when bound) |
 
@@ -5458,7 +6791,7 @@ Create a Namespace-owned Agent
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `expectedConfigurationGeneration` | `integer` | No | minimum: 1; maximum: 9007199254740991 |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `harnessAuth` | `object or object or object or object or null` | No | — |
+| `harnessAuth` | `object or object or object or null` | No | — |
 | `initialWorkspaceFiles` | `object` | No | — |
 | `initialWorkspaceFiles.AGENTS.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
 | `initialWorkspaceFiles.IDENTITY.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
@@ -5529,7 +6862,7 @@ Example request
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
 | `data.gatewayManagedMode` | `boolean` | Yes | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `data.harnessAuth` | `object or object or object or object or null` | Yes | — |
+| `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -5568,16 +6901,17 @@ Example response
     "backendId": null,
     "configurationId": "cfg_223e4567-e89b-42d3-a456-426614174000",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
     "desiredRuntimeState": "stopped",
     "executionMode": "dedicated",
     "gatewayManagedMode": true,
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "agt_223e4567-e89b-42d3-a456-426614174000",
     "modelProviderId": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -5913,12 +7247,11 @@ List or search available plugins for Agent creation using the selected Driver; c
 
 **Operation ID:** `discoverAgentPlugins`
 
-**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires operate permission on the exact same-Namespace Secret when a Secret reference is supplied. Requires operate permission on the exact CredentialSource supplied for catalog or managed MCP discovery. Credential choices include only CredentialSource resources with caller read permission.
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires operate permission on the exact CredentialSource supplied for catalog or managed MCP discovery. Credential choices include only CredentialSource resources with caller read permission.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `create` | `agent` | `namespace` |
-| `operate` | `secret` | `request_body` |
 | `operate` | `credential_source` | `request_body` |
 | `read` | `credential_source` | `each_returned` |
 
@@ -6036,12 +7369,11 @@ Read plugin details using the selected Driver; managed MCP discovery requires op
 
 **Operation ID:** `discoverAgentPluginDetails`
 
-**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires operate permission on the exact same-Namespace Secret when a Secret reference is supplied. Requires operate permission on the exact CredentialSource supplied for catalog or managed MCP discovery.
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires operate permission on the exact CredentialSource supplied for catalog or managed MCP discovery.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `create` | `agent` | `namespace` |
-| `operate` | `secret` | `request_body` |
 | `operate` | `credential_source` | `request_body` |
 
 ##### Parameters
@@ -6135,15 +7467,13 @@ Create a new Agent and queue first-time provisioning
 
 **Operation ID:** `provisionAgent`
 
-**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the requested Installation. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, Harness and network proxy bindings.
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the requested Installation. Requires operate permission on each Credential Source in the Configuration, Harness and network proxy bindings.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `create` | `agent` | `namespace` |
 | `create` | `configuration` | `namespace` |
 | `administer` | `installation` | `requested` |
-| `read` | `service_account` | `requested` (when associated) |
-| `operate` | `secret` | `requested` (when bound) |
 | `operate` | `credential_source` | `request_body` (when bound) |
 
 ##### Parameters
@@ -6165,9 +7495,10 @@ Create a new Agent and queue first-time provisioning
 | `configuration.kind` | `"agent"` | Yes | — |
 | `configuration.secretBindings` | `object<string, object>` | No | max properties: 64; Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials. |
 | `configuration.values` | `object<string, SafeJsonValue>` | Yes | A native OpenClaw configuration document. |
+| `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `harnessAuth` | `object or object or object or object or null` | No | Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. TokenService Sources require direct Agent creation; guided provisioning returns 409. |
+| `harnessAuth` | `object or object or object or null` | No | Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400. |
 | `initialWorkspaceFiles` | `object` | No | — |
 | `initialWorkspaceFiles.AGENTS.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
 | `initialWorkspaceFiles.IDENTITY.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
@@ -6271,14 +7602,11 @@ Example request
       }
     }
   },
+  "development": true,
   "executionMode": "dedicated",
   "harnessAuth": {
-    "method": "api_key",
-    "source": {
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-    }
+    "method": "credential_source",
+    "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
   },
   "name": "Documentation assistant",
   "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -6353,7 +7681,7 @@ Get first-time provisioning status for one exact work item
 
 **Operation ID:** `getAgentProvisioning`
 
-**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. Direct Harness authentication requires operate on the bound Secret or read on the ServiceAccount, as applicable. OCC re-checks these grants against the initiator while the work runs.
+**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6366,7 +7694,6 @@ Get first-time provisioning status for one exact work item
 | `read` | `configuration` | `requested` (once created) |
 | `update` | `configuration` | `requested` (once created) |
 | `read` | `service_account` | `requested` (when associated) |
-| `operate` | `secret` | `requested` (when bound) |
 | `operate` | `credential_source` | `requested` (when bound) |
 
 ##### Parameters
@@ -6439,7 +7766,7 @@ Retry failed first-time provisioning for one exact work item
 
 **Operation ID:** `retryAgentProvisioning`
 
-**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. Direct Harness authentication requires operate on the bound Secret or read on the ServiceAccount, as applicable. OCC re-checks these grants against the initiator while the work runs.
+**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6452,7 +7779,6 @@ Retry failed first-time provisioning for one exact work item
 | `read` | `configuration` | `requested` (once created) |
 | `update` | `configuration` | `requested` (once created) |
 | `read` | `service_account` | `requested` (when associated) |
-| `operate` | `secret` | `requested` (when bound) |
 | `operate` | `credential_source` | `requested` (when bound) |
 
 ##### Parameters
@@ -6636,7 +7962,7 @@ Check an unsaved Agent Configuration, plugin selections, initial workspace files
 
 **Operation ID:** `validateAgentCreate`
 
-**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires operate permission on each Credential Source submitted for a Plugin connection or network proxy.
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires operate permission on each Credential Source submitted for Harness authentication, a Plugin connection or network proxy.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6662,9 +7988,10 @@ Check an unsaved Agent Configuration, plugin selections, initial workspace files
 | `configuration.kind` | `"agent"` | Yes | — |
 | `configuration.secretBindings` | `object<string, object>` | No | max properties: 64; Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials. |
 | `configuration.values` | `object<string, SafeJsonValue>` | Yes | A native OpenClaw configuration document. |
+| `development` | `boolean` | No | Omit to validate a stopped draft. Send true or false to check the proposed deployment choice as well. Validation does not save the choice. |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `harnessAuth` | `object or object or object or object or object or null` | No | The Harness authentication Agent create will name, so Agent save's check of it against the execution mode and Compute settings runs here too. For a Secret the caller saves next, send only its `method`. The Secret and credential source are not read; omitted or null skips this check. |
+| `harnessAuth` | `object or object or object or object or null` | No | Send the selected binding or just its planned login method before creating a Credential Source. Omit it or send null to skip the authentication check. |
 | `initialWorkspaceFiles` | `object` | No | — |
 | `initialWorkspaceFiles.AGENTS.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
 | `initialWorkspaceFiles.IDENTITY.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
@@ -6755,14 +8082,11 @@ Example request
       }
     }
   },
+  "development": true,
   "executionMode": "dedicated",
   "harnessAuth": {
-    "method": "api_key",
-    "source": {
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-    }
+    "method": "credential_source",
+    "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
   },
   "name": "Documentation assistant"
 }
@@ -6832,7 +8156,7 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
 | `data.gatewayManagedMode` | `boolean` | Yes | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `data.harnessAuth` | `object or object or object or object or null` | Yes | — |
+| `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -6871,16 +8195,17 @@ Example response
     "backendId": null,
     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
     "desiredRuntimeState": "stopped",
     "executionMode": "dedicated",
     "gatewayManagedMode": true,
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "agt_123e4567-e89b-42d3-a456-426614174000",
     "name": "Documentation assistant",
@@ -6942,16 +8267,17 @@ Example response
     "backendId": null,
     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
     "desiredRuntimeState": "stopped",
     "executionMode": "dedicated",
     "gatewayManagedMode": true,
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "agt_123e4567-e89b-42d3-a456-426614174000",
     "name": "Documentation assistant",
@@ -6973,7 +8299,7 @@ Replace an exact Namespace-owned Agent's editable draft
 
 **Operation ID:** `updateAgent`
 
-**Permissions:** Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the current and requested Harness Secrets, if any. Requires operate permission on each Credential Source in the selected Configuration. OCC also checks operate on current and requested Sources in credentialSources, Harness authentication and the network proxy. Submitting Plugin selections checks current and submitted Plugin Sources. Submitting credentialSources also checks selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.
+**Permissions:** Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on a ServiceAccount still named by a saved binding when present. Requires operate permission on each Credential Source in the selected Configuration. OCC also checks operate on current and requested Sources in credentialSources, Harness authentication and the network proxy. Submitting Plugin selections checks current and submitted Plugin Sources. Submitting credentialSources also checks selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6982,7 +8308,6 @@ Replace an exact Namespace-owned Agent's editable draft
 | `administer` | `installation` | `installation` |
 | `read` | `configuration` | `requested` |
 | `read` | `service_account` | `requested` (when associated) |
-| `operate` | `secret` | `requested` (when bound) |
 | `operate` | `credential_source` | `requested` (when bound) |
 | `read` | `sandbox_policy` | `requested` (when saved network policy additions exist) |
 
@@ -7009,7 +8334,7 @@ Replace an exact Namespace-owned Agent's editable draft
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `expectedRepositoryAssignmentVersion` | `string` | No | pattern: `^[a-f0-9]{32}$`; Required when clearing a saved GitHub account. Copy `data.repositoryAssignmentVersion` from the Agent read. If it is missing or stale, the clear returns HTTP 409. Reread the Agent and review its current assignment before trying again. |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `harnessAuth` | `object or object or object or object or null` | No | — |
+| `harnessAuth` | `object or object or object or null` | No | — |
 | `modelProviderId` | `string or null` | No | — |
 | `networkProxy` | `object or null` | No | — |
 | `pluginApprovers` | `PluginApprovers or null` | No | — |
@@ -7030,14 +8355,15 @@ Example request
 ```json
 {
   "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
+  "credentialSources": [
+    {
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+    }
+  ],
   "executionMode": "dedicated",
   "harnessAuth": {
-    "method": "api_key",
-    "source": {
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-    }
+    "method": "credential_source",
+    "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
   }
 }
 ```
@@ -7072,7 +8398,7 @@ Example request
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
 | `data.gatewayManagedMode` | `boolean` | Yes | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `data.harnessAuth` | `object or object or object or object or null` | Yes | — |
+| `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -7111,22 +8437,162 @@ Example response
     "backendId": null,
     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
     "desiredRuntimeState": "stopped",
     "executionMode": "dedicated",
     "gatewayManagedMode": true,
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "agt_123e4567-e89b-42d3-a456-426614174000",
     "name": "Documentation assistant",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
     "servicePrincipalId": "principal-docs-agent",
     "status": "active"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/agents/{agentId}/audit-deletion`
+
+<span id="get-namespacesnamespaceidagentsagentidauditdeletion"></span>
+
+Read the status of a deleted Agent audit deletion request
+
+**Operation ID:** `getAgentAuditDeletion`
+
+**Permissions:** Requires delete_audit permission on the requested Agent.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `delete_audit` | `agent` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or null` | Yes | — |
+| `data.completedAt` | `string (date-time) or null` | Yes | — |
+| `data.namespaceId` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
+| `data.policyVersion` | `string (uuid)` | Yes | — |
+| `data.previouslyReportedCompletedAt` | `string (date-time) or null` | Yes | — |
+| `data.requestedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.requestedBy` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+    "blockedReason": null,
+    "completedAt": "2026-10-01T12:00:00.000Z",
+    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+    "policyVersion": "123e4567-e89b-42d3-a456-426614174000",
+    "previouslyReportedCompletedAt": null,
+    "requestedAt": "2026-10-01T12:00:00.000Z",
+    "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /namespaces/{namespaceId}/agents/{agentId}/audit-deletion`
+
+<span id="post-namespacesnamespaceidagentsagentidauditdeletion"></span>
+
+Request deletion of retained audit records for one deleted Agent
+
+**Operation ID:** `requestAgentAuditDeletion`
+
+**Permissions:** Requires delete_audit permission on the requested Agent.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `delete_audit` | `agent` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `202` | Accepted |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`202` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or null` | Yes | — |
+| `data.completedAt` | `string (date-time) or null` | Yes | — |
+| `data.namespaceId` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
+| `data.policyVersion` | `string (uuid)` | Yes | — |
+| `data.previouslyReportedCompletedAt` | `string (date-time) or null` | Yes | — |
+| `data.requestedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.requestedBy` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+    "blockedReason": null,
+    "completedAt": null,
+    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+    "policyVersion": "123e4567-e89b-42d3-a456-426614174000",
+    "previouslyReportedCompletedAt": null,
+    "requestedAt": "2026-10-01T12:00:00.000Z",
+    "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -7142,7 +8608,7 @@ List audit metadata for one Agent
 
 **Operation ID:** `listAgentAuditEvents`
 
-**Permissions:** Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period.
+**Permissions:** Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period. If the Installation requires disclosure receipts, OCC commits an access record before returning any page, including an empty one.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -7154,6 +8620,7 @@ List audit metadata for one Agent
 | --- | --- | --- | --- | --- | --- |
 | `limit` | query | `string` | No | pattern: `^(?:[1-9][0-9]?\|100)$` | "20" |
 | `cursor` | query | `string` | No | min length: 1; max length: 1024; pattern: `^[A-Za-z0-9_-]+$` | "YXVkaXQtbmV4dC1wYWdl" |
+| `projectionVersion` | query | `"5" or "6"` | No | — | "6" |
 | `end` | query | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` | "2026-10-01T12:00:00.000Z" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
@@ -7176,9 +8643,10 @@ List audit metadata for one Agent
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.events` | `array<object or object or object or object>` | Yes | max items: 100 |
+| `data.events` | `array<object or object or object or object or object>` | Yes | max items: 100 |
+| `data.historyCoverage` | `"complete" or "legacy_incomplete"` | No | — |
 | `data.nextCursor` | `string or null` | Yes | — |
-| `data.projectionVersion` | `5` | Yes | — |
+| `data.projectionVersion` | `5 or 6` | Yes | — |
 | `data.window` | `object` | Yes | — |
 | `data.window.end` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.window.start` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
@@ -7250,6 +8718,73 @@ Example response
 }
 ```
 
+#### `GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/content/{ref}`
+
+<span id="get-namespacesnamespaceidagentsagentidauditeventsauditeventidcontentref"></span>
+
+Read protected content for one exact Agent audit event
+
+**Operation ID:** `getAgentAuditEventContent`
+
+**Permissions:** Requires a human session with direct read_audit and read_audit_content grants on the exact Agent. OCC checks the event, content reference, current authorization and retention state. If required, OCC commits an access record before releasing content.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read_audit` | `agent` | `requested` |
+| `read_audit_content` | `agent` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+| `auditEventId` | path | `string` | Yes | pattern: `^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "aud_019e8451-865d-4daf-a30d-b2be921186ce" |
+| `ref` | path | `string` | Yes | pattern: `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` | "123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.content` | `string` | Yes | max length: 8388608 |
+| `data.descriptor` | `object or object or object` | Yes | — |
+| `data.mediaType` | `"text/plain" or "application/json"` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "content": "Summarize the release notes.",
+    "descriptor": {
+      "capturePolicyVersion": "123e4567-e89b-42d3-a456-426614174000",
+      "kind": "message_input",
+      "ref": "123e4567-e89b-42d3-a456-426614174000",
+      "status": "captured"
+    },
+    "mediaType": "text/plain"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 #### `GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message`
 
 <span id="get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage"></span>
@@ -7258,7 +8793,7 @@ Read the message or tool details linked to an Agent audit event
 
 **Operation ID:** `getAgentAuditEventMessage`
 
-**Permissions:** Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and records disclosure before it returns the content.
+**Permissions:** Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC rechecks authority and the event link after lookup. If required, it commits an access record before releasing content.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -7962,7 +9497,7 @@ Save an Agent revision from the Agent's saved settings
 
 **Operation ID:** `deployAgent`
 
-**Permissions:** Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source and any Harness Secret.
+**Permissions:** Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -7970,8 +9505,6 @@ Save an Agent revision from the Agent's saved settings
 | `read` | `configuration` | `requested` |
 | `read` | `agent` | `requested` |
 | `operate` | `agent` | `requested` |
-| `read` | `service_account` | `requested` (when associated) |
-| `operate` | `secret` | `requested` (when bound) |
 | `operate` | `credential_source` | `requested` (when bound) |
 | `read` | `sandbox_policy` | `requested` (when saved network policy additions or an explicit repository network policy list exist, including an empty list) |
 | `manage_policy` | `agent` | `requested` (when an explicit repository network policy list exists, including an empty list) |
@@ -7994,12 +9527,15 @@ Save an Agent revision from the Agent's saved settings
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
 | `expectedRepositoryPolicyVersion` | `integer or null` | No | Send the reviewed networking policy version to require a saved repository policy at that version. Send null to require no saved repository policy. Omit to skip this check. A version or a saved repository policy requires SandboxPolicy read. An authorized mismatch returns HTTP 409. |
 | `harnessOverrides` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
 
 Example request
 ```json
-{}
+{
+  "development": true
+}
 ```
 
 ##### Responses
@@ -8035,6 +9571,7 @@ Example request
 | `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
 | `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.development` | `boolean` | Yes | Whether the deployer opted in to development mode for this revision. |
 | `data.gatewayManagedMode` | `boolean` | Yes | Gateway managed mode requested for this Agent version. It does not report Gateway runtime state. |
 | `data.harness` | `object` | Yes | — |
 | `data.harness.configuration` | `object<string, any>` | Yes | Nonsecret settings owned and validated by the selected Compute Driver. |
@@ -8043,7 +9580,7 @@ Example request
 | `data.harness.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.harness.overrides` | `object<string, any>` | Yes | Nonsecret settings owned and validated by the selected Compute Driver. |
 | `data.harness.version` | `string` | Yes | min length: 1 |
-| `data.harnessAuth` | `object or object or object or object` | Yes | — |
+| `data.harnessAuth` | `object or object or object` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.networkProxy` | `object` | No | — |
@@ -8157,6 +9694,12 @@ Example response
     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
     "configurationKind": "agent",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
+    "development": true,
     "gatewayManagedMode": true,
     "harness": {
       "configuration": {
@@ -8172,12 +9715,8 @@ Example response
       "version": "1"
     },
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "rev_123e4567-e89b-42d3-a456-426614174000",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -8197,7 +9736,7 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 
 **Operation ID:** `deployAgentFirst`
 
-**Permissions:** Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source and any Harness Secret.
+**Permissions:** Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -8205,8 +9744,6 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 | `read` | `configuration` | `requested` |
 | `read` | `agent` | `requested` |
 | `operate` | `agent` | `requested` |
-| `read` | `service_account` | `requested` (when associated) |
-| `operate` | `secret` | `requested` (when bound) |
 | `operate` | `credential_source` | `requested` (when bound) |
 | `read` | `sandbox_policy` | `requested` (when saved network policy additions or an explicit repository network policy list exist, including an empty list) |
 | `manage_policy` | `agent` | `requested` (when an explicit repository network policy list exists, including an empty list) |
@@ -8229,6 +9766,7 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
 | `expectedConfigurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `expectedGeneration` | `integer` | Yes | minimum: 1; maximum: 9007199254740991 |
 | `harnessOverrides` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
@@ -8237,6 +9775,7 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 Example request
 ```json
 {
+  "development": true,
   "expectedConfigurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
   "expectedGeneration": 1,
   "key": "review-1"
@@ -8308,6 +9847,7 @@ Read an exact first-deployment receipt; null does not prove failure; requires Co
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `development` | query | `"true" or "false"` | No | — | "true" |
 | `harnessOverrides` | query | `string` | No | max length: 8192 | "{}" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
@@ -8978,13 +10518,22 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.administer` | `boolean` | Yes | Whether the selected IAM Driver allows Agent administer now, which native admin UI access needs. Advisory only: other required permissions (native admin UI also needs a signed-in console session), lifecycle state, or a later authorization decision can still prevent the operation. |
-| `data.agentSourcesOperate` | `boolean` | Yes | True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Secret or Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it. |
+| `data.agentSourcesOperate` | `boolean` | Yes | True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it. |
 | `data.configurationRead` | `boolean` | Yes | Whether the selected IAM Driver allows read of the Agent's Configuration now, which each Agent update needs. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.configurationSecretsOperate` | `boolean` | Yes | True when the caller can read and update the Configuration and operate every bound Credential Source. OCC checks the submitted bindings again on save. |
 | `data.configurationSecretsOperateDeniedBindings` | `array<string>` | Yes | max items: 64; Sorted binding names whose Credential Sources the caller cannot operate. To see the names, the caller needs Configuration read and either Configuration update or Agent deploy. Editors can replace or remove a denied binding. |
 | `data.configurationUpdate` | `boolean` | Yes | Whether the selected IAM Driver allows update of the Agent's Configuration now, which saving its draft Configuration needs. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.delete` | `boolean` | Yes | Whether the selected IAM Driver allows Agent delete now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.deploy` | `boolean` | Yes | Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
+| `data.modelDelivery` | `object` | No | Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization. |
+| `data.modelDelivery.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
+| `data.modelDelivery.deviceAuthorization` | `true` | No | — |
+| `data.modelDelivery.openclaw` | `object` | No | — |
+| `data.modelDelivery.openclaw.embeddedModelSources` | `true` | No | The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw. |
+| `data.modelDelivery.openclaw.executionModes` | `array<"embedded" or "dedicated">` | Yes | max items: 2; unique items: true; The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither. |
+| `data.modelDelivery.openclaw.sandboxDriverUnavailable` | `true` | No | Present while the selected Sandbox Driver is unavailable. executionModes is then empty until it returns, and Agent save and deploy answer 503 DEPENDENCY_UNAVAILABLE. |
+| `data.modelDelivery.openclaw.settingRefusals` | `object` | No | Present when the selected Sandbox Driver can provision a mode missing from executionModes but its settings refuse it. Each value is the message Agent save and deploy return for that mode, naming the setting an operator changes. Absent for other reasons a mode is missing. |
+| `data.modelDelivery.openclaw.settingRefusals.dedicated` | `string` | No | min length: 1 |
 | `data.operate` | `boolean` | Yes | Whether the selected IAM Driver allows Agent operate (used for Stop) now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.readLogs` | `boolean` | Yes | Whether the selected IAM Driver allows reading the Agent's runtime log text now: Agent `read_logs`, or Agent `administer` when no Restriction denies `read_logs`. Advisory only: other required permissions, Compute Driver support, or a later authorization decision can still prevent the read. |
 | `data.sandboxPolicyRead` | `boolean` | Yes | Whether the selected IAM Driver allows read now on the Agent's sandbox policy, which reading its network policy and policy suggestions needs. Advisory only: other required permissions, Sandbox Driver support, or a later authorization decision can still prevent the read. |
@@ -9015,77 +10564,20 @@ Example response
 }
 ```
 
-#### `GET /namespaces/{namespaceId}/agents/{agentId}/permissions/secrets`
-
-<span id="get-namespacesnamespaceidagentsagentidpermissionssecrets"></span>
-
-Report the readable Secrets that the caller may not bind to a readable Agent, not authorization for a later operation
-
-**Operation ID:** `getAgentSecretPermissions`
-
-**Permissions:** Requires read permission on the requested Agent.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `read` | `agent` | `requested` |
-
-##### Parameters
-
-| Name | In | Type | Required | Constraints | Example |
-| --- | --- | --- | --- | --- | --- |
-| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `200` | OK |
-| `400` | The request does not match the operation contract. |
-| `401` | The caller did not provide valid credentials. |
-| `403` | The caller is not allowed to perform this operation. |
-| `404` | The requested platform resource was not found. |
-| `500` | The platform request could not be completed. |
-| `503` | A required dependency is unavailable. |
-
-**`200` response body:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.operateDenied` | `array<string>` | Yes | Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Deployers without Agent update see only the current Harness Secret if denied. Other callers receive an empty list. Binding a Harness Secret requires secret:operate on that Secret. |
-| `data.unreadableOperateDenied` | `integer` | Yes | minimum: 0; Number of bound Harness Secrets the caller can neither read nor operate. Only callers who can update or deploy the Agent and read the Namespace and Configuration receive this count. |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-
-Example response
-```json
-{
-  "data": {
-    "operateDenied": [],
-    "unreadableOperateDenied": 0
-  },
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
 #### `POST /namespaces/{namespaceId}/agents/{agentId}/plugins`
 
 <span id="post-namespacesnamespaceidagentsagentidplugins"></span>
 
-List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Secret or Source with the corresponding caller and Agent operate grants
+List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Source with the corresponding caller and Agent operate grants
 
 **Operation ID:** `discoverSavedAgentPlugins`
 
-**Permissions:** Requires update permission on the requested Agent. Requires read permission on the requested Agent. Requires caller and Agent operate permission on the bound Secret when the selected Plugin Driver requires a discovery credential. Requires caller and Agent operate permission on the bound CredentialSource when the selected Plugin Driver requires a discovery credential.
+**Permissions:** Requires update permission on the requested Agent. Requires read permission on the requested Agent. Requires caller and Agent operate permission on the bound CredentialSource when the selected Plugin Driver requires a discovery credential.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `update` | `agent` | `requested` |
 | `read` | `agent` | `requested` |
-| `operate` | `secret` | `requested` |
 | `operate` | `credential_source` | `requested` |
 
 ##### Parameters
@@ -9315,13 +10807,12 @@ Read plugin details for an active Agent with Agent read/update access. Hosted di
 
 **Operation ID:** `discoverSavedAgentPluginDetails`
 
-**Permissions:** Requires update permission on the requested Agent. Requires read permission on the requested Agent. Requires caller and Agent operate permission on the bound Secret when the selected Plugin Driver requires a discovery credential. Requires caller and Agent operate permission on the bound CredentialSource when the selected Plugin Driver requires a discovery credential. Managed MCP discovery requires caller operate permission on the selected CredentialSource, or a currently validated saved Plugin binding with the Agent's operate grant.
+**Permissions:** Requires update permission on the requested Agent. Requires read permission on the requested Agent. Requires caller and Agent operate permission on the bound CredentialSource when the selected Plugin Driver requires a discovery credential. Managed MCP discovery requires caller operate permission on the selected CredentialSource, or a currently validated saved Plugin binding with the Agent's operate grant.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
 | `update` | `agent` | `requested` |
 | `read` | `agent` | `requested` |
-| `operate` | `secret` | `requested` |
 | `operate` | `credential_source` | `requested` |
 | `operate` | `credential_source` | `request_body` |
 
@@ -9732,7 +11223,7 @@ Read policy suggestions for the requested Agent revision
 | `data.recommendations` | `array<object>` | Yes | max items: 32 |
 | `data.recommendations[].grant` | `object` | Yes | — |
 | `data.recommendations[].grant.binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.recommendations[].grant.id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.recommendations[].grant.ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.recommendations[].grant.ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -9986,9 +11477,9 @@ Read one Agent sandbox policy and delegation ceiling
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.capability` | `null or object` | Yes | — |
-| `data.ceiling` | `array<object>` | Yes | max items: 32 |
+| `data.ceiling` | `array<object>` | Yes | max items: 16384 |
 | `data.ceiling[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.ceiling[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.ceiling[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.ceiling[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -10024,9 +11515,9 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.deployedPolicyVersion` | `integer` | No | minimum: 1; maximum: 2147483647; The saved policy version the active revision (defaultsRevisionId) was deployed with. Its Sandbox enforces that version without a live application. |
 | `data.editingEnabled` | `boolean` | Yes | — |
 | `data.policy` | `object` | Yes | — |
-| `data.policy.additions` | `array<object>` | Yes | max items: 32 |
+| `data.policy.additions` | `array<object>` | Yes | max items: 16384 |
 | `data.policy.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.policy.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.policy.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.policy.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -10126,9 +11617,9 @@ Replace one Agent network policy additions
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `additions` | `array<object>` | Yes | max items: 32 |
+| `additions` | `array<object>` | Yes | max items: 16384 |
 | `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -10171,9 +11662,9 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.additions` | `array<object>` | Yes | max items: 32 |
+| `data.additions` | `array<object>` | Yes | max items: 16384 |
 | `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -10254,9 +11745,9 @@ Queue policy application to the running Agent revision, optionally replacing sav
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `additions` | `array<object>` | No | max items: 32 |
+| `additions` | `array<object>` | No | max items: 16384 |
 | `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -10292,9 +11783,9 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.additions` | `array<object>` | Yes | max items: 32 |
+| `data.additions` | `array<object>` | Yes | max items: 16384 |
 | `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -10421,7 +11912,7 @@ Example request
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
 | `data.gatewayManagedMode` | `boolean` | Yes | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `data.harnessAuth` | `object or object or object or object or null` | Yes | — |
+| `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -10460,16 +11951,17 @@ Example response
     "backendId": null,
     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
     "desiredRuntimeState": "stopped",
     "executionMode": "dedicated",
     "gatewayManagedMode": true,
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "agt_123e4567-e89b-42d3-a456-426614174000",
     "name": "Documentation assistant",
@@ -10611,7 +12103,7 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
 | `data.gatewayManagedMode` | `boolean` | Yes | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `data.harnessAuth` | `object or object or object or object or null` | Yes | — |
+| `data.harnessAuth` | `object or object or object or null` | Yes | — |
 | `data.id` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.modelProviderId` | `string` | No | pattern: `^mpr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -10650,16 +12142,17 @@ Example response
     "backendId": null,
     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
     "desiredRuntimeState": "stopped",
     "executionMode": "dedicated",
     "gatewayManagedMode": true,
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "agt_123e4567-e89b-42d3-a456-426614174000",
     "name": "Documentation assistant",
@@ -10895,6 +12388,149 @@ Example response
     "complete": true,
     "workspaceId": "T0123456789",
     "workspaceName": "Engineering"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/deleted-agents`
+
+<span id="get-namespacesnamespaceiddeletedagents"></span>
+
+Discover authorized deleted Agents from durable tombstones
+
+**Operation ID:** `listDeletedAgents`
+
+**Permissions:** Requires a human session with read permission on the Namespace and a direct read_audit grant on each returned Agent. Current restrictions filter the list. Each page scans at most 100 tombstones; an opaque continuation may follow an empty page. No protected content permission is required.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `namespace` | `requested` |
+| `read_audit` | `agent` | `each_returned` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `limit` | query | `string` | No | pattern: `^(?:[1-9][0-9]?\|100)$` | "20" |
+| `cursor` | query | `string` | No | min length: 1; max length: 1024; pattern: `^[A-Za-z0-9_-]+$` | "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U" |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.agents` | `array<object>` | Yes | max items: 100 |
+| `data.agents[].agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.agents[].auditDisposition` | `"keep" or "delete_requested" or "deleted"` | Yes | — |
+| `data.agents[].auditHistoryCoverage` | `"complete" or "legacy_incomplete"` | Yes | — |
+| `data.agents[].deletedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.agents[].deletedByActorId` | `string` | Yes | pattern: `^(prn\|spn)_[a-f0-9-]{36}$` |
+| `data.agents[].name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `data.agents[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.nextCursor` | `string or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "agents": [
+      {
+        "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+        "auditDisposition": "keep",
+        "auditHistoryCoverage": "complete",
+        "deletedAt": "2026-10-01T12:00:00.000Z",
+        "deletedByActorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+        "name": "Release analyst",
+        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
+    "nextCursor": null
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/deleted-agents/{agentId}`
+
+<span id="get-namespacesnamespaceiddeletedagentsagentid"></span>
+
+Read one authorized deleted Agent tombstone
+
+**Operation ID:** `getDeletedAgent`
+
+**Permissions:** Requires a human session with a direct read_audit grant on the exact deleted Agent, subject to current restrictions. Returns durable deletion facts even when audit delivery failed or evidence is pending deletion. No protected content permission is required.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read_audit` | `agent` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.auditDisposition` | `"keep" or "delete_requested" or "deleted"` | Yes | — |
+| `data.auditHistoryCoverage` | `"complete" or "legacy_incomplete"` | Yes | — |
+| `data.deletedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.deletedByActorId` | `string` | Yes | pattern: `^(prn\|spn)_[a-f0-9-]{36}$` |
+| `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+    "auditDisposition": "keep",
+    "auditHistoryCoverage": "complete",
+    "deletedAt": "2026-10-01T12:00:00.000Z",
+    "deletedByActorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+    "name": "Release analyst",
+    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -11380,6 +13016,7 @@ List Agent revision summaries that you can read for the requested Agent, newest 
 | `data[].createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data[].deploymentErrorCode` | `string or null` | Yes | The `error.code` that reading this revision's deployment would report, or `null` when it reports no error. It tells a failure from a deployment that a newer version or a Stop ended. |
 | `data[].deploymentStatus` | `"queued" or "running" or "succeeded" or "failed" or null` | Yes | The status that reading this revision's deployment would report, or `null` when OCC has no deployment record for it. |
+| `data[].development` | `boolean` | Yes | Whether the deployer opted in to development mode for this revision. |
 | `data[].harness` | `object` | Yes | Older revisions omit overrides and configuration when Harness settings were not recorded. |
 | `data[].harness.configuration` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
 | `data[].harness.id` | `string` | Yes | min length: 1 |
@@ -11420,6 +13057,7 @@ Example response
       "createdAt": "2026-10-01T12:00:00.000Z",
       "deploymentErrorCode": null,
       "deploymentStatus": "succeeded",
+      "development": true,
       "harness": {
         "configuration": {
           "modelProvider": {
@@ -11570,6 +13208,12 @@ Example response
     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
     "configurationKind": "agent",
     "createdAt": "2026-10-01T12:00:00.000Z",
+    "credentialSources": [
+      {
+        "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
+    "development": true,
     "gatewayManagedMode": true,
     "harness": {
       "configuration": {
@@ -11585,12 +13229,8 @@ Example response
       "version": "1"
     },
     "harnessAuth": {
-      "method": "api_key",
-      "source": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
+      "method": "credential_source",
+      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
     },
     "id": "rev_123e4567-e89b-42d3-a456-426614174000",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -12836,11 +14476,11 @@ Example response
 {
   "data": [
     {
-      "id": "binding-agent-secret",
+      "id": "binding-agent-source",
       "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-      "resourceId": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "resourceKind": "secret",
-      "roleId": "role-secret-operator",
+      "resourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+      "resourceKind": "credential_source",
+      "roleId": "role-source-operator",
       "subjectId": "principal-docs-agent",
       "subjectKind": "identity"
     }
@@ -12859,7 +14499,7 @@ Create an immutable exact-resource Namespace IAM AccessBinding
 
 **Operation ID:** `createIAMAccessBinding`
 
-**Permissions:** Requires administer permission on the requested Installation. Requires read permission on the requested Namespace. Requires read permission on the request body Agent when the AccessBinding targets that resource kind. Requires read permission on the request body Agent revision when the AccessBinding targets that resource kind. Requires read permission on the request body Configuration when the AccessBinding targets that resource kind. Requires read permission on the request body CredentialSource when the AccessBinding targets that resource kind. Requires read permission on the request body Namespace when the AccessBinding targets that resource kind. Requires read permission on the request body Preset when the AccessBinding targets that resource kind. Requires read permission on the request body Secret when the AccessBinding targets that resource kind. Requires read permission on the request body ServiceAccount when the AccessBinding targets that resource kind.
+**Permissions:** Requires administer permission on the requested Installation. Requires read permission on the requested Namespace. Requires read permission on the request body Agent when the AccessBinding targets that resource kind. Requires read permission on the request body Agent revision when the AccessBinding targets that resource kind. Requires read permission on the request body Configuration when the AccessBinding targets that resource kind. Requires read permission on the request body CredentialSource when the AccessBinding targets that resource kind. Requires read permission on the request body Namespace when the AccessBinding targets that resource kind. Requires read permission on the request body Preset when the AccessBinding targets that resource kind. Requires read permission on the request body ServiceAccount when the AccessBinding targets that resource kind.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -12871,7 +14511,6 @@ Create an immutable exact-resource Namespace IAM AccessBinding
 | `read` | `credential_source` | `request_body` |
 | `read` | `namespace` | `request_body` |
 | `read` | `preset` | `request_body` |
-| `read` | `secret` | `request_body` |
 | `read` | `service_account` | `request_body` |
 
 ##### Parameters
@@ -12889,7 +14528,7 @@ Create an immutable exact-resource Namespace IAM AccessBinding
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `resourceId` | `string` | Yes | min length: 1; max length: 200 |
-| `resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "secret" or "service_account"` | Yes | — |
+| `resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "service_account"` | Yes | — |
 | `roleId` | `string` | Yes | min length: 1; max length: 200 |
 | `subjectId` | `string` | Yes | min length: 1; max length: 200 |
 | `subjectKind` | `"identity"` | Yes | — |
@@ -12897,9 +14536,9 @@ Create an immutable exact-resource Namespace IAM AccessBinding
 Example request
 ```json
 {
-  "resourceId": "sec_123e4567-e89b-42d3-a456-426614174000",
-  "resourceKind": "secret",
-  "roleId": "role-secret-operator",
+  "resourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+  "resourceKind": "credential_source",
+  "roleId": "role-source-operator",
   "subjectId": "principal-docs-agent",
   "subjectKind": "identity"
 }
@@ -12932,11 +14571,11 @@ Example response
 ```json
 {
   "data": {
-    "id": "binding-agent-secret",
+    "id": "binding-agent-source",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-    "resourceId": "sec_123e4567-e89b-42d3-a456-426614174000",
-    "resourceKind": "secret",
-    "roleId": "role-secret-operator",
+    "resourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+    "resourceKind": "credential_source",
+    "roleId": "role-source-operator",
     "subjectId": "principal-docs-agent",
     "subjectKind": "identity"
   },
@@ -12966,7 +14605,7 @@ Delete one exact Namespace IAM AccessBinding
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `bindingId` | path | `string` | Yes | min length: 1; max length: 200 | "binding-agent-secret" |
+| `bindingId` | path | `string` | Yes | min length: 1; max length: 200 | "binding-agent-source" |
 
 ##### Responses
 
@@ -13001,7 +14640,7 @@ Get an exact Namespace IAM AccessBinding
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `bindingId` | path | `string` | Yes | min length: 1; max length: 200 | "binding-agent-secret" |
+| `bindingId` | path | `string` | Yes | min length: 1; max length: 200 | "binding-agent-source" |
 
 ##### Responses
 
@@ -13027,11 +14666,11 @@ Example response
 ```json
 {
   "data": {
-    "id": "binding-agent-secret",
+    "id": "binding-agent-source",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-    "resourceId": "sec_123e4567-e89b-42d3-a456-426614174000",
-    "resourceKind": "secret",
-    "roleId": "role-secret-operator",
+    "resourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
+    "resourceKind": "credential_source",
+    "roleId": "role-source-operator",
     "subjectId": "principal-docs-agent",
     "subjectKind": "identity"
   },
@@ -13083,8 +14722,8 @@ List exact Namespace IAM Roles
 | `data[].name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
-| `data[].permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "secret" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
+| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data[].permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -13103,13 +14742,13 @@ Example response
 {
   "data": [
     {
-      "id": "role-secret-operator",
-      "name": "Secret operator",
+      "id": "role-source-operator",
+      "name": "Source operator",
       "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
       "permissions": [
         {
           "action": "operate",
-          "resourceKind": "secret"
+          "resourceKind": "credential_source"
         }
       ]
     }
@@ -13151,17 +14790,17 @@ Create an immutable Namespace IAM Role
 | --- | --- | --- | --- |
 | `name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
-| `permissions[].resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "secret" or "service_account"` | Yes | — |
+| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `permissions[].resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "service_account"` | Yes | — |
 
 Example request
 ```json
 {
-  "name": "Secret operator",
+  "name": "Source operator",
   "permissions": [
     {
       "action": "operate",
-      "resourceKind": "secret"
+      "resourceKind": "credential_source"
     }
   ]
 }
@@ -13191,8 +14830,8 @@ Example request
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
-| `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "secret" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -13200,13 +14839,13 @@ Example response
 ```json
 {
   "data": {
-    "id": "role-secret-operator",
-    "name": "Secret operator",
+    "id": "role-source-operator",
+    "name": "Source operator",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
     "permissions": [
       {
         "action": "operate",
-        "resourceKind": "secret"
+        "resourceKind": "credential_source"
       }
     ]
   },
@@ -13236,7 +14875,7 @@ Delete an unreferenced exact Namespace IAM Role
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `roleId` | path | `string` | Yes | min length: 1; max length: 200 | "role-secret-operator" |
+| `roleId` | path | `string` | Yes | min length: 1; max length: 200 | "role-source-operator" |
 
 ##### Responses
 
@@ -13271,7 +14910,7 @@ Get an exact Namespace IAM Role
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `roleId` | path | `string` | Yes | min length: 1; max length: 200 | "role-secret-operator" |
+| `roleId` | path | `string` | Yes | min length: 1; max length: 200 | "role-source-operator" |
 
 ##### Responses
 
@@ -13294,8 +14933,8 @@ Get an exact Namespace IAM Role
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
-| `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "secret" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content" or "delete_audit"` | Yes | — |
+| `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -13303,13 +14942,13 @@ Example response
 ```json
 {
   "data": {
-    "id": "role-secret-operator",
-    "name": "Secret operator",
+    "id": "role-source-operator",
+    "name": "Source operator",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
     "permissions": [
       {
         "action": "operate",
-        "resourceKind": "secret"
+        "resourceKind": "credential_source"
       }
     ]
   },
@@ -14328,395 +15967,6 @@ Example response
 }
 ```
 
-<span id="secrets"></span>
-
-### Secrets
-
-| Operation | Summary |
-| --- | --- |
-| [`GET /namespaces/{namespaceId}/secrets`](#get-namespacesnamespaceidsecrets) | List readable Namespace-owned Secret metadata without revealing material |
-| [`POST /namespaces/{namespaceId}/secrets`](#post-namespacesnamespaceidsecrets) | Create exact Namespace-owned Secret material and return metadata only |
-| [`DELETE /namespaces/{namespaceId}/secrets/{secretId}`](#delete-namespacesnamespaceidsecretssecretid) | Delete exact unbound Namespace-owned Secret material |
-| [`GET /namespaces/{namespaceId}/secrets/{secretId}`](#get-namespacesnamespaceidsecretssecretid) | Get exact Namespace-owned Secret metadata and its readable consumers |
-| [`PATCH /namespaces/{namespaceId}/secrets/{secretId}`](#patch-namespacesnamespaceidsecretssecretid) | Replace exact Namespace-owned Secret material and return stable metadata |
-
-#### `GET /namespaces/{namespaceId}/secrets`
-
-<span id="get-namespacesnamespaceidsecrets"></span>
-
-List readable Namespace-owned Secret metadata without revealing material
-
-**Operation ID:** `listSecrets`
-
-**Permissions:** Requires read permission on the requested Namespace. Only Secret resources with individual read permission are returned.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `read` | `namespace` | `requested` |
-| `read` | `secret` | `each_returned` |
-
-##### Parameters
-
-| Name | In | Type | Required | Constraints | Example |
-| --- | --- | --- | --- | --- | --- |
-| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `200` | OK |
-| `400` | The request does not match the operation contract. |
-| `401` | The caller did not provide valid credentials. |
-| `403` | The caller is not allowed to perform this operation. |
-| `404` | The requested platform resource was not found. |
-| `500` | The platform request could not be completed. |
-| `503` | A required dependency is unavailable. |
-
-**`200` response body:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `array<object>` | Yes | — |
-| `data[].id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].ref` | `object` | Yes | Exact OCC Secret reference. Shape: `{ "kind": "secret", "namespaceId": "ns_...", "id": "sec_..." }`. |
-| `data[].ref.id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data[].ref.kind` | `"secret"` | Yes | — |
-| `data[].ref.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-
-No readable resources
-```json
-{
-  "data": [],
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-Example response
-```json
-{
-  "data": [
-    {
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "name": "model-api-key",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-      "ref": {
-        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-        "kind": "secret",
-        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-      }
-    }
-  ],
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-#### `POST /namespaces/{namespaceId}/secrets`
-
-<span id="post-namespacesnamespaceidsecrets"></span>
-
-Create exact Namespace-owned Secret material and return metadata only
-
-**Operation ID:** `createSecret`
-
-**Permissions:** Requires create permission for Secret resources in the requested Namespace.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `create` | `secret` | `namespace` |
-
-##### Parameters
-
-| Name | In | Type | Required | Constraints | Example |
-| --- | --- | --- | --- | --- | --- |
-| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-
-##### Request body
-
-**Required:** Yes
-
-**Content type:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `value` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Protected Secret value. It must be nonempty UTF-8 without NUL; OCC accepts at most 65,536 UTF-8 bytes and still enforces the route request body limit. |
-
-Example request
-```json
-{
-  "name": "model-api-key",
-  "value": "replace-with-your-authorized-model-key"
-}
-```
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `201` | Created |
-| `400` | The request does not match the operation contract. |
-| `401` | The caller did not provide valid credentials. |
-| `403` | The caller is not allowed to perform this operation. |
-| `404` | The requested platform resource was not found. |
-| `409` | The requested operation conflicts with the current resource state. |
-| `413` | The request body exceeds the permitted size. |
-| `415` | The request content type is not supported. |
-| `500` | The platform request could not be completed. |
-| `503` | A required dependency is unavailable. |
-
-**`201` response body:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.ref` | `object` | Yes | Exact OCC Secret reference. Shape: `{ "kind": "secret", "namespaceId": "ns_...", "id": "sec_..." }`. |
-| `data.ref.id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.ref.kind` | `"secret"` | Yes | — |
-| `data.ref.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-
-Example response
-```json
-{
-  "data": {
-    "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-    "name": "model-api-key",
-    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-    "ref": {
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-    }
-  },
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-#### `DELETE /namespaces/{namespaceId}/secrets/{secretId}`
-
-<span id="delete-namespacesnamespaceidsecretssecretid"></span>
-
-Delete exact unbound Namespace-owned Secret material
-
-**Operation ID:** `deleteSecret`
-
-**Permissions:** Requires delete permission on the requested Secret.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `delete` | `secret` | `requested` |
-
-##### Parameters
-
-| Name | In | Type | Required | Constraints | Example |
-| --- | --- | --- | --- | --- | --- |
-| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `secretId` | path | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "sec_123e4567-e89b-42d3-a456-426614174000" |
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `204` | No Content |
-| `400` | The request does not match the operation contract. |
-| `401` | The caller did not provide valid credentials. |
-| `403` | The caller is not allowed to perform this operation. |
-| `404` | The requested platform resource was not found. |
-| `409` | The requested operation conflicts with the current resource state. |
-| `500` | The platform request could not be completed. |
-| `503` | A required dependency is unavailable. |
-
-#### `GET /namespaces/{namespaceId}/secrets/{secretId}`
-
-<span id="get-namespacesnamespaceidsecretssecretid"></span>
-
-Get exact Namespace-owned Secret metadata and its readable consumers
-
-**Operation ID:** `getSecret`
-
-**Permissions:** Requires read permission on the requested Secret.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `read` | `secret` | `requested` |
-
-##### Parameters
-
-| Name | In | Type | Required | Constraints | Example |
-| --- | --- | --- | --- | --- | --- |
-| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `secretId` | path | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "sec_123e4567-e89b-42d3-a456-426614174000" |
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `200` | OK |
-| `400` | The request does not match the operation contract. |
-| `401` | The caller did not provide valid credentials. |
-| `403` | The caller is not allowed to perform this operation. |
-| `404` | The requested platform resource was not found. |
-| `500` | The platform request could not be completed. |
-| `503` | A required dependency is unavailable. |
-
-**`200` response body:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.callerPermissions` | `object` | Yes | What the selected IAM Driver allows you to do to this Secret now. Checking it records no authorization denial. Returned by the exact Secret read only. |
-| `data.callerPermissions.delete` | `boolean` | Yes | Whether the selected IAM Driver allows you to delete this Secret now (Secret delete). Advisory only: current references, lifecycle state or a later authorization decision can still prevent the operation. |
-| `data.callerPermissions.update` | `boolean` | Yes | Whether the selected IAM Driver allows you to replace this Secret's value now (Secret update). Advisory only: lifecycle state or a later authorization decision can still prevent the operation. |
-| `data.consumers` | `object` | Yes | Current references that block deletion of the Secret. Returned by the exact Secret read only. |
-| `data.consumers.agents` | `array<string>` | Yes | max items: 50; Agents that you can read. Each Agent has a Secret reference in its saved settings, selected Agent revision, or pending deployment. Deploy each Agent again to use a rotated value. |
-| `data.consumers.credentialSources` | `array<string>` | Yes | max items: 50; Readable credential sources that hold the Secret. |
-| `data.consumers.provisioningRequests` | `array<string>` | Yes | max items: 50; Work IDs of queued or running Agent provisioning requests that reference the Secret, listed only for the actor that started them. |
-| `data.consumers.truncated` | `boolean` | Yes | `true` when the Secret has more than 50 references; only the first 50, ordered by kind and ID, are examined. |
-| `data.consumers.unreadable` | `integer` | Yes | minimum: 0; maximum: 50; Examined references to resources the caller may not read. They are counted, never named. |
-| `data.id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.ref` | `object` | Yes | Exact OCC Secret reference. Shape: `{ "kind": "secret", "namespaceId": "ns_...", "id": "sec_..." }`. |
-| `data.ref.id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.ref.kind` | `"secret"` | Yes | — |
-| `data.ref.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-
-Example response
-```json
-{
-  "data": {
-    "callerPermissions": {
-      "delete": true,
-      "update": true
-    },
-    "consumers": {
-      "agents": [
-        "agt_123e4567-e89b-42d3-a456-426614174000"
-      ],
-      "credentialSources": [],
-      "provisioningRequests": [],
-      "truncated": false,
-      "unreadable": 0
-    },
-    "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-    "name": "model-api-key",
-    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-    "ref": {
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-    }
-  },
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-#### `PATCH /namespaces/{namespaceId}/secrets/{secretId}`
-
-<span id="patch-namespacesnamespaceidsecretssecretid"></span>
-
-Replace exact Namespace-owned Secret material and return stable metadata
-
-**Operation ID:** `updateSecret`
-
-**Permissions:** Requires update permission on the requested Secret.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `update` | `secret` | `requested` |
-
-##### Parameters
-
-| Name | In | Type | Required | Constraints | Example |
-| --- | --- | --- | --- | --- | --- |
-| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
-| `secretId` | path | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "sec_123e4567-e89b-42d3-a456-426614174000" |
-
-##### Request body
-
-**Required:** Yes
-
-**Content type:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `value` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Protected Secret value. It must be nonempty UTF-8 without NUL; OCC accepts at most 65,536 UTF-8 bytes and still enforces the route request body limit. |
-
-Example request
-```json
-{
-  "value": "replace-with-your-rotated-model-key"
-}
-```
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `200` | OK |
-| `400` | The request does not match the operation contract. |
-| `401` | The caller did not provide valid credentials. |
-| `403` | The caller is not allowed to perform this operation. |
-| `404` | The requested platform resource was not found. |
-| `409` | The requested operation conflicts with the current resource state. |
-| `413` | The request body exceeds the permitted size. |
-| `415` | The request content type is not supported. |
-| `500` | The platform request could not be completed. |
-| `503` | A required dependency is unavailable. |
-
-**`200` response body:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.ref` | `object` | Yes | Exact OCC Secret reference. Shape: `{ "kind": "secret", "namespaceId": "ns_...", "id": "sec_..." }`. |
-| `data.ref.id` | `string` | Yes | pattern: `^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.ref.kind` | `"secret"` | Yes | — |
-| `data.ref.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-
-Example response
-```json
-{
-  "data": {
-    "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-    "name": "model-api-key",
-    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
-    "ref": {
-      "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-      "kind": "secret",
-      "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-    }
-  },
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
 <span id="service-accounts"></span>
 
 ### Service accounts
@@ -14904,7 +16154,7 @@ Delete an exact unreferenced Namespace-owned ServiceAccount
 
 | Status | Meaning |
 | --- | --- |
-| `200` | A forced deletion removed the account and its credential Secret but could not revoke its issued access token. |
+| `200` | A forced deletion removed the account but could not revoke its issued access token. |
 | `204` | No Content |
 | `400` | The request does not match the operation contract. |
 | `401` | The caller did not provide valid credentials. |
@@ -15085,12 +16335,13 @@ Reusable schema names are referenced by operation request and response tables.
 | `PushAgentCredentialsResponse` | `object` |
 | `RegisterGitHubAppTokenServiceSourceBody` | `object` |
 | `RegisterTokenServiceSourceBody` | `object` |
+| `ScimAdministrationError` | `object` |
+| `ScimConfigurationStatus` | `object` |
 | `UpdateTokenServiceSourceBody` | `object` |
 | `SafeJsonValue` | `string or boolean or number or null or array<SafeJsonValue> or object<string, SafeJsonValue>` |
 | `PluginDriverIdentity` | `object` |
 | `AgentRuntimeLogsResponse` | `object` |
 | `AgentRuntimeCredentialResponse` | `object` |
-| `SecretResponse` | `object` |
 | `CredentialSourceResponse` | `object` |
 | `OAuth connection template version` | `object` |
 | `Connection template` | `object` |

@@ -34,6 +34,14 @@ export function harnessWorkspacePreparationScript(paths: readonly string[]): str
         path.toString("utf8", 0, start) + " for " + JSON.stringify(name));
     }
   };
+  // Only real directories at the two claim-root entries belong to this recovery.
+  // Links inside those directories are moved as entries, never traversed.
+  const directoryExists = (path) => {
+    const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined) return false;
+    if (!stat.isDirectory()) throw new Error("Expected a Harness claim directory at " + path);
+    return true;
+  };
   const move = (from, to) => {
     // Moving a directory to a new parent needs write on the directory itself, so an owned
     // directory the tenant made read-only gets u+w for the rename and its mode back after
@@ -58,10 +66,8 @@ export function harnessWorkspacePreparationScript(paths: readonly string[]): str
   };
   for (const path of ${JSON.stringify(paths)}) {
     const aside = path.replace(/\\/([^/]+)$/u, "/.$1.kubelet-created");
-    if (
-      fs.lstatSync(aside, { throwIfNoEntry: false }) === undefined &&
-      fs.lstatSync(path, { throwIfNoEntry: false })?.isDirectory()
-    ) {
+    const present = directoryExists(path);
+    if (!directoryExists(aside) && present) {
       try {
         fs.chmodSync(path, 0o700);
       } catch (error) {
@@ -70,7 +76,7 @@ export function harnessWorkspacePreparationScript(paths: readonly string[]): str
       }
     }
     fs.mkdirSync(path, { recursive: true, mode: 0o700 });
-    if (fs.lstatSync(aside, { throwIfNoEntry: false }) !== undefined) {
+    if (directoryExists(aside)) {
       // Linux names can decode to the same text. Only decode names for diagnostics.
       const oldRoot = Buffer.from(aside + "/");
       const newRoot = Buffer.from(path + "/");

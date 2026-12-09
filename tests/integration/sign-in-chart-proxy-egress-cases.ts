@@ -430,6 +430,11 @@ export function registerProxyAndEgressCases() {
       // Refused by configuration, and by composition before any database work.
       [{ ...everyProvider, OCC_AUTH_BASE_URL: "https://192.168.010.001" }, "AUTH_BASE_URL_INVALID"],
       [{ ...everyProvider, OCC_AUTH_BASE_URL: userinfoUrl }, "AUTH_BASE_URL_INVALID"],
+      [{ ...everyProvider, OCC_SCIM_BASE_URL: userinfoUrl + "/scim/v2" }, "SCIM_BASE_URL_INVALID"],
+      [
+        { ...everyProvider, OCC_SCIM_BASE_URL: "https://directory.example.test/other/../scim/v2" },
+        "SCIM_BASE_URL_INVALID",
+      ],
       [
         { ...resolveSecrets(baseSettings[nativeAdmin.base]), ...nativeAdmin.env },
         "EXTERNAL_SIGN_IN_NATIVE_ADMIN_UNSUPPORTED",

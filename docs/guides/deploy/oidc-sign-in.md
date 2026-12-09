@@ -1,10 +1,12 @@
 # Enable OIDC sign-in
 
 Generic OpenID Connect (OIDC) lets people sign in through one configured identity
-provider (IdP). For an existing OCE account, attach the person's exact IdP identity
+provider (IdP). For a locally managed OCE account, attach the person's exact IdP identity
 explicitly. To create new accounts at first login, configure
 [OIDC enrollment](../../reference/authentication/team-enrollment.md) with an
-admission rule and initial access. Neither path links accounts by email.
+admission rule and initial access. For directory-provisioned users,
+[SCIM](scim-users.md#select-the-source-and-identity-mode) binds the initial
+directory identity to a signed claim. Email cannot establish identity.
 For existing direct GitHub installations, follow the [upgrade procedure](oidc-upgrade.md).
 
 It uses the same guarded
@@ -35,8 +37,9 @@ together with Google. One issuer is supported per Installation.
 Create a confidential web client (authorization code flow, no implicit grant) with one
 redirect URI: `OCC_AUTH_BASE_URL` followed by `/api/auth/providers/oidc/callback`, for
 example `https://occ.example.com/api/auth/providers/oidc/callback`. The controller
-sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
-configured additional scopes when enrollment is enabled. Save the client ID and secret to protected files.
+sends PKCE and a nonce. Scope defaults and the optional `OCC_AUTH_OIDC_SCOPES`
+override are defined in [OIDC controller settings](../../reference/settings/oidc.md).
+Save the client ID and secret to protected files.
 
 For first-login account creation, configure the IdP to include a standard `email`
 and the admission group claim in its signed ID token. A single group may be a
@@ -116,6 +119,7 @@ The API reads these variables; see
 | `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET`     | `auth.oidc` Secret keys                                   |
 | `OCC_AUTH_OIDC_TOKEN_AUTH`                                   | `auth.oidc.tokenAuth`, rendered only when not the default |
 | `OCC_AUTH_OIDC_DISPLAY_NAME`                                 | `auth.oidc.displayName`, rendered only when set           |
+| `OCC_AUTH_OIDC_SCOPES`                                       | `auth.oidc.scopes`, rendered only when nonempty           |
 | `OCC_AUTH_RECOVERY_USER_ID`                                  | `auth.recoveryUserId`                                     |
 
 Enable it with the same stopped maintenance as
@@ -258,16 +262,21 @@ needs no restart.
 
 ## Find a person's subject
 
-OCE identifies an IdP account only by the ID token's `sub` claim for this issuer.
+By default, OCE identifies a person by the signed `sub` for the configured issuer and client.
 
 - **Keycloak:** the user's ID on the user's **Details** page in the admin console; see
   [Keycloak](oidc-keycloak.md#find-a-persons-subject).
 - **Okta:** the user ID (`00u…`) in the user's profile URL or the Users API.
 - **Auth0:** the `user_id` (for example `auth0|…`) on the user's page.
-- **Entra ID:** `sub` is pairwise per application and is not shown in the portal; OCE
-  does not yet offer another claim. Entra ID is not verified with OCE.
+- **Entra ID** issues a different `sub` per application and omits it from the portal.
+  For [SCIM provisioning](scim-users.md#select-the-source-and-identity-mode), you can
+  select the signed tenant-specific object ID (`oid`). Entra ID interoperability
+  remains unverified. Check the mapping with your tenant.
 
 ## Attach and detach
+
+These operations apply to locally managed accounts. A directory account can
+use only the identity bound during [SCIM provisioning](scim-users.md#user-provisioning-and-sign-in).
 
 As a human Installation administrator, [sign in as a human administrator](../../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator)
 so `OCC_URL`, `OCC_ORIGIN` and `OCC_SESSION_COOKIE_JAR` are set, and set `USER_ID` to the
@@ -306,18 +315,19 @@ discards it. For accounts you create manually, see
 
 ## Changes, rotation and outages
 
-- The provider instance is derived from the issuer and client ID. Changing either is a
-  new instance: attach every identity again, then detach the old methods. Sessions
-  signed in through the old instance, or through OIDC once it is removed, end on their
-  next request. Detaching an old method ends every session of that account.
+- Changing the issuer, client ID or identity claim creates a new provider instance.
+  Existing SCIM sources cannot switch instances. For locally managed accounts, attach
+  the new identity before detaching the old method. Removing the old provider ends
+  its sessions on their next request. Detaching a method ends every session of that account.
 - Rotating only the client secret needs one API restart and keeps attachments; signing-key
   rotation needs none. See [Rotate the client secret](oidc-operations.md#rotate-the-client-secret).
 - An IdP outage fails sign-in closed while sessions and the recovery password keep
   working. When the IdP is down before the person reaches it, OCE sees nothing; when it
   fails after, the Console says sign-in is unavailable. OIDC shares the external sign-in
   budgets with Google. See [Read an outage](oidc-operations.md#read-an-outage).
-- OCE does not learn when the IdP disables someone, and sign-out is local. For
-  offboarding, see [Offboard a person](oidc-operations.md#offboard-a-person).
+- OIDC sign-out is local. For [locally managed accounts](oidc-operations.md#offboard-a-person),
+  disabling the IdP account alone leaves OCE sessions active. For directory accounts,
+  verify that OCE received the [SCIM deactivation](scim-users.md#user-provisioning-and-sign-in).
 
 ## Related
 

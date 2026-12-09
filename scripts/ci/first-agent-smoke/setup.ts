@@ -569,34 +569,81 @@ function queryRevision(
 const runtimeRows = `FROM occ.audit_events
   WHERE kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'`;
 
-export async function withRefusedToolAdmission<T>(
+export async function withDelayedToolAudit<T>(
   stack: InstalledAuditStack,
   revisionId: string,
   send: () => Promise<T>,
 ) {
-  const constraint = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
+  const name = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
   const query = (sql: string) => queryRevision(stack, revisionId, sql);
-  // Reject the admission for the real file read while allowing its request and turn records.
-  await query(`ALTER TABLE occ.audit_events ADD CONSTRAINT ${constraint} CHECK (NOT (
-    kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'
-    AND action = 'openclaw.runtime.tool_attempt.admitted' AND details->>'toolName' = 'read'
-  )) NOT VALID;`);
+  // Only this disposable revision's file-read observations see a transient lock error.
+  // The real tool must still return its fixture marker while this trigger is installed.
+  await query(`BEGIN;
+    CREATE FUNCTION occ.${name}() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION '${name}' USING ERRCODE = '55P03'; END;
+    $$;
+    CREATE TRIGGER ${name} BEFORE INSERT ON occ.audit_events FOR EACH ROW
+      WHEN (NEW.kind = 'runtime_activity' AND NEW.details->>'agentRevisionId' = :'revision_id'
+        AND NEW.action IN ('openclaw.runtime.tool_call.requested','agent.tool_call.requested')
+        AND NEW.details->>'toolName' = 'read')
+      EXECUTE FUNCTION occ.${name}();
+    COMMIT;`);
   try {
     const reply = await send();
-    const { stdout } = await kubectl(stack, [
-      "logs",
-      "-n",
-      stack.state.platformNamespace,
-      "statefulset/postgres",
-      "-c",
-      "postgres",
-      "--since=5m",
-    ]);
-    assert.ok(stdout.includes(constraint), "PostgreSQL did not receive the refused tool admission");
+    await waitFor(
+      "PostgreSQL to reject the file-read observation",
+      async () => {
+        const { stdout } = await kubectl(stack, [
+          "logs",
+          "-n",
+          stack.state.platformNamespace,
+          "statefulset/postgres",
+          "-c",
+          "postgres",
+          "--since=5m",
+        ]);
+        // Require the actual error line, not a logged copy of the trigger definition.
+        return {
+          done: stdout
+            .split("\n")
+            .some((line) => line.includes("ERROR:") && line.trimEnd().endsWith(name)),
+        };
+      },
+      minute,
+    );
     return reply;
   } finally {
-    await query(`ALTER TABLE occ.audit_events DROP CONSTRAINT ${constraint};`);
+    await query(
+      `BEGIN; DROP TRIGGER ${name} ON occ.audit_events; DROP FUNCTION occ.${name}(); COMMIT;`,
+    );
   }
+}
+
+// Only the induced outage admits a gap. Require the affected immutable ID;
+// unrelated counters or an empty page cannot explain missing arguments.
+export async function delayedArgumentDisposition(stack: InstalledAuditStack, eventId: string) {
+  assert.match(eventId, /^aud_[0-9a-f-]{36}$/u);
+  const check = () =>
+    queryAudit(
+      stack,
+      { event_id: eventId },
+      `SELECT CASE
+    WHEN EXISTS(SELECT 1 FROM occ.audit_content_descriptors
+      WHERE event_id=:'event_id' AND kind='tool_arguments' AND ref IS NOT NULL)
+      THEN 'saved'
+    WHEN EXISTS(SELECT 1 FROM occ.audit_events WHERE action='audit.collection_gap.observed'
+      AND details->>'affectedEventId'=:'event_id' AND details->>'lostEventCount'='1')
+      THEN 'reported'
+    ELSE 'pending' END;`,
+    );
+  return waitFor(
+    "recovered arguments or an exact loss record after the outage",
+    async () => {
+      const value = await check();
+      return { done: value === "saved" || value === "reported", value };
+    },
+    minute,
+  );
 }
 
 export async function expectPersistedRuntimeAudit(

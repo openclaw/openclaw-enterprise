@@ -2,13 +2,24 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import type { OAuthConnectionClient } from "../../packages/contracts/src/index.ts";
+import type {
+  OAuthConnectionClient,
+  OAuthCredentialSource,
+} from "../../packages/contracts/src/index.ts";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
+import type { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import {
   startBrowserAuthorization,
   exchangeAuthorizationCode,
 } from "../../packages/occ/src/browser-authorization.ts";
-import { refreshPinnedOAuthGrant } from "../../packages/occ/src/index.ts";
+import {
+  CredentialDeliveryFailedError,
+  InMemoryPlatformState,
+  refreshPinnedOAuthGrant,
+} from "../../packages/occ/src/index.ts";
 import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { oauthCustody, rotatingGrant, rotatedTokens } from "./oauth-connection-fixtures.ts";
 import { registerOAuthRenewalClaimCases } from "./oauth-renewal-claim-cases.ts";
 import { registerOAuthRenewalRefusalCases } from "./oauth-renewal-refusal-cases.ts";
@@ -323,4 +334,522 @@ test("disconnect fences an in-flight OAuth refresh response", async (t) => {
       message: /Secret does not exist\./u,
     },
   );
+});
+
+test("a stalled OAuth delivery notification aborts at the bounded delivery timeout instead of the renewal budget", async (t) => {
+  const issuer = await controlledOAuthIssuer(t);
+  issuer.setTokenHandler(rotatedTokens);
+  const state = new InMemoryPlatformState();
+  const driver = createTestSecretDriver();
+  const now = new Date().toISOString();
+  const namespaceId = "ns_" + randomUUID();
+  const sourceId = "cs_" + randomUUID();
+  const clientId = "ccr_" + randomUUID();
+  const templateId = "ct_" + randomUUID();
+  const instanceId = randomUUID();
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: "ins_test",
+      name: "oauth-delivery-timeout",
+      createdAt: now,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ-token-service",
+      storeIdentity: "test-store",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "oauth-delivery-timeout",
+      status: "ready",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: clientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Test OAuth Client",
+      issuer: issuer.issuer,
+      allowedTokenUrls: [issuer.tokenUrl],
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Test OAuth",
+      createdAt: now,
+      current: {
+        templateId,
+        version: 1,
+        mode: "manual",
+        issuer: issuer.issuer,
+        authorizationUrl: `${issuer.issuer}/authorize`,
+        tokenUrl: issuer.tokenUrl,
+        scopes: ["read"],
+        authorizationParameters: {},
+        destinations: [{ host: "api.example.test", port: 443, path: "/v1", methods: ["GET"] }],
+        configured: true,
+        useSharedCallback: false,
+        createdAt: now,
+      },
+    });
+  });
+
+  const client: OAuthConnectionClient = {
+    registration: {
+      issuer: issuer.issuer,
+      tokenUrl: issuer.tokenUrl,
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+    },
+    fetchToken: (request) =>
+      issuer.operations.fetchToken({ mode: "manual", tokenUrl: issuer.tokenUrl }, request),
+  };
+
+  let observedAbortReason: unknown;
+  const tokens = new OAuthAccountTokens(
+    state,
+    driver,
+    async () => client,
+    undefined,
+    async (_ref, _version, signal) => {
+      await new Promise<void>((_, reject) => {
+        const onAbort = () => {
+          observedAbortReason = signal.reason;
+          reject(new CredentialDeliveryFailedError(false));
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    },
+    "api",
+    true,
+    50,
+  );
+
+  const ref = {
+    kind: "oauth_refresh_token" as const,
+    namespaceId,
+    sourceId,
+    secret: {
+      installationId: "ins_test",
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
+    },
+  };
+  const source: OAuthCredentialSource = {
+    id: sourceId,
+    namespaceId,
+    name: "OAuth Source",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: instanceId,
+    state: "ready",
+    type: "oauth2-refresh-token",
+    credentialClientId: clientId,
+    connectionTemplateId: templateId,
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "prn_" + randomUUID(),
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+    },
+    createdAt: now,
+  };
+  await tokens.registerSource(
+    ref,
+    source,
+    {
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+      refreshToken: randomUUID(),
+      accessToken: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+    t.signal,
+  );
+  const before = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.ok(before?.scheduledVersion);
+
+  const startedAt = performance.now();
+  await assert.rejects(tokens.refresh(ref, t.signal), (error: unknown) => {
+    assert.ok(error instanceof CredentialDeliveryFailedError);
+    assert.equal(error.credentialUpdated, true);
+    return true;
+  });
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 5_000, `expected bounded delivery timeout, took ${elapsedMs}ms`);
+  assert.equal((observedAbortReason as Error | undefined)?.name, "TimeoutError");
+
+  // Custody keeps the newly rotated grant, and the schedule remains due for redelivery.
+  const after = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.equal(after?.due, true);
+  assert.equal(after?.scheduledVersion, before.scheduledVersion);
+  const current = await tokens.status(ref, t.signal);
+  assert.equal(current.state, "ready");
+  assert.notEqual(current.schedule?.version, before.scheduledVersion);
+});
+
+test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences late writes, and unblocks subsequent renewals", async (t) => {
+  const issuer = await controlledOAuthIssuer(t);
+  issuer.setTokenHandler(rotatedTokens);
+  const state = new InMemoryPlatformState();
+  const driver = createTestSecretDriver();
+  const installationId = "ins_" + randomUUID();
+  const namespaceId = "ns_" + randomUUID();
+  const clientId = "ccr_" + randomUUID();
+  const templateId = "ctp_" + randomUUID();
+  const sourceId = "cs_" + randomUUID();
+  const instanceId = randomUUID();
+  const now = new Date().toISOString();
+
+  await state.transact(async (unit) => {
+    await unit.installations.createInstallation({
+      id: installationId,
+      name: "OAuth non-cooperative Box delivery test",
+      createdAt: now,
+    });
+    await unit.installations.selectTokenServiceInstance({
+      id: instanceId,
+      driverId: "occ-token-service",
+      storeIdentity: "test-store",
+    });
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "oauth-non-cooperative-box",
+      status: "ready",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: clientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Controlled OAuth Client",
+      issuer: issuer.issuer,
+      allowedTokenUrls: [issuer.tokenUrl],
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Controlled OAuth Template",
+      createdAt: now,
+      current: {
+        templateId,
+        version: 1,
+        mode: "manual",
+        issuer: issuer.issuer,
+        authorizationUrl: `${issuer.issuer}/authorize`,
+        tokenUrl: issuer.tokenUrl,
+        scopes: ["read"],
+        authorizationParameters: {},
+        destinations: [{ host: "api.example.test", port: 443, path: "/v1", methods: ["GET"] }],
+        configured: true,
+        useSharedCallback: false,
+        createdAt: now,
+      },
+    });
+  });
+
+  const client: OAuthConnectionClient = {
+    registration: {
+      issuer: issuer.issuer,
+      tokenUrl: issuer.tokenUrl,
+      clientId: "test-client",
+      tokenEndpointAuthMethod: "none",
+    },
+    fetchToken: (request) =>
+      issuer.operations.fetchToken({ mode: "manual", tokenUrl: issuer.tokenUrl }, request),
+  };
+
+  const agentA = "agt_" + randomUUID();
+  const revA = "rev_" + randomUUID();
+  const agentB = "agt_" + randomUUID();
+  const revB = "rev_" + randomUUID();
+  const podA = { podName: "box-a-pod", podUid: randomUUID() };
+  const podB = { podName: "box-b-pod", podUid: randomUUID() };
+  const k8sNamespace = "oce-box-test";
+  const secrets = new Map<string, Record<string, unknown>>();
+  let secretVersion = 0;
+
+  const copies = [
+    {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "box-a",
+        namespace: k8sNamespace,
+        labels: {
+          "openclaw.dev/agent": agentA,
+          "openclaw.dev/revision": revA,
+        },
+      },
+      data: {
+        "workload.json": JSON.stringify({
+          stockStaged: { sources: [{ sourceId, rotating: true }] },
+        }),
+      },
+    },
+    {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "box-b",
+        namespace: k8sNamespace,
+        labels: {
+          "openclaw.dev/agent": agentB,
+          "openclaw.dev/revision": revB,
+        },
+      },
+      data: {
+        "workload.json": JSON.stringify({
+          stockStaged: { sources: [{ sourceId, rotating: true }] },
+        }),
+      },
+    },
+  ];
+
+  const k8sClient = {
+    async list() {
+      return { items: copies, metadata: {} };
+    },
+    async read(ref: { metadata?: { name?: string } }) {
+      const found = ref.metadata?.name ? secrets.get(ref.metadata.name) : undefined;
+      if (!found) {
+        throw Object.assign(new Error("not found"), { code: 404 });
+      }
+      return found;
+    },
+    async create(obj: { metadata?: { name?: string }; [key: string]: unknown }) {
+      secretVersion += 1;
+      const stored = {
+        ...obj,
+        metadata: {
+          ...obj.metadata,
+          uid: randomUUID(),
+          resourceVersion: String(secretVersion),
+        },
+      };
+      secrets.set(obj.metadata!.name!, stored);
+      return stored;
+    },
+    async patch(obj: { metadata?: { name?: string }; data?: Record<string, string> }) {
+      const existing = secrets.get(obj.metadata!.name!) as
+        | {
+            metadata: Record<string, unknown>;
+            data?: Record<string, string>;
+            [key: string]: unknown;
+          }
+        | undefined;
+      if (!existing) {
+        throw Object.assign(new Error("not found"), { code: 404 });
+      }
+      secretVersion += 1;
+      const updated = {
+        ...existing,
+        metadata: { ...existing.metadata, resourceVersion: String(secretVersion) },
+        data: obj.data,
+      };
+      secrets.set(obj.metadata!.name!, updated);
+      return updated;
+    },
+  };
+
+  const sandboxStub = {
+    id: "strands-box",
+    implementation: "strands-box",
+    managedNamespace: k8sNamespace,
+    bindMaterialObserver: () => () => true,
+    stagedScope: async () => ({
+      namespace: k8sNamespace,
+      labels: { "openclaw.dev/managed": "true" },
+      client: k8sClient,
+    }),
+    renewalPod: async (_ns: string, copy: { metadata?: { name?: string } }) =>
+      copy.metadata?.name === "box-a" ? podA : podB,
+  } as unknown as StrandsBoxSandboxDriver;
+
+  const proxy = new StrandsBoxCredentialProxyDriver(sandboxStub);
+  const stalledAuthA = Promise.withResolvers<boolean>();
+  let boxAMode: "stall" | "deny" = "stall";
+  proxy.bindRenewalAuthorizer(async (_sourceRef, agentId) => {
+    if (agentId === agentA) {
+      if (boxAMode === "stall") {
+        // Non-cooperative hang: intentionally ignores AbortSignal.
+        return stalledAuthA.promise;
+      }
+      return false;
+    }
+    return true;
+  });
+
+  const deliveredVersion = (secretName: string): string | undefined => {
+    const stored = secrets.get(secretName) as { data?: Record<string, string> } | undefined;
+    const encoded = stored?.data?.["tokens.json"];
+    if (!encoded) {
+      return undefined;
+    }
+    return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")).tokens[sourceId]?.version;
+  };
+
+  let resolveCount = 0;
+  const ref = {
+    kind: "oauth_refresh_token" as const,
+    namespaceId,
+    sourceId,
+    secret: {
+      installationId,
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
+    },
+  };
+
+  const tokens = new OAuthAccountTokens(
+    state,
+    driver,
+    async () => client,
+    undefined,
+    async (notifyRef, version, deliverySignal) => {
+      try {
+        await proxy.notifyCredentialUpdated(
+          {
+            sourceRef: {
+              kind: "credential_source",
+              namespaceId: notifyRef.namespaceId,
+              id: notifyRef.sourceId,
+            },
+            version,
+          },
+          async () => {
+            resolveCount += 1;
+            const resolved = await tokens.resolve(
+              ref,
+              {
+                deadlineAt: new Date(Date.now() + 5_000).toISOString(),
+                minimumValidityMs: 0,
+                signal: deliverySignal,
+              },
+              "delivery",
+            );
+            assert.ok(resolved);
+            return {
+              credential: resolved.accessToken,
+              version: resolved.version,
+              expiresAt: resolved.expiresAt,
+            };
+          },
+          deliverySignal,
+        );
+      } catch {
+        throw new CredentialDeliveryFailedError(false);
+      }
+    },
+    "api",
+    true,
+    40,
+  );
+
+  const source: OAuthCredentialSource = {
+    id: sourceId,
+    namespaceId,
+    name: "Shared OAuth Source",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: instanceId,
+    state: "ready",
+    type: "oauth2-refresh-token",
+    credentialClientId: clientId,
+    connectionTemplateId: templateId,
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "prn_" + randomUUID(),
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+    },
+    createdAt: now,
+  };
+  await tokens.registerSource(
+    ref,
+    source,
+    {
+      requestedScopes: ["read"],
+      grantedScopes: ["read"],
+      refreshToken: randomUUID(),
+      accessToken: "initial-access-token-1234567890",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+    t.signal,
+  );
+  const before = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.ok(before?.scheduledVersion);
+
+  // Renewal 1: Box B receives v1, Box A stalls non-cooperatively and aborts promptly at ~40ms.
+  const startedAt = performance.now();
+  await assert.rejects(tokens.refresh(ref, t.signal), (error: unknown) => {
+    assert.ok(error instanceof CredentialDeliveryFailedError);
+    assert.equal(error.credentialUpdated, true);
+    return true;
+  });
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 5_000, `expected bounded delivery timeout, took ${elapsedMs}ms`);
+
+  const statusAfterV1 = await tokens.status(ref, t.signal);
+  assert.equal(statusAfterV1.state, "ready");
+  const v1 = statusAfterV1.schedule?.version;
+  assert.ok(v1 && v1 !== before.scheduledVersion);
+  assert.equal(deliveredVersion("box-b-refresh"), v1);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
+
+  const custodyAfterV1 = await state.read((view) =>
+    view.oauthCredentials.findTokenCustody(namespaceId, sourceId),
+  );
+  assert.equal(custodyAfterV1?.due, true);
+  assert.equal(custodyAfterV1?.scheduledVersion, before.scheduledVersion);
+
+  // Resolving Box A's stalled authorizer after timeout must remain fenced (no late resolve/write).
+  const resolvesAfterV1 = resolveCount;
+  stalledAuthA.resolve(true);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(resolveCount, resolvesAfterV1);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
+
+  // Renewal 2 is NOT wedged behind Renewal 1: an immediate due retry reuses v1 without re-exchanging,
+  // and once the next renewal lead arrives it rotates to v2 and advances Box B cleanly.
+  boxAMode = "deny";
+  await assert.rejects(tokens.refresh(ref, t.signal, "due"), (error: unknown) => {
+    assert.ok(error instanceof CredentialDeliveryFailedError);
+    assert.equal(error.credentialUpdated, false);
+    return true;
+  });
+  assert.equal(deliveredVersion("box-b-refresh"), v1);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
+
+  const nextRefreshMs = Date.parse(statusAfterV1.schedule!.nextRefreshAt);
+  const clock = t.mock.method(Date, "now", () => nextRefreshMs + 1_000);
+  try {
+    await assert.rejects(tokens.refresh(ref, t.signal, "due"), (error: unknown) => {
+      assert.ok(error instanceof CredentialDeliveryFailedError);
+      assert.equal(error.credentialUpdated, true);
+      return true;
+    });
+  } finally {
+    clock.mock.restore();
+  }
+  const statusAfterV2 = await tokens.status(ref, t.signal);
+  assert.equal(statusAfterV2.state, "ready");
+  const v2 = statusAfterV2.schedule?.version;
+  assert.ok(v2 && v2 !== v1);
+  assert.equal(deliveredVersion("box-b-refresh"), v2);
+  assert.equal(deliveredVersion("box-a-refresh"), undefined);
 });
