@@ -180,6 +180,16 @@ with matching settings. Direct access omits the entire routing block.
    and public requests for private routes.
    Update external registrations. Keep callback delivery disabled because no
    bundled provider accepts public callbacks.
+
+   After withdrawing a private route, verify that the listener no longer
+   forwards new connections to the retired Agent revision. Test only if the
+   destination is still trusted. Use an authorized test client with valid
+   credentials to repeat a previously successful read over a new connection.
+   Keep the service key in its protected store. If a replacement uses the
+   same URL, confirm that the expected Agent revision answered.
+   Separately check whether existing WebSocket connections still reach the
+   retired revision. Record skipped or inconclusive checks as unverified.
+
 4. Reopen only verified destinations. On failure keep ingress closed and use
    [upgrade recovery](production-upgrade-recovery.md) to check the installed
    state and database compatibility. For rollback, restore matching chart,
