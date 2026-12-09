@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-08
-last_updated_session: authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472
+updated: 2026-12-09
+last_updated_session: authoring-run/b59c4237-a62f-46df-922d-c1829589c307
 ---
 
 # Controller Worker Flow
@@ -108,12 +108,17 @@ reauthorizes normally.
 
 ### 3. Recover expired claims and claim one eligible operation
 
-`apps/controller/src/worker.ts:ControllerWorker.run`,
+`apps/controller/src/worker.ts:ControllerWorker.runSerial`,
+`apps/controller/src/worker.ts:ControllerWorker.runDispatcher`,
+`apps/controller/src/worker.ts:ControllerWorker.drainForSweepHold`,
 `packages/occ/src/state/postgres-work-queue.ts:PostgresWorkQueue.claim`
 
-Each pass calls `recoverStale()`. When idle and every five claims,
-`withdrawHarnessExposure` sweeps one active-at-start or failed version with
-five logged attempts.
+At concurrency `1`, `runSerial()` recovers stale claims, sweeps when idle or
+every five claims, and runs one pass at a time. Above `1`, `runDispatcher()`
+recovers stale claims, serializes `queue.claim()` with Namespace/Agent fencing
+and settling exclusions, and runs up to `OCC_WORKER_CONCURRENCY` passes
+(`inFlight`). `drainForSweepHold()` rate-limits sweeps to once per 30 s under
+load, draining passes first.
 
 `FOR UPDATE SKIP LOCKED` protects claims. PostgreSQL commits the claim before processing and attempts `controller_work.claimed` independently. Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds. Lease tokens stay private.
 
@@ -425,14 +430,9 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-09 11:15: Trace single-dispatcher claim slots, startup sweep, monotonic sweep-hold timer, Namespace–Agent fencing, and drained sweep holds. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 6502dabb25)
 - 2026-12-08 20:47: Fail a changed immutable revision snapshot at once. (authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
 - 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
-- 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
-- 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
-- 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)
-- 2026-11-22 10:32: Trace revision finalization through the committed result. (authoring-run/07ab0ce1-dc1f-41fa-99cb-21af375ac8cb - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 10:30: Trace shared Agent Stop and Delete settlement. (authoring-run/e04921d4-0e64-4748-963f-ea2bdbee1215 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
-- 2026-11-22 09:29: Trace Read Committed for scoped deployment. (authoring-run/a23751cb-afdb-4ffa-88ca-2294ad51d576 - db0227da135c6bf5e437038ec1fdbbfcc46ba548)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

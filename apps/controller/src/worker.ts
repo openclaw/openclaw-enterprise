@@ -49,7 +49,11 @@ import {
   failAbandonedSandboxPolicies,
   type SandboxPolicyCompletion,
 } from "./worker/sandbox-policy.ts";
-import { timerDelayMs } from "./worker/timer-settings.ts";
+import {
+  assertSupportedWorkerConcurrency,
+  timerDelayMs,
+  workerConcurrency,
+} from "./worker/timer-settings.ts";
 import { isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
@@ -232,13 +236,17 @@ import {
  * server, so poolers and migrations are unaffected. Size it well above any legitimate query.
  * TCP keepalive only prunes dead idle connections eventually (kernel probe defaults apply).
  */
-export function workerDatabasePoolOptions(timeoutMs: number) {
+export function workerDatabasePoolOptions(timeoutMs: number, concurrency = 1) {
   const timeout = timerDelayMs(timeoutMs, "Worker database timeout");
+  const slots = workerConcurrency(concurrency, "Worker concurrency");
   return {
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
     connectionTimeoutMillis: timeout,
     query_timeout: timeout,
+    // A pass can hold a fence transaction while its heartbeat and a Driver callback each run a
+    // query. Without their own connections, overlapping passes would delay each other's renewal.
+    ...(slots === 1 ? {} : { max: 10 + 3 * (slots - 1) }),
   } as const;
 }
 
@@ -253,9 +261,27 @@ export interface ControllerWorkerOptions {
   readonly computeDriver?: ComputeDriver;
   readonly sandboxDriver?: SandboxDriver;
   readonly pollIntervalMs?: number;
+  /**
+   * How many claimed passes may run at once, each on its own claim; default 1. The queue grants
+   * one live claim for each Agent and for each Namespace's own lifecycle, so passes that overlap
+   * always work for different owners.
+   */
+  readonly concurrency?: number;
   readonly leaseDurationMs?: number;
   readonly maxAttempts?: number;
   readonly convergenceTimeoutMs?: number;
+  /**
+   * Minimum milliseconds between forced multi-slot sweep holds under load; defaults to 30_000 ms
+   * so rapid re-defer loops (such as 1,000 ms provisioning) never trigger continuous holds.
+   */
+  readonly sweepHoldMinIntervalMs?: number;
+  /**
+   * Maximum milliseconds a draining pass's `withClaimHeartbeat` Driver effect may refresh
+   * liveness during a sweep hold before logging `worker.sweep-hold-timeout-warning`—and for an
+   * unsupervised worker (`onProgress` unset), releasing the hold so healthy slots keep dispatching.
+   * Defaults to 1_800_000 ms (`OCC_WORKER_SWEEP_HOLD_TIMEOUT_MS`).
+   */
+  readonly sweepHoldTimeoutMs?: number;
   readonly emit?: (event: Readonly<Record<string, unknown>>) => void;
   readonly onHealthy?: () => Promise<void>;
   /**
@@ -288,10 +314,11 @@ type Outcome = "success" | "pending" | "retry" | "permanent";
 
 // A revision whose runtime is not ready yet is progress, not a failure. Recheck
 // it on a short cadence so earlier transient failures on the same Work do not
-// stretch readiness waits through the queue's exponential retry backoff. The
-// worker is serial and each recheck is a full preparation pass (0.2-1.7 s live),
-// so the cadence grows with the deployment's age, from 500 ms to 5 s at 200 s:
-// a runtime that stays unready for minutes cannot take half the worker (D223).
+// stretch readiness waits through the queue's exponential retry backoff. Each
+// recheck is a full preparation pass (0.2-1.7 s live) that holds a claim slot, the
+// only one of a serial worker, so the cadence grows with the deployment's age, from
+// 500 ms to 5 s at 200 s: a runtime that stays unready for minutes cannot take half
+// a slot (D223).
 const REVISION_READINESS_RECHECK_MS = 500;
 const REVISION_READINESS_RECHECK_MAX_MS = 5_000;
 const REVISION_READINESS_RECHECK_AGE_DIVISOR = 40;
@@ -1449,19 +1476,76 @@ function expectedNamespaceStatus(target: NonNullable<ClaimedWork["namespaceTarge
 
 const MAX_STOPPED_PREDECESSOR_RECORDS = 4_096;
 const MAX_AUDITED_PENDING_LIFECYCLE_RECORDS = 4_096;
+const SWEEP_HOLD_MIN_INTERVAL_MS = 30_000;
+const SWEEP_HOLD_TIMEOUT_MS = 1_800_000;
 
-export class ControllerWorker {
-  private readonly metrics: OccMetrics | undefined;
-  private passOutcome: WorkOutcome = "error";
+/** What one claimed pass has decided so far. Passes can overlap, so each has its own record. */
+interface WorkPass {
+  outcome: WorkOutcome;
   /** The revision this pass asked Compute to prepare, if any. */
-  private preparedThisPass: string | undefined;
+  prepared: string | undefined;
   // Set only for a fresh deployment claim, cleared before its first possible effect.
-  private untouchedCandidate: ClaimedWork | undefined;
+  untouchedCandidate: ClaimedWork | undefined;
   /**
    * The refusal this deployment pass's work still waits to publish: its latest evidence is a
    * REFUSED_CANDIDATE_STOP_PENDING deferral, or a lost claim that kept its refusal.
    */
-  private refusalWait: { readonly idempotencyKey: string; readonly refusal: string } | undefined;
+  refusalWait: { readonly idempotencyKey: string; readonly refusal: string } | undefined;
+  /** Whether this pass deferred its work as AGENT_STOP_YIELDED. */
+  stopYielded: boolean;
+}
+
+function newWorkPass(): WorkPass {
+  return {
+    outcome: "error",
+    prepared: undefined,
+    untouchedCandidate: undefined,
+    refusalWait: undefined,
+    stopYielded: false,
+  };
+}
+
+export class ControllerWorker {
+  private readonly metrics: OccMetrics | undefined;
+  /** The pass each claim slot runs, by async context, so overlapping passes never share one. */
+  private readonly passes = new AsyncLocalStorage<WorkPass>();
+  private get pass(): WorkPass {
+    const pass = this.passes.getStore();
+    if (pass === undefined) {
+      throw new Error("Worker pass state is unavailable outside an active WorkPass.");
+    }
+    return pass;
+  }
+  private get passOutcome(): WorkOutcome {
+    return this.pass.outcome;
+  }
+  private set passOutcome(outcome: WorkOutcome) {
+    this.pass.outcome = outcome;
+  }
+  private get preparedThisPass(): string | undefined {
+    return this.pass.prepared;
+  }
+  private set preparedThisPass(revisionId: string | undefined) {
+    this.pass.prepared = revisionId;
+  }
+  private get untouchedCandidate(): ClaimedWork | undefined {
+    return this.pass.untouchedCandidate;
+  }
+  private set untouchedCandidate(claim: ClaimedWork | undefined) {
+    this.pass.untouchedCandidate = claim;
+  }
+  private get refusalWait(): WorkPass["refusalWait"] {
+    return this.pass.refusalWait;
+  }
+  private set refusalWait(wait: WorkPass["refusalWait"]) {
+    this.pass.refusalWait = wait;
+  }
+  private get stopYieldedThisPass(): boolean {
+    return this.pass.stopYielded;
+  }
+  private set stopYieldedThisPass(yielded: boolean) {
+    this.pass.stopYielded = yielded;
+  }
   private readonly state: PostgresPlatformState;
   private readonly driverConfigurations: readonly DriverConfigurationRegistration[];
   private readonly configurations = new DriverConfigurationRegistry();
@@ -1498,13 +1582,35 @@ export class ControllerWorker {
   private readonly backendMap: ReadonlyMap<string, BackendDefinition>;
   private readonly requireComputePreflight: boolean;
   private readonly pollIntervalMs: number;
+  private readonly concurrency: number;
   private readonly leaseDurationMs: number;
   private readonly maxAttempts: number;
   private readonly convergenceTimeoutMs: number;
+  private readonly sweepHoldMinIntervalMs: number;
+  private readonly sweepHoldTimeoutMs: number;
   private readonly maintenanceIntervalMs: number | undefined;
   private readonly harnessExposureSweep: HarnessExposureSweep;
-  private claimedLastPass = false;
+  /** Dispatched passes currently running above concurrency 1. */
+  private readonly inFlight = new Set<Promise<void>>();
+  /** Claimed passes since the last sweep step at default concurrency 1 (finding 1695). */
   private claimedPassesSinceSweep = 0;
+  /** Timestamp of the last maintenance sweep step (or worker start), rate-limiting holds. */
+  private lastSweepAt = 0;
+  /** Monotonic timestamp (`performance.now()`) when the active sweep hold began, or undefined outside a hold. */
+  private sweepHoldStartedAt: number | undefined;
+  /** Passes still in flight when an unsupervised sweep hold timed out; holds stay paused until they exit. */
+  private readonly sweepHoldSkippedFor = new Set<Promise<void>>();
+  private get sweepHoldActive(): boolean {
+    return this.sweepHoldStartedAt !== undefined;
+  }
+  /** Wakes the dispatcher when a dispatched pass finishes or shutdown begins. */
+  private slotSettled: (() => void) | undefined;
+  /** Active or post-lease-loss settling passes in this worker, by owner, until finally settles. */
+  private readonly settlingAgentCounts = new Map<string, number>();
+  private readonly settlingNamespaceLifecycleCounts = new Map<string, number>();
+  private readonly settlingNamespaceNullAgentCounts = new Map<string, number>();
+  private readonly settlingNamespaceAgentCounts = new Map<string, number>();
+  private readonly settlingProvisioningWorkIds = new Set<string>();
   private readonly nativeRepositorySender: NativeRepositorySender | undefined;
   private readonly repositoryPolicy: RepositoryPolicyDriver | undefined;
   private readonly repositoryAdmission: InstallationRuntimeDrivers["repositoryAdmission"];
@@ -1558,8 +1664,6 @@ export class ControllerWorker {
   private readonly auditedPendingLifecycle = new Map<string, string>();
   /** Work whose latest pass yielded its stop during a Gateway drain (findings 1093, 1094). */
   private readonly stopYields = new StopYields();
-  /** Whether this pass deferred its work as AGENT_STOP_YIELDED. */
-  private stopYieldedThisPass = false;
   /** Each claim's work creation instant on this process's monotonic clock; see `workAgeMs`. */
   private readonly workOrigins = new WeakMap<ClaimedWork, number>();
 
@@ -1570,11 +1674,21 @@ export class ControllerWorker {
       throw new Error("The controller worker mode must be development or production.");
     }
     this.pollIntervalMs = timerDelayMs(options.pollIntervalMs ?? 250, "Worker poll interval");
+    this.concurrency = workerConcurrency(options.concurrency ?? 1, "Worker concurrency");
+    assertSupportedWorkerConcurrency(this.mode, this.concurrency);
     this.leaseDurationMs = timerDelayMs(options.leaseDurationMs ?? 5_000, "Worker claim lease");
     this.maxAttempts = positiveInteger(options.maxAttempts ?? 5, "Maximum worker attempts");
     this.convergenceTimeoutMs = positiveInteger(
       options.convergenceTimeoutMs ?? 900_000,
       "Worker convergence timeout",
+    );
+    this.sweepHoldMinIntervalMs = timerDelayMs(
+      options.sweepHoldMinIntervalMs ?? SWEEP_HOLD_MIN_INTERVAL_MS,
+      "Worker sweep-hold minimum interval",
+    );
+    this.sweepHoldTimeoutMs = timerDelayMs(
+      options.sweepHoldTimeoutMs ?? SWEEP_HOLD_TIMEOUT_MS,
+      "Worker sweep-hold timeout",
     );
     const drivers = options.drivers;
     this.driverConfigurations = installationDriverConfigurations(drivers?.installation);
@@ -1878,8 +1992,19 @@ export class ControllerWorker {
       event: "worker.started",
       computeDriverId: this.compute.id,
       ...(this.sandbox === undefined ? {} : { sandboxDriverId: this.sandbox.id }),
+      ...(this.concurrency === 1 ? {} : { concurrency: this.concurrency }),
     });
-    this.loop = this.run();
+    if (this.concurrency > 1) {
+      // TODO(RFC-20261208-worker-claim-slots): Remove this experimental warning in step 3 once
+      // bundled Drivers pass AC-9 concurrency qualification.
+      this.emit({
+        event: "worker.experimental-concurrency-warning",
+        concurrency: this.concurrency,
+        computeDriverId: this.compute.id,
+      });
+    }
+    this.lastSweepAt = performance.now();
+    this.loop = this.concurrency === 1 ? this.runSerial() : this.runDispatcher();
     this.authenticationStateCleanup = this.expireAuthenticationStates(provisioning);
   }
 
@@ -1892,6 +2017,7 @@ export class ControllerWorker {
     if (!this.stopping) {
       this.stopping = true;
       this.abort.abort();
+      this.notifySlotSettled();
     }
     await Promise.all([this.loop, this.authenticationStateCleanup]);
     // A claim's heartbeat starts health checks that the loop does not await.
@@ -1908,127 +2034,311 @@ export class ControllerWorker {
     this.emit({ event: "worker.stopped" });
   }
 
-  private async run(): Promise<void> {
+  private notifySlotSettled(): void {
+    const wake = this.slotSettled;
+    this.slotSettled = undefined;
+    wake?.();
+  }
+
+  private waitForSlotChange(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (this.stopping) {
+        resolve();
+        return;
+      }
+      this.slotSettled = resolve;
+    });
+  }
+
+  private async waitForPollOrSlotSettled(): Promise<void> {
+    if (this.inFlight.size === 0) {
+      try {
+        await delay(this.pollIntervalMs, undefined, { signal: this.abort.signal });
+      } catch (error) {
+        if (!this.stopping) {
+          throw error;
+        }
+      }
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      if (this.stopping) {
+        resolve();
+        return;
+      }
+      const finish = () => {
+        clearTimeout(timer);
+        if (this.slotSettled === finish) {
+          this.slotSettled = undefined;
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, this.pollIntervalMs);
+      timer.unref();
+      this.slotSettled = finish;
+    });
+  }
+
+  private async runSweepStep(): Promise<void> {
+    this.claimedPassesSinceSweep = 0;
+    try {
+      await this.harnessExposureSweep.step();
+      await this.sweepConnectionRevocation();
+      if (Date.now() >= this.nextClientCleanup) {
+        this.nextClientCleanup = Date.now() + 30_000;
+        const warnings = await this.provisioningController?.cleanupCredentialClients();
+        for (const warning of warnings ?? []) {
+          this.emit({ event: "worker.credential-client-cleanup.warning", ...warning });
+        }
+      }
+    } finally {
+      this.lastSweepAt = performance.now();
+    }
+  }
+
+  private async drainForSweepHold(): Promise<boolean> {
+    const startedAt = performance.now();
+    this.sweepHoldStartedAt = startedAt;
+    let warnedTimeout = false;
+    try {
+      const deadlineAt = startedAt + this.sweepHoldTimeoutMs;
+      while (!this.stopping && this.inFlight.size > 0) {
+        const remainingMs = deadlineAt - performance.now();
+        if (remainingMs <= 0) {
+          if (this.onProgress === undefined) {
+            for (const task of this.inFlight) {
+              this.sweepHoldSkippedFor.add(task);
+            }
+            this.lastSweepAt = performance.now();
+            this.emit({ event: "worker.sweep-hold-timeout-warning" });
+            return false;
+          }
+          if (!warnedTimeout) {
+            warnedTimeout = true;
+            this.emit({ event: "worker.sweep-hold-timeout-warning" });
+          }
+          await this.waitForSlotChange();
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            clearTimeout(timer);
+            if (this.slotSettled === finish) {
+              this.slotSettled = undefined;
+            }
+            resolve();
+          };
+          const timer = setTimeout(finish, remainingMs);
+          timer.unref();
+          this.slotSettled = finish;
+        });
+      }
+      return !this.stopping;
+    } finally {
+      if (this.stopping || this.inFlight.size > 0) {
+        this.sweepHoldStartedAt = undefined;
+      }
+    }
+  }
+
+  private incrementCount(map: Map<string, number>, key: string): void {
+    map.set(key, (map.get(key) ?? 0) + 1);
+  }
+
+  private decrementCount(map: Map<string, number>, key: string): void {
+    const remaining = (map.get(key) ?? 0) - 1;
+    if (remaining <= 0) {
+      map.delete(key);
+    } else {
+      map.set(key, remaining);
+    }
+  }
+
+  private beginSettlingPass(claim: ClaimedWork): void {
+    if (claim.agentId !== undefined) {
+      this.incrementCount(this.settlingAgentCounts, claim.agentId);
+      this.incrementCount(this.settlingNamespaceAgentCounts, claim.namespaceId);
+    } else {
+      this.incrementCount(this.settlingNamespaceNullAgentCounts, claim.namespaceId);
+      if (claim.namespaceTarget !== undefined) {
+        this.incrementCount(this.settlingNamespaceLifecycleCounts, claim.namespaceId);
+      }
+      if (claim.kind === "provisioning") {
+        this.settlingProvisioningWorkIds.add(claim.idempotencyKey);
+      }
+    }
+  }
+
+  private endSettlingPass(claim: ClaimedWork): void {
+    if (claim.agentId !== undefined) {
+      this.decrementCount(this.settlingAgentCounts, claim.agentId);
+      this.decrementCount(this.settlingNamespaceAgentCounts, claim.namespaceId);
+    } else {
+      this.decrementCount(this.settlingNamespaceNullAgentCounts, claim.namespaceId);
+      if (claim.namespaceTarget !== undefined) {
+        this.decrementCount(this.settlingNamespaceLifecycleCounts, claim.namespaceId);
+      }
+      if (claim.kind === "provisioning") {
+        this.settlingProvisioningWorkIds.delete(claim.idempotencyKey);
+      }
+    }
+  }
+
+  private claimFencingOptions() {
+    return {
+      fenceNamespaceLifecycle: true as const,
+      ...(this.settlingAgentCounts.size > 0
+        ? { excludeAgentIds: [...this.settlingAgentCounts.keys()] }
+        : {}),
+      ...(this.settlingNamespaceLifecycleCounts.size > 0
+        ? { excludeNamespaceIds: [...this.settlingNamespaceLifecycleCounts.keys()] }
+        : {}),
+      ...(this.settlingNamespaceNullAgentCounts.size > 0
+        ? { excludeNamespaceNullAgentIds: [...this.settlingNamespaceNullAgentCounts.keys()] }
+        : {}),
+      ...(this.settlingNamespaceAgentCounts.size > 0
+        ? { excludeNamespaceLifecycleIds: [...this.settlingNamespaceAgentCounts.keys()] }
+        : {}),
+      ...(this.settlingProvisioningWorkIds.size > 0
+        ? { excludeProvisioningWorkIds: [...this.settlingProvisioningWorkIds] }
+        : {}),
+    };
+  }
+
+  private async recoverStaleClaims(): Promise<void> {
+    const recovery = await this.state.transactWithQueue(
+      async (unit, queue) => {
+        const recovered = await queue.recoverStale();
+        await failAbandonedSandboxPolicies(unit, this.installation!.id, recovered.failed);
+        return recovered;
+      },
+      this.revisionQueueOptions(undefined, this.queueOptions.stagedRetirementDriver !== undefined),
+    );
+    await this.scheduleRecoveredCredentialWithdrawals(recovery.failed);
+  }
+
+  private async runClaimedPass(claim: ClaimedWork): Promise<boolean> {
+    this.claimedPassesSinceSweep += 1;
+    this.workOrigins.set(claim, performance.now() - claim.ageMs);
+    const started = process.hrtime.bigint();
+    const pass = newWorkPass();
+    try {
+      await this.passes.run(pass, () => this.process(claim));
+    } catch (error) {
+      pass.outcome = error instanceof WorkClaimLostError ? "claim_lost" : "error";
+      this.reportPassError(error, claim);
+      return false;
+    } finally {
+      if (this.concurrency > 1) {
+        this.endSettlingPass(claim);
+      }
+      if (!pass.stopYielded) {
+        this.stopYields.settled(claim.idempotencyKey);
+      }
+      let kind: WorkKind = "namespace_ensure";
+      if (claim.kind === "provisioning") {
+        kind = "agent_provisioning";
+      } else if (claim.agentTarget === "sandbox_policy") {
+        kind = "agent_sandbox_policy";
+      } else if (claim.agentTarget === "deleted") {
+        kind = "agent_delete";
+      } else if (claim.agentTarget === "stopped") {
+        kind = "agent_stop";
+      } else if (isCredentialWithdrawalWork(claim)) {
+        kind = "agent_credential_withdrawal";
+      } else if (claim.revisionId !== undefined) {
+        kind = "agent_revision";
+      } else if (claim.namespaceTarget === "deleted") {
+        kind = "namespace_delete";
+      }
+      this.metrics?.observeWork(
+        kind,
+        pass.outcome,
+        Number(process.hrtime.bigint() - started) / 1e9,
+      );
+    }
+    await this.health(true);
+    return true;
+  }
+
+  private reportPassError(error: unknown, claimed: ClaimedWork | undefined): void {
+    if (error instanceof WorkClaimLostError && this.stopping) {
+      // A graceful shutdown aborted the pass in flight. That is no failure: the work keeps
+      // its claim until the lease expires, then another worker resumes it (finding 1040).
+      this.emit({
+        event: "worker.pass-interrupted",
+        ...(claimed === undefined ? {} : workLogFields(claimed)),
+        cause: "WorkerStopping",
+      });
+    } else {
+      this.emit({
+        event: "worker.error",
+        code: workerPassErrorCode(error),
+        ...(error instanceof ClaimLeaseLostError
+          ? {
+              ...(claimed === undefined ? {} : workLogFields(claimed)),
+              cause: error.lossCause,
+            }
+          : {}),
+      });
+    }
+  }
+
+  private async deferClaimOnStop(claim: ClaimedWork): Promise<void> {
+    // Shutdown raced the claim. No work has started, so return its attempt without
+    // replacing earlier reconciliation evidence. Cleanup at the cap may not have
+    // spent an attempt and cannot exhaust its retries; leave that claim to recovery.
+    if (!isRepositoryCleanupWork(claim) || claim.attemptCount < this.maxAttempts) {
+      await this.queue.defer(
+        claim,
+        { code: "WORKER_STOPPING" },
+        { delayMs: 1, recordEvidence: false },
+      );
+    }
+  }
+
+  /**
+   * Serial loop used at default concurrency 1 (unchanged scheduling, sweeps, and queries).
+   * TODO(RFC-20261208-worker-claim-slots): Re-evaluate retiring this serial path in step 3 after
+   * verifying dispatcher-at-1 equivalence against AC-1 (AC-9).
+   */
+  private async runSerial(): Promise<void> {
+    let claimedLastPass = false;
     while (!this.stopping) {
       // Every pass starts here, including back-to-back claims that skip the idle delay.
       this.progress();
       let claimed: ClaimedWork | undefined;
       try {
-        const recovery = await this.state.transactWithQueue(
-          async (unit, queue) => {
-            const recovered = await queue.recoverStale();
-            await failAbandonedSandboxPolicies(unit, this.installation!.id, recovered.failed);
-            return recovered;
-          },
-          this.revisionQueueOptions(
-            undefined,
-            this.queueOptions.stagedRetirementDriver !== undefined,
-          ),
-        );
-        await this.scheduleRecoveredCredentialWithdrawals(recovery.failed);
+        await this.recoverStaleClaims();
         // A sweep step asks the Sandbox gateway, up to its deadline: it runs on passes that
         // follow an empty claim, so queued work is not delayed by a gateway that does not
         // answer, and once per HARNESS_EXPOSURE_SWEEP_CLAIMED_PASSES claimed passes in a row,
         // so a saturated queue still gets one step (finding 1695).
         if (
-          !this.claimedLastPass ||
+          !claimedLastPass ||
           this.claimedPassesSinceSweep >= HARNESS_EXPOSURE_SWEEP_CLAIMED_PASSES
         ) {
-          this.claimedPassesSinceSweep = 0;
-          await this.harnessExposureSweep.step();
-          await this.sweepConnectionRevocation();
-          if (Date.now() >= this.nextClientCleanup) {
-            this.nextClientCleanup = Date.now() + 30_000;
-            const warnings = await this.provisioningController?.cleanupCredentialClients();
-            for (const warning of warnings ?? []) {
-              this.emit({ event: "worker.credential-client-cleanup.warning", ...warning });
-            }
-          }
+          await this.runSweepStep();
         }
         if (this.stopping) {
           break;
         }
         const claim = await this.queue.claim();
-        this.claimedLastPass = claim !== undefined;
+        claimedLastPass = claim !== undefined;
         if (claim !== undefined) {
           claimed = claim;
           if (this.stopping) {
-            // Shutdown raced the claim. No work has started, so return its attempt without
-            // replacing earlier reconciliation evidence. Cleanup at the cap may not have
-            // spent an attempt and cannot exhaust its retries; leave that claim to recovery.
-            if (!isRepositoryCleanupWork(claim) || claim.attemptCount < this.maxAttempts) {
-              await this.queue.defer(
-                claim,
-                { code: "WORKER_STOPPING" },
-                { delayMs: 1, recordEvidence: false },
-              );
-            }
+            await this.deferClaimOnStop(claim);
             break;
           }
-          this.claimedPassesSinceSweep += 1;
-          this.workOrigins.set(claim, performance.now() - claim.ageMs);
-          const started = process.hrtime.bigint();
-          this.passOutcome = "error";
-          this.preparedThisPass = undefined;
-          this.untouchedCandidate = undefined;
-          this.refusalWait = undefined;
-          this.stopYieldedThisPass = false;
-          try {
-            await this.process(claim);
-          } catch (error) {
-            this.passOutcome = error instanceof WorkClaimLostError ? "claim_lost" : "error";
-            throw error;
-          } finally {
-            if (!this.stopYieldedThisPass) {
-              this.stopYields.settled(claim.idempotencyKey);
-            }
-            let kind: WorkKind = "namespace_ensure";
-            if (claim.kind === "provisioning") {
-              kind = "agent_provisioning";
-            } else if (claim.agentTarget === "sandbox_policy") {
-              kind = "agent_sandbox_policy";
-            } else if (claim.agentTarget === "deleted") {
-              kind = "agent_delete";
-            } else if (claim.agentTarget === "stopped") {
-              kind = "agent_stop";
-            } else if (isCredentialWithdrawalWork(claim)) {
-              kind = "agent_credential_withdrawal";
-            } else if (claim.revisionId !== undefined) {
-              kind = "agent_revision";
-            } else if (claim.namespaceTarget === "deleted") {
-              kind = "namespace_delete";
-            }
-            this.metrics?.observeWork(
-              kind,
-              this.passOutcome,
-              Number(process.hrtime.bigint() - started) / 1e9,
-            );
+          if (await this.runClaimedPass(claim)) {
+            continue;
           }
-          await this.health(true);
-          continue;
-        }
-        await this.health(false);
-      } catch (error) {
-        if (error instanceof WorkClaimLostError && this.stopping) {
-          // A graceful shutdown aborted the pass in flight. That is no failure: the work keeps
-          // its claim until the lease expires, then another worker resumes it (finding 1040).
-          this.emit({
-            event: "worker.pass-interrupted",
-            ...(claimed === undefined ? {} : workLogFields(claimed)),
-            cause: "WorkerStopping",
-          });
         } else {
-          this.emit({
-            event: "worker.error",
-            code: workerPassErrorCode(error),
-            ...(error instanceof ClaimLeaseLostError
-              ? {
-                  ...(claimed === undefined ? {} : workLogFields(claimed)),
-                  cause: error.lossCause,
-                }
-              : {}),
-          });
+          await this.health(false);
         }
+      } catch (error) {
+        this.reportPassError(error, claimed);
       }
       try {
         await delay(this.pollIntervalMs, undefined, { signal: this.abort.signal });
@@ -2037,6 +2347,109 @@ export class ControllerWorker {
           throw error;
         }
       }
+    }
+  }
+
+  /**
+   * Single dispatcher loop used above concurrency 1: recovers stale claims, runs rate-limited
+   * maintenance sweeps while drained, and dispatches claimed passes into up to `concurrency`
+   * concurrent in-flight slots without blocking inside Driver calls.
+   */
+  private async runDispatcher(): Promise<void> {
+    let claimedLastPass = false;
+    let failedPassPaceUntil = 0;
+    try {
+      while (!this.stopping) {
+        // Every dispatcher cycle starts here, including back-to-back claims that skip the idle delay.
+        this.progress();
+        let claimed: ClaimedWork | undefined;
+        try {
+          await this.recoverStaleClaims();
+          if (this.stopping) {
+            break;
+          }
+          const sweepHoldDue =
+            this.sweepHoldSkippedFor.size === 0 &&
+            performance.now() - this.lastSweepAt >= this.sweepHoldMinIntervalMs;
+          if (!claimedLastPass && this.inFlight.size === 0) {
+            await this.runSweepStep();
+          } else if (sweepHoldDue) {
+            if (await this.drainForSweepHold()) {
+              try {
+                if (!this.stopping) {
+                  await this.runSweepStep();
+                }
+              } finally {
+                this.sweepHoldStartedAt = undefined;
+              }
+            }
+          }
+          if (this.stopping) {
+            break;
+          }
+          if (this.inFlight.size >= this.concurrency) {
+            await this.waitForPollOrSlotSettled();
+            continue;
+          }
+          const failurePaceRemainingMs = failedPassPaceUntil - performance.now();
+          if (failurePaceRemainingMs > 0) {
+            try {
+              await delay(Math.ceil(failurePaceRemainingMs), undefined, {
+                signal: this.abort.signal,
+              });
+            } catch (error) {
+              if (!this.stopping) {
+                throw error;
+              }
+            }
+            continue;
+          }
+          const claim = await this.queue.claim(this.claimFencingOptions());
+          claimedLastPass = claim !== undefined;
+          if (claim !== undefined) {
+            claimed = claim;
+            if (this.stopping) {
+              await this.deferClaimOnStop(claim);
+              break;
+            }
+            this.beginSettlingPass(claim);
+            claimed = undefined;
+            const task = this.runClaimedPass(claim)
+              .then((succeeded) => {
+                if (!succeeded && !this.stopping) {
+                  failedPassPaceUntil = Math.max(
+                    failedPassPaceUntil,
+                    performance.now() + this.pollIntervalMs,
+                  );
+                }
+              })
+              .catch((error) => {
+                if (!this.stopping) {
+                  failedPassPaceUntil = Math.max(
+                    failedPassPaceUntil,
+                    performance.now() + this.pollIntervalMs,
+                  );
+                }
+                this.reportPassError(error, claim);
+              })
+              .finally(() => {
+                this.inFlight.delete(task);
+                this.sweepHoldSkippedFor.delete(task);
+                this.notifySlotSettled();
+              });
+            this.inFlight.add(task);
+            continue;
+          }
+          await this.health(false);
+        } catch (error) {
+          this.reportPassError(error, claimed);
+        }
+        await this.waitForPollOrSlotSettled();
+      }
+    } finally {
+      this.sweepHoldStartedAt = undefined;
+      this.sweepHoldSkippedFor.clear();
+      await Promise.allSettled([...this.inFlight]);
     }
   }
 
@@ -2054,6 +2467,24 @@ export class ControllerWorker {
       throw new Error(`The worker has no claim time for work ${claim.idempotencyKey}.`);
     }
     return Math.max(0, performance.now() - origin);
+  }
+
+  /**
+   * Whether a claim heartbeat renewal may refresh worker liveness (`onProgress`).
+   * At concurrency 1, every renewal refreshes liveness. Above 1, the dispatcher refreshes liveness
+   * outside holds (including timed wake-ups when all slots are busy); during a sweep hold,
+   * draining pass heartbeats refresh liveness only while elapsed time from hold start stays within
+   * `sweepHoldTimeoutMs` so healthy slow passes drain without false restarts while any hung pass
+   * still expires liveness.
+   */
+  private canRefreshLivenessFromHeartbeat(): boolean {
+    if (this.concurrency === 1) {
+      return true;
+    }
+    return (
+      this.sweepHoldStartedAt !== undefined &&
+      performance.now() - this.sweepHoldStartedAt <= this.sweepHoldTimeoutMs
+    );
   }
 
   /** Report loop progress without ever delaying the loop; see `onProgress`. */
@@ -7777,7 +8208,9 @@ export class ControllerWorker {
     if (!confirmLease(firstRenewal)) {
       throw new ClaimLeaseLostError("CLAIM_RENEWAL_LATE");
     }
-    this.progress();
+    if (this.canRefreshLivenessFromHeartbeat()) {
+      this.progress();
+    }
     let pending = Promise.resolve();
     this.abort.signal.addEventListener("abort", stopping, { once: true });
     if (this.abort.signal.aborted) {
@@ -7794,7 +8227,9 @@ export class ControllerWorker {
               abandon("CLAIM_RENEWAL_LATE");
               return;
             }
-            this.progress();
+            if (this.canRefreshLivenessFromHeartbeat()) {
+              this.progress();
+            }
             void this.health(false);
           }
         });
@@ -7810,8 +8245,10 @@ export class ControllerWorker {
     void this.health(false);
     let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
-      // The worker is serial: Compute may end an optional in-pass wait early
-      // when other Work could be claimed, instead of holding it back (D221).
+      // Compute may end an optional in-pass wait early when other Work could be claimed and
+      // every claim slot is busy, instead of holding that Work back (D221). A free slot claims due
+      // Work itself, so with one free the wait runs to its own end unless a sweep hold is active
+      // or a due Namespace lifecycle row waits on this Agent's Namespace.
       // Stops whose latest pass yielded during a Gateway drain are not due Work for a draining
       // stop, so draining stops do not take turns. Other waits skip a stopped Agent's or a
       // superseded version's own yielded stop, whose next pass just rechecks its drain; a
@@ -7819,7 +8256,26 @@ export class ControllerWorker {
       // run to its own end (findings 1093, 1090, 1108).
       const value = await withComputeAbortSignal(operation.signal, () =>
         withComputeWorkWaiting(
-          (wait) => this.queue.claimableWorkWaiting({ except: this.stopYields.waiting(wait) }),
+          async (wait) => {
+            if (this.concurrency > 1) {
+              if (this.sweepHoldActive) {
+                return true;
+              }
+              if (
+                claim.agentId !== undefined &&
+                (await this.queue.dueNamespaceLifecycleWaiting(claim.namespaceId))
+              ) {
+                return true;
+              }
+              if (this.inFlight.size < this.concurrency) {
+                return false;
+              }
+            }
+            return this.queue.claimableWorkWaiting({
+              except: this.stopYields.waiting(wait),
+              ...(this.concurrency > 1 ? this.claimFencingOptions() : {}),
+            });
+          },
           () => effect(operation.signal),
         ),
       );

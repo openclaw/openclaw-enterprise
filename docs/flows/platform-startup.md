@@ -229,7 +229,8 @@ workload is admitted or started merely because the worker boots.
 
 ### 5. Hand off to request serving and durable queue processing
 
-`apps/controller/src/worker.ts:ControllerWorker.run`
+`apps/controller/src/worker.ts:ControllerWorker.runSerial`,
+`apps/controller/src/worker.ts:ControllerWorker.runDispatcher`
 
 The API registers shutdown callbacks, binds its listener, and emits `listening`.
 The worker registers its own shutdown callbacks, starts polling, recovers stale

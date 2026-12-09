@@ -350,7 +350,8 @@ export function createWorkerRevisionFixtures(
       return pool;
     }
     const observerPool = createPool(8);
-    const createWorkerPool = () => createPool(1);
+    /** @param {number} [max] More than one, so the passes of several claim lanes do not queue. */
+    const createWorkerPool = (max = 1) => createPool(max);
     let workerPool = createWorkerPool();
     const state = new PostgresPlatformState(observerPool);
     repoDriver?.bindReceiptState?.(state);
@@ -642,7 +643,11 @@ export function createWorkerRevisionFixtures(
      * @param {ComputeDriver} computeDriver
      * @param {{
      *   emit?: ControllerWorkerOptions["emit"],
+     *   concurrency?: number,
+     *   pollIntervalMs?: number,
      *   convergenceTimeoutMs?: number | undefined,
+     *   sweepHoldMinIntervalMs?: number | undefined,
+     *   sweepHoldTimeoutMs?: number | undefined,
      *   providers?: Parameters<typeof createBackendWorkerDrivers>[1],
      *   pool?: Pool,
      *   transformDrivers?: (drivers: RuntimeDrivers) => object | undefined,
@@ -655,7 +660,11 @@ export function createWorkerRevisionFixtures(
         emit = /** @type {NonNullable<Parameters<typeof createControllerWorker>[0]["emit"]>} */ (
           () => {}
         ),
+        concurrency,
+        pollIntervalMs = 15,
         convergenceTimeoutMs,
+        sweepHoldMinIntervalMs,
+        sweepHoldTimeoutMs,
         providers,
         pool = workerPool,
         transformDrivers = (drivers) => drivers,
@@ -675,14 +684,17 @@ export function createWorkerRevisionFixtures(
       worker = createControllerWorker({
         metrics,
         pool,
-        pollIntervalMs: 15,
+        pollIntervalMs,
         leaseDurationMs,
         maxAttempts,
         onHealthy,
         ...(healthClock === undefined ? {} : { healthClock }),
         onProgress,
         ...(drivers === undefined ? { computeDriver } : { drivers }),
+        ...(concurrency === undefined ? {} : { concurrency }),
         ...(convergenceTimeoutMs === undefined ? {} : { convergenceTimeoutMs }),
+        ...(sweepHoldMinIntervalMs === undefined ? {} : { sweepHoldMinIntervalMs }),
+        ...(sweepHoldTimeoutMs === undefined ? {} : { sweepHoldTimeoutMs }),
         ...(repositoryGitMaterial === undefined ? {} : { repositoryGitMaterial }),
         emit,
       });

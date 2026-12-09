@@ -73,7 +73,27 @@ export interface AgentDeletionResultRow {
   readonly audit_disposition: string | null;
 }
 
-export interface ClaimRequest {
+export interface ClaimFencingOptions {
+  /**
+   * When true (multi-slot worker), keep Namespace lifecycle rows (`namespace_target IS NOT NULL`)
+   * mutually exclusive with Agent rows (`agent_id IS NOT NULL`) in the same Namespace (with
+   * waiting-Namespace anti-starvation), and keep provisioning rows (`work_kind = 'provisioning'`)
+   * mutually exclusive with their own Agent (`occ.agent_provisioning_work.agent_id`).
+   */
+  readonly fenceNamespaceLifecycle?: boolean;
+  /** Agents with an active or settling pass in this worker process. */
+  readonly excludeAgentIds?: readonly string[];
+  /** Namespaces with an active or settling Namespace lifecycle pass in this worker process. */
+  readonly excludeNamespaceIds?: readonly string[];
+  /** Namespaces with an active or settling `agent_id IS NULL` pass in this worker process. */
+  readonly excludeNamespaceNullAgentIds?: readonly string[];
+  /** Namespaces with an active or settling Agent pass in this worker process. */
+  readonly excludeNamespaceLifecycleIds?: readonly string[];
+  /** Provisioning work IDs with an active or settling pass in this worker process. */
+  readonly excludeProvisioningWorkIds?: readonly string[];
+}
+
+export interface ClaimRequest extends ClaimFencingOptions {
   readonly claimToken?: string;
   /** Assign an audit correlation identity to the claim. */
   readonly recordAudit?: boolean;
@@ -1142,20 +1162,124 @@ export class PostgresWorkQueue {
     return asWork(existing.rows[0]);
   }
 
+  private appendClaimFencingPredicates(
+    input: ClaimFencingOptions,
+    parameters: unknown[],
+    maxAttemptsParameter: string,
+  ): string[] {
+    const extraPredicates: string[] = [];
+    if (input.fenceNamespaceLifecycle === true) {
+      extraPredicates.push(`AND NOT EXISTS (
+        SELECT 1
+        FROM occ.controller_work AS in_flight
+        WHERE in_flight.state = 'claimed'
+          AND in_flight.namespace_id = work.namespace_id
+          AND (
+            (in_flight.namespace_target IS NOT NULL AND work.agent_id IS NOT NULL)
+            OR (in_flight.agent_id IS NOT NULL AND work.namespace_target IS NOT NULL)
+            OR (in_flight.work_kind = 'provisioning' AND work.agent_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                FROM occ.agent_provisioning_work AS prov
+                WHERE prov.work_id = in_flight.idempotency_key
+                  AND prov.agent_id = work.agent_id
+              ))
+            OR (in_flight.agent_id IS NOT NULL AND work.work_kind = 'provisioning'
+              AND EXISTS (
+                SELECT 1
+                FROM occ.agent_provisioning_work AS prov
+                WHERE prov.work_id = work.idempotency_key
+                  AND prov.agent_id = in_flight.agent_id
+              ))
+          )
+      )`);
+      extraPredicates.push(`AND (
+        work.agent_id IS NULL
+        OR NOT EXISTS (
+          SELECT 1
+          FROM occ.controller_work AS waiting_ns
+          WHERE ${this.dueNamespaceLifecyclePredicate("waiting_ns", maxAttemptsParameter)}
+            AND waiting_ns.namespace_id = work.namespace_id
+        )
+      )`);
+    }
+    if (input.excludeAgentIds !== undefined && input.excludeAgentIds.length > 0) {
+      parameters.push([...input.excludeAgentIds]);
+      extraPredicates.push(
+        `AND (work.agent_id IS NULL OR work.agent_id <> ALL($${parameters.length}::text[]))`,
+      );
+      extraPredicates.push(`AND (
+        work.work_kind <> 'provisioning'
+        OR NOT EXISTS (
+          SELECT 1
+          FROM occ.agent_provisioning_work AS prov
+          WHERE prov.work_id = work.idempotency_key
+            AND prov.agent_id = ANY($${parameters.length}::text[])
+        )
+      )`);
+    }
+    if (input.excludeNamespaceIds !== undefined && input.excludeNamespaceIds.length > 0) {
+      parameters.push([...input.excludeNamespaceIds]);
+      extraPredicates.push(`AND work.namespace_id <> ALL($${parameters.length}::text[])`);
+    }
+    if (
+      input.excludeNamespaceNullAgentIds !== undefined &&
+      input.excludeNamespaceNullAgentIds.length > 0
+    ) {
+      parameters.push([...input.excludeNamespaceNullAgentIds]);
+      extraPredicates.push(
+        `AND (work.agent_id IS NOT NULL OR work.namespace_id <> ALL($${parameters.length}::text[]))`,
+      );
+    }
+    if (
+      input.excludeNamespaceLifecycleIds !== undefined &&
+      input.excludeNamespaceLifecycleIds.length > 0
+    ) {
+      parameters.push([...input.excludeNamespaceLifecycleIds]);
+      extraPredicates.push(
+        `AND (work.namespace_target IS NULL OR work.namespace_id <> ALL($${parameters.length}::text[]))`,
+      );
+    }
+    if (
+      input.excludeProvisioningWorkIds !== undefined &&
+      input.excludeProvisioningWorkIds.length > 0
+    ) {
+      parameters.push([...input.excludeProvisioningWorkIds]);
+      extraPredicates.push(`AND (
+        work.agent_id IS NULL
+        OR NOT EXISTS (
+          SELECT 1
+          FROM occ.agent_provisioning_work AS prov
+          WHERE prov.work_id = ANY($${parameters.length}::text[])
+            AND prov.agent_id = work.agent_id
+        )
+      )`);
+    }
+    return extraPredicates;
+  }
+
   async claim(input: ClaimRequest = {}): Promise<ClaimedWork | undefined> {
     const claimToken = input.claimToken ?? randomUUID();
     if (!UUID_V4.test(claimToken)) {
       throw new ScopeViolationError("The controller work claim token must be a version 4 UUID.");
     }
+    const recordAudit = input.recordAudit ?? this.controlPlaneAuditEnabled;
+    const parameters: unknown[] = [
+      claimToken,
+      this.maxAttempts,
+      this.leaseDurationMs,
+      recordAudit ? randomUUID() : null,
+    ];
+    const extraPredicates = this.appendClaimFencingPredicates(input, parameters, "$2");
     const candidate = `WITH candidate AS (
       SELECT work.idempotency_key
       FROM occ.controller_work AS work
       WHERE ${this.claimablePredicate("$2")}
+      ${extraPredicates.join("\n      ")}
       ORDER BY work.available_at, work.created_at, work.idempotency_key
       FOR UPDATE OF work SKIP LOCKED
       LIMIT 1
     )`;
-    const recordAudit = input.recordAudit ?? this.controlPlaneAuditEnabled;
     const transition = `UPDATE occ.controller_work AS work
       SET state = 'claimed',
           attempt_count = CASE WHEN ${repositoryCleanupSql("work")}
@@ -1168,12 +1292,6 @@ export class PostgresWorkQueue {
       FROM candidate
       WHERE work.idempotency_key = candidate.idempotency_key
       RETURNING work.*, ${CLAIM_AGE_SQL("work")}, ${provisioningAuditAgentSql("work")}`;
-    const parameters = [
-      claimToken,
-      this.maxAttempts,
-      this.leaseDurationMs,
-      recordAudit ? randomUUID() : null,
-    ];
     const claimSql = `${candidate} ${transition}`;
 
     for (let attempt = 0; attempt < this.claimRaceRetries; attempt += 1) {
@@ -1228,20 +1346,45 @@ export class PostgresWorkQueue {
    * could take it. Neither does Work named in `except`.
    */
   async claimableWorkWaiting(
-    options: { readonly except?: readonly string[] } = {},
+    options: ClaimFencingOptions & { readonly except?: readonly string[] } = {},
   ): Promise<boolean> {
     const except = options.except ?? [];
     if (!Array.isArray(except) || except.some((key) => typeof key !== "string")) {
       throw new ScopeViolationError("The excluded controller work keys are invalid.");
     }
+    const parameters: unknown[] = [this.maxAttempts, except];
+    const extraPredicates = this.appendClaimFencingPredicates(options, parameters, "$1");
     const waiting = await this.client.query(
       `SELECT EXISTS (
          SELECT 1
          FROM occ.controller_work AS work
          WHERE ${this.claimablePredicate("$1")}
            AND work.idempotency_key <> ALL($2::text[])
+           ${extraPredicates.join("\n           ")}
        ) AS waiting`,
-      [this.maxAttempts, except],
+      parameters,
+    );
+    const value = (waiting.rows[0] as { waiting?: unknown } | undefined)?.waiting;
+    if (typeof value !== "boolean") {
+      throw new ScopeViolationError("The controller work backlog returned an invalid answer.");
+    }
+    return value;
+  }
+
+  /**
+   * Whether any due Namespace lifecycle row is queued for `namespaceId`. Matches the
+   * anti-starvation gate in `claim()`, without filtering on whether another null-agent row
+   * (such as provisioning or detached cleanup) holds a claim in that Namespace.
+   */
+  async dueNamespaceLifecycleWaiting(namespaceId: string): Promise<boolean> {
+    const waiting = await this.client.query(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM occ.controller_work AS work
+         WHERE ${this.dueNamespaceLifecyclePredicate("work", "$1")}
+           AND work.namespace_id = $2
+       ) AS waiting`,
+      [this.maxAttempts, nonempty(namespaceId, "Namespace ID")],
     );
     const value = (waiting.rows[0] as { waiting?: unknown } | undefined)?.waiting;
     if (typeof value !== "boolean") {
@@ -2317,6 +2460,14 @@ export class PostgresWorkQueue {
                    AND COALESCE(in_flight.agent_id, in_flight.namespace_id) =
                        COALESCE(work.agent_id, work.namespace_id)
                )`;
+  }
+
+  private dueNamespaceLifecyclePredicate(alias: string, maxAttempts: string): string {
+    return `${alias}.state = 'queued'
+            AND ${alias}.namespace_target IS NOT NULL
+            AND ${alias}.available_at <= clock_timestamp()
+            AND (${alias}.attempt_count < ${maxAttempts}::integer OR ${repositoryCleanupSql(alias)})
+            ${this.namespaceFilter(alias)}`;
   }
 
   private namespaceFilter(alias?: string): string {

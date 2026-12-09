@@ -116,8 +116,11 @@ failures add `http.unexpected_error` with an error code that passes the log filt
 
 The worker emits fixed operational event classes through the same logger:
 
-- `worker.started`: confirms the selected Compute Driver and optional
-  SandboxDriver.
+- `worker.started`: confirms the selected Compute Driver, optional
+  SandboxDriver, and a [`concurrency`](controller/concurrency.md) above 1.
+- `worker.experimental-concurrency-warning` / `worker.sweep-hold-timeout-warning`:
+  multi-slot [concurrency](controller/concurrency.md) warnings (development startup
+  and sweep-hold timeout).
 - `worker.health`: reports readiness and pending work count at debug level.
   A failed check logs code `HEALTH_UNAVAILABLE` with `dependency`, the failed
   step (`work-queue`, `repository-credential-broker` or `readiness-report`), and

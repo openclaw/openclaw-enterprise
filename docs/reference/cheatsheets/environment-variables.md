@@ -1,11 +1,10 @@
 # Environment variables cheat sheet
 
 Find supported environment variables for the CLI, controller, worker, bootstrap,
-and local development. The controller reads its process environment; it does
-not load `.env` automatically. See [Settings](../settings.md) for configuration
-precedence and [Testing](../../testing/README.md) for test-only variables.
-Variables generated internally for Agent containers or development tooling are
-not listed unless they are also documented settings.
+and local development. The controller reads its process environment without
+loading `.env`. See [Settings](../settings.md) for precedence and
+[Testing](../../testing/README.md) for test-only variables. Internal container
+and tooling variables are omitted unless documented as settings.
 
 ## CLI
 
@@ -107,16 +106,17 @@ and [development defaults](../settings/development.md#required-development-contr
 ## Worker
 
 The worker shares `NODE_ENV`, `OCC_DATABASE_URL`, and `OCC_CONFIG_PATH` with
-the API. It does not use API listener or session-authentication settings. See
-[worker settings](../settings/operations.md#controller-worker-environment).
+the API; see [worker settings](../settings/operations.md#controller-worker-environment).
 
-- `OCC_WORKER_POLL_INTERVAL_MS` — Idle polling delay; default: `250` ms; at most `2147483647`.
-- `OCC_WORKER_LEASE_DURATION_MS` — Claim lease; default: `5000` ms; at most `2147483647`.
-- `OCC_WORKER_MAX_ATTEMPTS` — Maximum work attempts; default: `5`.
-- `OCC_WORKER_CONVERGENCE_TIMEOUT_MS` — Pending Namespace convergence, Agent deployment and live SandboxPolicy application timeout, including queue time; default: `900000` ms.
-- `OCC_WORKER_DATABASE_TIMEOUT_MS` — Client-side bound on each worker database query; default: `60000` ms; at most `2147483647`.
-- `OCC_WORKER_READINESS_PATH` — Optional absolute path for the readiness marker; packaged probes require it.
-- `OCC_WORKER_LIVENESS_PATH` — Optional absolute path for the run-loop progress marker; the packaged liveness probe checks its age.
+- `OCC_WORKER_CONCURRENCY` — Concurrent claimed passes per worker (`1`–`8`, default `1`; `>1` requires `development` mode).
+- `OCC_WORKER_SWEEP_HOLD_TIMEOUT_MS` — Multi-slot sweep-hold timeout (`1800000` ms default, max `2147483647`).
+- `OCC_WORKER_POLL_INTERVAL_MS` — Idle poll delay (`250` ms default, max `2147483647`).
+- `OCC_WORKER_LEASE_DURATION_MS` — Claim lease (`5000` ms default, max `2147483647`).
+- `OCC_WORKER_MAX_ATTEMPTS` — Max work attempts (default `5`).
+- `OCC_WORKER_CONVERGENCE_TIMEOUT_MS` — Namespace, deployment, and SandboxPolicy convergence timeout incl. queue time (`900000` ms default).
+- `OCC_WORKER_DATABASE_TIMEOUT_MS` — Per-query DB timeout (`60000` ms default, max `2147483647`).
+- `OCC_WORKER_READINESS_PATH` — Optional absolute path for the readiness marker (required by packaged probes).
+- `OCC_WORKER_LIVENESS_PATH` — Optional absolute path for the run-loop progress marker (checked by packaged liveness probe).
 
 ## Local development and Compute
 

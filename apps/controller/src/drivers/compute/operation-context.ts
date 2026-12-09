@@ -124,10 +124,11 @@ export async function withComputeWorkWaiting<Result>(
 }
 
 /**
- * Whether other Work is waiting for the worker running this operation. The
- * worker is serial, so a Compute wait that is only an optimization (it saves a
- * later pass) ends early when this is true: the pass ends pending and is
- * requeued, and the waiting Work runs now instead of after the wait (D221).
+ * Whether other Work is waiting for the worker running this operation, with
+ * none of its claim slots free to take it (a serial worker has one slot). A
+ * Compute wait that is only an optimization (it saves a later pass) ends early
+ * when this is true: the pass ends pending and is requeued, and the waiting
+ * Work runs now instead of after the wait (D221).
  * Outside a worker operation, or when the check fails, nothing is waiting, so
  * the caller keeps its normal bounded wait.
  */

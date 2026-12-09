@@ -29,7 +29,10 @@ import {
 } from "./logging.ts";
 import { createControllerWorker, workerDatabasePoolOptions } from "./worker.ts";
 import { closeWorkerComposition } from "./worker/shutdown.ts";
-import { workerEnvironmentSettings } from "./worker/timer-settings.ts";
+import {
+  assertSupportedWorkerConcurrency,
+  workerEnvironmentSettings,
+} from "./worker/timer-settings.ts";
 import { createOccMetrics } from "./metrics/index.ts";
 import {
   startupDependencyFailure,
@@ -45,7 +48,7 @@ import {
 
 type WorkerEnvironment = Readonly<NodeJS.ProcessEnv>;
 
-function configuration(environment: WorkerEnvironment): ReturnType<
+function workerStartupConfiguration(environment: WorkerEnvironment): ReturnType<
   typeof workerEnvironmentSettings
 > & {
   mode: "development" | "production";
@@ -68,6 +71,9 @@ function configuration(environment: WorkerEnvironment): ReturnType<
     throw new Error("A valid PostgreSQL connection URL must be explicitly configured.");
   }
 
+  const settings = workerEnvironmentSettings(environment);
+  assertSupportedWorkerConcurrency(mode, settings.concurrency);
+
   return {
     mode,
     databaseUrl,
@@ -75,7 +81,7 @@ function configuration(environment: WorkerEnvironment): ReturnType<
       mode,
       environment.OCC_CONTROL_PLANE_AUDIT_ENABLED,
     ),
-    ...workerEnvironmentSettings(environment),
+    ...settings,
   };
 }
 
@@ -99,6 +105,9 @@ function workerStartupFailureCode(error: unknown): string {
   }
   if (/^OCC_WORKER_LIVENESS_PATH /.test(message)) {
     return "WORKER_LIVENESS_PATH_INVALID";
+  }
+  if (/^OCC_WORKER_CONCURRENCY above 1 is unsupported in production mode\./.test(message)) {
+    return "WORKER_CONCURRENCY_UNSUPPORTED_IN_PRODUCTION";
   }
   if (/stored Installation name breaks the Name rule/.test(message)) {
     return "INSTALLATION_NAME_INVALID";
@@ -139,7 +148,8 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     return metricsClosing;
   }
   try {
-    const { databaseUrl, mode, databaseTimeoutMs, ...options } = configuration(environment);
+    const { databaseUrl, mode, databaseTimeoutMs, ...options } =
+      workerStartupConfiguration(environment);
     const metricsSettings = metricsConfiguration(environment, mode);
     startupConfiguration = await loadStartupConfigurationSnapshot({ mode, environment });
     const logger = createOccLogger({
@@ -193,7 +203,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         throw markerRefusal("OCC_WORKER_READINESS_PATH", cause);
       }
     }
-    const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
+    const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs, options.concurrency);
     pool = await createPostgresPool(databaseUrl, databasePoolOptions);
     // Work completion observations can be active even when optional recording is off.
     auditPool = await createPostgresPool(databaseUrl, {

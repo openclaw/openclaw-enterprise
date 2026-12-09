@@ -1060,6 +1060,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         "heartbeat",
         "pending",
         "claimableWorkWaiting",
+        "dueNamespaceLifecycleWaiting",
         "complete",
         "completeAgentDeletion",
         "defer",

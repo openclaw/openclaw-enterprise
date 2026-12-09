@@ -107,8 +107,8 @@ retirement of its runtime, so the older one keeps waiting.
 A stop or deletion owns the versions admitted before it was requested. PostgreSQL
 stamps both times on its own clock, so controller clock skew cannot exempt a
 running version.
-Sibling Agents have independent
-queue lanes, while versions for the same Agent serialize. The default
+Sibling Agents have independent queue lanes (and can overlap across
+[worker claim slots](concurrency.md)), while versions for the same Agent serialize. The default
 PostgreSQL-backed development Compute Driver provisions Docker Namespace resources
 but rejects harness bindings for Agent deployment; manual
 host-process debugging also needs PostgreSQL for a durable worker path. The explicitly selected

@@ -69,6 +69,7 @@ const ALLOWED_FIELDS = new Set([
   "cleanupCause",
   "code",
   "computeDriverId",
+  "concurrency",
   "deployPasses",
   "dependency",
   "details",
