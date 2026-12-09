@@ -858,8 +858,6 @@ export function registerInstallationRecoveryCases({
     const f = await fixture(t, { recoveryHooks: true });
     const args = await archiveOptIn(f);
     await runWithInjectedFault(f, "fail-after-archive-claim", ...args);
-    const first = await f.state();
-    await writeFile(join(f.directory, "state.json"), JSON.stringify(first));
     const pending = await loseHelmResponseWithCompletedHook(f, () =>
       f.run(...args, "--resume", "--migration-history-checked"),
     );

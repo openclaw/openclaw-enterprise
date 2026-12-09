@@ -437,7 +437,6 @@ test("a coordinated PVC-only retry preserves its frozen identity across offline 
   };
   const offline = await chart(candidate, true);
   const live = await upgradeWithLookup(undefined, retained, candidate);
-  assert.deepEqual(named(live, "ConfigMap", name)?.data, named(offline, "ConfigMap", name)?.data);
   assert.deepEqual(live, offline);
   assert.equal(named(live, "ConfigMap", name)?.data?.size, "1024Mi");
   assert.equal(named(live, "ConfigMap", name)?.data?.storageClass, "");
