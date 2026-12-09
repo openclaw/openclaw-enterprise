@@ -48,6 +48,7 @@ export interface CodexRepositoryBrokerNetworkPolicy {
 export interface CodexOpenClawRuntimePolicy {
   readonly repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy;
   readonly pluginApprovers?: PluginApprovers;
+  readonly platformReadOnlyPaths?: readonly string[];
   readonly publicGithubRead?: CodexPublicGithubRead;
   readonly dedicatedCodex?: boolean;
   readonly baseProxyEnabled?: boolean;
@@ -870,6 +871,7 @@ export function createPluginRuntimeTranslator(nativeCatalog: readonly OpenClawPl
     {
       repositoryBrokerNetworkPolicy,
       pluginApprovers,
+      platformReadOnlyPaths,
       publicGithubRead,
       dedicatedCodex = false,
       baseProxyEnabled = false,
@@ -885,6 +887,7 @@ export function createPluginRuntimeTranslator(nativeCatalog: readonly OpenClawPl
     const runtimeReadOnlyPaths =
       broker === undefined ? runtimePaths : CODEX_REPOSITORY_BROKER_READ_ONLY_PATHS;
     const readOnlyPaths = [
+      ...(dedicatedCodex ? (platformReadOnlyPaths ?? []) : []),
       ...runtimeReadOnlyPaths,
       ...(dedicatedCodex && (broker !== undefined || baseProxyEnabled)
         ? ["/home/node/.codex/skills/.system"]

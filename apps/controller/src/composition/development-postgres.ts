@@ -232,6 +232,7 @@ export async function composePostgresDevelopment(
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
+    controller.installPlatformDrivers(drivers?.platformDrivers ?? []);
     controller.installChannelDrivers(
       drivers?.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );

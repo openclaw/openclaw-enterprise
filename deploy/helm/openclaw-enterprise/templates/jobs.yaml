@@ -73,6 +73,12 @@ spec:
       {{- end }}
       volumes:
         # The installation-check container reads what API startup reads from these.
+        {{- with $.Values.installation.platformManifestConfigMap }}
+        - name: platform-manifests
+          configMap:
+            name: {{ . | quote }}
+            defaultMode: 0444
+        {{- end }}
         - name: installation-startup
           secret:
             secretName: {{ .Values.installation.secretName | quote }}
@@ -149,6 +155,11 @@ spec:
               value: /etc/openclaw/console-theme
             {{- end }}
           volumeMounts:
+            {{- if $.Values.installation.platformManifestConfigMap }}
+            - name: platform-manifests
+              mountPath: /etc/oce/platform
+              readOnly: true
+            {{- end }}
             - name: installation-startup
               mountPath: /etc/openclaw/installation
               readOnly: true

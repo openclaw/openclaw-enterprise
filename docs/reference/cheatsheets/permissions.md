@@ -215,4 +215,6 @@ permission needed to create resources. Existing Namespace-wide and Group
 bindings can still be listed or deleted. Groups and Restrictions cannot be
 managed through this API.
 
+[Platform file operations](../drivers/platform.md#iam) require Installation `administer` and Namespace and Agent `read`.
+
 Per-Agent policy editing configuration requires Installation and exact-Agent `administer`. See [policy authority](../sandbox-policies.md#authority-and-admission).

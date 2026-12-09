@@ -147,6 +147,20 @@ Default kubeconfig, context and unrelated resources stay intact.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
 See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
 
+### Platform Driver
+
+Prepare the Kubernetes model lane, including Gateway routing, the Codex
+seccomp profile, and a fresh migrated database. Use its environment and an
+authorized model. Run the exclusive scenario.
+
+```sh
+OCC_TEST_QA_MATRIX=1 OCC_TEST_QA_INSTALLATION=kubernetes \
+OCC_TEST_QA_PRESET=Codex OCC_TEST_QA_SCENARIOS=platform-driver \
+node --test tests/integration/qa-matrix-real.test.mjs
+```
+
+Require token rotation, lease expiry and a fresh service receipt through Codex.
+
 ### Run the real-runtime suite directly
 
 Import approved local gateway and Codex images into the fixture cluster and

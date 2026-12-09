@@ -80,6 +80,7 @@ workflows have their own triggers.
   after it finished. A successful schedule check can skip all tests. To run one lane
   or the full suite manually on `main`, the dispatcher must be a member of
   the [required reviewer team](ci/configuration.md#environments) and approve the run.
+- The exclusive [Platform Driver scenario](kubernetes.md#platform-driver) runs in the Kubernetes model lane and full advisory QA.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.

@@ -69,6 +69,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     backendId: agent.backendId,
     executionMode: agent.executionMode,
     gatewayManagedMode: agent.gatewayManagedMode,
+    platformDrivers: agent.platformDrivers ?? [],
     networkProxy: agent.networkProxy,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
@@ -129,6 +130,7 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     backendId: revision.backendId,
     development: revision.development,
     gatewayManagedMode: revision.gatewayManagedMode,
+    platformDrivers: revision.platform?.map((d) => d.id) ?? [],
     networkProxy: revision.networkProxy,
     configuration: revision.configuration,
     harness: revision.harness,
@@ -264,7 +266,44 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       domain: options.nativeAdmin.domain,
     });
   }
+  const platformCredential: ResourceHandler = async ({
+    controller,
+    context,
+    namespaceId,
+    params,
+    request,
+    reply,
+    mutationEvent,
+  }) => {
+    if (request.method !== "GET") {
+      options.requireCredentialCsrf(request);
+    }
+    if (
+      request.method === "PUT" &&
+      request.protocol !== "https" &&
+      !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip)
+    ) {
+      throw failure(400, "INVALID_REQUEST", "Private imports require HTTPS.");
+    }
+    const driverId = params.driverId!;
+    const id = params.agentId!;
+    const input = { ...(request.body as object), method: request.method } as Parameters<
+      typeof controller.platformCredential
+    >[4];
+    const data = await controller.platformCredential(
+      context.actorId,
+      namespaceId,
+      id,
+      driverId,
+      input,
+      () => mutationEvent({ kind: "agent", id, namespaceId }, { driverId }),
+    );
+    reply.header("cache-control", "no-store").send({ data, meta: { requestId: request.id } });
+  };
   return {
+    getPlatformCredential: platformCredential,
+    putPlatformCredential: platformCredential,
+    deletePlatformCredential: platformCredential,
     listRepositoryOptions,
     listAgentRepositoryOptions: listRepositoryOptions,
     async listAgentStandingApprovals({ controller, context, namespaceId, params, request, reply }) {
@@ -642,7 +681,12 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       namespaceId,
     }) {
       let harnessOverrides: DeployAgentInput["harnessOverrides"];
-      const query = request.query as { development?: "true" | "false"; harnessOverrides?: string };
+      const query = request.query as {
+        development?: "true" | "false";
+        harnessOverrides?: string;
+        expectedPlatformDrivers?: string;
+        expectedPlatformAssignments?: string;
+      };
       if (query.harnessOverrides !== undefined) {
         try {
           harnessOverrides = JSON.parse(query.harnessOverrides);
@@ -651,6 +695,19 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         }
       }
       reply.header("cache-control", "no-store");
+      let platform: Partial<FirstDeploymentIntent>;
+      try {
+        platform = {
+          ...(query.expectedPlatformDrivers !== undefined && {
+            expectedPlatformDrivers: JSON.parse(query.expectedPlatformDrivers),
+          }),
+          ...(query.expectedPlatformAssignments !== undefined && {
+            expectedPlatformAssignments: JSON.parse(query.expectedPlatformAssignments),
+          }),
+        };
+      } catch {
+        throw failure(400, "INVALID_REQUEST", "Platform expectations must be JSON.");
+      }
       const receipt = await controller.recoverAgentFirstDeployment(
         context.actorId,
         {
@@ -660,6 +717,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           harnessOverrides,
         },
         {
+          ...platform,
           key: params.key!,
           expectedConfigurationId: params.expectedConfigurationId!,
           expectedGeneration: Number(params.expectedGeneration),
@@ -737,6 +795,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           backendId: summary.backendId,
           configurationId: summary.configurationId,
           configurationGeneration: summary.configurationGeneration,
+          platformDrivers: summary.platformDrivers ?? [],
           networkProxy: summary.networkProxy,
           harness: summary.harness,
           createdAt: summary.createdAt,

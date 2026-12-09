@@ -228,6 +228,12 @@ spec:
         {{- end }}
         {{- end }}
         {{- end }}
+        {{- with $.Values.installation.platformManifestConfigMap }}
+        - name: platform-manifests
+          configMap:
+            name: {{ . | quote }}
+            defaultMode: 0444
+        {{- end }}
         - name: installation-startup
           secret:
             secretName: {{ $.Values.installation.secretName | quote }}
@@ -573,6 +579,11 @@ spec:
               mountPath: /run/openclaw/repository-control
             {{- end }}
             {{- end }}
+            {{- end }}
+            {{- if $.Values.installation.platformManifestConfigMap }}
+            - name: platform-manifests
+              mountPath: /etc/oce/platform
+              readOnly: true
             {{- end }}
             - name: installation-startup
               mountPath: /etc/openclaw/installation

@@ -75,6 +75,10 @@ const proofPrefix = "occ-plugin-01a08228";
 
 type FixtureContext = { after: (cleanup: () => Promise<void>) => void };
 type FixtureOptions = PluginProofInputOptions & {
+  platform?: {
+    registrations: readonly { id: string; manifestPath: string }[];
+    policy: Record<string, unknown>;
+  };
   codexCredential?: CodexCredential;
   pluginDriverConfiguration?: Record<string, unknown>;
 };
@@ -330,6 +334,7 @@ function installationConfiguration({
   gatewayImage,
   codexImage,
   pluginDriverId,
+  platform,
   pluginDriverConfiguration,
   codexServiceAccountImport,
   workspaceGateway,
@@ -338,6 +343,7 @@ function installationConfiguration({
   "authentication" | "platformNamespace" | "gatewayImage" | "codexImage"
 > & {
   pluginDriverId: FixtureOptions["pluginDriverId"];
+  platform: FixtureOptions["platform"];
   pluginDriverConfiguration: Record<string, unknown>;
   codexServiceAccountImport: CodexServiceAccountImport | undefined;
   workspaceGateway: WorkspaceGateway | undefined;
@@ -352,7 +358,7 @@ function installationConfiguration({
   });
   const compute = configuration.drivers.compute.configuration;
   const { gatewayClients, ...network } = compute.network;
-  const dedicated = pluginDriverId === "codex-plugin";
+  const dedicated = Boolean(platform) || pluginDriverId === "codex-plugin";
   const resources = {
     ...compute.resources,
     gateway: dedicated
@@ -369,12 +375,13 @@ function installationConfiguration({
         "requests.memory": "2Gi",
         // Two Agent/gateway pairs plus an overlapping revision during cutover.
         "limits.cpu": "12",
-        "limits.memory": dedicated ? "12Gi" : "6Gi",
+        "limits.memory": platform ? "16Gi" : dedicated ? "12Gi" : "6Gi",
       },
     },
   };
   return {
     ...configuration,
+    ...(platform && { platformPolicy: platform.policy }),
     ...(codexServiceAccountImport === undefined
       ? {}
       : {
@@ -423,6 +430,10 @@ function installationConfiguration({
           },
         },
       },
+      ...(platform && {
+        platform: platform.registrations,
+        token_service: { id: "occ", configuration: {} },
+      }),
       plugin: [{ id: pluginDriverId, configuration: pluginDriverConfiguration }],
       ...(codexServiceAccountImport === undefined
         ? {}
@@ -599,6 +610,7 @@ export async function createPluginDriverRealFixture(
     pluginDriverId,
     databaseUrl,
     codexCredential,
+    platform,
     pluginDriverConfiguration = {},
   }: FixtureOptions,
 ) {
@@ -703,7 +715,7 @@ export async function createPluginDriverRealFixture(
   // Dedicated Agents use the production routed endpoint. The fixture owns the
   // real Envoy resources; Compute creates each Agent's route during deployment.
   let workspaceGateway: WorkspaceGateway | undefined;
-  if (pluginDriverId === "codex-plugin") {
+  if (platform || pluginDriverId === "codex-plugin") {
     const helpers = {
       kubectl,
       resource,
@@ -742,7 +754,10 @@ export async function createPluginDriverRealFixture(
     "clusterrole",
     `${proofPrefix}-tenant-${suffix}`,
     "--verb=create,get,list,patch,update,delete",
-    "--resource=deployments.apps,services,serviceaccounts,configmaps,endpointslices.discovery.k8s.io,networkpolicies.networking.k8s.io,resourcequotas,limitranges,persistentvolumeclaims,jobs.batch,httproutes.gateway.networking.k8s.io,securitypolicies.gateway.envoyproxy.io",
+    "--resource=deployments.apps,services,serviceaccounts,configmaps,endpointslices.discovery.k8s.io,networkpolicies.networking.k8s.io,resourcequotas,limitranges,persistentvolumeclaims,jobs.batch" +
+      (workspaceGateway
+        ? ",httproutes.gateway.networking.k8s.io,securitypolicies.gateway.envoyproxy.io"
+        : ""),
   );
   await kubectl(
     "create",
@@ -797,6 +812,7 @@ export async function createPluginDriverRealFixture(
           gatewayImage,
           codexImage,
           pluginDriverId,
+          platform,
           pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
@@ -813,6 +829,7 @@ export async function createPluginDriverRealFixture(
           gatewayImage,
           codexImage,
           pluginDriverId,
+          platform,
           pluginDriverConfiguration,
           codexServiceAccountImport,
           workspaceGateway,
@@ -823,6 +840,20 @@ export async function createPluginDriverRealFixture(
   ]);
 
   const driverEnvironment: NodeJS.ProcessEnv = {};
+  if (platform) {
+    driverEnvironment.OCC_INSTALLATION_SECRET_NAMESPACE = platformNamespace;
+    for (const identity of [api, workerIdentity]) {
+      await kubectl(
+        "create",
+        "rolebinding",
+        identity.account,
+        "-n",
+        platformNamespace,
+        "--clusterrole=" + proofPrefix + "-secrets-" + suffix,
+        "--serviceaccount=" + platformNamespace + ":" + identity.account,
+      );
+    }
+  }
   if (workspaceGateway !== undefined) {
     const keyPath = join(directory, "gateway-api-key");
     await writeFile(keyPath, workspaceGateway.apiKey, { mode: 0o600 });
@@ -920,17 +951,19 @@ export async function createPluginDriverRealFixture(
   cleanupState.app = app;
   const request = createServiceKeyControllerRequest(app, serviceKey);
   const events: WorkerEvent[] = [];
-  const worker = createControllerWorker({
-    mode: "production",
-    pool: new pg.Pool({ connectionString: selectedDatabaseUrl, max: 6 }),
-    drivers: workerDrivers,
-    pollIntervalMs: 50,
-    leaseDurationMs: 60_000,
-    maxAttempts: 30,
-    emit: (event) => {
-      events.push(event);
-    },
-  });
+  const makeWorker = (drivers = workerDrivers) =>
+    createControllerWorker({
+      mode: "production",
+      pool: new pg.Pool({ connectionString: selectedDatabaseUrl, max: 6 }),
+      drivers,
+      pollIntervalMs: 50,
+      leaseDurationMs: 60_000,
+      maxAttempts: 30,
+      emit: (event) => {
+        events.push(event);
+      },
+    });
+  const worker = makeWorker();
   cleanupState.worker = worker;
   await worker.start();
 
@@ -1341,7 +1374,7 @@ export async function createPluginDriverRealFixture(
   }
 
   const nativeAssertions = createNativePluginAssertions({
-    proofMode: pluginDriverId === "codex-plugin" ? "codex" : "openclaw",
+    proofMode: platform || pluginDriverId === "codex-plugin" ? "codex" : "openclaw",
     waitFor,
     execCodex: async (agent, argv) => {
       assert.ok(agent.id, "native inspection requires an Agent ID");
@@ -1418,6 +1451,29 @@ export async function createPluginDriverRealFixture(
     kubectl,
     resource,
     waitFor,
+    requestAs: (key: string) => createServiceKeyControllerRequest(app, key),
+    stopWorker: () => cleanupState.worker!.stop(),
+    restartWorker: async (registrations = platform?.registrations) => {
+      if (registrations) {
+        const { readFile, writeFile } = await import("node:fs/promises");
+        const config = JSON.parse(await readFile(workerConfigurationPath, "utf8"));
+        config.drivers.platform = registrations;
+        await writeFile(workerConfigurationPath, JSON.stringify(config));
+      }
+      const reloaded = await loadInstallationConfiguration({
+        mode: "production",
+        environment: { ...driverEnvironment, OCC_CONFIG_PATH: workerConfigurationPath },
+      });
+      assert.ok(reloaded);
+      cleanupState.worker = makeWorker(reloaded);
+      await cleanupState.worker.start();
+    },
+    provisionTransport: async (id: string) => {
+      const password = await provisionAgentTransportSecret(directory, tenantNamespace, id);
+      gatewayPasswords.set(id, password);
+      return password;
+    },
+    platformNamespace,
     createAgent: agentApi.createAgent,
     createCodexServiceAccountFromToken,
     selectPlugin: agentApi.selectPlugin,

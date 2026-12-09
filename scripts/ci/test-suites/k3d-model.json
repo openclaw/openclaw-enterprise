@@ -31,6 +31,10 @@
   },
   "files": [
     {
+      "path": "tests/integration/platform-driver-real.test.ts",
+      "expectedTests": ["shipped installations: canonical QA matrix"]
+    },
+    {
       "path": "tests/integration/harness-topology-k3d-real.test.mjs",
       "expectedTests": [
         "production Default user deploys embedded OpenClaw in the default Namespace with owner grants",

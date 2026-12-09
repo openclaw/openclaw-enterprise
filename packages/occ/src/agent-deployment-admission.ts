@@ -1,4 +1,9 @@
 import {
+  normalizeNetworkDestinationRules,
+  type PlatformSnapshot,
+  type PlatformFile,
+} from "@openclaw-enterprise/contracts";
+import {
   requireCredentialDelivery,
   type CredentialDeliveryPolicy,
 } from "./agent-credential-delivery.ts";
@@ -249,6 +254,15 @@ export interface DeploymentAdmissionDependencies {
   >;
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
+  readonly verifyPlatformFile: (
+    ns: string,
+    agent: string,
+    driver: string,
+    file: PlatformFile,
+  ) => Promise<void>;
+  readonly platformDrivers: (
+    ids: readonly string[],
+  ) => readonly import("@openclaw-enterprise/contracts").PlatformBinding[];
   readonly selectedCompute: () => ComputeDriver;
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly nativeWorkers: NativeWorkerSupportSource | undefined;
@@ -2080,7 +2094,72 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
 
-      const candidate = prepareComputeRevision(compute, revisionDraft);
+      const selected = dependencies.platformDrivers(lockedAgent.platformDrivers ?? []);
+      const inputs: Omit<PlatformSnapshot, "digest" | "configMaps">[] = [];
+      const saved = selected.length
+        ? await state.agents.platformState(namespace.id, lockedAgent.id)
+        : undefined;
+      const ready = selected.length
+        ? (await state.namespaces.findNamespaceRecord(namespace.id))?.platformReady
+        : undefined;
+      if (selected.some((d) => !ready?.includes(d.id))) {
+        throw new ResourceStateConflictError("Platform Namespace setup pending.");
+      }
+      for (const driver of selected) {
+        const file =
+          driver.manifest.credential &&
+          saved?.imports.find((i) => i.driverId === driver.id && i.status === "current")?.file;
+        if (driver.manifest.credential && driver.manifest.credential.format !== file?.format) {
+          throw new ResourceStateConflictError("Platform assignment required.");
+        }
+        if (file) {
+          await dependencies.verifyPlatformFile(namespace.id, lockedAgent.id, driver.id, file);
+        }
+        try {
+          const destinations = normalizeNetworkDestinationRules(driver.enableRouting());
+          inputs.push({
+            id: driver.id,
+            registration: driver.registration,
+            implementation: driver.implementation,
+            manifest: { ...driver.manifest, destinations },
+            ...(file && { file }),
+          });
+        } catch {
+          throw new ConfigurationHarnessError("Invalid Platform routing declaration.");
+        }
+      }
+      if (
+        first &&
+        (!isDeepStrictEqual(
+          first.intent.expectedPlatformDrivers ?? [],
+          lockedAgent.platformDrivers ?? [],
+        ) ||
+          !isDeepStrictEqual(
+            first.intent.expectedPlatformAssignments ?? {},
+            Object.fromEntries(inputs.flatMap((d) => (d.file ? [[d.id, d.file.version]] : []))),
+          ))
+      ) {
+        throw new ResourceStateConflictError("Expected Platform selection or assignment changed.");
+      }
+      let platform: readonly PlatformSnapshot[] | undefined;
+      if (inputs.length) {
+        if (!compute.admitPlatform) {
+          throw new ConfigurationHarnessError("Compute cannot enforce Platform contributions.");
+        }
+        try {
+          platform = immutableCopy(
+            await compute.admitPlatform(revisionDraft, immutableCopy(inputs)),
+          );
+        } catch {
+          throw new ConfigurationHarnessError(
+            "Platform policy, inputs or Harness are incompatible.",
+          );
+        }
+      }
+      const candidate = prepareComputeRevision(compute, {
+        ...revisionDraft,
+        ...(platform && { platform }),
+      });
       if (delivery !== undefined) {
         // Namespace locks alone cannot serialize owners admitted by overlapping API processes.
         await state.installations.holdCredentialProxyAdmission();

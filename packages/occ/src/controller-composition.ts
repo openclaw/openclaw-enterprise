@@ -1,3 +1,4 @@
+import { createPlatformFiles, platformStoreIdentity, readPlatformFile } from "./platform-files.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   parseRepositoryNetworkPolicyCeiling,
@@ -917,6 +918,7 @@ export function createControllerComposition(
     requireSourceDelivery: requireGatewaySourceDelivery,
   });
   const agentDrafts = createAgentDraftOperations({
+    platformDrivers: (ids) => drivers.platformDrivers(ids),
     authority,
     transactions,
     harnessAuth: harnessAuthOperations,
@@ -996,9 +998,20 @@ export function createControllerComposition(
       publicController.deployAgent(principalId, input, resolveHarness),
   });
   const deploymentRequests = createAgentDeploymentOperations(admittedInstallation.id, {
+    platformDrivers: (ids) => drivers.platformDrivers(ids),
     credentialPolicy: options,
     transactions,
     authority,
+    verifyPlatformFile: async (ns, agent, driver, file) => {
+      await readPlatformFile(
+        drivers.selectedDriver("secret"),
+        admittedInstallation.id,
+        ns,
+        agent,
+        driver,
+        file,
+      );
+    },
     channels: deploymentChannels,
     harnessAuth: harnessAuthOperations,
     repositoryPolicy,
@@ -1053,6 +1066,41 @@ export function createControllerComposition(
       principalId,
     );
   }
+  async function ensurePlatform(
+    namespace: Namespace,
+    driver: import("@openclaw-enterprise/contracts").PlatformBinding,
+    signal: AbortSignal,
+  ) {
+    await transactions.transact(async (unit) => {
+      const current = await unit.namespaces.lockNamespace(namespace.id);
+      if (!current || !["ready", "provisioning"].includes(current.status)) {
+        throw new Error("Namespace is unavailable.");
+      }
+      if (current.platformReady?.includes(driver.id)) {
+        return;
+      }
+      if (driver.manifest.credential) {
+        await platformStoreIdentity(
+          drivers.selectedDriver("secret"),
+          admittedInstallation.id,
+          true,
+        );
+      }
+      await driver.ensureNamespace({
+        installationId: admittedInstallation.id,
+        namespace,
+        signal,
+        registration: driver.registration,
+        settings: driver.manifest,
+        secrets: drivers.hasSelection("secret")
+          ? publicController.selectedDriver("secret")
+          : undefined,
+      });
+      signal.throwIfAborted();
+      await unit.namespaces.markPlatformReady(namespace.id, driver.id);
+    });
+  }
+
   function observeNamespaceLifecycle(
     namespace: Readonly<Namespace>,
     target: "ready" | "deleted",
@@ -1063,7 +1111,34 @@ export function createControllerComposition(
     const { compute, participants } = drivers.namespaceLifecycle(selectedCompute);
     return reconcileNamespaceLifecycle(
       compute,
-      participants,
+      [
+        ...participants,
+        ...drivers.platformDrivers().map((driver) => {
+          const context = {
+            installationId: admittedInstallation.id,
+            namespace,
+            signal,
+            registration: driver.registration,
+            settings: driver.manifest,
+            secrets: drivers.hasSelection("secret")
+              ? publicController.selectedDriver("secret")
+              : undefined,
+          };
+          return {
+            id: "platform:" + driver.id,
+            hooks: {
+              ensureNamespace: async () => {
+                await ensurePlatform(namespace, driver, signal);
+                return { namespaceId: namespace.id, namespaceReady: true };
+              },
+              deleteNamespace: async () => {
+                await driver.deleteNamespace(context);
+                return { namespaceId: namespace.id, namespaceDeleted: true };
+              },
+            },
+          };
+        }),
+      ],
       namespace,
       target,
       signal,
@@ -1090,6 +1165,12 @@ export function createControllerComposition(
   }
   return {
     installation: admittedInstallation,
+    platformCredential: createPlatformFiles(
+      admittedInstallation.id,
+      transactions,
+      authority,
+      drivers,
+    ),
     agentCredentialRetry,
     agentCredentialWithdrawal,
     agentDrafts,
@@ -1104,6 +1185,7 @@ export function createControllerComposition(
     iamPolicy,
     installationCapabilityQueries,
     namespaces,
+    ensurePlatform,
     observeNamespaceLifecycle,
     pendingOperations,
     pluginDiscovery,

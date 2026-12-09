@@ -1,0 +1,618 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  createKubernetesClient,
+  explicitK3dSelection,
+  validateExplicitK3dLoopbackContext,
+  kubernetesHash,
+} from "./kubernetes-real.ts";
+import { createPluginDriverRealFixture } from "./plugin-driver-real.ts";
+
+async function until(name, check, seconds = 180) {
+  const end = Date.now() + seconds * 1000;
+  while (Date.now() < end) {
+    const value = await check();
+    if (value) {
+      return value;
+    }
+    await delay(1000);
+  }
+  assert.fail("Timed out waiting for " + name);
+}
+
+export async function verifyPlatformDriver(t) {
+  const selection = explicitK3dSelection();
+  await validateExplicitK3dLoopbackContext(selection);
+  const { kubectl: k, applyManifest: apply } = createKubernetesClient({ selection });
+  const applyManifest = (obj) => apply(JSON.stringify(obj));
+  const dir = await mkdtemp(join(tmpdir(), "platform-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ns = "platform-" + randomUUID().slice(0, 8);
+  const image = process.env.OCC_TEST_KUBERNETES_AGENT_IMAGE;
+  await k("create", "namespace", ns);
+  t.after(async () => {
+    await k("delete", "clusterrolebinding", ns, "--ignore-not-found");
+    await k("delete", "clusterrole", ns, "--ignore-not-found");
+    await k("delete", "namespace", ns, "--ignore-not-found");
+  });
+  // Only the broker receives TokenReview. The Agent gets no Kubernetes API grant.
+  await k(
+    "create",
+    "clusterrole",
+    ns,
+    "--verb=create",
+    "--resource=tokenreviews.authentication.k8s.io",
+  );
+  await k(
+    "create",
+    "clusterrolebinding",
+    ns,
+    "--clusterrole=" + ns,
+    "--serviceaccount=" + ns + ":default",
+  );
+  const source = (name) =>
+    readFile(new URL("../fixtures/platform/" + name + ".mjs", import.meta.url), "utf8");
+  const brokerSource = await source("broker");
+  await applyManifest({
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { namespace: ns, name: "broker" },
+    spec: {
+      terminationGracePeriodSeconds: 1,
+      containers: [
+        {
+          name: "broker",
+          image,
+          command: ["node", "--input-type=module", "-e", brokerSource],
+          readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 1 },
+        },
+      ],
+    },
+  });
+  await k("wait", "-n", ns, "pod/broker", "--for=condition=Ready", "--timeout=90s");
+  const broker = (...args) => k("exec", "-n", ns, "broker", "--", ...args);
+  const ip = (await k("get", "pod", "broker", "-n", ns, "-o", "jsonpath={.status.podIP}")).trim();
+  const status = async () => JSON.parse(await broker("cat", "/tmp/status"));
+  const destinations = [{ destination: { kind: "ip", address: ip }, ports: [8443, 8080] }];
+  const mount = (name, mountPath, readOnly = true) => ({ name, mountPath, readOnly });
+  const config = { name: "config", configMap: { name: "platform-test" } };
+  const shared = { name: "shared", emptyDir: { medium: "Memory", sizeLimit: "4Mi" } };
+  const probe = (script, failureThreshold) => ({
+    exec: { command: ["/bin/sh", "-c", script] },
+    periodSeconds: 1,
+    failureThreshold,
+  });
+  const credentials = {
+    version: 1,
+    destinations: [...destinations, ...destinations],
+    volumes: [
+      config,
+      shared,
+      {
+        name: "identity",
+        projected: {
+          sources: [
+            {
+              serviceAccountToken: {
+                audience: "test-platform-broker",
+                expirationSeconds: 600,
+                path: "token",
+              },
+            },
+          ],
+        },
+      },
+    ],
+    initContainers: [
+      {
+        name: "initialize",
+        image,
+        command: ["sh", "-c", "touch /run/tickets/initialized"],
+        volumeMounts: [mount("shared", "/run/tickets", false)],
+      },
+    ],
+    sidecars: [
+      {
+        name: "renew",
+        image,
+        command: ["node", "/run/config/renew.mjs"],
+        env: [{ name: "BROKER_IP", value: ip }],
+        volumeMounts: [
+          mount("identity", "/run/identity"),
+          mount("config", "/run/config"),
+          mount("shared", "/run/tickets", false),
+        ],
+        startupProbe: probe(
+          "test -e /run/tickets/initialized && test -s /run/tickets/credential",
+          180,
+        ),
+        readinessProbe: probe("test -s /run/tickets/credential", 1),
+        livenessProbe: probe("test ! -e /run/tickets/stall", 3),
+      },
+    ],
+    harness: {
+      env: [{ name: "SERVICE_FILE", value: "/run/tickets/credential" }],
+      volumeMounts: [mount("shared", "/run/tickets")],
+    },
+  };
+  const data = {
+    version: 1,
+    volumes: [config],
+    harness: { volumeMounts: [mount("config", "/etc/test-data")] },
+  };
+  const imported = {
+    version: 1,
+    credential: { name: "file", format: "opaque", target: "reader", subjectEnv: "FILE_SUBJECT" },
+    volumes: [{ name: "private", secretRef: { input: "file", file: "data" } }, shared],
+    sidecars: [
+      {
+        name: "reader",
+        image,
+        command: [
+          "sh",
+          "-c",
+          'test -s /run/private/data && echo "$FILE_SUBJECT" >/run/tickets/subject && exec sleep infinity',
+        ],
+        volumeMounts: [mount("private", "/run/private"), mount("shared", "/run/tickets", false)],
+      },
+    ],
+    harness: { volumeMounts: [mount("shared", "/run/tickets")] },
+  };
+  const manifests = {
+    "test-credentials": credentials,
+    data,
+    imported,
+    forbidden: { ...data, destinations: [{ ...destinations[0], ports: [8081] }] },
+    dns: {
+      ...data,
+      destinations: [
+        { destination: { kind: "dns", name: "example.test", match: "exact" }, ports: [443] },
+      ],
+    },
+  };
+  const registrations = [];
+  for (const [id, m] of Object.entries(manifests)) {
+    const manifestPath = join(dir, id + ".yaml");
+    await writeFile(manifestPath, JSON.stringify(m), { mode: 0o600 });
+    registrations.push({ id, manifestPath });
+  }
+  const f = await createPluginDriverRealFixture(t, {
+    scenario: "openclaw",
+    pluginDriverId: "occ-plugin",
+    platform: {
+      registrations,
+      policy: {
+        images: [image],
+        configMaps: ["platform-test"],
+        destinations,
+        tokenAudiences: ["test-platform-broker"],
+      },
+    },
+  });
+  const tenant = f.tenantNamespace;
+  await applyManifest({
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    immutable: true,
+    metadata: { name: "platform-test", namespace: tenant },
+    data: {
+      ca: await broker("cat", "/tmp/ca"),
+      "renew.mjs": await source("renew"),
+      marker: "approved",
+    },
+  });
+  const create = async (name) => {
+    const a = await f.createAgent({ harnessId: "codex", executionMode: "dedicated", name });
+    await f.bindOpenAIModelSecret(a.id);
+    return a;
+  };
+  const agent = await create("selected");
+  const path = (a) => "/namespaces/" + f.namespaceId + "/agents/" + a.id;
+  const api = async (method, url, body, expected = 200) => {
+    const result = await f.request(method, url, body);
+    assert.equal(result.status, expected, JSON.stringify(result.error));
+    return result.data;
+  };
+  const select = (a, ids) => api("PATCH", path(a), { platformDrivers: ids });
+  const setMode = (mode, a = agent) =>
+    broker(
+      "node",
+      "-e",
+      "require('fs').writeFileSync('/tmp/settings',process.argv[1])",
+      JSON.stringify({
+        mode,
+        agent: a.id,
+        username: "system:serviceaccount:" + tenant + ":agent-" + kubernetesHash(a.id),
+      }),
+    );
+  const pods = async (a, role = "agent") =>
+    JSON.parse(
+      await k(
+        "get",
+        "pods",
+        "-n",
+        tenant,
+        "-l",
+        "openclaw.dev/agent=" + a.id + ",openclaw.dev/workload-role=" + role,
+        "-o",
+        "json",
+      ),
+    ).items;
+  const exec = (pod, container, ...args) =>
+    k("exec", "-n", tenant, pod.metadata.name, "-c", container, "--", ...args);
+  const configPath = "/namespaces/" + f.namespaceId + "/configurations/" + agent.configurationId;
+  const { values } = await api("GET", configPath);
+  values.plugins.entries.codex.config.appServer.networkProxy = {
+    enabled: true,
+    mode: "limited",
+    baseProfile: "read-only",
+    allowLocalBinding: false,
+    domains: { [ip]: "allow" },
+  };
+  await api("PATCH", configPath, { values });
+  for (const ids of [["data", "data"], ["absent"], [{ id: "data" }]]) {
+    await api("PATCH", path(agent), { platformDrivers: ids }, 400);
+  }
+  const readyIds = async () =>
+    (await f.pool.query("SELECT platform_ready FROM occ.namespaces WHERE id=$1", [f.namespaceId]))
+      .rows[0].platform_ready;
+  assert.deepEqual(
+    await readyIds(),
+    registrations.map((d) => d.id),
+  );
+  await select(agent, ["data", "test-credentials"]);
+  await setMode("pause");
+  const deploying = f.deployAndWait(agent);
+  const gated = await Promise.race([
+    until("sidecar startup gate", async () => {
+      const p = (await pods(agent))[0];
+      return (
+        p?.status.initContainerStatuses?.some(
+          (c) =>
+            c.name === p.spec.initContainers.find((i) => i.restartPolicy === "Always")?.name &&
+            c.state.running &&
+            !c.started,
+        ) && p
+      );
+    }),
+    deploying.then(() => assert.fail("Harness started before issuance")),
+  ]);
+  assert.ok(!gated.status.containerStatuses?.find((c) => c.name === "agent")?.state.running);
+  await setMode("allow");
+  const deployed = await deploying;
+  const pod = (await pods(agent))[0];
+  assert.deepEqual(deployed.revision.platformDrivers, ["test-credentials", "data"]);
+  const daemon = pod.spec.initContainers.find((c) => c.restartPolicy === "Always");
+  assert.ok(daemon);
+  assert.equal(pod.spec.automountServiceAccountToken, false);
+  const shell = (p, c, command) => exec(p, c, "sh", "-ec", command);
+  await shell(
+    pod,
+    "agent",
+    'test ! -e /run/identity/token && test -s "$SERVICE_FILE" && ! touch /run/tickets/write && test -s /etc/test-data/marker',
+  );
+  const url = "http://" + ip + ":8080/";
+  const consume =
+    "node -e 'fetch(\"" +
+    url +
+    '",{headers:{Authorization:"Bearer "+require("fs").readFileSync(process.env.SERVICE_FILE,"utf8")}}).then(r=>r.text()).then(console.log)\'';
+  assert.equal((await shell(pod, "agent", consume)).trim(), (await status()).last.receipt);
+  t.diagnostic("Broker accepted the projected identity and Harness reached the protected service.");
+  const before = (await status()).last;
+  const chatCommand = `test -n "$SERVICE_FILE" || { echo PATH_UNSET; exit 1; }; test -s "$SERVICE_FILE" || { echo FILE_MISSING; exit 1; }; { printf "Authorization: Bearer "; cat "$SERVICE_FILE"; } | curl -fsS --max-time 5 -H @- ${url}`;
+  const turn = await f.normalGatewayTurn({
+    agent,
+    gatewayPassword: deployed.gatewayPassword,
+    prompt:
+      "Use the native Codex shell tool to run the exact read-only request below. It uses the credential configured for this protected test service. Use the configured limited proxy and no escalation. Return only the new service receipt or the exact failure marker and never display the file contents. " +
+      chatCommand,
+    expectedPatterns: [],
+  });
+  const last = (await status()).last;
+  const chatSucceeded =
+    last.receipt !== before.receipt &&
+    turn.includes(last.receipt) &&
+    last.agent === agent.id &&
+    last.uid === pod.metadata.uid;
+  if (chatSucceeded) {
+    t.diagnostic("Codex returned a fresh receipt from the protected service.");
+  }
+  if (!chatSucceeded) {
+    // Classify failure without retaining a model response or any credential.
+    const hints = turn.match(
+      /PATH_UNSET|FILE_MISSING|denied|restricted|network|sandbox|approval|missing|not found|undefined|401|403|model|authentication|provider|quota|failed|unavailable|refused|error|permission|timeout|environment|rate limit|credential|invalid|timed out|unknown/gi,
+    );
+    t.diagnostic("Chat did not return a fresh receipt: " + JSON.stringify(hints));
+  }
+  assert.ok(chatSucceeded, "Codex must return a new service receipt for this Agent and Pod.");
+  const ready = (p) => p?.status.conditions?.some((c) => c.type === "Ready" && c.status === "True");
+  const running = async () => (await pods(agent))[0];
+  const daemonState = (p) => p.status.initContainerStatuses.find((c) => c.name === daemon.name);
+  const agentState = (p) => p.status.containerStatuses.find((c) => c.name === "agent");
+  const policy = async () =>
+    JSON.parse(await k("get", "netpol", "-n", tenant, "-o", "json")).items.filter((p) =>
+      p.metadata.name.startsWith("platform-"),
+    );
+  const [grant] = await policy();
+  assert.deepEqual(
+    grant.spec.egress[0].ports.map((p) => p.port),
+    [8080, 8443],
+  );
+  assert.equal(grant.spec.egress.length, 1);
+  assert.equal(grant.spec.podSelector.matchLabels["openclaw.dev/revision"], deployed.revision.id);
+
+  // Keep the stale value inside the Harness and submit it only to the protected
+  // fixture. The service must reject it after expiry even as new values work.
+  await shell(pod, "agent", 'cp "$SERVICE_FILE" /tmp/expired');
+  await setMode("pause");
+  await until("readiness loss through expiry", async () => !ready(await running()));
+  await shell(pod, "agent", 'test ! -e "$SERVICE_FILE"');
+  await shell(pod, "agent", "SERVICE_FILE=/tmp/expired " + consume + "; rm /tmp/expired");
+  assert.ok((await status()).expired > 0);
+  await setMode("allow");
+  await until("readiness recovery", async () => ready(await running()));
+  await shell(pod, daemon.name, "touch /run/tickets/stall");
+  await until("daemon-only restart", async () => {
+    const p = await running();
+    return ready(p) && daemonState(p).restartCount > daemonState(pod).restartCount;
+  });
+  assert.equal(agentState(await running()).containerID, agentState(pod).containerID);
+  const sibling = await create("sibling");
+  await f.deployAndWait(sibling);
+  const isolated = async (p, c) => {
+    await shell(
+      p,
+      c,
+      "test ! -e /run/identity/token && test ! -e /run/tickets/credential && test ! -e /etc/test-data/marker",
+    );
+    // A TCP connection to either live endpoint is a failure, even an HTTP 403.
+    for (const port of [8443, 8080]) {
+      await exec(
+        p,
+        c,
+        "node",
+        "-e",
+        `const s=require("net").connect(${port},"${ip}",()=>process.exit(1)); s.setTimeout(1800,()=>process.exit(0));s.on("error",()=>process.exit(0));`,
+      );
+    }
+  };
+  await isolated((await pods(agent, "gateway"))[0], "gateway");
+  await isolated((await pods(sibling))[0], "agent");
+  // The valid token for the first Pod must never authenticate as its sibling.
+  await setMode("allow", sibling);
+  await until(
+    "identity denial",
+    async () => (await status()).rejected > 0 && !ready(await running()),
+  );
+  await shell(pod, "agent", 'test ! -e "$SERVICE_FILE"');
+  await setMode("allow");
+  await until("identity restored", async () => ready(await running()));
+  for (const id of ["forbidden", "dns"]) {
+    await select(agent, [id]);
+    const rejected = await f.request("POST", path(agent) + "/deploy", { development: true });
+    assert.equal(rejected.status, 400);
+    assert.equal((await f.getAgent(agent.id)).activeRevisionId, deployed.revision.id);
+  }
+  await select(agent, ["data"]);
+  await api("POST", path(agent) + "/deploy", {}, 409);
+  await select(agent, []);
+  await until("kubelet token rotation", async () => (await status()).identities.length >= 2, 650);
+  assert.equal((await running()).metadata.uid, pod.metadata.uid);
+  assert.equal((await shell(pod, "agent", consume)).trim(), (await status()).last.receipt);
+  const logs = await k("logs", "-n", tenant, pod.metadata.name, "--all-containers=true");
+  const stored = await f.pool.query("SELECT platform FROM occ.agent_revisions WHERE id=$1", [
+    deployed.revision.id,
+  ]);
+  assert.ok(!/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/.test(logs + JSON.stringify([stored.rows, f.events])));
+  t.diagnostic("Verified rotation, denial, native probes and negative network controls.");
+
+  // A kubelet restart must not bypass an expired lease while the Worker is down.
+  await f.stopWorker();
+  await until(
+    "lease expiry",
+    async () => {
+      const p = await running();
+      return (
+        !ready(p) &&
+        (agentState(p).state.terminated ?? agentState(p).lastState?.terminated)?.exitCode === 125 &&
+        daemonState(p).lastState?.terminated?.exitCode === 125
+      );
+    },
+    210,
+  );
+  await until("restart refused", async () => daemonState(await running()).restartCount >= 3, 90);
+  assert.ok(!ready(await running()));
+  await writeFile(registrations[0].manifestPath, JSON.stringify({ version: 1 }));
+  const late = { id: "late", manifestPath: registrations[1].manifestPath };
+  registrations.push(late);
+  await f.restartWorker(registrations);
+  await until("existing Namespace setup", async () => (await readyIds()).includes(late.id));
+  await until("frozen contribution recovery", async () => ready(await running()), 300);
+  assert.equal(
+    (await shell(await running(), "agent", consume)).trim(),
+    (await status()).last.receipt,
+  );
+  const detached = await f.deployAndWait(agent);
+  await isolated((await pods(agent))[0], "agent");
+  assert.deepEqual(detached.revision.platformDrivers, []);
+  assert.equal((await policy()).length, 0);
+  const audit = await f.pool.query(
+    "SELECT details,actor_id FROM occ.audit_events WHERE action='openclaw.agents.platform.cleanup' AND resource_id=$1 ORDER BY occurred_at,ctid",
+    [deployed.revision.id],
+  );
+  assert.deepEqual(
+    audit.rows.map((e) => e.details.driverId),
+    ["data", "test-credentials"],
+  );
+  assert.ok(audit.rows.every((e) => e.actor_id));
+  t.diagnostic("Lease blocked restart, frozen inputs recovered, and detach removed access.");
+  await api("DELETE", path(sibling), undefined, 202);
+  await until("sibling cleanup", async () => !(await pods(sibling)).length);
+  await verifyImports({ create, f, api, path, select, pods, shell, until, registrations });
+}
+
+async function verifyImports({ create, f, api, path, select, pods, shell, until, registrations }) {
+  const a = await create("private");
+  await select(a, ["imported"]);
+  const credential = path(a) + "/platform-drivers/imported/credential";
+  const body = { subject: "first", file: Buffer.from(randomUUID()).toString("base64") };
+  const principal = await api(
+    "POST",
+    "/namespaces/" + f.namespaceId + "/iam/service-principals",
+    {},
+    201,
+  );
+  const key = await api(
+    "POST",
+    "/api/auth/service-keys",
+    { servicePrincipalId: principal.id, namespaceId: f.namespaceId, name: "no-import" },
+    201,
+  );
+  assert.equal((await f.requestAs(key.key)("PUT", credential, body)).status, 403);
+  const sourceId = (await f.getAgent(a.id)).harnessAuth.sourceId;
+  const iam = "/namespaces/" + f.namespaceId + "/iam";
+  // Grant the deployer only ordinary Agent, Configuration and model Source
+  // rights. It must still be refused an import after it gains both reads.
+  for (const [resourceKind, resourceId, actions] of [
+    ["agent", a.id, ["deploy", "read"]],
+    ["namespace", f.namespaceId, ["read"]],
+    ["configuration", a.configurationId, ["read"]],
+    ["credential_source", sourceId, ["operate"]],
+  ]) {
+    const role = await api(
+      "POST",
+      iam + "/roles",
+      { permissions: actions.map((action) => ({ resourceKind, action })) },
+      201,
+    );
+    await api(
+      "POST",
+      iam + "/access-bindings",
+      {
+        roleId: role.id,
+        subjectKind: "identity",
+        subjectId: principal.id,
+        resourceKind,
+        resourceId,
+      },
+      201,
+    );
+  }
+  const scoped = async (method, url, body, status = 200) => {
+    const result = await f.requestAs(key.key)(method, url, body);
+    assert.equal(result.status, status, JSON.stringify(result.error));
+    return result.data;
+  };
+  await scoped("PUT", credential, body, 403);
+  const { version } = await api("PUT", credential, body);
+  assert.deepEqual(await api("GET", credential), { version });
+  await api("PUT", credential, body, 409);
+  await f.provisionTransport(a.id);
+  const intent = {
+    key: randomUUID(),
+    development: true,
+    expectedConfigurationId: a.configurationId,
+    expectedGeneration: 1,
+    expectedPlatformDrivers: ["imported"],
+    expectedPlatformAssignments: { imported: version },
+  };
+  await scoped(
+    "POST",
+    path(a) + "/deploy-first",
+    { ...intent, expectedPlatformAssignments: { imported: randomUUID() } },
+    409,
+  );
+  const receipt = await scoped("POST", path(a) + "/deploy-first", intent, 202);
+  assert.deepEqual(await scoped("POST", path(a) + "/deploy-first", intent, 202), receipt);
+  const params = new URLSearchParams({
+    development: "true",
+    expectedPlatformDrivers: JSON.stringify(intent.expectedPlatformDrivers),
+    expectedPlatformAssignments: JSON.stringify(intent.expectedPlatformAssignments),
+  });
+  assert.deepEqual(
+    await scoped(
+      "GET",
+      path(a) + "/deploy-first/" + intent.key + "/" + a.configurationId + "/1?" + params,
+    ),
+    receipt,
+  );
+  await until("private input projected", async () =>
+    (await pods(a))[0]?.status.initContainerStatuses?.some(
+      (c) => c.name.startsWith("platform-") && c.started,
+    ),
+  );
+  // Rotation during preparation invalidates this revision before activation.
+  const replacement = Buffer.from(randomUUID());
+  const rotated = await api("PUT", credential, {
+    ...body,
+    subject: "rotated",
+    expectedVersion: version,
+    file: replacement.toString("base64"),
+  });
+  await until("withdrawn candidate drained", async () => !(await pods(a)).length);
+  await f.deployAndWait(a);
+  const pod = (await pods(a))[0];
+  await shell(
+    pod,
+    "agent",
+    "test ! -e /run/private/data && test rotated = $(cat /run/tickets/subject)",
+  );
+  await shell(
+    pod,
+    pod.spec.initContainers.find((c) => c.restartPolicy === "Always").name,
+    "test -s /run/private/data && test 440 = $(stat -Lc %a /run/private/data)",
+  );
+  const actual = (
+    await shell(
+      pod,
+      pod.spec.initContainers.find((c) => c.restartPolicy === "Always").name,
+      "sha256sum /run/private/data",
+    )
+  ).split(" ")[0];
+  assert.ok(actual === createHash("sha256").update(replacement).digest("hex"));
+  await f.stopWorker();
+  await api("DELETE", credential, { expectedVersion: version }, 409);
+  await api("DELETE", credential, { expectedVersion: rotated.version });
+  await select(a, []);
+  // Removing the hook owner after withdrawal must block release completion.
+  // Restore it on a fresh Worker and let the durable cleanup retry.
+  await f.restartWorker(registrations.filter((d) => d.id !== "imported"));
+  await until(
+    "interrupted release",
+    async () =>
+      (
+        await f.pool.query(
+          "SELECT 1 FROM occ.controller_work_progress WHERE work_id LIKE $1 AND reason_code='PLATFORM_RELEASE_PENDING'",
+          ["agent_revision:" + pod.metadata.labels["openclaw.dev/revision"] + ":%"],
+        )
+      ).rows.length,
+  );
+  await f.stopWorker();
+  await f.restartWorker();
+  const successor = await f.deployAndWait(a);
+  assert.equal((await f.getAgent(a.id)).activeRevisionId, successor.revision.id);
+  const audit = await f.pool.query("SELECT details FROM occ.audit_events WHERE namespace_id=$1", [
+    f.namespaceId,
+  ]);
+  assert.ok(!JSON.stringify(audit.rows).includes(body.file));
+  await api("PUT", credential, body);
+  await api("DELETE", path(a), undefined, 202);
+  await until(
+    "private Agent deletion",
+    async () =>
+      (await f.pool.query("SELECT id FROM occ.agents WHERE id=$1", [a.id])).rows.length === 0,
+  );
+  const addresses = await f.kubectl(
+    "get",
+    "secrets",
+    "-n",
+    f.platformNamespace,
+    "-o",
+    'go-template={{range .items}}{{index .metadata.annotations "openclaw.dev/private-secret-id"}}{{"\\n"}}{{end}}',
+  );
+  assert.ok(!addresses.includes(":" + a.id + ":"));
+}

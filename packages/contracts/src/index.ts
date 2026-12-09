@@ -1292,6 +1292,7 @@ export type AgentDesiredRuntimeState = "running" | "stopped";
  */
 export type AgentStatus = "active" | "deleting";
 export interface Agent extends Scope {
+  readonly platformDrivers?: readonly string[];
   /** Upstream proxy for Gateway channel traffic on future deployments. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Installation provider selected for future deployments. */
@@ -1385,6 +1386,7 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 }
 
 export interface AgentRevision extends Scope {
+  readonly platform?: readonly import("./drivers/platform/index.ts").PlatformSnapshot[];
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
   /** Private selected owner for this revision's upstream proxy Source. */
@@ -1457,6 +1459,7 @@ export type AgentRevisionMetadata = Pick<
  */
 export type AgentRevisionSummary = AgentRevisionMetadata &
   Pick<AgentRevision, "configurationId" | "configurationGeneration" | "networkProxy"> & {
+    readonly platformDrivers?: readonly string[];
     readonly harness: RevisionHarnessDescriptor;
   };
 
@@ -1474,6 +1477,7 @@ export type AgentRevisionRead =
 export function freezeAgentRevision(revision: AgentRevision): Readonly<AgentRevision> {
   return Object.freeze({
     ...revision,
+    ...(revision.platform && { platform: immutableCopy(revision.platform) }),
     executionAdmission: immutableCopy(revision.executionAdmission),
     ...(revision.egressPlan === undefined
       ? {}
@@ -2132,3 +2136,19 @@ export {
   sandboxDeploymentNetworkRequests,
   validateSandboxDeploymentNetworkGrants,
 } from "./sandbox-deployment-network.ts";
+
+export type {
+  PlatformBinding,
+  PlatformDriver,
+  PlatformRegistration,
+  PlatformNamespaceContext,
+  PlatformRevisionContext,
+  PlatformManifest,
+  PlatformSnapshot,
+  PlatformConsumer,
+  PlatformContainer,
+  PlatformMount,
+  PlatformVolume,
+  PlatformFile,
+  RuntimeContribution,
+} from "./drivers/platform/index.ts";

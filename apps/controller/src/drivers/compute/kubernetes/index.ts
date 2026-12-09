@@ -1,3 +1,6 @@
+import { KubernetesPlatformSandbox, platformResource } from "../../platform/sandbox.ts";
+import { digest as platformDigest } from "../../platform/manifest.ts";
+import type { PlatformSnapshot } from "@openclaw-enterprise/contracts";
 import {
   bindingUsesHeader,
   injectionRequestMatch,
@@ -4175,6 +4178,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private lifecycle: ComputeLifecycleDispatcher;
   private lifecycleOwners: readonly LifecycleOwnerSelection[];
   private lifecycleStarted = false;
+  private readonly platformSandbox: KubernetesPlatformSandbox;
   private readonly channelDrivers: readonly ChannelProviderDriver[];
   private readonly channelEgress: KubernetesChannelEgress | undefined;
   private apiClients: Promise<KubernetesApiClients> | undefined;
@@ -4740,6 +4744,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       readonly lifecycleDrivers?: readonly Driver[];
       readonly gatewayRuntimeAudit?: GatewayRuntimeAuditEnrollment;
       readonly gatewayRuntimeAuditTarget?: GatewayRuntimeAuditTarget;
+      readonly platformPolicy?: unknown;
       readonly channelDrivers?: readonly ChannelProviderDriver[];
       readonly sandboxDriver?: SandboxDriver;
       readonly preparedRepositoryIngress?: true;
@@ -4762,6 +4767,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const target = structuredClone(selection.gatewayRuntimeAuditTarget);
       this.gatewayRuntimeAuditTarget = { ...target, caBundle: publicCaBundle(target.caBundle) };
     }
+    this.platformSandbox = new KubernetesPlatformSandbox(selection.platformPolicy ?? {});
     this.channelDrivers = Object.freeze(
       (selection.channelDrivers ?? []).map(({ provider, driver }) =>
         Object.freeze({ provider, driver }),
@@ -7352,6 +7358,178 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return name;
   }
 
+  private platformRoutes(
+    revision: AgentRevision,
+    inputs: readonly Pick<PlatformSnapshot, "manifest">[],
+  ) {
+    const projection = this.options.servicePrincipalCredentials;
+    if (!this.options.runtime || this.sandboxDriver || this.options.executionCluster) {
+      throw new ConfigurationFailure("Platform Drivers require a native single-cluster Harness.");
+    }
+    return this.platformSandbox.validate(
+      revision,
+      inputs.map((i) => i.manifest),
+      projection.mode === "projectedServiceAccountToken" ? projection.audience : undefined,
+    );
+  }
+
+  private async platformConfig(name: string, namespace: KubernetesNamespaceAddress) {
+    const cm = await this.get("ConfigMap", name, namespace);
+    if (!cm?.immutable || !cm.metadata.uid || cm.metadata.deletionTimestamp) {
+      throw new ConfigurationFailure("Platform ConfigMap must exist and be immutable.");
+    }
+    const contents = { data: cm.data ?? {}, binaryData: cm.binaryData ?? {} };
+    return { pin: { name, uid: cm.metadata.uid, digest: platformDigest(contents) }, contents };
+  }
+
+  async admitPlatform(
+    revision: AgentRevision,
+    inputs: readonly Omit<PlatformSnapshot, "digest" | "configMaps">[],
+  ) {
+    this.platformRoutes(revision, inputs);
+    const { name, external } = await this.resolveNamespace(revision.namespaceId);
+    const tenant = await this.getNamespace(name);
+    if (!tenant) {
+      throw new ConfigurationFailure("Platform Namespace is unavailable.");
+    }
+    this.verifyNamespaceOwnership(tenant, { namespaceId: revision.namespaceId }, external);
+    const snapshots: PlatformSnapshot[] = [];
+    for (const input of inputs) {
+      const configMaps = [];
+      for (const volume of input.manifest.volumes ?? []) {
+        if ("configMap" in volume) {
+          configMaps.push((await this.platformConfig(volume.configMap.name, name)).pin);
+        }
+      }
+      snapshots.push({ ...input, digest: platformDigest(input.manifest), configMaps });
+    }
+    return snapshots;
+  }
+
+  private async preparePlatform(
+    revision: AgentRevision,
+    namespace: KubernetesNamespaceAddress,
+    deployment: ManagedKubernetesObject,
+    context: ComputeRevisionContext | undefined,
+  ) {
+    const snapshots = revision.platform ?? [];
+    if (!snapshots.length) {
+      return;
+    }
+    const contributions = context?.platform;
+    if (
+      !context?.authorizePlatform ||
+      !contributions ||
+      contributions.length !== snapshots.length
+    ) {
+      throw new ConfigurationFailure("Platform authority or contributions are missing.");
+    }
+    const owner = this.harnessOwnership(revision);
+    const name = platformResource(revision.id);
+    const egress = this.platformRoutes(revision, snapshots);
+    const clients = await this.clients(namespace.plane);
+    for (const [index, frozen] of snapshots.entries()) {
+      const contribution = contributions[index]!;
+      if (
+        contribution.registrationId !== frozen.id ||
+        platformDigest(contribution.manifest) !== frozen.digest ||
+        !isDeepStrictEqual(contribution.file, frozen.file && { ...frozen.file, mode: 0o440 })
+      ) {
+        throw new ConfigurationFailure("Platform contribution changed.");
+      }
+    }
+    this.platformSandbox.confine(
+      revision,
+      contributions,
+      asRecord(deployment.spec?.template)?.spec,
+    );
+    for (const frozen of snapshots) {
+      for (const expected of frozen.configMaps) {
+        const { pin, contents } = await this.platformConfig(expected.name, namespace);
+        if (!isDeepStrictEqual(pin, expected)) {
+          throw new ConfigurationFailure("Platform ConfigMap changed.");
+        }
+        await this.reconcile(
+          {
+            ...this.manifest(
+              "v1",
+              "ConfigMap",
+              platformResource(revision.id, frozen.id, pin.name),
+              owner,
+              namespace,
+            ),
+            immutable: true,
+            ...contents,
+          },
+          owner,
+          namespace,
+        );
+      }
+      if (frozen.file) {
+        if (!context.platformFile) {
+          throw new ConfigurationFailure("Private Platform file unavailable.");
+        }
+        const secretName = platformResource(revision.id, frozen.id);
+        const current = await this.getOwned("Secret", secretName, namespace, owner);
+        const input = await context.platformFile(frozen.id);
+        if (current) {
+          if (!current.immutable || !isDeepStrictEqual(current.data, { input })) {
+            throw new ConfigurationFailure("Private Platform copy changed.");
+          }
+        } else {
+          const body = {
+            ...this.manifest("v1", "Secret", secretName, owner, namespace),
+            immutable: true,
+            type: "Opaque",
+            data: { input },
+          };
+          await this.request(
+            () => clients.core.createNamespacedSecret({ namespace: namespace.name, body }),
+            { mutating: true },
+          );
+        }
+      }
+    }
+    if (egress.length) {
+      await this.reconcile(
+        {
+          ...this.manifest("networking.k8s.io/v1", "NetworkPolicy", name, owner, namespace),
+          spec: {
+            podSelector: { matchLabels: this.agentServiceSelector(revision) },
+            policyTypes: ["Egress"],
+            egress,
+          },
+        },
+        owner,
+        namespace,
+      );
+    }
+    const current = await this.getOwned("ConfigMap", name, namespace, owner);
+    const expires = await context.authorizePlatform();
+    if (!Number.isSafeInteger(expires) || expires > Date.now() + 150000 || expires <= Date.now()) {
+      throw new ConfigurationFailure("Platform execution lease unavailable.");
+    }
+    const body = {
+      ...this.manifest("v1", "ConfigMap", name, owner, namespace),
+      data: { expires: Math.floor(expires / 1000) + "\n" },
+    };
+    if (current) {
+      body.metadata.resourceVersion = required(
+        current.metadata.resourceVersion,
+        "lease resource version",
+      );
+      await this.request(
+        () => clients.core.replaceNamespacedConfigMap({ namespace: namespace.name, name, body }),
+        { mutating: true },
+      );
+    } else {
+      await this.request(
+        () => clients.core.createNamespacedConfigMap({ namespace: namespace.name, body }),
+        { mutating: true },
+      );
+    }
+  }
+
   async prepareRevision(
     revision: AgentRevision,
     context?: ComputeRevisionContext,
@@ -8674,6 +8852,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         }
       }
       await context?.harnessStartupCredential?.authorize(this.operationSignal());
+      await this.preparePlatform(revision, namespace, agentDeployment, context);
       const workloadState = await harnessRuntime.prepare({ revision, namespace }, agentDeployment);
       if (workloadState === "missing") {
         await this.lifecycle.beforeWorkloadStop(revision, { cleanup: true });
@@ -10190,6 +10369,31 @@ export class KubernetesComputeDriver implements ComputeDriver {
     unknownPredecessor = false,
   ): Promise<void> {
     const gatewayNamespace = this.gatewayNamespace(revision, namespace);
+    if (revision.platform?.length) {
+      const owner = this.harnessOwnership(revision);
+      const name = platformResource(revision.id);
+      await this.deleteOwnedNamespacedResource("ConfigMap", name, owner, namespace);
+      await this.deleteOwnedNamespacedResource("NetworkPolicy", name, owner, namespace);
+      for (const frozen of [...revision.platform].reverse()) {
+        if (frozen.file) {
+          await this.deleteOwnedNamespacedResource(
+            "Secret",
+            platformResource(revision.id, frozen.id),
+            owner,
+            namespace,
+          );
+        }
+        for (const cm of frozen.configMaps) {
+          await this.deleteOwnedNamespacedResource(
+            "ConfigMap",
+            platformResource(revision.id, frozen.id, cm.name),
+            owner,
+            namespace,
+          );
+        }
+      }
+      await this.platformSandbox.cleanup();
+    }
     const chatName = this.revisionGatewayServiceName(revision);
     const chatOwnership = {
       namespaceId: revision.namespaceId,
@@ -16984,6 +17188,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       ...(prefix === PROXY_CODEX_LAUNCH && { explicitProxy: true }),
       ...(sandbox?.implementation === "strands-box" && { strandsBox: true }),
       ...(prefix === OPENSHELL_CODEX_LAUNCH && { openShellProgram }),
+      ...(revision.platform?.length && {
+        platformEnvironment: revision.platform.flatMap(
+          (d) => d.manifest.harness?.env?.map((e) => e.name) ?? [],
+        ),
+      }),
       ...(hasDirectBindings && { directCredentialShellEnv: true }),
     };
   }
@@ -17343,6 +17552,19 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         openaiBaseUrl,
         this.publicGithubReadForRevision(revision),
       );
+      if (runtime?.kind === "codex" && revision.platform?.length) {
+        // The native permissions profile replaces draft paths. Add only the
+        // directories Compute mounts read-only in this revision's Harness.
+        runtime = {
+          ...runtime,
+          platformReadOnlyPaths: revision.platform.flatMap(
+            (d) =>
+              d.manifest.harness?.volumeMounts
+                ?.filter((m) => m.readOnly === true)
+                .map((m) => m.mountPath) ?? [],
+          ),
+        };
+      }
       if (
         standaloneWebSearch &&
         runtime?.kind === "codex" &&
@@ -20136,7 +20358,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               Object.keys(existingData).length === Object.keys(data).length &&
               Object.entries(data).every(([name, value]) => existingData[name] === value),
           ) ||
-          Object.keys(existing.binaryData ?? {}).length !== 0
+          !isDeepStrictEqual(existing.binaryData ?? {}, desired.binaryData ?? {})
         ) {
           throw new OwnershipFailure(
             `Refusing invalid immutable Kubernetes ConfigMap ${desired.metadata.name}.`,

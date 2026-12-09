@@ -1057,6 +1057,14 @@
       "tag": "0134_github_actions_repository_reads",
       "breakpoints": true,
       "sha256": "cac31b582679e59f7def67d95df2f15e21b872f7df6493f485651212a17d9d0d"
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1787000000135,
+      "tag": "0135_platform_drivers",
+      "breakpoints": true,
+      "sha256": "eb08fbbc8cb592b9c4f268a765ba6a9bf3b811ce5de451b5f3e242d114e86441"
     }
   ],
   "initialSchemaStates": {
@@ -1616,10 +1624,24 @@
       "ec38c64df9074c99db8fa35a0d6c9018c8330de5950448ec8c49b60ae46ed520",
       "f45777648de2c0621fb525864632cc08b8a4d77b7f62c7c4b2ba28e088a0a746",
       "f7c2148ac1d60cd0aee649f4e0020a50bec453502fa8c3a0468d99585ca85de2"
+    ],
+    "2ba6344967446670ec4e9e3a320e99450f6d5da0a18342695db124cbeff12d5d": [
+      "1da78e337d13fee88b3b96a63ea8149ab6838b397edaec4a37d7545ced4663fa",
+      "255ab2aa669c9649fcea3a3d29644f741082ae80e5014ba53f5e3fc53c818052",
+      "3b850dd4a1a128521c594de6b21fa6b3a7ed88e5fdf8dfabb05396df1acec0e3",
+      "4035171e76d9b39d9dc23ac4efd4e101b782fdc66e12bb13dc3e47e29ecdab46",
+      "4707230d811d7adf5b945538b3214cd3f573e964d330fb7f489db0cd83e488ba",
+      "7003a5ef5812557b2972cae36bbbbec177a3daa8bc027ffdf37f416f6e1e9eb8",
+      "774d1a4dfe0e720d9a015e695593a809984eeb006e0743d636522e62dc070c81",
+      "780563e69341a1c6b23a6b35b87ebfb2a48775fe5ea0aa00cbc18c2c76bfd8f1",
+      "9d7bbff1df1ce0faa85e0615ee20872e56fd84412bd3027c83d3ff9d3b27aadc",
+      "a17d77e5a30c0ae1f5a637b39e26695c8c5d41b0da2af70ad983f1f99347d50f",
+      "a8fa296ba526597644aa11ab1edb0e38b115d35a162b4b165f239eb825b1ac70",
+      "e2529f199db9eaa0349da2eb27b3e47fa34bc5568bd92af1526c04e89aef59b9"
     ]
   },
   "catalogs": {
-    "completed": "6db7dd06febc2cf289af72bb741ec4074f9f178633cc75f4a7b53b0b0f0560de",
+    "completed": "2ba6344967446670ec4e9e3a320e99450f6d5da0a18342695db124cbeff12d5d",
     "empty": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "prePresetsMain": "7fe2e7ccc13ce974d03137b5117752ff03e7c001d2916d50c300ddbdf826207a",
     "main": "bd490d16dd23ec1ea722bb370155e9454fb52187bd2b16cd8a0fe277e3e41bde",
@@ -1726,7 +1748,8 @@
     "preNamespaceSecretRetirement": "cc9b052c34b6d54d9aeac9fe1720be086408bcc74a279d158090e6e37593225f",
     "preAuditMilestone4": "71d1badde229d365982c5eecedeb366a9bf4005495ad7b94d97d8b2f2f9bd656",
     "preSandboxWildcardGrants": "a7d46968d2dfb68100e5fe2b1c431ade380422543fc2941b7824ae7cfb488fe3",
-    "preGitHubActionsRepositoryReads": "431283a88f54fd5b0ac1308250f0c923ecab0daa5a121ba66359aa545b6c9adf"
+    "preGitHubActionsRepositoryReads": "431283a88f54fd5b0ac1308250f0c923ecab0daa5a121ba66359aa545b6c9adf",
+    "prePlatformDrivers": "6db7dd06febc2cf289af72bb741ec4074f9f178633cc75f4a7b53b0b0f0560de"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",

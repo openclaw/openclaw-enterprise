@@ -324,6 +324,16 @@ test(
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
     }
+    if (selection.platformDriver) {
+      const { verifyPlatformDriver } = await import("../helpers/platform-driver-real.mjs");
+      await stage(
+        context,
+        "kubernetes/Codex",
+        "Platform composition, identity, continuity and release",
+        () => verifyPlatformDriver(context),
+        "platform-driver",
+      );
+    }
     if (selection.channelUpgrade) {
       await stage(
         context,

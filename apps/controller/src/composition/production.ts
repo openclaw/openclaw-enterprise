@@ -263,6 +263,7 @@ export async function composeProduction(
       controller.registerDriver(secretDriver);
       controller.selectDriver("secret", secretDriver.id);
     }
+    controller.installPlatformDrivers(config.drivers.platformDrivers ?? []);
     controller.installChannelDrivers(
       config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );

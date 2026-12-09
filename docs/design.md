@@ -176,7 +176,7 @@ When an Agent selects an upstream proxy, Envoy authorizes CONNECT host and port;
 the proxy owns final destination resolution and address enforcement.
 
 Installation configuration selects compute, configuration, IAM, and Secret
-implementations, plus channel and optional service-account, plugin, repository, Sandbox,
+implementations, plus [Platform](reference/drivers/platform.md), channel and optional service-account, plugin, repository, Sandbox,
 TokenService, and Credential Proxy integrations. [Driver development](contributing/driver-development.md)
 links to contracts; [selection](reference/drivers/selection.md) defines trusted
 package loading. [Backends](reference/backends.md) supply authenticated clients

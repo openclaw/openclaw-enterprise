@@ -219,6 +219,30 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/ci/docker-hub-mirror.sh report
 
+  platform-driver:
+    name: Platform Driver (Kubernetes / Codex)
+    needs: eligibility
+    if: needs.eligibility.outputs.qa == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-qa'))
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 90
+    environment: integration-qa-pr
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OCC_TEST_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+      NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/run-ci-lane
+        with:
+          lane: k3d-model
+          test-file: tests/integration/platform-driver-real.test.ts
+          profile: full
+          node-version: "24.22.1"
+          artifact-prefix: qa-platform-driver
+          job-timeout-minutes: 90
+
   qa:
     name: QA advisory (${{ matrix.installation }} / ${{ matrix.preset }})
     needs: eligibility

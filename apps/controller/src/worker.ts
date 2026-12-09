@@ -16,6 +16,8 @@ import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
+  readPlatformFile,
+  verifyPlatformStore,
   namespaceCleanupPlan,
   participantCleanupSkippedDetail,
   supportsScopedRepositoryHistory,
@@ -1465,6 +1467,7 @@ export class ControllerWorker {
   private readonly policyCeiling: readonly import("@openclaw-enterprise/contracts").SandboxNetworkGrant[];
   private readonly queue: PostgresWorkQueue;
   private readonly compute: ComputeDriver;
+  private readonly platformDrivers: readonly import("@openclaw-enterprise/contracts").PlatformBinding[];
   private readonly namespaceLifecycleBindings: InstallationRuntimeDrivers["namespaceLifecycleBindings"];
   private readonly configuration: ConfigurationDriver | undefined;
   private readonly queueOptions: PostgresWorkQueueOptions;
@@ -1634,6 +1637,7 @@ export class ControllerWorker {
       throw new Error("A before-commit Compute Driver must implement activateRevision.");
     }
     this.compute = computeDriver;
+    this.platformDrivers = drivers?.platformDrivers ?? [];
     this.namespaceLifecycleBindings = drivers?.namespaceLifecycleBindings;
     const selectedSecretDriver = drivers?.secretDriver;
     this.secretDriver = selectedSecretDriver;
@@ -1841,6 +1845,7 @@ export class ControllerWorker {
         provisioning.selectDriver(driver.capability, driver.id);
       }
     }
+    provisioning.installPlatformDrivers(this.platformDrivers);
     provisioning.installPluginDrivers(this.pluginDrivers);
     const installedExportOwner = await installTokenServiceDriver(
       provisioning,
@@ -1876,6 +1881,9 @@ export class ControllerWorker {
       computeDriverId: this.compute.id,
       ...(this.sandbox === undefined ? {} : { sandboxDriverId: this.sandbox.id }),
     });
+    if (this.platformDrivers.length) {
+      this.platformMaintenance = this.maintainPlatform();
+    }
     this.loop = this.run();
     this.authenticationStateCleanup = this.expireAuthenticationStates(provisioning);
   }
@@ -1890,7 +1898,7 @@ export class ControllerWorker {
       this.stopping = true;
       this.abort.abort();
     }
-    await Promise.all([this.loop, this.authenticationStateCleanup]);
+    await Promise.all([this.loop, this.platformMaintenance, this.authenticationStateCleanup]);
     // A claim's heartbeat starts health checks that the loop does not await.
     await this.pendingHealth;
   }
@@ -1903,6 +1911,67 @@ export class ControllerWorker {
     await this.stopLoop();
     await closeDriverResources(this.tokenServiceDrivers, this.state);
     this.emit({ event: "worker.stopped" });
+  }
+
+  private platformMaintenance: Promise<void> | undefined;
+  private async maintainPlatform() {
+    while (!this.stopping) {
+      try {
+        await this.sweepPlatform();
+      } catch {
+        this.emit({ event: "worker.error", code: "PLATFORM_MAINTENANCE_FAILED" });
+      }
+      await delay(60_000, undefined, { signal: this.abort.signal }).catch(() => undefined);
+    }
+  }
+  private platformCursor = { namespace: "", agent: "" };
+  private async sweepPlatform() {
+    const { namespaces, agents } = await this.state.read((v) =>
+      v.agents.platformPending(
+        this.platformDrivers.map((d) => d.id),
+        this.platformCursor,
+      ),
+    );
+    this.platformCursor = {
+      namespace: namespaces.at(-1)?.id ?? "",
+      agent: agents.at(-1)?.id ?? "",
+    };
+    for (const { id } of namespaces) {
+      const namespace = await this.state.read((v) => v.namespaces.findNamespace(id));
+      if (namespace?.status !== "ready") {
+        continue;
+      }
+      const saved = await this.state.read((v) => v.namespaces.findNamespaceRecord(namespace.id));
+      for (const driver of this.platformDrivers) {
+        if (this.stopping) {
+          return;
+        }
+        if (saved?.platformReady?.includes(driver.id)) {
+          continue;
+        }
+        try {
+          await this.provisioningController!.ensurePlatform(namespace, driver, this.abort.signal);
+        } catch {
+          // Retry this registration without keeping unrelated Agents pending.
+          this.emit({
+            event: "worker.namespace-participant",
+            actorId: this.installation!.id,
+            namespaceId: namespace.id,
+            workId: "platform:" + driver.id,
+            registrationId: driver.id,
+            actor: "participant",
+            phase: "ensure",
+            outcome: "retryable",
+          });
+        }
+      }
+    }
+    for (const { id, namespaceId } of agents) {
+      if (this.stopping) {
+        return;
+      }
+      await this.collectPlatformImports(namespaceId, id).catch(() => undefined);
+    }
   }
 
   private async run(): Promise<void> {
@@ -2471,6 +2540,12 @@ export class ControllerWorker {
       throw new Error(`The selected production Compute Driver requires ${operation}.`);
     }
     if (operation === "activateRevision") {
+      if (revision.platform?.length) {
+        if (!context?.authorizePlatform) {
+          throw new DependencyUnavailableError("Platform execution unavailable.");
+        }
+        await context.authorizePlatform();
+      }
       if (!this.revisionPluginDriverAvailable(revision)) {
         throw new Error("PLUGIN_DRIVER_MISMATCH");
       }
@@ -2558,6 +2633,7 @@ export class ControllerWorker {
       ? Math.max(100, Math.min(10_000, (this.repositoryCredentials.validate(revision) ?? 1) * 100))
       : undefined;
     const intervals = [
+      revision.platform?.length ? 60_000 : undefined,
       this.maintenanceIntervalMs,
       repositoryInterval,
       standingInterval,
@@ -2709,6 +2785,259 @@ export class ControllerWorker {
     }
   }
 
+  private platformContext(
+    namespace: Namespace,
+    revision: AgentRevision,
+    frozen: NonNullable<AgentRevision["platform"]>[number],
+  ) {
+    const driver = this.platformDrivers.find(
+      (d) => d.id === frozen.id && d.implementation === frozen.implementation,
+    );
+    if (!driver) {
+      throw new DependencyUnavailableError("Platform registration unavailable.");
+    }
+    return {
+      driver,
+      context: {
+        installationId: this.installation!.id,
+        namespace,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+        registration: frozen.registration,
+        settings: frozen.manifest,
+        frozen,
+        secrets: this.secretDriver,
+        signal: this.abort.signal,
+      },
+    };
+  }
+
+  private async withdrawPlatform(claim: ClaimedWork, revision: AgentRevision) {
+    await this.state.transactWithQueue(async (unit, queue) => {
+      await this.lockClaimScope(unit, claim);
+      requireClaimRenewal(await queue.heartbeat(claim));
+      const saved = await unit.agents.platformState(revision.namespaceId, revision.agentId);
+      if (saved.withdrawn.includes(revision.id)) {
+        return;
+      }
+      await unit.agents.savePlatformState(revision.namespaceId, revision.agentId, {
+        ...saved,
+        withdrawn: [...saved.withdrawn, revision.id],
+      });
+      await unit.operations.append({
+        action: "reconcile",
+        kind: "agent_revision",
+        namespaceId: revision.namespaceId,
+        resourceId: revision.id,
+        actorId: claim.actorId,
+        target: CREDENTIAL_WITHDRAWAL_TARGET,
+        operationId: "platform-" + randomUUID(),
+      });
+    });
+  }
+
+  private async preparePlatformContext(
+    claim: ClaimedWork,
+    revision: AgentRevision,
+  ): Promise<Pick<ComputeRevisionContext, "authorizePlatform" | "platform" | "platformFile">> {
+    const { namespaceId, agentId } = revision;
+    const authorizePlatform = async () => {
+      const deadline = Date.now() + 150_000;
+      this.abort.signal.throwIfAborted();
+      const { agent, saved, namespace, latest } = await this.state.read(async (view) => ({
+        agent: await view.agents.findAgent(namespaceId, agentId),
+        saved: await view.agents.platformState(namespaceId, agentId),
+        namespace: await view.namespaces.findNamespace(namespaceId),
+        latest: (await view.revisions.listRevisionMetadata(namespaceId, agentId)).at(-1),
+      }));
+      if (
+        !agent ||
+        agent.status !== "active" ||
+        agent.desiredRuntimeState !== "running" ||
+        namespace?.status !== "ready" ||
+        saved.withdrawn.includes(revision.id) ||
+        saved.cleaned.includes(revision.id) ||
+        (latest?.id !== revision.id && agent.activeRevisionId !== revision.id)
+      ) {
+        throw new DependencyUnavailableError("Platform execution unavailable.");
+      }
+      const denied = await this.authorizeRevision(claim, agent, revision, "reconcile");
+      if (denied) {
+        if (denied.outcome === "permanent") {
+          await this.withdrawPlatform(claim, revision);
+        }
+        this.requireDeploymentAuthorization(claim, revision, denied);
+      }
+      for (const frozen of revision.platform!) {
+        this.platformContext(namespace, revision, frozen);
+        if (frozen.file) {
+          const current = saved.imports.find(
+            (i) => i.driverId === frozen.id && i.status === "current",
+          );
+          if (!isDeepStrictEqual(current?.file, frozen.file)) {
+            await this.withdrawPlatform(claim, revision);
+            throw new DependencyUnavailableError("Platform assignment withdrawn.");
+          }
+          if (!this.secretDriver) {
+            throw new DependencyUnavailableError("Platform store unavailable.");
+          }
+          await readPlatformFile(
+            this.secretDriver,
+            this.installation!.id,
+            namespaceId,
+            agentId,
+            frozen.id,
+            frozen.file,
+          );
+        }
+      }
+      requireClaimRenewal(await this.queue.heartbeat(claim));
+      return deadline;
+    };
+    await authorizePlatform();
+    const namespace = await this.state.read((view) => view.namespaces.findNamespace(namespaceId));
+    const platform = [];
+    for (const frozen of revision.platform!) {
+      const { driver, context } = this.platformContext(namespace!, revision, frozen);
+      platform.push(await driver.prepareRevision(context));
+    }
+    return {
+      platform,
+      authorizePlatform,
+      platformFile: async (id) => {
+        await authorizePlatform();
+        const file = revision.platform!.find((d) => d.id === id)?.file;
+        if (!file || !this.secretDriver) {
+          throw new DependencyUnavailableError("Platform file unavailable.");
+        }
+        return readPlatformFile(
+          this.secretDriver,
+          this.installation!.id,
+          namespaceId,
+          agentId,
+          id,
+          file,
+        );
+      },
+    };
+  }
+
+  private async cleanupPlatform(claim: ClaimedWork, revision: AgentRevision) {
+    const { namespaceId, agentId } = revision;
+    await this.state.transactWithQueue(async (unit, queue) => {
+      await this.lockClaimScope(unit, claim);
+      requireClaimRenewal(await queue.heartbeat(claim));
+      const saved = await unit.agents.platformState(namespaceId, agentId);
+      if (saved.cleaned.includes(revision.id)) {
+        return;
+      }
+      const namespace = await unit.namespaces.findNamespace(namespaceId);
+      for (const frozen of [...revision.platform!].reverse()) {
+        const { driver, context } = this.platformContext(namespace!, revision, frozen);
+        await driver.cleanupRevision(context);
+        await unit.audit.append({
+          ...this.auditIdentity(this.installation!, claim),
+          kind: "mutation",
+          outcome: "success",
+          action: "openclaw.agents.platform.cleanup",
+          resource: { kind: "agent_revision", namespaceId, id: revision.id },
+          details: { driverId: driver.id },
+        });
+      }
+      await unit.agents.savePlatformState(namespaceId, agentId, {
+        ...saved,
+        cleaned: [...saved.cleaned, revision.id],
+      });
+    });
+    await this.collectPlatformImports(namespaceId, agentId);
+  }
+
+  private async collectPlatformImports(namespaceId: string, agentId: string, deleting = false) {
+    await this.state.transact(async (unit) => {
+      const agent = await unit.agents.lockAgent(namespaceId, agentId);
+      if (!agent || (deleting && agent.status !== "deleting")) {
+        return;
+      }
+      const saved = await unit.agents.platformState(namespaceId, agentId);
+      const candidates = saved.imports.filter(
+        (i) =>
+          deleting ||
+          i.status === "retired" ||
+          (i.status === "pending" && i.reservedAt + 300000 < Date.now()),
+      );
+      if (!candidates.length) {
+        return;
+      }
+      const revisions = await unit.revisions.listRevisions(namespaceId, agentId);
+      const removed = new Set<string>();
+      for (const { driverId, file } of candidates) {
+        if (
+          revisions.some(
+            (r) =>
+              !saved.cleaned.includes(r.id) &&
+              r.platform?.some((d) => d.file?.version === file.version),
+          )
+        ) {
+          if (deleting) {
+            throw new DependencyUnavailableError("Platform consumers have not drained.");
+          }
+          continue;
+        }
+        if (!this.secretDriver) {
+          throw new DependencyUnavailableError("Platform store unavailable.");
+        }
+        await verifyPlatformStore(
+          this.secretDriver,
+          this.installation!.id,
+          namespaceId,
+          agentId,
+          driverId,
+          file,
+        );
+        await this.secretDriver.delete(file.ref);
+        removed.add(file.version);
+      }
+      await unit.agents.savePlatformState(namespaceId, agentId, {
+        ...saved,
+        imports: saved.imports.filter((i) => !removed.has(i.file.version)),
+      });
+    });
+  }
+
+  private async releasePlatform(claim: ClaimedWork) {
+    const ns = claim.namespaceId;
+    const id = claim.agentId!;
+    try {
+      const revision = await this.state.read(async (view) => {
+        const saved = await view.agents.platformState(ns, id);
+        if (!saved.withdrawn.includes(claim.revisionId!)) {
+          throw new Error("Missing withdrawal.");
+        }
+        return view.revisions.findRevision(ns, id, claim.revisionId!);
+      });
+      if (!revision?.platform?.length) {
+        throw new Error("Invalid withdrawal.");
+      }
+      await this.withClaimHeartbeat(claim, () => this.compute.stopRevision(revision));
+      await this.retireRevisionCredentials(claim, revision);
+      await this.state.transactWithQueue(async (unit, queue) => {
+        await this.lockClaimScope(unit, claim);
+        requireClaimRenewal(await queue.heartbeat(claim));
+        await unit.agents.compareAndClearActiveRevision(ns, id, revision.id);
+        const latest = (await unit.revisions.listRevisionMetadata(ns, id)).at(-1);
+        if (
+          latest?.id === revision.id &&
+          !(await unit.agents.findAgent(ns, id))?.activeRevisionId
+        ) {
+          await unit.agents.transitionAgentDesiredRuntimeState(ns, id, "running", "stopped");
+        }
+        await queue.complete(claim, { code: "PLATFORM_WITHDRAWN" });
+      });
+    } catch {
+      await this.queue.defer(claim, { code: "PLATFORM_RELEASE_PENDING" }, { delayMs: 5000 });
+    }
+  }
+
   private async prepareRevisionPass(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -2718,6 +3047,13 @@ export class ControllerWorker {
     readonly context: ComputeRevisionContext;
     readonly preparedSourceIds?: ReadonlySet<string>;
   }> {
+    if (revision.platform?.length) {
+      context = { ...context, ...(await this.preparePlatformContext(claim, revision)) };
+      const pins = await this.compute.admitPlatform?.(revision, revision.platform);
+      if (!isDeepStrictEqual(pins, revision.platform)) {
+        throw new DependencyUnavailableError("Platform inputs changed.");
+      }
+    }
     // Preparing a revision can recreate its runtime, so it is no longer known stopped.
     this.stoppedPredecessors.delete(revision.id);
     let earlier: readonly Readonly<AgentRevisionMetadata>[] = [];
@@ -3626,6 +3962,10 @@ export class ControllerWorker {
     // A withdrawal names the active revision, an admitted successor, or a predecessor not yet
     // retired, but never deploys it.
     if (isCredentialWithdrawalWork(claim)) {
+      if (claim.idempotencyKey.includes(":credentials_withdrawn:platform-")) {
+        await this.releasePlatform(claim);
+        return;
+      }
       await this.processCredentialWithdrawal(claim);
       return;
     }
@@ -3762,6 +4102,16 @@ export class ControllerWorker {
             await this.closeRevisionCredentials(claim, revision);
           }
         }
+      }
+      if (
+        claim.namespaceTarget === "deleted" &&
+        namespace.platformReady?.some(
+          (id) => !this.platformDrivers.some((driver) => driver.id === id),
+        )
+      ) {
+        throw new DependencyUnavailableError(
+          "Restore missing Platform registrations before Namespace deletion.",
+        );
       }
       const namespaceParticipants: NamespaceLifecycleEvidence[] = [];
       // The lifecycle decides participant cleanup from the persisted record, and its public
@@ -4402,6 +4752,9 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
   ): Promise<void> {
+    if (revision.platform?.length) {
+      await this.cleanupPlatform(claim, revision);
+    }
     const settleWithdrawals = this.retiredWithdrawalSettlement(revision);
     if (settleWithdrawals) {
       await this.state.transactWithQueue(async (unit, queue) => {
@@ -4564,6 +4917,7 @@ export class ControllerWorker {
         await this.withClaimHeartbeat(claim, () => this.compute.retireRevision(revision));
         await this.retireRevisionCredentials(claim, revision);
       }
+      await this.collectPlatformImports(agent.namespaceId, agent.id, true);
       if (this.compute.deleteAgentRuntimeCredentials !== undefined) {
         await this.withClaimHeartbeat(claim, () =>
           this.compute.deleteAgentRuntimeCredentials!({ namespace, agent }),
@@ -5764,8 +6118,22 @@ export class ControllerWorker {
       // Like maintenance, unfinished activation withdraws instead of readmitting Git; cleanup
       // cannot complete setup, publish activation success or retire its predecessors.
       if (!withdrawnExecutionWork) {
+        if (
+          revision.platform?.length &&
+          (await this.state.read(async (v) =>
+            (
+              await v.agents.platformState(revision.namespaceId, revision.agentId)
+            ).withdrawn.includes(revision.id),
+          ))
+        ) {
+          await this.finalizeRevision(claim, { outcome: "permanent", code: "PLATFORM_WITHDRAWN" });
+          return;
+        }
         const denied = await this.authorizeRevision(claim, agent, revision, "reconcile");
         if (denied !== undefined) {
+          if (revision.platform?.length && denied.outcome === "permanent") {
+            await this.withdrawPlatform(claim, revision);
+          }
           await refuseAdmission(denied);
           return;
         }

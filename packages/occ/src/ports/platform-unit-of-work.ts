@@ -91,6 +91,7 @@ export function bindPlatformUnitOfWork(
     ]),
     namespaces: bindRepository(repositories.namespaces, lifetime, [
       ...platformReadMethods.namespaces,
+      "markPlatformReady",
       "createNamespace",
       "lockNamespace",
       "hasAgents",
@@ -207,6 +208,7 @@ export function bindPlatformUnitOfWork(
       ...(typeof repositories.agents.hasDeletedAgent === "function"
         ? ["hasDeletedAgent" as const]
         : []),
+      "savePlatformState",
       "recordPredecessorReplacement",
       "createAgent",
       "lockAgent",

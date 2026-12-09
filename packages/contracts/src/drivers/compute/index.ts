@@ -61,6 +61,9 @@ interface StartupCredential {
 }
 
 export interface ComputeRevisionContext {
+  readonly authorizePlatform?: () => Promise<number>;
+  readonly platformFile?: (id: string) => Promise<string>;
+  readonly platform?: readonly import("../platform/index.ts").RuntimeContribution[];
   /** One authorized static model value for the Dedicated Harness reader only. */
   readonly harnessStartupCredential?: StartupCredential;
   readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
@@ -254,6 +257,14 @@ export interface CredentialAttachmentStatus {
 }
 
 export interface ComputeDriver extends Driver {
+  admitPlatform?(
+    revision: AgentRevision,
+    inputs: readonly Omit<
+      import("../platform/index.ts").PlatformSnapshot,
+      "digest" | "configMaps"
+    >[],
+  ): Promise<readonly import("../platform/index.ts").PlatformSnapshot[]>;
+
   /** Read existing owner evidence without adopting, refreshing, or verifying a live execution. */
   repositoryWorkerRestartDisposition?(
     revision: Readonly<AgentRevision>,

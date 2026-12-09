@@ -86,6 +86,8 @@ import {
 } from "./credential-clients.ts";
 
 import {
+  Meta,
+  PlatformId,
   AgentParams,
   RepositoryOptionsQuery,
   AuditId,
@@ -2199,6 +2201,102 @@ export const occApiRoutes = [
     },
   },
   {
+    operationId: "getPlatformCredential",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/platform-drivers/:driverId/credential",
+    action: "openclaw.agents.platform.get",
+    iamAction: "read",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read the current Platform assignment version (Installation administer required)",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        { ...AgentParams.properties, driverId: PlatformId },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      response: {
+        200: Type.Object({
+          data: Type.Union([
+            Type.Null(),
+            Type.Object({ version: Type.String() }, { additionalProperties: false }),
+          ]),
+          meta: Meta,
+        }),
+        ...createErrors,
+      },
+    },
+  },
+  {
+    operationId: "putPlatformCredential",
+    method: "PUT",
+    path: "/namespaces/:namespaceId/agents/:agentId/platform-drivers/:driverId/credential",
+    action: "openclaw.agents.platform.put",
+    iamAction: "read",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Import or rotate a private Platform file (Installation administer required)",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        { ...AgentParams.properties, driverId: PlatformId },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      body: Type.Object(
+        {
+          subject: Type.String({ minLength: 1, maxLength: 256 }),
+          file: Type.String({ minLength: 1, maxLength: 349528 }),
+          expectedVersion: Type.Optional(Type.String({ format: "uuid" })),
+        },
+        { additionalProperties: false },
+      ),
+      response: {
+        200: Type.Object({
+          data: Type.Union([
+            Type.Null(),
+            Type.Object({ version: Type.String() }, { additionalProperties: false }),
+          ]),
+          meta: Meta,
+        }),
+        ...createErrors,
+      },
+    },
+  },
+  {
+    operationId: "deletePlatformCredential",
+    method: "DELETE",
+    path: "/namespaces/:namespaceId/agents/:agentId/platform-drivers/:driverId/credential",
+    action: "openclaw.agents.platform.delete",
+    iamAction: "read",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Withdraw an exact Platform assignment (Installation administer required)",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        { ...AgentParams.properties, driverId: PlatformId },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      body: Type.Object(
+        { expectedVersion: Type.String({ format: "uuid" }) },
+        { additionalProperties: false },
+      ),
+      response: {
+        200: Type.Object({
+          data: Type.Union([
+            Type.Null(),
+            Type.Object({ version: Type.String() }, { additionalProperties: false }),
+          ]),
+          meta: Meta,
+        }),
+        ...createErrors,
+      },
+    },
+  },
+  {
     operationId: "getAgent",
     method: "GET",
     path: "/namespaces/:namespaceId/agents/:agentId",
@@ -2605,6 +2703,8 @@ export const occApiRoutes = [
               description: "Match the original deployment choice. Omission means false.",
             }),
           ),
+          expectedPlatformDrivers: Type.Optional(Type.String({ maxLength: 4096 })),
+          expectedPlatformAssignments: Type.Optional(Type.String({ maxLength: 8192 })),
           harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
         },
         { additionalProperties: false },

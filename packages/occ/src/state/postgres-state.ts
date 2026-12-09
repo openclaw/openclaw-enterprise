@@ -269,6 +269,8 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     status: status as Namespace["status"],
     createdAt: timestamp(row, "created_at"),
     ...(deletedAt === undefined ? {} : { deletedAt }),
+    ...(Array.isArray(row.platform_ready) &&
+      row.platform_ready.length > 0 && { platformReady: row.platform_ready as string[] }),
     ...(participantsRan === undefined ? {} : { participantsRan }),
     ...(cleanupOwner === undefined ? {} : { cleanupOwner }),
   });
@@ -1471,10 +1473,16 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return Object.freeze(found.map((row) => namespaceFromRow(row)));
       },
+      markPlatformReady: async (ns, id) => {
+        await client.query(
+          "UPDATE occ.namespaces SET platform_ready=array_append(platform_ready,$2) WHERE id=$1 AND NOT ($2=ANY(platform_ready))",
+          [ns, id],
+        );
+      },
       findNamespaceRecord: async (namespaceId) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner,platform_ready
                FROM occ.namespaces WHERE id = $1 AND deleted_at IS NULL`,
             [namespaceId],
           ),
@@ -1509,7 +1517,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       lockNamespace: async (namespaceId, options = {}) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner,platform_ready
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
                FOR UPDATE`,

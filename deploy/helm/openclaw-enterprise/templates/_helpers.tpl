@@ -195,6 +195,9 @@ true
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- with .Values.installation.platformManifestConfigMap -}}
+{{- include "openclaw.validateResourceName" (dict "label" "installation.platformManifestConfigMap" "value" .) -}}
+{{- end -}}
 {{- if not .Values.installation.secretName -}}{{- fail "installation.secretName must name the operator-created installation startup Secret" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "installation.key" "value" .Values.installation.key) -}}
 {{- if not (kindIs "bool" .Values.installation.provisionSecretStore) -}}{{- fail "installation.provisionSecretStore must be a boolean" -}}{{- end -}}

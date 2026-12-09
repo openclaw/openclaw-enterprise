@@ -274,6 +274,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 131 && completedCount > 131) {
     return "preGitHubActionsRepositoryReads";
   }
+  if (count === 132 && completedCount > 132) {
+    return "prePlatformDrivers";
+  }
   if (count === completedCount) {
     return "completed";
   }
