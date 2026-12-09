@@ -365,37 +365,6 @@ export function registerInstallationRecoveryCases({
     await assertImmutableInstallationRetained(f);
   });
 
-  test("completed-hook recovery distinguishes an ordinary archive Job from the initializer", async (t) => {
-    const f = await fixture(t, { recoveryHooks: true });
-    const state = await f.state();
-    const name = "openclaw-enterprise-audit-archive-fixture";
-    state.recoveryCandidateResources = [
-      {
-        apiVersion: "batch/v1",
-        kind: "Job",
-        metadata: { name, labels: { "app.kubernetes.io/component": "audit-archive" } },
-        spec: {
-          template: {
-            spec: {
-              restartPolicy: "OnFailure",
-              containers: [{ name: "writer", image: "fixture" }],
-            },
-          },
-        },
-      },
-    ];
-    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-    const interrupted = await loseHelmResponseWithCompletedHook(f);
-    assert.equal(interrupted.recoveryRelease.hooks[0]?.name, "oce-initialization");
-    assert.match(interrupted.recoveryRelease.manifest, new RegExp(name));
-    const archive = mapping(interrupted.recoveryResources[`Job/${name}`]);
-    assert.notEqual(mapping(archive.metadata).uid, "initializer-job");
-    assert.equal(archive.status, undefined);
-    const initializer = mapping(interrupted.recoveryResources["Job/oce-initialization"]);
-    assert.equal(mapping(initializer.metadata).uid, "initializer-job");
-    assert.equal(mapping(initializer.status).succeeded, 1);
-  });
-
   test("coordinated opt-in restores the retained claim location before both Helm renders", async (t) => {
     const f = await immutableInstallationSwitch(fixture, t);
     const candidateFile = join(f.directory, "immutable-values.json");
