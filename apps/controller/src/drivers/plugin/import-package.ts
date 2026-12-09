@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { promisify } from "node:util";
@@ -23,6 +24,16 @@ const claudePackageName = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9])?$/u;
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 const skillName = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
 const paths = ["commands", "agents", "skills", "hooks", "outputStyles", "themes"] as const;
+const manifests = [
+  { format: "agent-plugins", path: "plugin.json" },
+  { format: "claude", path: ".claude-plugin/plugin.json" },
+  { format: "codex", path: ".codex-plugin/plugin.json" },
+] as const;
+const marketplaces = [
+  { format: "codex", path: ".agents/plugins/marketplace.json" },
+  { format: "claude", path: ".claude-plugin/marketplace.json" },
+  { format: "agent-plugins", path: "marketplace.json" },
+] as const;
 type Fields = Record<string, unknown>;
 type Files = Map<string, { bytes: Buffer; executable: boolean }>;
 type Omission = InspectedPluginPackage["unsupported"][number];
@@ -129,7 +140,15 @@ function schemaRoot(files: Files): string {
   const [only] = roots;
   if (
     only &&
-    ![".claude-plugin", "skills", "package.json", "plugin.json", ".mcp.json"].includes(only) &&
+    ![
+      ".agents",
+      ".codex-plugin",
+      ".claude-plugin",
+      "skills",
+      "package.json",
+      "plugin.json",
+      ".mcp.json",
+    ].includes(only) &&
     !files.has(only)
   ) {
     return only + "/";
@@ -138,11 +157,13 @@ function schemaRoot(files: Files): string {
 }
 
 function selectedEntry(files: Files, root: string, selected?: string) {
-  const claude = files.has(root + ".claude-plugin/marketplace.json");
+  const present = marketplaces.filter(({ path }) => files.has(root + path));
+  // The root index is a fallback for Claude. Codex can coexist with either index.
+  const applicable = present.some(({ format }) => format === "claude")
+    ? present.filter(({ format }) => format !== "agent-plugins")
+    : present;
   if (!selected) {
-    const hasRootManifest =
-      files.has(root + ".claude-plugin/plugin.json") || files.has(root + "plugin.json");
-    if (!hasRootManifest && (claude || files.has(root + "marketplace.json"))) {
+    if (applicable.length && !manifests.some(({ path }) => files.has(root + path))) {
       invalid("Choose one entry from this marketplace.");
     }
     return { root, entry: undefined };
@@ -150,26 +171,35 @@ function selectedEntry(files: Files, root: string, selected?: string) {
   if (!packageName.test(selected)) {
     invalid("Invalid marketplace entry name.");
   }
-  const index = json(
-    files,
-    root + (claude ? ".claude-plugin/marketplace.json" : "marketplace.json"),
-  );
-  const matches = Array.isArray(index.plugins)
-    ? index.plugins.map(asRecord).filter((entry) => entry?.name === selected)
-    : [];
+  if (!applicable.length) {
+    invalid("Supply a marketplace index for the selected entry.");
+  }
+  const matches = applicable.flatMap(({ format, path }) => {
+    const index = json(files, root + path);
+    return Array.isArray(index.plugins)
+      ? index.plugins
+          .map(asRecord)
+          .filter((entry): entry is Fields => entry?.name === selected)
+          .map((entry) => ({ format, entry }))
+      : [];
+  });
   if (matches.length !== 1) {
     invalid("The selected marketplace entry is missing or ambiguous.");
   }
-  const entry = matches[0]!;
-  if (entry.source === "./" || entry.source === ".") {
-    return { root, entry };
-  }
-  if (typeof entry.source !== "string" || !entry.source.startsWith("./")) {
+  const { format, entry } = matches[0]!;
+  const codex = format === "codex";
+  const descriptor = asRecord(entry.source);
+  const source = codex && descriptor?.source === "local" ? descriptor.path : entry.source;
+  if (typeof source !== "string" || (source !== "." && !source.startsWith("./"))) {
     invalid(
       "This marketplace entry requires a separate package. Upload the resolved package to inspect it.",
     );
   }
-  return { root: root + safePath(entry.source) + "/", entry };
+  const dir = source === "./" || source === "." ? root : root + safePath(source) + "/";
+  if (codex && !files.has(dir + ".codex-plugin/plugin.json") && !files.has(dir + "plugin.json")) {
+    invalid("The selected Codex package has no Codex or Agent Plugins manifest in this archive.");
+  }
+  return { root: dir, entry };
 }
 
 function list(value: unknown): unknown[] {
@@ -196,7 +226,11 @@ function skillDirs(files: Files, root: string, roots: string[], portable: boolea
   return [...result].sort();
 }
 
-function readSkillFiles(files: Files, dir: string): ImportedPluginSkill["files"] {
+function readSkillFiles(
+  files: Files,
+  dir: string,
+  format: InspectedPluginPackage["format"],
+): ImportedPluginSkill["files"] {
   const children = [...files].filter(([path]) => path.startsWith(dir));
   if (
     children.length > 256 ||
@@ -210,6 +244,14 @@ function readSkillFiles(files: Files, dir: string): ImportedPluginSkill["files"]
   const seen = new Set<string>();
   const skillFiles = children.map(([path, file]) => {
     const relative = path.slice(dir.length);
+    if (format === "codex") {
+      if (file.executable || file.bytes.includes(0) || !isUtf8(file.bytes)) {
+        invalid("Codex skills require non-executable UTF-8 text files.");
+      }
+      if (relative !== "SKILL.md" && file.bytes.length > 256 * 1024) {
+        invalid("Codex skill supporting files must each fit the Gateway read limit of 256 KiB.");
+      }
+    }
     const parts = relative.split("/");
     if (
       parts.length > 16 ||
@@ -243,7 +285,7 @@ function readSkillFiles(files: Files, dir: string): ImportedPluginSkill["files"]
 function readSkillName(
   bytes: Buffer,
   basename: string,
-  portable: boolean,
+  format: InspectedPluginPackage["format"],
   fallbackName = basename,
 ): string | undefined {
   let fields: Fields = {};
@@ -263,21 +305,52 @@ function readSkillName(
     return undefined;
   }
   const name = fields.name ?? fallbackName;
+  const hasDescription = typeof fields.description === "string" && fields.description.trim() !== "";
   if (
     typeof name !== "string" ||
     !skillName.test(name) ||
     name.includes("--") ||
-    (portable &&
-      (fields.name !== basename ||
-        typeof fields.description !== "string" ||
-        !fields.description.trim()))
+    (format === "agent-plugins" && (fields.name !== basename || !hasDescription)) ||
+    (format === "codex" && !hasDescription)
   ) {
     return undefined;
   }
   return name;
 }
 
-function hostedServer(name: string, value: unknown, portable: boolean): ImportedMcpServer | string {
+function unwrapMcpServers(source: unknown): unknown {
+  const record = asRecord(source);
+  if (
+    !record ||
+    !Object.hasOwn(record, "mcpServers") ||
+    Object.keys(record).some((key) => key !== "mcpServers" && key !== "$schema")
+  ) {
+    return source;
+  }
+  const inner = asRecord(record.mcpServers);
+  if (
+    inner &&
+    (typeof inner.url === "string" ||
+      typeof inner.command === "string" ||
+      typeof inner.type === "string" ||
+      Array.isArray(inner.args))
+  ) {
+    return source;
+  }
+  return record.mcpServers;
+}
+
+const httpTransports = {
+  "agent-plugins": ["streamable-http"],
+  claude: ["http"],
+  codex: [undefined, "http", "streamable-http", "streamable_http"],
+};
+
+function hostedServer(
+  name: string,
+  value: unknown,
+  format: InspectedPluginPackage["format"],
+): ImportedMcpServer | string {
   if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(name)) {
     return "The dedicated worker needs an MCP server name of at most 64 letters, digits, underscores or hyphens, starting with a letter.";
   }
@@ -287,7 +360,7 @@ function hostedServer(name: string, value: unknown, portable: boolean): Imported
   const server = asRecord(value);
   if (
     !server ||
-    server.type !== (portable ? "streamable-http" : "http") ||
+    !httpTransports[format].some((type) => server.type === type) ||
     typeof server.url !== "string"
   ) {
     return "Only hosted Streamable HTTP MCP servers are supported.";
@@ -339,16 +412,17 @@ function hostedServer(name: string, value: unknown, portable: boolean): Imported
 function inspectContents(files: Files, marketplaceEntry?: string) {
   const base = schemaRoot(files);
   const { root, entry } = selectedEntry(files, base, marketplaceEntry);
-  const portable = files.has(root + "plugin.json");
-  const claude = files.has(root + ".claude-plugin/plugin.json");
-  if (portable && claude) {
-    invalid("Package has both portable and Claude manifests. Supply one unambiguous package.");
+  const found = manifests.filter(({ path }) => files.has(root + path));
+  if (found.length > 1 && found.some(({ format }) => format === "claude")) {
+    invalid("Package has multiple plugin manifests. Supply one unambiguous package.");
   }
-  const manifest = portable
-    ? json(files, root + "plugin.json")
-    : claude
-      ? json(files, root + ".claude-plugin/plugin.json")
-      : (entry ?? {});
+  // A portable package can carry a Codex overlay. Import only its portable declarations.
+  const [declared] = found;
+  const format = declared?.format ?? "claude";
+  const portable = format === "agent-plugins";
+  const claude = declared?.format === "claude";
+  const codex = format === "codex";
+  const manifest = declared ? json(files, root + declared.path) : (entry ?? {});
   if (portable && manifest.$schema !== schema + "plugin.schema.json") {
     invalid("Unsupported Agent Plugins manifest schema.");
   }
@@ -357,7 +431,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
       "The Claude marketplace entry conflicts with the package manifest under strict: false.",
     );
   }
-  const name = manifest.name ?? entry?.name ?? posix.basename(root);
+  const name = codex ? manifest.name : (manifest.name ?? entry?.name ?? posix.basename(root));
   if (
     typeof name !== "string" ||
     !(claude ? claudePackageName : packageName).test(name) ||
@@ -365,6 +439,9 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
     name.includes("..")
   ) {
     invalid("Invalid or missing plugin name.");
+  }
+  if (codex && entry && entry.name !== name) {
+    invalid("The selected entry and Codex manifest must name the same plugin.");
   }
   const version = manifest.version ?? entry?.version;
   const description = manifest.description ?? entry?.description;
@@ -384,16 +461,20 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
   const declaredRoots = portable
     ? []
     : [...list(manifest.skills), ...(claude ? list(entry?.skills) : [])];
-  const rootIsSelection = entry && root === base && list(entry.skills).length > 0 && !portable;
-  const roots = rootIsSelection ? [] : ["skills"];
+  const rootIsSelection =
+    entry && root === base && list(entry.skills).length > 0 && format === "claude";
+  const roots = rootIsSelection || (codex && declaredRoots.length) ? [] : ["skills"];
   let rootSkill =
-    !portable &&
+    format === "claude" &&
     !rootIsSelection &&
     !declaredRoots.length &&
     ![...files.keys()].some((path) => path.startsWith(root + "skills/")) &&
     files.has(root + "SKILL.md");
   for (const value of declaredRoots) {
     if (value === "." || value === "./") {
+      if (codex) {
+        invalid("Codex skill roots must be subdirectories of the package.");
+      }
       if (files.has(root + "SKILL.md")) {
         rootSkill = true;
       } else {
@@ -402,7 +483,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
       continue;
     }
     if (typeof value !== "string" || !value.startsWith("./")) {
-      invalid("Claude skill roots must be package-relative directories.");
+      invalid("Skill roots must be package-relative directories.");
     }
     const dir = safePath(value);
     if (![...files.keys()].some((path) => path.startsWith(root + dir + "/"))) {
@@ -443,17 +524,17 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
         readSkillName(
           skillFiles.get(root + "SKILL.md")!.bytes,
           posix.basename(root),
-          false,
+          format,
           name,
         ) ?? invalid("The skill needs valid metadata and a portable name."),
-      files: readSkillFiles(skillFiles, root),
+      files: readSkillFiles(skillFiles, root, format),
     });
   }
   for (const [index, dir] of skillDirs(files, root, roots, portable).entries()) {
     // Check every file's materialization bounds before omitting invalid optional metadata.
-    const material = readSkillFiles(files, dir);
+    const material = readSkillFiles(files, dir, format);
     const basename = posix.basename(dir);
-    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, portable);
+    const name = readSkillName(files.get(dir + "SKILL.md")!.bytes, basename, format);
     if (!name) {
       if (!portable) {
         invalid("The skill needs valid metadata and a portable name.");
@@ -496,13 +577,19 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
     }
   }
   if (!portable) {
-    const defaults = files.has(root + ".mcp.json") ? ["./.mcp.json"] : [];
+    if (codex && Array.isArray(manifest.mcpServers)) {
+      invalid("Codex mcpServers must be a single JSON path or server map.");
+    }
+    const defaults =
+      files.has(root + ".mcp.json") && (!codex || manifest.mcpServers === undefined)
+        ? ["./.mcp.json"]
+        : [];
     for (const source of [...defaults, ...list(manifest.mcpServers)]) {
       if (typeof source !== "string") {
-        addDescriptor(source);
+        addDescriptor(codex ? unwrapMcpServers(source) : source);
       } else if (source.startsWith("./") && source.endsWith(".json")) {
         const descriptor = json(files, root + safePath(source));
-        addDescriptor(descriptor.mcpServers ?? descriptor);
+        addDescriptor(unwrapMcpServers(descriptor));
       } else {
         omit(
           "mcpServers",
@@ -516,7 +603,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
     Buffer.compare(Buffer.from(a), Buffer.from(b)),
   );
   for (const [index, [key, value]] of sortedServers.entries()) {
-    const hosted = hostedServer(key, value, portable);
+    const hosted = hostedServer(key, value, format);
     if (typeof hosted === "string") {
       omit(identifier.test(key) ? "mcp:" + key : `mcpServers[${index}]`, hosted);
     } else {
@@ -524,6 +611,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
     }
   }
   const defaults: Record<string, string> = {
+    ...(codex ? { apps: ".app.json" } : {}),
     executables: "bin/",
     commands: "commands/",
     agents: "agents/",
@@ -557,7 +645,7 @@ function inspectContents(files: Files, marketplaceEntry?: string) {
     omit("package scripts", "Package scripts are never run during import.");
   }
   const result: Omit<InspectedPluginPackage, "archiveSha256" | "digest"> = {
-    format: portable ? "agent-plugins" : "claude",
+    format,
     name,
     ...(typeof version === "string" ? { version } : {}),
     ...(typeof description === "string" ? { description } : {}),

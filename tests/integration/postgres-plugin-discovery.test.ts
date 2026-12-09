@@ -107,7 +107,9 @@ test(
     t.after(async () => {
       await cleanup.restoreStarter?.();
     });
-    const google = managedCliInstalls.find(({ id }) => id === "occ-plugin:google@1.0.0");
+    const google = managedCliInstalls.find(
+      ({ packageName }) => packageName === "oce-google-workspace",
+    );
     assert.ok(google);
     const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
     assert.ok(slack);
@@ -947,6 +949,74 @@ test(
     );
     const combined = await memberPatch({ configurationId, plugins });
     assert.equal(combined.statusCode, 200, combined.body);
+    // A package version bump supersedes the saved versioned ID. Simulate the persisted
+    // pre-upgrade Selection exactly as the previous controller saved it: the same eligible
+    // Source under the retired occ-plugin:google@1.0.0 key with the superseded release digest
+    // (the gog 0.46.0 release manifest SHA-256, replaced by this catalog's 0.48.3 manifest).
+    // Reads must still load it so an operator can open the draft and recover; only writes
+    // revalidate the plugin map.
+    const supersededId = "occ-plugin:google@1.0.0";
+    const superseded = {
+      [slack.id]: plugins[slack.id]!,
+      [supersededId]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: "54609a14162c4770b62dbcd0d0f88091c1765e23d6b7db4c189fd82cd3826638",
+          credentials: { account: googleSource.id },
+        },
+      },
+    };
+    await pool.query(
+      `UPDATE occ.agents
+       SET plugins = (plugins - $1) || jsonb_build_object($2::text, jsonb_build_object(
+            'enabled', true,
+            'driverPolicy', jsonb_build_object(
+              'releaseSha256', $5::text,
+              'credentials', jsonb_build_object('account', $6::text))))
+       WHERE namespace_id=$3 AND id=$4`,
+      [
+        google.id,
+        supersededId,
+        namespaceId,
+        agentId,
+        superseded[supersededId].driverPolicy.releaseSha256,
+        googleSource.id,
+      ],
+    );
+    const supersededSaved = await inject("GET", url, undefined, app);
+    assert.equal(supersededSaved.statusCode, 200, supersededSaved.body);
+    assert.deepEqual(supersededSaved.json().data.plugins, superseded);
+    const supersededCapabilities = await memberRequest("GET", "/plugins/capabilities");
+    assert.equal(supersededCapabilities.statusCode, 200, supersededCapabilities.body);
+    // Saving any map that still names the superseded ID is refused, so the operator must
+    // remove the superseded Selection, not merely disable it or add the current package.
+    const refused = await memberPatch({ configurationId, plugins: superseded });
+    assert.equal(refused.statusCode, 400, refused.body);
+    assert.equal(refused.json().error.code, "INVALID_REQUEST");
+    assert.ok(
+      refused
+        .json()
+        .error.message.startsWith(
+          `A plugin selection names a plugin that the selected Plugin Driver (occ-plugin) does not offer: ${supersededId}.`,
+        ),
+      refused.json().error.message,
+    );
+    // Removing the superseded key and selecting the current package reuses the same eligible
+    // Source. This is the replacement PATCH the Console's Remove and Add actions send, and
+    // the admission and credential delivery below prove the reused Source still deploys.
+    const recovered = await memberPatch({ configurationId, plugins });
+    assert.equal(recovered.statusCode, 200, recovered.body);
+    const recoveredSaved = await inject("GET", url, undefined, app);
+    assert.equal(recoveredSaved.statusCode, 200, recoveredSaved.body);
+    assert.deepEqual(recoveredSaved.json().data.plugins, plugins);
+    const recoveredGrants = await pool.query(
+      `SELECT r.permissions FROM occ.iam_access_bindings b JOIN occ.iam_roles r ON b.role_id=r.id
+       WHERE b.namespace_id=$1 AND b.identity_subject_id=$2 AND b.resource_kind='credential_source' AND b.resource_id=$3`,
+      [namespaceId, agent.json().data.servicePrincipalId, googleSource.id],
+    );
+    assert.deepEqual(recoveredGrants.rows, [
+      { permissions: [{ action: "operate", resourceKind: "credential_source" }] },
+    ]);
     // An editor who loses Slack Source access can still change approvers on the saved Agent.
     const revoked = await inject(
       "DELETE",

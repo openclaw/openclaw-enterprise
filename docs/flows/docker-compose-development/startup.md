@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-07
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: 2026-12-09 06:22
+last_updated_session: authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0
 ---
 
 # Compose development startup
@@ -322,24 +322,23 @@ Non-root API/worker containers receive read-only config and kubeconfig without
 engine access; host kubeconfig stays private.
 
 `importRuntime`, `importDevelopmentController`, and
-`importDevelopmentRepositoryService` validate and forward optional
-`OCC_DEVELOPMENT_BUILD_CA_FILE` as the
-[build CA](../../reference/settings/development.md) secret for source builds;
-selected images skip building.
+`importDevelopmentRepositoryService` validate and pass `OCC_DEVELOPMENT_BUILD_CA_FILE`
+as an optional [build CA](../../reference/settings/development.md) secret.
+Selected images skip builds. `importRuntime` retries once within budget only
+on Podman exit 125 with a final Buildah cache-lookup error for a missing top layer.
 
-`internal/occdev/kubernetes.go:engineImageReference` resolves engine names
-(including Podman `localhost/` and Docker Hub), defaults tags to `:latest`, and
-rejects missing/ambiguous matches. For multi-arch digests Docker 29 cannot fully
-export, `internal/occdev/k3d_import.go:stageDevelopmentPlatformChild` selects
-the platform child; unlisted sources or failed pulls keep the pinned reference.
+`internal/occdev/kubernetes.go:engineImageReference` resolves Podman
+`localhost/` and Docker Hub names, defaults to `:latest`, and rejects missing
+or ambiguous matches. When Docker 29 cannot export a multi-arch digest,
+`internal/occdev/k3d_import.go:stageDevelopmentPlatformChild` selects the
+platform child. Unlisted sources and failed pulls retain pins.
 `importDevelopmentImage` resolves cluster digests. Both paths call
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` before
 `writeInstallation`, keeping caller context.
 
-`internal/occdev/up.go:poll` bounds route commands to two minutes.
-`developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the
-Pod CIDR (`/32`); errors/cancellation skip Installation writing and trigger
-cleanup.
+`internal/occdev/up.go:poll` limits route commands to two minutes.
+`developmentStatusProxyCidr` requires one non-network `cni0` IPv4 /32 within
+the Pod CIDR. Errors/cancellation skip Installation writes and trigger cleanup.
 
 `internal/occdev/kubernetes.go:writeInstallation` enables Kubernetes Compute,
 Configuration, and Secret Drivers, native IAM, OpenClaw and curated Codex
@@ -438,6 +437,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-09 06:22: Document Podman retry. (authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0 - 11485e834358a1bc5ad38cbe04ba43767c847898)
 - 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
