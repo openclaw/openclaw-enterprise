@@ -493,11 +493,9 @@ function sanitizedEvent(
         result[key] = value;
       }
     }
-    for (const key of ["oldestQueuedAgeSeconds", "eventsPerSecond"]) {
-      const value = event[key];
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        result[key] = value;
-      }
+    const age = event.oldestQueuedAgeSeconds;
+    if (typeof age === "number" && Number.isFinite(age) && age >= 0) {
+      result.oldestQueuedAgeSeconds = age;
     }
     return result;
   }

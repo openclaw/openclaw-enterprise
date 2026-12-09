@@ -64,7 +64,6 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
             oldestQueuedAgeSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
             deliveredEvents: Type.Integer({ minimum: 0 }),
             observedSince: Timestamp,
-            eventsPerSecond: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
             failedDeliveries: Type.Integer({ minimum: 0 }),
             lostEvents: Type.Integer({ minimum: 0 }),
             unconfirmedEvents: Type.Integer({ minimum: 0 }),

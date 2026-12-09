@@ -209,7 +209,7 @@ re-run the query.
 
 With collection enabled, administrators can call `GET /installation/audit-storage-status` for audit usage and
 [archive capacity](../../reference/settings/audit-archive.md#check-availability), including database size.
-`GET /installation/audit-delivery-health` reports queue depth and age, delivery rate, failures, drops,
+`GET /installation/audit-delivery-health` reports queue depth and age, delivered events, failures, drops,
 and unconfirmed writes, which may have committed. The last failure time and reason remain after an incident ends.
 Installation throughput and database free space remain unknown. Neither endpoint waits for audit delivery.
 

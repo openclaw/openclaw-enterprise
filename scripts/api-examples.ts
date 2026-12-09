@@ -694,7 +694,6 @@ export const responseExamples = {
       oldestQueuedAgeSeconds: null,
       deliveredEvents: 120,
       observedSince: time,
-      eventsPerSecond: 2,
       failedDeliveries: 0,
       lostEvents: 0,
       unconfirmedEvents: 0,

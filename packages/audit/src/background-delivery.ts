@@ -11,7 +11,6 @@ export interface AuditDeliveryHealth {
   /** Confirmed ordinary deliveries by this process, excluding generated gap records. */
   readonly deliveredEvents: number;
   readonly observedSince: string;
-  readonly eventsPerSecond: number | null;
   readonly failedDeliveries: number;
   /** Confirmed drops, such as queue overflow or a definitely rejected write. */
   readonly lostEvents: number;
@@ -89,7 +88,6 @@ export class BackgroundAuditDelivery {
   private failedDeliveries = 0;
   private deliveredEvents = 0;
   private readonly startedAt = Date.now();
-  private readonly startedMonotonic = performance.now();
   private lastFailureAt: string | undefined;
   private lastFailureReasonCode: string | undefined;
   private lostEvents = 0;
@@ -302,7 +300,6 @@ export class BackgroundAuditDelivery {
 
   health(): AuditDeliveryHealth {
     const monotonic = performance.now();
-    const elapsed = (monotonic - this.startedMonotonic) / 1000;
     // Ordinary events remain FIFO; the sole queued gap can move anywhere among them on retry.
     const ordinary = this.pending[0]?.gap ? this.pending[1] : this.pending[0];
     let oldest: PendingEvent | undefined;
@@ -327,7 +324,6 @@ export class BackgroundAuditDelivery {
       oldestQueuedAgeSeconds: oldest ? (monotonic - oldest.enqueuedMonotonic) / 1000 : null,
       deliveredEvents: this.deliveredEvents,
       observedSince: new Date(this.startedAt).toISOString(),
-      eventsPerSecond: elapsed >= 1 ? this.deliveredEvents / elapsed : null,
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,

@@ -400,7 +400,6 @@ test(
         assert.ok(health.json().data.writer.lostEvents > lossesBefore);
         assert.ok(health.json().data.writer.lastFailureAt);
         assert.ok(health.json().data.writer.deliveredEvents > 0);
-        assert.ok(health.json().data.writer.eventsPerSecond > 0);
         assert.match(health.json().data.writer.lastFailureReasonCode, /^AUDIT_/);
         assert.equal((await inject("GET", "/installation/audit-storage-status")).statusCode, 200);
       } finally {
