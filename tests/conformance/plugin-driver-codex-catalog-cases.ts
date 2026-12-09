@@ -15,6 +15,18 @@ import {
   thirdRemotePluginId,
 } from "./plugin-driver-fixtures.ts";
 
+test("Codex account routes depend only on native selections when imported skills are present", () => {
+  const driver = new CodexPluginDriver();
+  const native = codexSelection();
+  const requests = driver.hostedAccountRequests(native);
+  assert.ok(requests.some(({ method, path }) => method === "POST" && path.endsWith("/install")));
+  for (const enabled of [true, false]) {
+    const imported = { ["occ-import:" + "a".repeat(64)]: { enabled } };
+    assert.deepEqual(driver.hostedAccountRequests(imported), []);
+    assert.deepEqual(driver.hostedAccountRequests({ ...native, ...imported }), requests);
+  }
+});
+
 test("Hardcoded OpenAI catalog returns curated details without provider requests", async (t) => {
   const requests: string[] = [];
   t.mock.method(globalThis, "fetch", (url: Parameters<typeof fetch>[0]) => {
