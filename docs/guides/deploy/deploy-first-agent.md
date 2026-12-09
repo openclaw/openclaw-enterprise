@@ -220,7 +220,7 @@ Deploy with the helper loaded during installation:
 deploy_and_wait
 ```
 
-Continue after the deployment reports `succeeded` and the Agent's `activeRevisionId` matches it. If the Console says the model is unavailable, see [Recover from an unavailable model](../topics/agent-troubleshoot.md#the-configured-model-is-unavailable).
+Continue after the deployment reports `succeeded` and the Agent's `activeRevisionId` matches it. If the model check fails, [inspect the saved cause](../operate/model-verification.md#the-startup-model-check-failed) in `$RUN_DIR/failed-deployment.json` before deploying again.
 
 <a id="7-verify-a-turn-through-openclaw"></a>
 
