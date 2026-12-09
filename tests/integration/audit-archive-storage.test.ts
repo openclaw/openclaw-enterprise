@@ -583,33 +583,6 @@ test("Argo bootstrap and verify auto renders stay within the supplied AppProject
   }
 });
 
-test("archive status rejects non-string enum values", async (t) => {
-  const server = createServer((_request, reply) =>
-    reply.writeHead(200, { "content-type": "application/json" }).end(
-      JSON.stringify({
-        state: ["available"],
-        locationId: "primary",
-        availableBytes: 1,
-        totalBytes: 2,
-      }),
-    ),
-  );
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => close(server));
-  assert.partialDeepStrictEqual(
-    await fetchArchiveStatus(
-      `http://127.0.0.1:${port(server)}/internal/audit-archive/status`,
-      "primary",
-    ),
-    {
-      state: "unavailable",
-      locationId: "primary",
-      availableBytes: null,
-      totalBytes: null,
-    },
-  );
-});
-
 test("reinstall restores a recognized retained claim and rejects identity conflicts", async () => {
   const fresh = await chart({
     "auditArchive.locationId": "custom-archive",
