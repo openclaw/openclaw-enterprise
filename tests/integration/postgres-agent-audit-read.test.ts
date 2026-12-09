@@ -213,7 +213,8 @@ test(
     const archiveStatus = await monitored("/installation/audit-storage-status");
     assert.equal(archiveStatus.statusCode, 200, archiveStatus.body);
     assert.equal(archiveStatus.json().data.archive.state, "available");
-    assert.ok(archiveStatus.json().data.archive.usedBytes >= 0);
+    const usedBytes: unknown = archiveStatus.json().data.archive.usedBytes;
+    assert.ok(Number.isSafeInteger(usedBytes) && (usedBytes as number) >= 0, String(usedBytes));
     assert.equal(archiveStatus.json().data.archive.estimatedDaysLeft, null);
     assert.equal(archiveStatus.json().data.archive.progress, null);
     assert.ok(!archiveStatus.body.includes(archiveDirectory));

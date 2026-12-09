@@ -729,9 +729,14 @@ test("archive runtime reports missing and read-only storage without a startup de
   const url = `http://127.0.0.1:${port(reader)}/internal/audit-archive/status`;
   const available = await fetchArchiveStatus(url, "primary");
   assert.equal(available.state, "available");
+  // Range checks alone pass for null, which the parser reports when a field is missing.
+  for (const field of ["totalBytes", "usedBytes", "availableBytes"] as const) {
+    const count = available[field];
+    assert.ok(Number.isSafeInteger(count) && count! >= 0, `${field}: ${count}`);
+  }
   assert.ok(available.totalBytes! > 0);
-  assert.ok(available.usedBytes! >= 0 && available.usedBytes! <= available.totalBytes!);
-  assert.ok(available.availableBytes! >= 0 && available.availableBytes! <= available.totalBytes!);
+  assert.ok(available.usedBytes! <= available.totalBytes!);
+  assert.ok(available.availableBytes! <= available.totalBytes!);
   assert.equal(available.progress?.pendingEvents, 2);
   assert.ok(!JSON.stringify(available).includes(directory));
   await chmod(directory, 0o500);
