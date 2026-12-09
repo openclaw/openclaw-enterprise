@@ -55,8 +55,8 @@ credentials, including OAuth client secrets and GitHub App signing keys.
 For a new [OpenShell TokenService](../credential-sources/openshell.md) Installation,
 you can omit `drivers.secret` from the Installation YAML and set
 `installation.provisionSecretStore` to `false` in Helm values. Helm then skips the
-private namespace and its access grants. Startup rejects a selected Secret Driver
-when provisioning is off. Kubernetes Compute still creates
+private namespace and its access grants. When provisioning is off, startup rejects the Kubernetes Secret Driver.
+The [Vault Driver](vault-private-store.md) does not need this namespace. Kubernetes Compute still creates
 [revision copies](kubernetes-compute/storage-and-credentials.md#runtime-credentials)
 in workload namespaces.
 

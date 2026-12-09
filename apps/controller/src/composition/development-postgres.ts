@@ -9,6 +9,7 @@ import {
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
+import { initializeSecretDriver } from "../drivers/secret/setup.ts";
 import {
   installSelectedSandboxDrivers,
   requireCredentialProxySelection,
@@ -245,6 +246,7 @@ export async function composePostgresDevelopment(
       controller.selectDriver("configuration", configurationDriver.id);
     }
     if (drivers?.secretDriver !== undefined) {
+      await initializeSecretDriver(drivers.secretDriver, state);
       controller.registerDriver(drivers.secretDriver);
       controller.selectDriver("secret", drivers.secretDriver.id);
     }

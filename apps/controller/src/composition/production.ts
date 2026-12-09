@@ -16,6 +16,7 @@ import {
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
+import { initializeSecretDriver } from "../drivers/secret/setup.ts";
 import {
   installSelectedSandboxDrivers,
   requireCredentialProxySelection,
@@ -262,6 +263,7 @@ export async function composeProduction(
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
     if (secretDriver) {
+      await initializeSecretDriver(secretDriver, state);
       controller.registerDriver(secretDriver);
       controller.selectDriver("secret", secretDriver.id);
     }

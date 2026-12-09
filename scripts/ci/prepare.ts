@@ -1553,6 +1553,7 @@ async function prepareLane({
     case "postgres-auth":
     case "openshell-token-service":
     case "openshell-token-service-renewable":
+    case "vault-token-service":
     case "postgres-platform":
       // Verify the same workspace that the file's migrator will use.
       try {
@@ -2306,6 +2307,9 @@ async function prepareFileWithState({
     }
     if (relativeFile === "tests/integration/postgres-api-request-audit.test.ts") {
       env.OCC_TEST_API_REQUEST_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-vault-token-service.test.ts") {
+      env.OCC_TEST_VAULT_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-auth-accounts.test.ts") {
       env.OCC_TEST_AUTH_ACCOUNTS_MIGRATION_DATABASE_URL = database.migrationUrl;

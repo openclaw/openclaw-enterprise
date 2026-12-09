@@ -118,10 +118,7 @@ import {
   KubernetesConfigurationDriver,
   type KubernetesConfigurationDriverOptions,
 } from "../drivers/configuration/kubernetes/index.ts";
-import {
-  KubernetesSecretDriver,
-  type KubernetesSecretDriverOptions,
-} from "../drivers/secret/kubernetes/index.ts";
+import { bundledSecretDriver } from "../drivers/secret/bundled.ts";
 import { type LoggingConfiguration, operationalLoggingConfiguration } from "../logging.ts";
 import {
   closed,
@@ -948,6 +945,7 @@ function resolveStockKubernetesNamespace(input: {
   readonly compute: Readonly<Record<string, unknown>>;
   readonly configured: Readonly<Record<string, unknown>>;
   readonly secret: Readonly<Record<string, unknown>> | undefined;
+  readonly usesKubernetesSecretStore: boolean;
   readonly kubernetesCompute: boolean;
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
@@ -968,7 +966,8 @@ function resolveStockKubernetesNamespace(input: {
   const sameAuth =
     isDeepStrictEqual(compute.authentication, configured.authentication) &&
     secret !== undefined &&
-    isDeepStrictEqual(compute.authentication, secret.authentication);
+    (!input.usesKubernetesSecretStore ||
+      isDeepStrictEqual(compute.authentication, secret.authentication));
   if (
     !stockNamespace ||
     input.hasExternalConfiguration ||
@@ -979,12 +978,13 @@ function resolveStockKubernetesNamespace(input: {
     environment.OCC_PREPROVISIONED_NAMESPACE !== undefined
   ) {
     throw new Error(
-      "Stock tenant admission requires the bundled Kubernetes Drivers with the same cluster settings and the matching stock Box launcher namespace.",
+      "Stock tenant admission requires bundled Kubernetes Compute and Configuration Drivers with matching cluster settings, a Secret Driver, and the matching stock Box launcher namespace.",
     );
   }
   if (
+    input.usesKubernetesSecretStore &&
     (environment.OCC_INSTALLATION_SECRET_NAMESPACE ?? "oce-installation-secrets") ===
-    stockNamespace.namespaceName
+      stockNamespace.namespaceName
   ) {
     throw new Error("Installation Secrets require a namespace outside the stock Box tenant.");
   }
@@ -1394,15 +1394,17 @@ async function composeInstallationConfiguration(
   const selectsOpenShellTokenService =
     tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
   let secret: SelectedDriverConfiguration | undefined;
+  let secretBundle: ReturnType<typeof bundledSecretDriver> | undefined;
   if (drivers.secret !== undefined) {
-    if (environment.OCC_CHART_SECRET_STORE === "false") {
-      throw new Error(
-        "drivers.secret requires installation.provisionSecretStore in the Helm chart.",
-      );
-    }
     const selection = object(drivers.secret, "drivers.secret");
     closed(selection, ["id", "configuration"], "drivers.secret");
-    secret = selected(selection, "secret", "occ/kubernetes-secret", KubernetesSecretDriver);
+    secretBundle = bundledSecretDriver(nonempty(selection.id, "drivers.secret.id"));
+    if (secretBundle.usesKubernetesSecretStore && environment.OCC_CHART_SECRET_STORE === "false") {
+      throw new Error(
+        "The Kubernetes Secret Driver requires installation.provisionSecretStore in the Helm chart.",
+      );
+    }
+    secret = selected(selection, "secret", secretBundle.implementation, secretBundle.definition);
   } else if (!selectsOpenShellTokenService) {
     throw new Error("drivers.secret is required unless OpenShell TokenService is selected.");
   }
@@ -1410,6 +1412,7 @@ async function composeInstallationConfiguration(
     compute: compute.configuration,
     configured: configured.configuration,
     secret: secret?.configuration,
+    usesKubernetesSecretStore: secretBundle?.usesKubernetesSecretStore ?? false,
     kubernetesCompute,
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
@@ -1539,9 +1542,8 @@ async function composeInstallationConfiguration(
         createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
   const secretDriver =
     secret &&
-    new KubernetesSecretDriver(secret.configuration as unknown as KubernetesSecretDriverOptions, {
+    secretBundle?.create(secret.configuration, {
       id: secret.id,
-      implementation: secret.implementation,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
     });
   let sandboxRegistration: InstalledDriver | undefined;

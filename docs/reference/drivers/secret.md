@@ -96,8 +96,9 @@ for the authorized credential and uses the selected
 
 ## Configuration
 
-Trusted Installation YAML requires the [Kubernetes Secret Driver](kubernetes-secret.md)
+Trusted Installation YAML requires a Secret Driver
 unless you select [OpenShell TokenService](../credential-sources/openshell.md).
+Use [Kubernetes](kubernetes-secret.md) or [Vault KV v2](vault-private-store.md) for OCC TokenService.
 With SSH Compute, the selection remains required. Delivery to SSH hosts is
 unsupported. Default Compose without Installation YAML selects no Secret Driver.
 
@@ -110,14 +111,15 @@ delivery mechanism.
 
 ## Troubleshooting
 
-| Symptom                                         | Check                                                | Recovery and expected result                                                       |
-| ----------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| The Driver refuses an address.                  | Verify the owner and Installation storage namespace. | Restore access to the original store and retry the operation.                      |
-| A pending deletion blocks reads or replacement. | Check the Kubernetes deletion status.                | Wait for deletion to finish. Retry cleanup at the same address to confirm absence. |
+| Symptom                                         | Check                                 | Recovery and expected result                                                       |
+| ----------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------- |
+| The Driver refuses an address.                  | Verify the owner and selected store.  | Restore access to the original store and retry the operation.                      |
+| A pending deletion blocks reads or replacement. | Check the Kubernetes deletion status. | Wait for deletion to finish. Retry cleanup at the same address to confirm absence. |
 
 ## Implementations
 
 - [Kubernetes Secret Driver](kubernetes-secret.md)
+- [Vault KV v2 Secret Driver](vault-private-store.md)
 
 ## Related
 
