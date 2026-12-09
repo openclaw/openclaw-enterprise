@@ -34,6 +34,7 @@ Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes 
 - `status`
 - `created_at`
 - `deleted_at`
+- `platform_ready` (completed registration IDs)
 - `participants_ran`
 - `cleanup_owner`
 
@@ -47,6 +48,7 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `configuration_id`
 - `backend_id`
 - `execution_mode`
+- `platform_drivers` (draft IDs), `platform_state` (private imports, withdrawals and cleanup)
 - `gateway_managed_mode`
 - `network_proxy_url`
 - `network_proxy_credential_source_id`
@@ -93,6 +95,7 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
 - `id`
 - `namespace_id`
 - `agent_id`
+- `platform` (private frozen registration inputs)
 - `revision_number`
 - `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
 - `backend_id`

@@ -39,6 +39,11 @@ graph TD
     D -->|retire version| G["Revoke workload access before stopping"]
     D -->|delete Namespace| H["OCC checks eligibility and cleans registrations"]
     E -->|success| I["Report ready"]
+    F -->|Platform selection| P["Check saved inputs and current execution authority"]
+    P -->|allowed| Q["Confine the Harness"]
+    P -->|unavailable| R["Defer changes and keep the serving revision"]
+    P -->|withdrawn| G
+    Q -->|ready| J
     F -->|ready| J["Return readiness for worker activation"]
     E -->|pending or failed| M["Block readiness and keep completed effects"]
     F -->|beforeWorkloadStart fails| K["Try stop hooks for completed owners in reverse order"]
@@ -103,6 +108,10 @@ ConfigMap. The Secret Driver stores Source and Client values in a separate
 Installation namespace. Both deletion paths refuse the bound tenant. See the
 [operator sequence](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
 
+`packages/occ/src/controller-composition.ts:ensurePlatform` records each Platform
+registration after existing participants. The Worker also checks ready
+Namespaces for missing registrations in bounded background passes.
+
 ### 4. Validate launch contributions before starting a workload
 
 `apps/controller/src/drivers/compute/lifecycle-hooks.ts:ComputeLifecycleDispatcher.beforeWorkloadStart`
@@ -143,6 +152,19 @@ accepted placeholders only into the combined embedded gateway or separate dedica
 never a separate dedicated gateway. A failed launch or activation revokes successfully prepared
 workload bindings.
 
+For [Platform Drivers](../reference/drivers/platform.md),
+`packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` saves
+selected manifests, routing rules and file identities. It reads external assets
+before taking row locks, then compares the current selection and assignments
+under the Agent lock. Compute checks reserved inputs before replacement.
+`apps/controller/src/worker.ts:preparePlatformContext` checks current authority
+and invokes the saved registrations. Kubernetes Compute checks their
+contributions and applies revision grants.
+`apps/controller/src/drivers/platform/sandbox.ts:KubernetesPlatformSandbox.confine`
+renders native init containers, sidecars and Harness mounts. Kubernetes probes
+and restarts continue during Worker outages. An unavailable IAM decision defers
+deployment. A confirmed denial queues withdrawal when reconciliation resumes.
+
 ### 5. Revoke access before stopping owned resources
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.retireRevision`
@@ -160,6 +182,18 @@ the Driver still runs these cleanup steps; network absence alone does not establ
 Namespace deletion. It verifies any existing network before teardown and removes it
 after the remaining resources. The worker settles deletion only from the resulting
 `namespaceDeleted` observation.
+
+`packages/occ/src/platform-files.ts:createPlatformFiles` records withdrawals
+and queues release when an assignment changes. A reservation lock serializes
+Secret writes and collection. Publication rechecks authority and the current
+version under the Agent lock. Worker `commitRevisionTransition` queues release
+on terminal candidate failure.
+`packages/occ/src/state/postgres-work-queue.ts:recoverStale` records release
+with an exhausted, unpublished deployment. `releasePlatform` closes credentials and stops
+the exact revision. Compute deletes its copies and NetworkPolicy.
+Worker `cleanupPlatform` calls the saved registrations in reverse order.
+Each audit event records its one-based `cleanupSequence` within the revision.
+Retired imports remain until their consumers drain.
 
 ## Debugging and Verification
 
@@ -190,6 +224,12 @@ after the remaining resources. The worker settles deletion only from the resulti
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 10:23: Preserve approved execution during outages and recover failed candidate cleanup. (01a2585b-a432-7670-aa3f-b280ae628f9e - db97706c8)
+
+- 2026-12-09 09:50: Trace Platform preflight, reservation locking and failed candidate release. (01a2585b-a432-7670-aa3f-b280ae628f9e - 68229c47e)
+
+- 2026-12-08 18:10: Trace Platform setup, projection and release. (01a2585b-a432-7670-aa3f-b280ae628f9e - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 
 - 2026-12-07 18:29: Distinguish tenant Configuration checks from Installation credential storage. (authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261 - e369f91b42961fd937bd3877534e20d5dbe400d3)
 - 2026-12-05 00:58: Trace guarded Namespace verification through Compute and tenant storage. (authoring-run/0239529e-971c-4904-a8b8-c80b4c115067 - 01ed803af1f27b45d0d4a11e750e60b24bc52ae9)

@@ -1179,6 +1179,7 @@
                         "page": "reference/drivers/plugin",
                         "label": "Plugin"
                       },
+                      { "page": "reference/drivers/platform", "label": "Platform" },
                       {
                         "page": "reference/drivers/sandbox",
                         "label": "Sandbox"

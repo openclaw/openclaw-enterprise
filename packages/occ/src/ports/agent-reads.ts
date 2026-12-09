@@ -17,6 +17,18 @@ import type {
 import type { RepositoryRevisionOwner } from "./repository-sessions.ts";
 
 export interface AgentReadRepository {
+  platformPending(
+    ids: readonly string[],
+    cursor: { namespace: string; agent: string },
+    limit: number,
+  ): Promise<{
+    namespaces: readonly { id: string }[];
+    agents: readonly Pick<Agent, "id" | "namespaceId">[];
+  }>;
+  platformState(
+    namespaceId: string,
+    agentId: string,
+  ): Promise<import("../platform-files.ts").PlatformAgentState>;
   findPredecessorReplacement(
     namespaceId: string,
     agentId: string,

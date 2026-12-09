@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import tokenServiceAgentLane from "../../scripts/ci/test-suites/openshell-token-service-agent.json" with { type: "json" };
 
 const scenarioPresets = {
+  "platform-driver": ["Codex"],
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
@@ -70,6 +71,7 @@ export function selectQaMatrix(env = process.env) {
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
+        "platform-driver",
         "native-restart",
         "channel-egress-upgrade",
         "namespace-lifecycle",
@@ -96,6 +98,12 @@ export function selectQaMatrix(env = process.env) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "channel-egress-upgrade requires Kubernetes");
     assert.equal(preset, "Codex", "channel-egress-upgrade requires Codex");
+  }
+  const platformDriver = scenarios.includes("platform-driver");
+  if (platformDriver) {
+    assert.equal(scenarios.length, 1);
+    assert.equal(installation, "kubernetes");
+    assert.equal(preset, "Codex");
   }
   const nativeRestart = scenarios.includes("native-restart");
   if (nativeRestart) {
@@ -152,6 +160,7 @@ export function selectQaMatrix(env = process.env) {
       scenarios: scenarios.filter(
         (scenario) =>
           ![
+            "platform-driver",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -168,6 +177,7 @@ export function selectQaMatrix(env = process.env) {
       unselected: allScenarios.filter(
         (scenario) =>
           ![
+            "platform-driver",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -186,6 +196,7 @@ export function selectQaMatrix(env = process.env) {
       notApplicable: allScenarios.filter(
         (scenario) =>
           ![
+            "platform-driver",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -245,6 +256,21 @@ export function selectQaMatrix(env = process.env) {
       "SLACK_BOT_TOKEN",
       "OCC_TEST_SLACK_SENDER_BOT_TOKEN",
       "OCC_TEST_SLACK_CHANNEL_ID",
+    );
+  }
+  if (platformDriver) {
+    requiredEnv.push(
+      "OCC_TEST_GATEWAY_CA_CERT_PATH",
+      "OCC_TEST_GATEWAY_CA_KEY_PATH",
+      "OCC_TEST_DATABASE_URL",
+      "OCC_TEST_KUBERNETES_KUBECONFIG",
+      "OCC_TEST_KUBERNETES_CONTEXT",
+      "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
+      "OCC_TEST_KUBERNETES_AGENT_IMAGE",
+      "OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS",
+      "OCC_TEST_KUBERNETES_CODEX_SECCOMP_PROFILE",
+      "OPENAI_API_KEY",
+      "OCC_TEST_OPENAI_MODEL",
     );
   }
   if (nativeRestart) {
@@ -446,6 +472,7 @@ export function selectQaMatrix(env = process.env) {
     scratchVolume,
     linearRead,
     harnessOverrides,
+    platformDriver,
     nativeRestart,
     channelUpgrade,
     presets,

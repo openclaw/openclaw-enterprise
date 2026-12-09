@@ -1,3 +1,4 @@
+import { containsInlineCredential } from "../drivers/inline-credential.ts";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
@@ -18,9 +19,6 @@ interface LoadedStartupConfiguration {
 
 const FORBIDDEN_SECRET_KEY =
   /(?:password|passwd|api[_-]?key|(?:access[_-]?)?token|private[_-]?key|(?:client[_-]?)?secret|credentials?)$/i;
-const FORBIDDEN_SECRET_VALUE =
-  /\bBearer\s+[A-Za-z0-9._~-]+|\bsk-(?:proj-)?[A-Za-z0-9_-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[oprsu]|github_pat)_[A-Za-z0-9_]{12,}|\bAKIA[0-9A-Z]{16}\b/i;
-
 /**
  * Drops one leading UTF-8 byte order mark from hand-edited JSON, as Node's package.json
  * reader does. A second mark stays and still fails JSON parsing.
@@ -33,7 +31,7 @@ function safe(value: unknown, path: string): void {
   if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
     throw new Error(`${path} must be a safe integer.`);
   }
-  if (typeof value === "string" && FORBIDDEN_SECRET_VALUE.test(value)) {
+  if (typeof value === "string" && containsInlineCredential(value)) {
     throw new Error(`${path} must not contain a plaintext credential.`);
   }
   if (Array.isArray(value)) {
@@ -117,6 +115,7 @@ export async function startupConfiguration(
       "repository",
       "observability",
       "runtime",
+      "platformPolicy",
       "sandboxNetworkPolicyCeiling",
       "repositoryNetworkPolicyCeiling",
       "iam",

@@ -318,6 +318,17 @@ test(
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
     }
+    if (selection.platformDriver) {
+      const { verifyPlatformDriver } = await import("../helpers/platform-driver-real.mjs");
+      await stage(
+        context,
+        "kubernetes/Codex",
+        "Platform composition, identity, continuity and release",
+        () => verifyPlatformDriver(context),
+        "platform-driver",
+      );
+      return;
+    }
     if (selection.scimStaging) {
       const { verifyQaScimStaging } = await import("../helpers/qa-scim-staging.ts");
       await stage(

@@ -290,6 +290,7 @@ export interface RequestAdmission {
   readonly getAdmission: (request: FastifyRequest) => AdmittedCaller | undefined;
   readonly getContext: (request: FastifyRequest) => RequestContext | undefined;
   readonly selectedIAMDriver: () => IAMDriver;
+  readonly requireProtectedImport: (request: FastifyRequest) => void;
   readonly requireWorkspaceFileCsrf: (request: FastifyRequest, requireOrigin: boolean) => void;
   readonly pluginDiscoveryRequestSignal: (reply: FastifyReply) => AbortSignal;
   readonly requireInstallationAdmin: RequireInstallationAdmin;
@@ -339,6 +340,34 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     } catch {
       throw dependencyUnavailable();
     }
+  }
+
+  function requireProtectedImport(request: FastifyRequest): void {
+    if (request.protocol === "https") {
+      return;
+    }
+    const peer = request.raw.socket.remoteAddress;
+    const forwarded = request.headers["x-forwarded-proto"];
+    const ingress = peer && deps.trustedProxies?.trusts(peer);
+    if (
+      !ingress &&
+      forwarded === undefined &&
+      peer &&
+      ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(peer)
+    ) {
+      return;
+    }
+    // Fastify keeps trustProxy disabled. Only the configured TLS ingress
+    // may attest to the external protocol, never an arbitrary caller.
+    if (
+      ingress &&
+      publicOrigin &&
+      new URL(publicOrigin).protocol === "https:" &&
+      forwarded === "https"
+    ) {
+      return;
+    }
+    throw failure(400, "INVALID_REQUEST", "Private imports require HTTPS.");
   }
 
   function requireWorkspaceFileCsrf(request: FastifyRequest, requireOrigin: boolean): void {
@@ -766,6 +795,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     getAdmission: (request) => admissions.get(request),
     getContext: (request) => contexts.get(request),
     selectedIAMDriver,
+    requireProtectedImport,
     requireWorkspaceFileCsrf,
     pluginDiscoveryRequestSignal,
     requireInstallationAdmin,

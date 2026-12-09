@@ -160,6 +160,15 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
       typeof candidate.listCatalog === "function"
     );
   }
+  if (driver.capability === "platform") {
+    return [
+      "enableRouting",
+      "ensureNamespace",
+      "prepareRevision",
+      "cleanupRevision",
+      "deleteNamespace",
+    ].every((method) => typeof candidate[method] === "function");
+  }
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&

@@ -1542,7 +1542,7 @@ function openClawPluginConfiguration(runtime, failures = [], base) {
     ).configuration;
   }
   if (runtime.manifest?.kind === "codex") {
-    return pluginRuntimeTranslator.codexOpenClawConfiguration(
+    ${includeWorkspaceProbeTransport ? "const overlay =" : "return"} pluginRuntimeTranslator.codexOpenClawConfiguration(
       runtime.manifest.selections ?? {},
       failures,
       {
@@ -1550,7 +1550,15 @@ function openClawPluginConfiguration(runtime, failures = [], base) {
         dedicatedCodex: process.env.APP_SERVER_URL !== undefined,
         baseProxyEnabled: base?.plugins?.entries?.codex?.config?.appServer?.networkProxy?.enabled === true,
       },
-    );
+    );${
+      includeWorkspaceProbeTransport
+        ? `
+    if (process.env.APP_SERVER_URL !== undefined && runtime.manifest.platformReadOnlyPaths?.length) {
+      overlay.plugins.entries.codex.config.appServer.networkProxy.readOnlyPaths.push(...runtime.manifest.platformReadOnlyPaths);
+    }
+    return overlay;`
+        : ""
+    }
   }
   return undefined;
 }
@@ -4544,6 +4552,7 @@ function agentRuntimeEntrypoint({
   accountHttps = false,
   explicitProxy = false,
   nativeGit = false,
+  platformEnvironment = [] as readonly string[],
   directCredentialShellEnv = false,
   holdProbeDirectoryFailure = false,
 } = {}): string {
@@ -5233,7 +5242,7 @@ ${boxHttps || accountHttps ? "    ...httpsProviderArguments,\n" : ""}    // Pres
     "shell_environment_policy.experimental_use_profile=false",
     "-c",
     "shell_environment_policy.set.PATH=" + JSON.stringify(process.env.PATH ?? ""),
-    ...shellNodeCaArguments(),${directCredentialShellEnv ? "\n    ...shellDirectPlaceholderArguments()," : ""}
+${platformEnvironment.length ? `    ...${JSON.stringify(platformEnvironment)}.flatMap(name => ["-c","shell_environment_policy.set." + name + "=" + JSON.stringify(process.env[name])]),\n` : ""}    ...shellNodeCaArguments(),${directCredentialShellEnv ? "\n    ...shellDirectPlaceholderArguments()," : ""}
     ...(loginMode === "chatgptAuthTokens" || providerManagedPat ? ["-c", "cli_auth_credentials_store=file"] : []),
 ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_retries",\n' : ""}    "app-server",
 ];
@@ -6053,6 +6062,7 @@ export interface CodexLaunch {
    * Forward supervisor-validated direct credential placeholders through Codex's
    * shell_environment_policy.set so KEY, SECRET, and TOKEN placeholders reach shell tools.
    */
+  readonly platformEnvironment?: readonly string[];
   readonly directCredentialShellEnv?: boolean;
 }
 
@@ -6066,6 +6076,7 @@ export function codexLaunchEntrypoint(
     strandsBox,
     explicitProxy,
     nativeGit,
+    platformEnvironment,
     directCredentialShellEnv,
   }: CodexLaunch = { providerOwned: false, protected: false },
 ): string {
@@ -6087,6 +6098,15 @@ export function codexLaunchEntrypoint(
       return withNode
         ? COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT
         : COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT;
+    }
+    if (platformEnvironment?.length) {
+      const child = agentRuntimeEntrypoint({
+        computeOwned: true,
+        withNode: !!withNode,
+        holdProbeDirectoryFailure: true,
+        platformEnvironment,
+      });
+      return withNode ? compactWorkspaceNodeLaunch(child) : child;
     }
     return withNode ? COMPUTE_AGENT_WITH_NODE_ENTRYPOINT : COMPUTE_AGENT_RUNTIME_ENTRYPOINT;
   }

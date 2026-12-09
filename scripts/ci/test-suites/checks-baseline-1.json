@@ -124,6 +124,7 @@
     "tests/conformance/iam.test.ts",
     "tests/conformance/platform-state-memory.test.ts",
     "tests/conformance/sandbox-policy-persistence.test.ts",
+    "tests/conformance/platform-driver.test.ts",
     "tests/conformance/contracts.test.ts",
     "tests/conformance/presets.test.ts",
     "tests/integration/production-healthcheck.test.ts",
@@ -164,6 +165,7 @@
     "tests/integration/sandbox-policy-capacity.test.mjs"
   ],
   "files": [
+    { "path": "tests/conformance/platform-driver.test.ts" },
     {
       "path": "tests/conformance/audit.test.ts"
     },

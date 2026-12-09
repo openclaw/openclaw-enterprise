@@ -1,4 +1,5 @@
 import type {
+  PlatformBinding,
   ChannelDriver,
   ChannelProviderDriver,
   ComputeDriver,
@@ -85,6 +86,44 @@ export function unchangedDriver(selected: RegisteredDriver): boolean {
 export class DriverRegistry {
   private readonly registrations = new Map<string, RegisteredDriver>();
   private readonly selections = new Map<DriverCapability, RegisteredDriver>();
+  private platform: readonly PlatformBinding[] = [];
+  installPlatformDrivers(drivers: readonly PlatformBinding[]) {
+    if (this.platform.length || new Set(drivers.map((d) => d.id)).size !== drivers.length) {
+      throw new DriverSelectionError("Duplicate Platform registration.");
+    }
+    const entries = drivers.map((driver) => this.driverRegistrationEntry(driver));
+    for (const [key, entry] of entries) {
+      this.registrations.set(key, entry);
+    }
+    this.platform = Object.freeze([...drivers]);
+  }
+
+  platformDrivers(ids?: readonly string[]): readonly PlatformBinding[] {
+    if (ids !== undefined && (!Array.isArray(ids) || new Set(ids).size !== ids.length)) {
+      throw new ConfigurationHarnessError("Invalid Platform Driver selection.");
+    }
+    const selected = this.platform.filter((d) => ids === undefined || ids.includes(d.id));
+    if (ids && selected.length !== ids.length) {
+      const missing = ids.filter(
+        (id) =>
+          !selected.some((d) => d.id === id) &&
+          typeof id === "string" &&
+          /^[a-z0-9-]{1,63}$/.test(id),
+      );
+      throw new ConfigurationHarnessError(
+        "Unavailable Platform Driver selection" +
+          (missing.length ? " (" + missing.join(", ") + ")" : "") +
+          ".",
+      );
+    }
+    for (const driver of selected) {
+      const entry = this.registrations.get(driverKey("platform", driver.id));
+      if (!entry || !unchangedDriver(entry)) {
+        throw new DriverSelectionError("Platform Driver identity changed.");
+      }
+    }
+    return selected;
+  }
   private pluginRegistrations: readonly RegisteredDriver[] = [];
   private channelRegistrations: readonly RegisteredDriver[] = [];
   // Whether composition gave this controller its Channel Driver set, even an empty one.

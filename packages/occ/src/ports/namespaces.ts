@@ -21,6 +21,7 @@ export interface PersistedNamespace extends Namespace {
    * Whether Compute completed this Namespace's ensure at least once, so participants may have
    * run and hold effects outside the backing namespace.
    */
+  readonly platformReady?: readonly string[];
   readonly participantsRan?: boolean;
   /** Fingerprint of the original cleanup owner and placement, when required. */
   readonly cleanupOwner?: string;
@@ -32,6 +33,7 @@ export interface PersistedNamespace extends Namespace {
  */
 export function publicNamespaceShape(record: Readonly<PersistedNamespace>): Readonly<Namespace> {
   const {
+    platformReady: _platformReady,
     participantsRan: _participantsRan,
     cleanupOwner: _cleanupOwner,
     deletedAt: _deletedAt,
@@ -41,6 +43,7 @@ export function publicNamespaceShape(record: Readonly<PersistedNamespace>): Read
 }
 
 export interface NamespaceRepository extends NamespaceReadRepository {
+  markPlatformReady(namespaceId: string, driverId: string): Promise<void>;
   createNamespace(namespace: Namespace): Promise<Readonly<Namespace>>;
   lockNamespace(
     namespaceId: string,

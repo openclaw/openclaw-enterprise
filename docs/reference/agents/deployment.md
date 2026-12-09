@@ -37,7 +37,7 @@ selections before admitting a version: deploy returns `400 INVALID_REQUEST`
 with a reason that names the setting to change. A selected Sandbox Driver
 requires `dedicated` execution. Check the supported Harnesses for that Driver.
 
-Updates require `configurationId`. Omit execution mode, authentication or Backend
+A [Platform Driver selection](../drivers/platform.md) can change without `configurationId`. Omit execution mode, authentication or Backend
 to keep them. Set `harnessAuth` or `backendId` to null to clear it.
 OCC checks the caller's grant on the existing model binding, so you can replace
 it when its owner is unavailable. Selecting or deploying it requires that owner.

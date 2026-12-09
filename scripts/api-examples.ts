@@ -410,6 +410,9 @@ export const parameterExamples = {
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
   expectedGeneration: "1",
+  driverId: "reports",
+  expectedPlatformDrivers: '["reports"]',
+  expectedPlatformAssignments: "{}",
   development: "true",
   harnessOverrides: "{}",
   namespaceId,
@@ -451,7 +454,10 @@ export const parameterExamples = {
   error_description: "The user declined sign-in.",
 };
 
+const assignmentExample = { version: "00000000-0000-4000-8000-000000000001" };
 export const requestExamples = {
+  putPlatformCredential: { subject: "reports", file: "ZXhhbXBsZQ==" },
+  deletePlatformCredential: { expectedVersion: assignmentExample.version },
   updateInstallationAuditCapturePolicy: {
     enabled: true,
     allowNamespaceOverride: true,
@@ -776,6 +782,9 @@ export const responseExamples = {
   deleteNamespace: { ...namespace, status: "deleting" },
   listAgents: [agent],
   getAgent: agent,
+  getPlatformCredential: assignmentExample,
+  putPlatformCredential: assignmentExample,
+  deletePlatformCredential: null,
   createAgent: inferenceAgent,
   updateAgent: agent,
   deleteAgent: { ...agent, status: "deleting" },

@@ -37,7 +37,7 @@ Fork PRs are ineligible.
 Maintainers label reviewed same-repository PRs. Dependabot authors and triggers
 are ineligible. Narrow labels combine. `full-qa` selects `console-secrets` on Codex,
 `agent-audit` on Compose, `gateway-startup-credentials` on Kubernetes with Codex, and
-`http-chat` in both Presets and placements. OIDC Agent chat has a separate job.
+`http-chat` in both Presets and placements. OIDC chat and [Platform Drivers](../kubernetes.md#platform-driver) run separately.
 The OpenShell manifest runs scratch storage and optional Plugin withdrawal by file.
 
 New commits replace opted-in merge-commit runs. Unrelated labels change nothing.

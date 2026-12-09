@@ -488,3 +488,4 @@ export {
   repositoryNetworkLimitForSelection,
   supportsScopedRepositoryHistory,
 } from "./repository-network-policy.ts";
+export { readPlatformFile, verifyPlatformStore } from "./platform-files.ts";
