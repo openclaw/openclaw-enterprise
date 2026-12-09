@@ -325,24 +325,21 @@ kind: Pod
 metadata: {name: mandatory}
 spec: {containers: [{name: api, image: fixture}]}
 ---
+{{ first (splitList "\n---\n" (tpl (.Files.Get "audit-archive.yaml") .)) }}
 `
-					// Exercise the shipped workload template with the real Helm waiter.
-					// The loopback API models a StatefulSet with a pending or ready Pod.
+					// Render the complete template, then give Helm's waiter just
+					// the real StatefulSet and the mandatory Pod above.
 					for _, file := range []string{"_helpers.tpl", "audit-archive.yaml"} {
 						source, err := os.ReadFile(filepath.Join("../../deploy/helm/openclaw-enterprise/templates", file))
 						if err != nil {
 							t.Fatal(err)
 						}
+						destination := chart
 						if file == "_helpers.tpl" {
-							if err := os.WriteFile(filepath.Join(templates, file), source, 0600); err != nil {
-								t.Fatal(err)
-							}
-						} else {
-							workload, _, found := strings.Cut(string(source), "\n---\n")
-							if !found {
-								t.Fatal("archive workload is missing")
-							}
-							manifest += workload + "\n{{- end }}\n"
+							destination = templates
+						}
+						if err := os.WriteFile(filepath.Join(destination, file), source, 0600); err != nil {
+							t.Fatal(err)
 						}
 					}
 					valuesData = []byte(fmt.Sprintf("auditArchive: {enabled: %t}\ncontrolPlane: {}\nimages: {controller: fixture}\nresources: {}\n", phase.archive != "disabled"))

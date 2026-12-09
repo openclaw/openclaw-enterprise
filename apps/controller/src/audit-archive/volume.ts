@@ -17,31 +17,32 @@ export async function prepareArchiveVolume(
   }
   const writer = createArchiveWriter({ [locationId]: directory });
   const identity = Buffer.from(JSON.stringify({ owner, locationId }));
-  let initialized = false;
   try {
     const stored = await writer.read(locationId, identityKey, 1024);
     if (!identity.equals(stored)) {
       throw new Error("Archive volume belongs to a different owner or location.");
     }
-    initialized = true;
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
       throw error;
     }
-  }
-  for await (const entry of await opendir(directory)) {
-    if (entry.name === ".writer.lock" || (entry.name === "lost+found" && entry.isDirectory())) {
-      continue;
-    }
-    if (entry.isFile() && scratch.test(entry.name)) {
-      await unlink(join(directory, entry.name));
-    } else if (!initialized) {
+    // Prove the whole disk is safe to initialize before modifying any entry.
+    for await (const entry of await opendir(directory)) {
+      if (
+        (entry.isFile() && (entry.name === ".writer.lock" || scratch.test(entry.name))) ||
+        (entry.isDirectory() && entry.name === "lost+found")
+      ) {
+        continue;
+      }
       throw new Error(
         "Refusing to initialize a nonempty archive volume without a confirmed identity.",
       );
     }
-  }
-  if (!initialized) {
     await writer.writeImmutable(locationId, identityKey, identity);
+  }
+  for await (const entry of await opendir(directory)) {
+    if (entry.isFile() && scratch.test(entry.name)) {
+      await unlink(join(directory, entry.name));
+    }
   }
 }

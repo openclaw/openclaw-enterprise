@@ -61,6 +61,25 @@
     {{- end -}}
   {{- end -}}
 {{- end -}}
+{{- if $set -}}
+  {{- $templates := $set.spec.volumeClaimTemplates | default list -}}
+  {{- if $a.existingClaim -}}
+    {{- $mounted := "" -}}
+    {{- range $volume := $set.spec.template.spec.volumes -}}
+      {{- if eq $volume.name "archive" -}}{{- $mounted = $volume.persistentVolumeClaim.claimName -}}{{- end -}}
+    {{- end -}}
+    {{- if or $templates (ne $mounted $selected) -}}{{- fail "the active archive mount differs from the selected claim" -}}{{- end -}}
+  {{- else -}}
+    {{- if or (ne (len $templates) 1) (ne (first $templates).metadata.name "archive") -}}{{- fail "the active archive claim template is unconfirmed" -}}{{- end -}}
+    {{- /* A defaulted PVC can have a class even when its immutable template omitted it. */ -}}
+    {{- $spec := (first $templates).spec -}}
+    {{- $class := "" -}}
+    {{- if hasKey $spec "storageClassName" -}}{{- $class = default "-" $spec.storageClassName -}}{{- end -}}
+    {{- if or (ne $class $a.storageClass) (not (include "openclaw.auditArchive.sameSize" (list $a.size $spec.resources.requests.storage))) -}}
+      {{- fail "auditArchive.size and auditArchive.storageClass must preserve the immutable archive claim template" -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 {{- range $reserved := list $name $generated -}}
   {{- $pvc := lookup "v1" "PersistentVolumeClaim" $.Release.Namespace $reserved -}}
   {{- if $pvc -}}

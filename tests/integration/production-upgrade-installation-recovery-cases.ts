@@ -346,6 +346,7 @@ export function registerInstallationRecoveryCases({
         resourceVersion: "1",
       },
       spec: { ...mapping(template.spec), volumeName: "retained-volume" },
+      status: { phase: "Bound" },
     };
   }
 
@@ -408,6 +409,46 @@ export function registerInstallationRecoveryCases({
     }
   });
 
+  test("coordinated archive upgrade keeps an earlier managed claim under its original name", async (t) => {
+    const f = await fixture(t, { recoveryHooks: true });
+    const state = await f.state();
+    const retained = retainedClaim(await archiveSet());
+    retained.metadata.name = archiveName;
+    const previous = {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: { name: archiveName, labels: mappingAt(retained, "metadata", "labels") },
+      data: {
+        claim: archiveName,
+        managed: "true",
+        locationId: archiveSettings.locationId,
+        size: archiveSettings.size,
+        storageClass: archiveSettings.storageClass,
+      },
+    };
+    const selected = { ...archiveSettings, existingClaim: archiveName };
+    state.recoveryBaselineResources = [previous];
+    state.recoveryCandidateResources = [await archiveSet(selected)];
+    state.retainedArchiveClaim = retained;
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    for (const file of ["values.json", "live-values"]) {
+      const path = join(f.directory, file);
+      const values = mapping(await yamlFile(path));
+      values.auditArchive = archiveSettings;
+      await writeFile(path, JSON.stringify(values));
+    }
+    const values = mapping(await yamlFile(join(f.directory, "values.json")));
+    values.auditArchive = selected;
+    const path = join(f.directory, "reuse-retained.json");
+    await writeFile(path, JSON.stringify(values), { mode: 0o600 });
+    await f.run("--candidate-values", path);
+    assert.equal((await f.state()).claimCreations ?? 0, 0);
+    const receipt = mapping(JSON.parse(await f.readEvidence("archive-claim.json")));
+    assert.equal(receipt.name, archiveName);
+    assert.equal(receipt.uid, "retained");
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
   test("coordinated archive identity drift is refused before stopping writers", async (t) => {
     const f = await fixture(t, { recoveryHooks: true });
     const args = await archiveOptIn(f);
@@ -433,6 +474,21 @@ export function registerInstallationRecoveryCases({
     await writeFile(join(f.directory, "state.json"), JSON.stringify(missing));
     await assert.rejects(f.run(...args, ...recoverHelm), /recovery preconditions failed/);
     assert.equal((await f.state()).rollbackSubmissions ?? 0, 0);
+    for (const hasVolume of [false, true]) {
+      const unbound = structuredClone(pending);
+      mappingAt(unbound.retainedArchiveClaim, "status").phase = "Pending";
+      if (!hasVolume) {
+        delete mappingAt(unbound.retainedArchiveClaim, "spec").volumeName;
+      }
+      unbound.recoveryResources[archiveClaimKey] = unbound.retainedArchiveClaim;
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(unbound));
+      await assert.rejects(
+        f.run(...args, ...recoverHelm),
+        /archive claim must be bound|recovery preconditions failed/,
+      );
+      assert.equal((await f.state()).rollbackSubmissions ?? 0, 0);
+      assert.equal(existsSync(join(f.evidence, "helm-recovery", "intent.json")), false);
+    }
     await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
     await f.run(...args, ...recoverHelm);
     assert.equal((await f.state()).rollbackSubmissions, 1);
@@ -516,7 +572,9 @@ export function registerInstallationRecoveryCases({
     for (const attempt of attempts) {
       const root = join(f.evidence, "helm-attempts", attempt);
       if (existsSync(join(root, "intent.json"))) {
-        const manifest = renderedDocuments(await readFile(join(root, "rendered.yaml"), "utf8"));
+        const manifest = await parseProductionChart(
+          await readFile(join(root, "rendered.yaml"), "utf8"),
+        );
         assert.equal(
           manifest.some((item) => optionalField(item, "kind") === "PersistentVolumeClaim"),
           false,

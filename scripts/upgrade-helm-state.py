@@ -254,6 +254,9 @@ def verify_archive_identity(directory, candidate, release, namespace, kubeconfig
         stage_json(binding, {"volumeName": volume}, "archive volume binding changed")
     else:
         require(not binding.exists() and not binding.is_symlink(), "archive volume binding disappeared")
+    if required:
+        require(isinstance(volume, str) and volume and selected.get("status", {}).get("phase") == "Bound",
+                "archive claim must be bound before recovery or deployment can be confirmed")
     return {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": name}}, selected
 
 

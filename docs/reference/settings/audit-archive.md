@@ -19,7 +19,8 @@ By default Kubernetes creates `archive-openclaw-enterprise-audit-archive-0` from
 the StatefulSet's `ReadWriteOnce` claim template. Disabling storage, uninstalling,
 or rolling back to a revision without the StatefulSet retires the writer and
 retains this claim. Re-enable with the same release, namespace, location ID,
-size and class. For an operator-owned claim, supply the same `existingClaim`
+size and class. Keep a defaulted class omitted, even if the claim now lists a
+named class. For an operator-owned claim, supply the same `existingClaim`
 every time. Use a dedicated filesystem that supports file locks, hard links,
 directory sync and writes by UID and GID 1000.
 
@@ -45,7 +46,8 @@ With storage enabled, Helm `--wait` waits for the archive Pod. A missing claim
 or pending volume can therefore time out installation or upgrade even when the
 API and worker are healthy. Check the release and installation receipt before
 retrying. Restore the original binding and follow the normal upgrade recovery
-procedure. Do not repeat an uncertain installation.
+procedure. Same-candidate rollback requires a bound claim. Do not repeat an
+uncertain installation.
 
 Kubernetes replaces deleted Pods and restarts exited containers. The writer
 retries lock failures with capped backoff. A running Pod can still report

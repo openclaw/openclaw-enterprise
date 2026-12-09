@@ -346,6 +346,26 @@ test("enabled upgrades, re-enablement and reinstall keep the same disk and rejec
   await assert.rejects(upgradeWithLookup([assigned], classless), /storageClass/);
 });
 
+test("active claim templates distinguish default, classless and explicit StorageClass selections", async () => {
+  for (const [configured, changed] of [
+    ["", "standard"],
+    ["standard", ""],
+    ["-", ""],
+  ] as const) {
+    const settings = { ...enabled, "auditArchive.storageClass": configured };
+    const set = named(await chart(settings), "StatefulSet", archiveName)!;
+    const claim = managedClaim(set);
+    if (!configured) {
+      claim.spec.storageClassName = "standard";
+    }
+    await upgradeWithLookup([set, claim], settings);
+    await assert.rejects(
+      upgradeWithLookup([set, claim], { ...enabled, "auditArchive.storageClass": changed }),
+      /immutable archive claim template/,
+    );
+  }
+});
+
 test("operator claims and earlier retained archives are never replaced by a fresh volume", async () => {
   const selected = {
     ...enabled,
@@ -513,12 +533,15 @@ test("a writer only initializes an empty volume and reaps its own unpublished sc
   t.after(() => rm(root, { recursive: true, force: true }));
   const owner = "system/oce/claim";
   const unknown = join(root, "older.parquet");
+  const scratch = join(root, ".oce-archive-write-12345678-1234-1234-1234-123456789abc");
+  await writeFile(scratch, "unconfirmed");
   await writeFile(unknown, "retained");
   await assert.rejects(prepareArchiveVolume(root, "primary", owner), /nonempty/);
   assert.equal(await readFile(unknown, "utf8"), "retained");
+  assert.equal(await readFile(scratch, "utf8"), "unconfirmed");
   await rm(unknown);
   await prepareArchiveVolume(root, "primary", owner);
-  const scratch = join(root, ".oce-archive-write-12345678-1234-1234-1234-123456789abc");
+  await assert.rejects(readFile(scratch), { code: "ENOENT" });
   await writeFile(scratch, "orphan");
   await writeFile(unknown, "retained");
   const similar = join(root, ".oce-archive-write-user");

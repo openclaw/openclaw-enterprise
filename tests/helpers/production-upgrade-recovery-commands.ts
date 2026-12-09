@@ -408,6 +408,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
               resourceVersion: "1",
             },
             spec: { ...properties(field(template, "spec")), volumeName: "volume-a" },
+            status: { phase: "Bound" },
           };
           state.claimCreations = journalInteger(state.claimCreations ?? 0, "claim creations") + 1;
         }
