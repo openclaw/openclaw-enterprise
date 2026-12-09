@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import test from "node:test";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
@@ -132,6 +133,7 @@ export function registerManagedPluginPolicyCases(): void {
     // A retained Provider cannot acquire new network grants, even if the middleware is gone.
     const snapshot = driver.admitNetworkPolicy([], 1, {});
     const middleware: Record<string, unknown> = { "oce-plugin-requests": {} };
+    const policy = { network_policies: snapshot.defaults, network_middlewares: middleware };
     client.getSandbox = async ({ name, workspace }) =>
       storedSandbox(
         {
@@ -142,10 +144,11 @@ export function registerManagedPluginPolicyCases(): void {
             "openclaw.dev/namespace-id": revision.namespaceId,
             "openclaw.dev/agent-id": revision.agentId,
             "openclaw.dev/revision-id": revision.id,
+            "openclaw.dev/managed-policy-baseline-v1": openShellPolicyBaselineDigest(policy),
           },
           spec: {
             providers: [ref],
-            policy: { network_policies: snapshot.defaults, network_middlewares: middleware },
+            policy,
           },
         },
         { resourceVersion: "1" },
@@ -165,7 +168,7 @@ export function registerManagedPluginPolicyCases(): void {
     verifyManagedMcpProjection();
   });
 
-  test("OpenShell limits a Slack connection to the revision's exact MCP tools and recovers after detach", async () => {
+  test("OpenShell limits Slack to exact MCP tools and refuses live launch changes after detach", async () => {
     const managedSlackInstall = managedMcpInstalls.find(
       ({ id }) => id === "occ-plugin:slack@1.0.0",
     );
@@ -319,11 +322,9 @@ export function registerManagedPluginPolicyCases(): void {
     await assert.rejects(provision, /overlaps the credentialed managed MCP endpoint/);
     broadenEffective = false;
 
-    // Keep the launch rule while reflecting OpenShell's independent provider detach.
+    // A detach does not authorize rewriting a running Sandbox's launch policy.
     requirements.credentialAttachments = [];
-    await assert.rejects(provision, /exact AgentRevision ownership and content/);
     const standing = getCreated();
-    observedRecord(slackEndpoint.mcp, "mcp")._strict_tool_names = "strict_tool_names";
     created = {
       ...standing,
       spec: {
@@ -331,11 +332,7 @@ export function registerManagedPluginPolicyCases(): void {
         providers: observedProviders(standing.spec).filter((name) => name !== ref),
       },
     };
-    await provision();
-    created = undefined;
-    await provision();
-    const { spec: detached } = getCreated();
-    assert.equal(networkPolicies(observedRecord(detached.policy, "policy"))[routeName], undefined);
-    assert.ok(!observedProviders(detached).includes(ref));
+    await assert.rejects(provision, /Stop the previous managed workload/);
+    assert.deepEqual(getCreated().spec.policy, standing.spec.policy);
   });
 }

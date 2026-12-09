@@ -6,12 +6,15 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -276,12 +279,41 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 			fmt.Fprintln(r.opts.Out, runtimeFirstBuildNote)
 		}
 		r.progress("runtime-build")
-		if err := r.run(ctx, r.engine, args...); err != nil {
+		if err := r.buildRuntimeFromSource(ctx, args); err != nil {
 			return "", err
 		}
 	}
 	r.progress("runtime-import")
 	return r.importDevelopmentImage(ctx, s, image)
+}
+
+func (r *runner) buildRuntimeFromSource(ctx context.Context, args []string) error {
+	if r.engine != "podman" {
+		return r.run(ctx, r.engine, args...)
+	}
+
+	// Buildah can lose a layer between listing cached images and inspecting
+	// one of them (podman-container-tools/buildah#6688). Keep only enough
+	// stderr to match the final line, including its boundary and CRLF.
+	const missingLayer = "Error: checking if cached image exists from a previous build: getting top layer info: layer not known"
+	tail := &tailBuffer{limit: len(missingLayer) + 3}
+	first := *r
+	// Tee stderr without letting the two pipes race on a shared log writer.
+	var mu sync.Mutex
+	first.opts.Out = lockedOutput(r.opts.Out, &mu)
+	first.opts.Err = io.MultiWriter(lockedOutput(r.opts.Err, &mu), tail)
+	err := first.run(ctx, r.engine, args...)
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 125 {
+		return err
+	}
+	last := strings.TrimSuffix(strings.TrimSuffix(string(tail.Bytes()), "\n"), "\r")
+	if last != missingLayer && !strings.HasSuffix(last, "\n"+missingLayer) {
+		return err
+	}
+
+	fmt.Fprintln(r.opts.Out, "Podman lost a cached layer. Retrying the runtime build once.")
+	return r.run(ctx, r.engine, args...)
 }
 
 func (r *runner) appendBuildCAArgs(args []string) ([]string, error) {
@@ -500,16 +532,28 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		if s.DeploymentMode == "k3d" {
 			gatewayNamespace = s.PlatformNamespace
 		}
+		// The compute driver requires an in-cluster providerHarness route for
+		// SandboxDriver harness endpoints: the gateway Service ClusterIP for the
+		// owned profiles, or a selectorless bridge Service for an external gateway.
+		harnessPort := 8080
+		harnessLabels := map[string]string{
+			"app.kubernetes.io/name":     "openshell",
+			"app.kubernetes.io/instance": openShellGatewayService,
+		}
+		if s.openShellExternal != nil {
+			harnessPort = s.openShellExternal.port
+			harnessLabels = map[string]string{
+				"app.kubernetes.io/name":     "openshell",
+				"app.kubernetes.io/instance": "openshell-external-bridge",
+			}
+		}
 		compute["network"].(map[string]any)["providerHarness"] = map[string]any{
 			"namespace": gatewayNamespace,
-			"podLabels": map[string]string{
-				"app.kubernetes.io/name":     "openshell",
-				"app.kubernetes.io/instance": openShellGatewayService,
-			},
-			"address": openShellGatewayAddress,
-			"port":    8080,
+			"podLabels": harnessLabels,
+			"address":   openShellGatewayAddress,
+			"port":      harnessPort,
 		}
-		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
+		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, harnessResources)
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
 			"id": openShellSandboxID, "implementation": "openshell",
 		}
@@ -535,6 +579,28 @@ func openShellCodexBinaries() []string {
 
 // openShellBackendConfiguration owns the OpenShell management connection.
 func openShellBackendConfiguration(s *developmentState) map[string]any {
+	// An operator's external gateway replaces the in-cluster one entirely, including
+	// its authenticated Service connection, so it is selected before that branch.
+	if s.openShellExternal != nil {
+		// The optional CA bundle trusts the gateway's TLS for gRPC; the same mounted
+		// bundle is exported through NODE_EXTRA_CA_CERTS so the client-credentials
+		// token request to the issuer verifies too.
+		configuration := map[string]any{
+			"endpoint":         s.openShellExternal.endpoint,
+			"auth":             openShellOidcAuthConfiguration(s.openShellExternal),
+			"requestTimeoutMs": 30000,
+		}
+		if s.openShellExternal.caPath != "" {
+			// The chart mounts the CA Secret as its own directory.
+			configuration["rootCertificatePath"] = openShellExternalCAKubernetesPath
+		}
+		return map[string]any{
+			"id":            "openshell",
+			"type":          "openshell",
+			"configuration": configuration,
+			"drivers":       map[string]string{"sandbox": openShellSandboxID},
+		}
+	}
 	if s.authenticatedOpenShell() {
 		drivers := map[string]string{"sandbox": openShellSandboxID}
 		return map[string]any{
@@ -565,59 +631,39 @@ func openShellBackendConfiguration(s *developmentState) map[string]any {
 	}
 }
 
-func openShellInstallationConfiguration(s *developmentState, workspaceResources []any, harnessResources map[string]any) map[string]any {
-	gatewayNamespace := openShellGatewayNamespace
-	if s.DeploymentMode == "k3d" {
-		gatewayNamespace = s.PlatformNamespace
+func openShellOidcAuthConfiguration(external *externalOpenShell) map[string]any {
+	return map[string]any{
+		"mode":             "oidcClientCredentials",
+		"tokenUrl":         external.oidcTokenURL,
+		"clientId":         external.oidcClientID,
+		"clientSecretPath": openShellClientSecretContainerPath,
+		// Keycloak and similar issuers reject client_secret_post for confidential
+		// clients; basic is the interoperable default for the client-credentials grant.
+		"tokenAuth": "client_secret_basic",
 	}
-	gatewayLabels := map[string]string{
-		"app.kubernetes.io/name":     "openshell",
-		"app.kubernetes.io/instance": openShellGatewayService,
-	}
+}
+
+func openShellInstallationConfiguration(s *developmentState, harnessResources map[string]any) map[string]any {
 	return map[string]any{
 		"id": openShellSandboxID,
 		"configuration": map[string]any{
-			"integrationMode": "legacy",
-			"gateway": map[string]any{
-				"operatorNamespaceLabels": map[string]string{
-					openShellOperatorNamespaceLabel: openShellOperatorNamespaceValue,
-				},
-				"operatorWorkspaceResources": workspaceResources,
-				"networkPolicyResources": []any{
-					map[string]any{
-						"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-						"metadata": map[string]string{"name": "allow-openshell-sandbox-callback"},
-						"spec": map[string]any{
-							"podSelector": map[string]any{"matchLabels": map[string]string{
-								openShellManagedByLabel:    openShellManagedByValue,
-								openShellBoundaryRoleLabel: openShellSupervisorRole,
-							}},
-							"policyTypes": []string{"Egress"},
-							"egress": []any{map[string]any{"to": []any{map[string]any{
-								"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": gatewayNamespace}},
-								"podSelector":       map[string]any{"matchLabels": gatewayLabels},
-							}}, "ports": []any{map[string]any{"protocol": "TCP", "port": 8080}}}},
-						},
-					},
-				},
-			},
+			"gateway": map[string]any{},
 			"kubernetes": map[string]any{
 				"userNamespaces": false,
 				// Provider-owned Harness Pods need the same budget as Compute-owned
 				// Harnesses; otherwise the namespace's smaller default applies.
 				"agentResources":   harnessResources,
 				"serviceAccount":   map[string]string{"mode": "gatewayConfigured"},
-				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/enterprise", "readOnly": false},
+				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/oce/workspace", "readOnly": false},
 			},
 			"policy": map[string]any{
-				"process": map[string]string{"runAsUser": "1000", "runAsGroup": "1000"},
+				"process": map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
 				"networkPolicies": append([]any{
 					// Model egress comes from the credential source's OpenShell profile, which
 					// terminates TLS so the proxy can inject the key; an uninspected rule would conflict.
 					map[string]any{"name": "source-control", "endpoints": []any{map[string]any{"host": "github.com", "ports": []int{443}, "tls": "skip"}}, "binaries": []any{map[string]string{"path": "/usr/bin/git"}}},
 				}, s.SandboxNetworkPolicies...),
 			},
-			"sandboxNamePrefix": "os",
 		},
 	}
 }
@@ -630,18 +676,11 @@ func (r *runner) prepareDevelopmentCodexSandbox(ctx context.Context, state *deve
 		return "", nil
 	}
 	fmt.Fprintln(r.opts.Out, "Verifying the dedicated Codex sandbox on the owned k3d node...")
-	command := r.command(ctx, "node", "scripts/prepare-development-codex-seccomp.ts", state.directory, runtimeImage, strconv.Itoa(timeoutSeconds))
-	command.Stderr = r.opts.Err
-	output, err := command.Output()
+	result, err := r.prepareDevelopmentCodexSeccomp(ctx, state.directory, runtimeImage, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
+		// Do not print CRI output: even a probe inspection can include mount details.
+		writeBestEffortNoSigpipe(r.opts.Err, fmt.Appendf(nil, "Development Codex sandbox preparation failed: %s\n", err.Error()))
 		return "", fmt.Errorf("dedicated Codex sandbox preparation failed: %w", err)
-	}
-	var result struct {
-		Mode        string `json:"mode"`
-		ProfileName string `json:"profileName"`
-	}
-	if err := json.Unmarshal(output, &result, json.RejectUnknownMembers(true)); err != nil {
-		return "", fmt.Errorf("invalid dedicated Codex sandbox preparation result: %w", err)
 	}
 	if !validDevelopmentCodexSeccompResult(result.Mode, result.ProfileName) {
 		return "", fmt.Errorf("invalid dedicated Codex sandbox preparation result")

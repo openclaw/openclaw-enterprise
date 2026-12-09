@@ -897,7 +897,9 @@ function isDirectAgentAuditBinding(identity: Identity, binding: AccessBinding): 
     identity.kind === "principal" &&
     binding.subjectKind === "identity" &&
     binding.namespaceId !== undefined &&
-    binding.resourceKind === "agent"
+    binding.resourceKind === "agent" &&
+    typeof binding.resourceId === "string" &&
+    binding.resourceId.length > 0
   );
 }
 
@@ -962,7 +964,9 @@ function evaluateValidatedAuthorization(
   ];
   for (const binding of subjectBindings) {
     if (
-      (request.action === "read_audit" || request.action === "read_audit_content") &&
+      (request.action === "read_audit" ||
+        request.action === "read_audit_content" ||
+        request.action === "delete_audit") &&
       (request.resource.kind !== "agent" || !isDirectAgentAuditBinding(identity, binding))
     ) {
       continue;
@@ -1068,7 +1072,11 @@ function effectiveGrants(identity: Identity, policy: NativeIAMPolicy): Effective
         resourceKind: binding.resourceKind,
         resourceId: binding.resourceId,
         permissions: role.permissions.filter((permission) => {
-          if (permission.action === "read_audit" || permission.action === "read_audit_content") {
+          if (
+            permission.action === "read_audit" ||
+            permission.action === "read_audit_content" ||
+            permission.action === "delete_audit"
+          ) {
             return (
               permission.resourceKind === "agent" && isDirectAgentAuditBinding(identity, binding)
             );

@@ -192,6 +192,12 @@ test(
         )
       ).rows;
     }
+    function confirmedAccount(account: Account) {
+      return waitFor("delivered account creation", async () => {
+        const result = await persisted(account.email);
+        return result[0]?.success_audits ? result : undefined;
+      });
+    }
     async function assertCreated(
       app: App,
       response: Awaited<ReturnType<typeof create>>,
@@ -199,7 +205,7 @@ test(
     ) {
       assert.equal(response.statusCode, 201, response.body);
       const data = response.json().data;
-      const rows = await persisted(account.email);
+      const rows = await confirmedAccount(account);
       assert.deepEqual(rows, [
         {
           user_id: data.id,
@@ -246,12 +252,15 @@ test(
       );
       assert.deepEqual(remnants.rows, [{ orphan_principals: 0, success_audits: 0 }]);
       if (status === 403) {
-        const denied = await pool.query(
-          `SELECT actor_id FROM occ.audit_events
+        const denied = await waitFor("attributable account denial", async () => {
+          const result = await pool.query(
+            `SELECT actor_id FROM occ.audit_events
            WHERE kind='authorization_denial' AND outcome='denied'
              AND details->'__occAuditMetadata'->>'requestId'=$1`,
-          [response.json().meta.requestId],
-        );
+            [response.json().meta.requestId],
+          );
+          return result.rowCount ? result : undefined;
+        });
         assert.equal(
           denied.rowCount,
           1,
@@ -464,8 +473,8 @@ test(
             assert.equal(rows[0].admin_bindings, 1);
             assert.equal(
               rows[0].success_audits,
-              1,
-              "an uncertain account mutation is never replayed",
+              0,
+              "a lost commit reply cannot establish a successful audit outcome",
             );
             const signedIn = await signIn(peer, account);
             assert.equal((await send(peer, "GET", "/installation", signedIn)).statusCode, 200);
@@ -550,7 +559,7 @@ test(
           const response = await create(configured, session, account);
           assert.equal(response.statusCode, 201, response.body);
           const created = response.json().data;
-          const rows = await persisted(account.email);
+          const rows = await confirmedAccount(account);
           assert.equal(rows.length, 1);
           assert.equal(rows[0].bindings, 0);
           assert.equal(rows[0].memberships, 1);

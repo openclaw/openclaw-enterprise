@@ -229,6 +229,24 @@ const authAccount = {
   disabled: false,
   methods: [{ methodId: "method-password", providerId: "credential", subject: userId }],
 };
+const scimStatus = {
+  lastOperation: "issue",
+  configured: true,
+  enabled: true,
+  version: 2,
+  sourceId: "directory",
+  providerId: "oidc:" + "a".repeat(64),
+  baseUrl: "https://control.example.com/scim/v2",
+  oidc: {
+    displayName: "Example identity provider",
+    issuer: "https://identity.example.com",
+    clientId: "example-client",
+    enrollment: { createAccount: true, assignGroups: true },
+  },
+  token: { active: true, generation: 1 },
+  capabilities: { users: true, groups: false },
+  availability: { available: true },
+};
 const sessionKey = "example-session-binding-not-a-credential";
 
 const connectionTemplateId = id("ctp");
@@ -372,6 +390,8 @@ const linkedTurn = {
 
 export const parameterExamples = {
   auditEventId: linkedTurn.id,
+  ref: uuid,
+  projectionVersion: "6",
   end: "2026-10-01T12:00:00.000Z",
   callbackId: "pna_exsFLTf_QoGvUipvvQ",
   automationId: "cron-example",
@@ -432,6 +452,15 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditCapturePolicy: {
+    enabled: true,
+    allowNamespaceOverride: true,
+    allowAuditDeletion: false,
+    contentRetentionDays: 7,
+    maxItemBytes: 65536,
+    capacityBytes: 10485760,
+  },
+  updateNamespaceAuditCapturePolicy: { enabled: false },
   createAgentAutomation: {
     name: "Morning report",
     enabled: true,
@@ -557,6 +586,13 @@ export const requestExamples = {
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
   removeAgentStandingApproval: { expectedGeneration: 1 },
+  enableScim: { expectedVersion: 0 },
+  enableScimGroups: { expectedVersion: 2 },
+  disableScimGroups: { expectedVersion: 3 },
+  issueScimToken: { expectedVersion: 1 },
+  rotateScimToken: { expectedVersion: 2 },
+  disableScim: { expectedVersion: 3 },
+  revokeScimToken: { expectedVersion: 2 },
   createAuthAccount: {
     email: "admin@example.com",
     name: "Documentation administrator",
@@ -648,6 +684,71 @@ export const responseExamples = {
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  getInstallationAuditDeliveryHealth: {
+    scope: "controller_process",
+    writer: {
+      state: "healthy",
+      queuedEvents: 0,
+      queuedBytes: 0,
+      failedDeliveries: 0,
+      lostEvents: 0,
+      unconfirmedEvents: 0,
+      lostContentItems: 0,
+      unconfirmedContentItems: 0,
+    },
+  },
+  getInstallationAuditStorageStatus: {
+    scope: "installation_database",
+    metadata: {
+      auditEventsRelationBytes: 1048576,
+      descriptorsRelationBytes: 65536,
+      totalRelationBytes: 1114112,
+      maxBytes: 1073741824,
+      maxBytesSource: "default",
+      writerThresholdPercent: {
+        openShell: 75,
+        gatewayRuntime: 90,
+        descriptors: 90,
+        allEvents: 100,
+      },
+    },
+    protectedContent: {
+      usedBytes: 0,
+      policyCapacityBytes: null,
+      capacityState: "disabled",
+      capturePolicyVersion: "off",
+    },
+  },
+  getInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  getInstallationAuditCapturePolicy: {
+    version: "off",
+    policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
+  },
+  updateInstallationAuditCapturePolicy: {
+    version: uuid,
+    policy: requestExamples.updateInstallationAuditCapturePolicy,
+    updatedBy: id("prn"),
+    updatedAt: time,
+  },
+  getNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: null,
+    effective: {
+      version: uuid,
+      enabled: true,
+      contentRetentionDays: 7,
+      maxItemBytes: 65536,
+      capacityBytes: 10485760,
+    },
+  },
+  updateNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: { version: uuid, policy: { enabled: false }, updatedBy: id("prn"), updatedAt: time },
+    effective: { version: `${uuid}.${uuid}`, enabled: false },
+  },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationDeploymentInventory: {
     installationId: id("ins"),
@@ -700,6 +801,59 @@ export const responseExamples = {
   },
   deployAgent: revision,
   getAgentRevision: revision,
+  listDeletedAgents: {
+    agents: [
+      {
+        agentId,
+        namespaceId,
+        name: "Release analyst",
+        deletedByActorId: id("prn"),
+        deletedAt: time,
+        auditDisposition: "keep",
+        auditHistoryCoverage: "complete",
+      },
+    ],
+    nextCursor: null,
+  },
+  getDeletedAgent: {
+    agentId,
+    namespaceId,
+    name: "Release analyst",
+    deletedByActorId: id("prn"),
+    deletedAt: time,
+    auditDisposition: "keep",
+    auditHistoryCoverage: "complete",
+  },
+  requestAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: null,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: time,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditEventContent: {
+    descriptor: {
+      kind: "message_input",
+      status: "captured",
+      capturePolicyVersion: uuid,
+      ref: uuid,
+    },
+    mediaType: "text/plain",
+    content: "Summarize the release notes.",
+  },
   getAgentAuditEventMessage: {
     event: linkedTurn,
     message: { role: "user", text: "Summarize the release notes." },
@@ -926,6 +1080,52 @@ export const responseExamples = {
   updatePreset: preset,
   listBackends: [],
   getObservability: { url: null },
+  getScimConfiguration: scimStatus,
+  enableScimGroups: {
+    status: {
+      ...scimStatus,
+      version: 3,
+      lastOperation: "groups.enable",
+      capabilities: { users: true, groups: true },
+    },
+  },
+  disableScimGroups: { status: { ...scimStatus, version: 4, lastOperation: "groups.disable" } },
+  enableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "enable",
+      version: 1,
+      token: { active: false, generation: 0 },
+    },
+  },
+  issueScimToken: { status: scimStatus, bearer: "x".repeat(43) },
+  rotateScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "rotate",
+      version: 3,
+      token: { active: true, generation: 2 },
+    },
+    bearer: "y".repeat(43),
+  },
+  disableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "disable",
+      enabled: false,
+      version: 4,
+      token: { active: false, generation: 3 },
+    },
+  },
+  revokeScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "revoke",
+      enabled: true,
+      version: 3,
+      token: { active: false, generation: 2 },
+    },
+  },
   createAuthAccount: {
     id: userId,
     email: "admin@example.com",

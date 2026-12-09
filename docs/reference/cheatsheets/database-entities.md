@@ -4,7 +4,7 @@ Look up the SQL table and column names stored by OpenClaw Control Plane (OCC).
 The tables below are in the `occ` PostgreSQL schema; use `occ."user"` when
 querying the `user` table.
 
-The [database schema](../../../packages/occ/src/state/postgres-schema.ts) defines
+The [database schema](../../../packages/occ/src/state/postgres-schema.ts) and SQL migrations define
 columns and constraints. The
 [repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
 adds the repository binding and session-attempt storage below. The
@@ -486,7 +486,7 @@ Defines native IAM rules that deny actions on a resource kind or specific resour
 
 ### `audit_events`
 
-Keeps an append-only record of bootstrap, changes to resources, and authorization denials.
+Stores delivered bootstrap, mutation and authorization denial events.
 When Control Plane audit is enabled, it also records covered API requests,
 worker activity, and disclosures of Agent audit records. It stores the session,
 turn, model call, HTTP model attempt, model response, and model error events that registered Gateways report.
@@ -503,6 +503,123 @@ See the [audit guide](../../guides/topics/audit-log.md).
 - `resource_id`
 - `outcome`
 - `details`
+
+### `installation_audit_capture_policy`
+
+Sets the Installation capture limits, Namespace override policy and permission to request deletion.
+
+- `installation_id`
+- `version`
+- `enabled`
+- `allow_namespace_override`
+- `allow_audit_deletion`
+- `content_retention_days`
+- `max_item_bytes`
+- `capacity_bytes`
+- `updated_by`
+- `updated_at`
+
+### `namespace_audit_capture_policy`
+
+Records the Namespace capture override and who changed it.
+
+- `namespace_id`
+- `installation_id`
+- `version`
+- `enabled`
+- `updated_by`
+- `updated_at`
+
+### `audit_metadata_retention_policy`
+
+Sets the Installation retention period for event metadata.
+
+- `installation_id`
+- `version`
+- `retention_days`
+- `updated_by`
+- `updated_at`
+
+### `audit_content_descriptors`
+
+Links an event to each capture outcome and records expiry or removal.
+
+- `event_id`
+- `ordinal`
+- `namespace_id`
+- `agent_id`
+- `kind`
+- `original_status`
+- `policy_version`
+- `ref`
+- `expires_at`
+- `removed_at`
+- `removal_reason`
+
+### `audit_content_payloads`
+
+Stores encrypted content by reference.
+
+- `ref`
+- `installation_id`
+- `key_id`
+- `media_type`
+- `sealed`
+- `stored_bytes`
+
+### `audit_content_usage`
+
+Tracks encrypted bytes charged to the Installation.
+
+- `installation_id`
+- `used_bytes`
+
+### `deleted_agents`
+
+Keeps Agent identity, deletion attribution and the coverage of retained audit history.
+
+- `agent_id`
+- `namespace_id`
+- `name`
+- `deleted_by_actor_id`
+- `deleted_at`
+- `audit_disposition`
+- `audit_history_coverage`
+
+### `deleted_agent_revisions`
+
+Preserves the revision IDs needed to scope retained evidence.
+
+- `namespace_id`
+- `agent_id`
+- `revision_id`
+
+### `agent_audit_deletion_jobs`
+
+Tracks requested audit deletion, retries, blockers and completion.
+
+- `namespace_id`
+- `agent_id`
+- `requested_by`
+- `policy_version`
+- `requested_at`
+- `completed_at`
+- `next_attempt_at`
+- `blocked_reason`
+- `previously_reported_completed_at`
+
+### `controller_work_progress`
+
+Keeps the work outcomes that revision recovery needs independently of audit delivery.
+
+- `id`
+- `work_id`
+- `occurred_at`
+- `reason_code`
+- `outcome`
+- `refusal`
+- `candidate_not_started`
+- `stop_yielded`
 
 ### `gateway_runtime_audit_grants`
 
@@ -690,6 +807,71 @@ provider token. Consumed attempts are deleted before exchange.
 - `code_verifier`
 - `created_at`
 - `expires_at`
+
+### `scim_sources`
+
+Stores [SCIM configuration](../../guides/deploy/scim-users.md#select-the-source-and-identity-mode).
+Only one source per Installation can be enabled. The application reads the
+`scim_source_status` view, which omits the digest.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `identity_mode` (`reserved`)
+- `enabled`
+- `groups_enabled`
+- `version`
+- `generation`
+- `token_digest`
+
+### `scim_users`
+
+Records each immutable User ID and its account. A deleted row keeps the
+original directory anchor and cannot be reactivated.
+
+- `user_id`
+- `resource_id`
+- `method_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `directory_anchor`
+- `profile`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_resource_ids`
+
+Records issued User and Group IDs to prevent reuse.
+
+### `scim_groups`
+
+Stores directory Group profiles, lifecycle state, and the database-maintained member count.
+
+- `group_id`
+- `iam_group_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `profile`
+- `member_count`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_group_memberships`
+
+Stores direct memberships within one directory. `user_id` references
+`scim_users.resource_id`. PostgreSQL mirrors linked memberships to native IAM.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `group_id`
+- `user_id`
 
 ### `native_browser_intents`
 

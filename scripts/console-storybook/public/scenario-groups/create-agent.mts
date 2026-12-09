@@ -557,7 +557,7 @@ export const createAgentFormScenarios = {
     actions: form,
     repositoryNotConfigured: true,
     description:
-      "An Installation without repository access: the intro offers a model and Slack, not repository access, and the Repository access card links its setup.",
+      "The Repository access card links to setup and explains that network policy may allow public Git reads without a grant.",
   },
   createInvalidConfiguration: {
     group: "Pages/Create Agent",
@@ -988,7 +988,7 @@ export const createAgentFormScenarios = {
       pages: {
         initial: {
           plugins: [
-            { id: "occ-plugin:google@1.0.0", name: "Google Workspace", tools: [] },
+            { id: "occ-plugin:google@1.1.0", name: "Google Workspace", tools: [] },
             { id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] },
           ],
           nextCursor: null,

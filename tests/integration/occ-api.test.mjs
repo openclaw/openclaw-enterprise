@@ -14,7 +14,6 @@ import {
   registerAuthorizationDecisionCases,
   registerBootstrapAuthorizationEvidenceCase,
   prepareAuditMutations,
-  verifyBootstrapRecovery,
   verifyDependencyFailure,
   registerDeploymentAuthorizationEvidenceCase,
 } from "./occ-api-authorization-evidence-cases.ts";
@@ -686,7 +685,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   );
   const driver = new OCCPluginDriver();
   controller.fixture.controller.installPluginDrivers([driver, new CodexPluginDriver()]);
-  const packageId = "occ-plugin:google@1.0.0";
+  const packageId = "occ-plugin:google@1.1.0";
   const plugins = { [packageId]: { enabled: true } };
   const agentsPath = `/namespaces/${namespace.id}/agents`;
   const created = await controller.request("POST", agentsPath, {
@@ -995,7 +994,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     byDigest.data.plugins.some((entry) => entry.id === pluginId),
     true,
   );
-  const googleId = "occ-plugin:google@1.0.0";
+  const googleId = "occ-plugin:google@1.1.0";
   const plugins = { [pluginId]: { enabled: true }, [googleId]: { enabled: false } };
   for (const [path, expected] of [
     [nsPath, true],
@@ -1471,36 +1470,41 @@ registerGatewayAdmissionCases();
 
 registerDeploymentAuthorizationEvidenceCase(configuredController);
 
-test("IAM and audit dependency failures fail closed without orphaned state", async () => {
+test("bootstrap and Namespace creation survive audit failure and still require IAM", async () => {
   const bootstrapFailure = await createInjectedFixture();
   const originalBootstrapAppend = bootstrapFailure.auditSink.append;
   bootstrapFailure.auditSink.append = async () => {
     throw new Error("bootstrap audit unavailable");
   };
-  let failedBootstrap;
+  let bootstrapped;
   try {
-    failedBootstrap = await injectedRequest(
-      bootstrapFailure.app,
-      "POST",
-      "/installation/bootstrap",
-      { body: { name: "must-not-create-an-installation" } },
-    );
+    bootstrapped = await injectedRequest(bootstrapFailure.app, "POST", "/installation/bootstrap", {
+      body: { name: "audit-outage-installation" },
+    });
   } finally {
     bootstrapFailure.auditSink.append = originalBootstrapAppend;
   }
-  await verifyBootstrapRecovery(bootstrapFailure, failedBootstrap);
+  assert.equal(bootstrapped.status, 201);
+  const saved = await injectedRequest(bootstrapFailure.app, "GET", "/installation");
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.id, bootstrapped.data.id);
+  assertOnlyDefaultNamespace(await injectedRequest(bootstrapFailure.app, "GET", "/namespaces"));
 
   const fixture = await createInjectedFixture();
   await verifyDependencyFailure(fixture, "audit");
 
-  const unchanged = await injectedRequest(fixture.app, "GET", "/namespaces");
-  assertOnlyDefaultNamespace(unchanged);
-  assert.equal(fixture.auditSink.events.length, 1);
+  const namespaces = await injectedRequest(fixture.app, "GET", "/namespaces");
+  assert.equal(namespaces.status, 200);
+  assert.deepEqual(
+    namespaces.data.map((item) => item.name).sort(),
+    [BOOTSTRAP_DEFAULT_NAMESPACE_NAME, "created-during-outage"].sort(),
+  );
 
   await verifyDependencyFailure(fixture, "iam");
 
   const stillUnchanged = await injectedRequest(fixture.app, "GET", "/namespaces");
-  assertOnlyDefaultNamespace(stillUnchanged);
+  assert.equal(stillUnchanged.status, 200);
+  assert.deepEqual(stillUnchanged.data, namespaces.data);
 });
 
 registerSshAdmissionCases();
@@ -1821,7 +1825,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   assert.equal(offered.catalog.status, 200);
   assert.deepEqual(
     offered.catalog.data.plugins.map((entry) => entry.id),
-    ["occ-plugin:google@1.0.0", packageId],
+    ["occ-plugin:google@1.1.0", packageId],
   );
   assert.equal(offered.details.status, 200, JSON.stringify(offered.details.body));
   assert.equal(offered.details.data.id, packageId);
@@ -1829,7 +1833,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   // Finding 2790: an ID the catalog does not offer is the caller's error, not a catalog
   // failure to retry. The unversioned package ID names its versioned one.
   for (const [pluginId, advice] of [
-    ["occ-plugin:google", "Use occ-plugin:google@1.0.0."],
+    ["occ-plugin:google", "Use occ-plugin:google@1.1.0."],
     [
       "occ-plugin:nope@1.0.0",
       "Check each plugin ID and its Driver prefix against the catalog for the Agent's Harness.",

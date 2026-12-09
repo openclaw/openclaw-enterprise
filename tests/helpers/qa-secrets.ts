@@ -372,7 +372,7 @@ export async function protectedModelApiKey(env: NodeJS.ProcessEnv = process.env)
 export async function protectedText(
   path: PathLike | undefined,
   label: string,
-  { trim = true } = {},
+  { trim = true, exactMode }: { trim?: boolean; exactMode?: number } = {},
 ): Promise<string> {
   assert.ok(path, `${label} path is required`);
   // Check and read the same opened file; never follow a substituted symlink.
@@ -383,6 +383,12 @@ export async function protectedText(
       info.isFile() && (info.mode & 0o077) === 0,
       `${label} must be a private regular file`,
     );
+    if (exactMode !== undefined) {
+      assert.ok(
+        info.uid === process.getuid?.() && (info.mode & 0o7777) === exactMode,
+        `${label} must be owned by the runner with mode 0${exactMode.toString(8)}`,
+      );
+    }
     const text = await file.readFile("utf8");
     const value = trim ? text.trim() : text;
     assert.ok(value.length > 0, `${label} must not be empty`);
