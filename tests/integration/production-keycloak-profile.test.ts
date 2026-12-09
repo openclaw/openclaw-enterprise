@@ -88,7 +88,7 @@ test(
         `auth.${provider}.egressCidrs[0]=192.0.2.50/32`,
       ]);
       assert.ok(legacy.includes(`auth.${provider}.egressCidrs`));
-      assert.match(legacy, /WARNING: .*unrestricted egress/);
+      assert.match(legacy, /WARNING: .*unrestricted egress.*verify .*independently/i);
       assert.doesNotMatch(legacy, /192\.0\.2\.50/);
       assert.deepEqual(
         (await parseProductionChart(legacy)).map(record).find(controlPlaneEgress),
