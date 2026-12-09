@@ -82,7 +82,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 
 ### Scenario details
 
-Use the [scratch fixture](../openshell.md#openshell-sandbox). TokenService deletes the
+Use the [scratch fixture](../openshell.md#openshell). TokenService deletes the
 [disposable Source](../manual-tests.md).
 
 ### Harness destination overrides
@@ -157,7 +157,7 @@ For OpenShell only, use [Full Integration](full-integration.md#run-a-protected-i
 with `lane=openshell`.
 
 For suites outside the **QA matrix**, use
-[OpenShell setup](../openshell.md#openshell-sandbox) or
+[OpenShell setup](../openshell.md#openshell) or
 [local installation tests](../kubernetes.md#local-kubernetes-installation).
 
 ### Select scenarios

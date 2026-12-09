@@ -1,5 +1,5 @@
 {
-  "operationsSha256": "2e4880fc8849ec65217da4591fb7345cb7f7089986a0e8fc950101f25aef177f",
+  "operationsSha256": "8d3141d2d29503789b390a3c15df8591d8b12f083344054c3ac127f00cae7a22",
   "release": "google-install-v1",
   "placement": {
     "harnessId": "openclaw",
@@ -31,17 +31,17 @@
   "skill": "oce-google",
   "skillSha256": "521d1151e0ded46e599368af023ab93a031cbb47862541f38b7d69f908085bfc",
   "executable": "gog",
-  "version": "0.46.0",
+  "version": "0.48.3",
   "artifacts": {
     "linux-amd64": {
-      "url": "https://github.com/openclaw/gogcli/releases/download/v0.46.0/gogcli_0.46.0_linux_amd64.tar.gz",
-      "archiveSha256": "d53cf89f0c2a2338211212e380b3efcacadd4e27e500cb8e7ed2cd82a739da2e",
-      "binarySha256": "36551bb5725a7c7f22413826109ed455ce9de9a1aecaa81e918a5d461072787a"
+      "url": "https://github.com/openclaw/gogcli/releases/download/v0.48.3/gogcli_0.48.3_linux_amd64.tar.gz",
+      "archiveSha256": "b39bcf79392def0f6df58d317c78b971dfbc7a3afae2a228b9fb1f675e0419e2",
+      "binarySha256": "3d26c4153dc40d1846864464997fc477f07364433a5328508d994c46eb27899d"
     },
     "linux-arm64": {
-      "url": "https://github.com/openclaw/gogcli/releases/download/v0.46.0/gogcli_0.46.0_linux_arm64.tar.gz",
-      "archiveSha256": "9ae69d117cef895aa1c50b5859d7d3def45c5580886b25dc1c7f3cfe128ed0dd",
-      "binarySha256": "ad84f12b8efd889f65bd7c45c4eb6152fa963f623394fdf50938b14c57b9b694"
+      "url": "https://github.com/openclaw/gogcli/releases/download/v0.48.3/gogcli_0.48.3_linux_arm64.tar.gz",
+      "archiveSha256": "f204c043817812652aa2fc0ea07f6c1e704b534abd51a57563815a8a5c732dfb",
+      "binarySha256": "a7dfb0b4df288352ad3c08080ca5b24de8f19986b825479e228b8cc91c1a39ee"
     }
   },
   "runtimeDirectory": "/usr/local/lib/oce/plugins/google"

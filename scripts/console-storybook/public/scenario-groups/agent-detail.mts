@@ -311,7 +311,7 @@ export function createAgentDetailScenarios({
 
   const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
   const googleWorkspaceEntry = {
-    id: "occ-plugin:google@1.0.0",
+    id: "occ-plugin:google@1.1.0",
     name: "Google Workspace",
     tools: [],
   };
@@ -1779,9 +1779,9 @@ export function createAgentDetailScenarios({
           "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
         steps: [
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
-          "Reset the story and open the same picker. Open occ-plugin:google@1.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset the story and open the same picker. Open occ-plugin:google@1.1.0 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.0.0 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset, choose Configured, and open occ-plugin:google@1.1.0 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -1935,13 +1935,13 @@ export function createAgentDetailScenarios({
         name: "Configure an existing OAuth Template before connecting",
         oauthCatalog: "plugin-consent",
         credentialSources: [],
-        agentPlugins: { "occ-plugin:google@1.0.0": { enabled: true } },
+        agentPlugins: { "occ-plugin:google@1.1.0": { enabled: true } },
         pluginCapabilities: {
           ...slackMcpBase.pluginCapabilities,
-          policyScopeByPlugin: { "occ-plugin:google@1.0.0": "enablement_only" },
+          policyScopeByPlugin: { "occ-plugin:google@1.1.0": "enablement_only" },
           credentialSlots: [
             {
-              pluginId: "occ-plugin:google@1.0.0",
+              pluginId: "occ-plugin:google@1.1.0",
               releaseSha256: "a".repeat(64),
               id: "account",
               label: "Google account",
@@ -3201,6 +3201,27 @@ export function createAgentDetailScenarios({
           "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
         ],
         gap: "The failure is simulated; this story does not verify a live deployment.",
+      },
+      // Issue 8494.
+      deploymentFailedSnapshotConflict: {
+        group: "Pages/Agent detail",
+        name: "New version failed, immutable configuration changed",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "REVISION_SNAPSHOT_CONFLICT",
+          message:
+            "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+        },
+        description:
+          "v7 failed because Compute refused its immutable configuration after an Installation setting changed. OCC's step table says deploying again helps, because a new version gets a new configuration, so the recovery offers Deploy again first.",
+        steps: [
+          "At 1440 and 390 wide, read the message ending with 'Deploy a new version.', with no 'check the failed version's logs' sentence after it. Its first sentence ends with REVISION_SNAPSHOT_CONFLICT in code.",
+          "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
+          "Select Deploy again: the draft opens with its Deploy new version in view and focused, without deploying.",
+        ],
+        gap: "The failure is simulated; this story does not verify a live deployment or the cluster's ConfigMap.",
       },
       deploymentFailedCodexPolicy: {
         group: "Pages/Agent detail",
