@@ -67,14 +67,19 @@ graph TD
 
 ### 1. Authenticate and check access
 
-`apps/controller/src/index.ts:admit` and `resolveIdentity` use the existing
-session/CSRF or service-key verifier and selected IAM Driver. With Control
-Plane audit on, `requireRequestAuditAdmission` appends
+`apps/controller/src/http/request-admission.ts:admit` verifies the session/CSRF or
+service key. When Control Plane audit is off, `chatWithAgent` defers identity
+resolution into `initialAdmission`, grouping `resolveIdentityReadOnly` and
+`packages/occ/src/agent-queries.ts:resolveAgentChat` inside one controller read
+unit (`withReadContext`). With Control Plane audit on, the route keeps early
+`preHandler` identity resolution and `requireRequestAuditAdmission` appends
 `openclaw.api.request.admitted` to PostgreSQL before the handler runs.
-The HTTP route has no Namespace input. `packages/occ/src/agent-queries.ts:resolveAgentChat` finds stored
-ownership once per check, enforces a service key's Namespace scope and authorizes `operate`.
-Denial audit uses the error's authoritative resource; the route does not copy
-stored ownership into request parameters.
+The HTTP route has no Namespace input. `resolveAgentChat` finds stored ownership
+by exact Agent ID (`findAgentReference`), enforces a service key's Namespace scope,
+and authorizes `operate`. The read unit closes and releases its database connection
+before denial audits or the upstream relay. Denial audit uses the error's
+authoritative resource; the route does not copy stored ownership into request
+parameters.
 A caller with only `read` gets `403`; a hidden or absent Agent gets `404`.
 
 ### 2. Select the running revision and private route
@@ -112,19 +117,23 @@ HTTP request once.
 ### 4. Bound the relay and record the result
 
 `apps/controller/src/http/agent-chat.ts:relayAgentChat` forwards bytes with
-backpressure. A timer reauthenticates the caller and reauthorizes the pinned
-revision. For `stream: true` with Gateway HTTP 200, OCC retains up to the last
-128 bytes and requires a `data: [DONE]` line in that suffix. A native stream
-error can also end with this marker. OCC rejects Gateway redirects before
-forwarding any response bytes. For every response it relays without retaining
-a suffix, the caller can receive the entire body before the final check.
+backpressure. A timer started outside the admission read unit runs
+`recheckAdmission`, opening a fresh controller read unit to reauthenticate and
+reauthorize the pinned revision before releasing the connection again. For
+`stream: true` with Gateway HTTP 200, OCC retains up to the last 128 bytes and
+requires a `data: [DONE]` line in that suffix. A native stream error can also
+end with this marker. OCC rejects Gateway redirects before forwarding any
+response bytes. For every response it relays without retaining a suffix, the
+caller can receive the entire body before the final check.
 
 After the Gateway body completes cleanly, OCC rejects a missing required
 `[DONE]` line. It then awaits any pending periodic check and its cleanup before
 starting a fresh bounded caller and revision check. Checks do not overlap. A
 check started before body completion cannot authorize terminal delivery. If the
 fresh check succeeds, OCC selects `completed` for HTTP 200 without a native
-stream error, or `failed` otherwise. It queues a best-effort result observation and calls `end` with any retained bytes. Audit delivery does not delay or change the selected result.
+stream error, or `failed` otherwise. It queues a best-effort result observation
+and calls `end` with any retained bytes. Audit delivery does not delay or change
+the selected result.
 
 Before result selection, a failed check, revision change, client disconnect,
 deadline or interrupted body aborts the relay. Before headers, OCC can return
@@ -133,10 +142,11 @@ clears timers and disconnect listeners and aborts upstream. If OCC recorded chat
 admission, it attempts an interrupted audit with `executionOutcome: uncertain`.
 OCC clears the callback before calling it, so cleanup cannot call it twice.
 The result identifies the principal, revision, `messageCount` and
-`completionIdHash`, when available, without message content. The Agent audit reader confirms a matching
-runtime turn before it adds a turn ID. Independent delivery health reports failed or lost observations.
+`completionIdHash`, when available, without message content. The Agent audit
+reader confirms a matching runtime turn before it adds a turn ID. Independent
+delivery health reports failed or lost observations.
 
-When OCC prepares an API response, `apps/controller/src/index.ts:requestAuditHooks`
+When OCC prepares an API response, `apps/controller/src/http/request-audit.ts:requestAuditHooks`
 appends `openclaw.api.request.result` if Control Plane audit is on.
 If OCC cannot check access, the result carries reason code
 `PERMISSION_CHECK_UNAVAILABLE`.
@@ -167,8 +177,8 @@ The hook does not run when the relay sends the Gateway response directly.
 
 ## Changelog
 
+- 2026-12-09 15:50: Group initial chat admission and each periodic/final recheck into controller read units using exact-ID Agent lookup (`findAgentReference`), releasing the database connection before upstream streaming and denial audit writes while preserving pre-handler ordering when durable request auditing is enabled. (perf/scoped-iam-reads)
 - 2026-12-08 23:44: Explain when chat ends during Gateway replacement.
-
 - 2026-12-03 06:23: Trace the final access check, result audit and response delivery for streaming and non-streaming chat. (authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63 - 98d95b9ed97ed6f2f5e432fdcff4b02f9f7d076e)
 - 2026-12-02 21:00: Trace chat message count, completion ID hash, confirmed turn links, and direct PostgreSQL chat audit writes.
 - 2026-11-25 05:19: Show when relay completion requires a fresh authorization check. (authoring-run/b2f57b81-40a4-41f7-bf02-599337389069 - ec84767917edc3358695b6d01c6e0fa4bec8c658)

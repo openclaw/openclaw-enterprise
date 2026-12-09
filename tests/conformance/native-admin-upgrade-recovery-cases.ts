@@ -12,7 +12,11 @@ import { deriveNativeAdminHost } from "../../apps/controller/src/gateway/native-
 import { createNativeAdminAccess } from "../../apps/controller/src/http/native-admin.ts";
 import { AuditEventFactory, type AuditEvent } from "../../packages/audit/src/index.ts";
 import type { Agent } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
@@ -599,16 +603,14 @@ export async function clientResetDuringPendingDenial(t: TestContext): Promise<vo
     subject: "user-1",
   } satisfies NativeIAMState["identities"][number];
   const iam = new NativeIAMDriver(
-    {
-      loadNativeIAMState: async () => ({
-        identities: [identity],
-        groups: [],
-        memberships: [],
-        roles: [],
-        bindings: [],
-        restrictions: [],
-      }),
-    },
+    inMemoryNativeIAMStateStore(async () => ({
+      identities: [identity],
+      groups: [],
+      memberships: [],
+      roles: [],
+      bindings: [],
+      restrictions: [],
+    })),
     { id: "iam_test" },
   );
   const controller = new OpenClawController(installation, { state });

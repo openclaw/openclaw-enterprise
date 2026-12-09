@@ -19,6 +19,11 @@ interface TransactionScope {
   readonly readCommitted: boolean;
 }
 
+interface ReadScope {
+  readonly state: PlatformReadView;
+  closed: boolean;
+}
+
 interface ControllerTransactionDependencies {
   readonly platformState: PlatformStateStore;
   readonly installation: Readonly<Installation>;
@@ -29,7 +34,7 @@ export function createControllerTransactions({
   installation,
 }: ControllerTransactionDependencies) {
   const transaction = new AsyncLocalStorage<TransactionScope>();
-  const readScope = new AsyncLocalStorage<PlatformReadView>();
+  const readView = new AsyncLocalStorage<ReadScope>();
 
   async function transact<T>(
     work: (state: PlatformUnitOfWork) => Promise<T>,
@@ -45,6 +50,15 @@ export function createControllerTransactions({
         );
       }
       return work(active.state);
+    }
+    const activeRead = readView.getStore();
+    if (activeRead !== undefined) {
+      if (activeRead.closed) {
+        throw new ScopeViolationError("The controller read context is closed.");
+      }
+      throw new ScopeViolationError(
+        "A controller transaction cannot start inside an active read context.",
+      );
     }
 
     const rollbacks: (() => Promise<void>)[] = [];
@@ -98,16 +112,37 @@ export function createControllerTransactions({
     if (active) {
       return work(active.state);
     }
-    const shared = readScope.getStore();
-    return shared ? work(shared) : platformState.read(work);
+    const activeRead = readView.getStore();
+    if (activeRead !== undefined) {
+      if (activeRead.closed) {
+        throw new ScopeViolationError("The controller read context is closed.");
+      }
+      return work(activeRead.state);
+    }
+    return platformState.read(work);
   }
 
   /** Hold one read unit for `work`: nested reads reuse its connection and policy snapshot. */
-  async function readSnapshot<T>(work: () => Promise<T>): Promise<T> {
-    if (hasContext() || readScope.getStore() !== undefined) {
+  async function withReadContext<T>(work: () => Promise<T>): Promise<T> {
+    const active = transaction.getStore();
+    if (active) {
       return work();
     }
-    return platformState.read(async (state) => readScope.run(state, work));
+    const activeRead = readView.getStore();
+    if (activeRead !== undefined) {
+      if (activeRead.closed) {
+        throw new ScopeViolationError("The controller read context is closed.");
+      }
+      return work();
+    }
+    return platformState.read(async (state) => {
+      const scope: ReadScope = { state, closed: false };
+      try {
+        return await readView.run(scope, work);
+      } finally {
+        scope.closed = true;
+      }
+    });
   }
 
   function requireIndependentMutation(operation: string): void {
@@ -116,12 +151,19 @@ export function createControllerTransactions({
     }
   }
 
-  // Async descendants can retain the unit after the transaction closes.
+  // Async descendants can retain the unit after the transaction or read context closes.
   function hasContext(): boolean {
-    return transaction.getStore() !== undefined;
+    return transaction.getStore() !== undefined || readView.getStore() !== undefined;
   }
 
-  return { transact, registerRollback, read, readSnapshot, hasContext, requireIndependentMutation };
+  return {
+    transact,
+    registerRollback,
+    read,
+    withReadContext,
+    hasContext,
+    requireIndependentMutation,
+  };
 }
 
 export type ControllerTransactions = ReturnType<typeof createControllerTransactions>;

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 import { InMemoryAuditSink } from "@openclaw-enterprise/audit";
-import { createNativeIAMDriver } from "@openclaw-enterprise/iam";
+import { createNativeIAMDriver, inMemoryNativeIAMStateStore } from "@openclaw-enterprise/iam";
 
 import { createControllerAuth, OCC_AUTH_COOKIE_PREFIX } from "./auth/index.ts";
 import { createFastifyApp } from "./index.ts";
@@ -26,11 +26,11 @@ export function createRouteGenerationApp(maxBodyBytes?: number) {
       // Keep the session cookie name used by the generated OpenAPI contract.
       sessionCookieName: `${OCC_AUTH_COOKIE_PREFIX}.session_token`,
     },
-    iamDriver: createNativeIAMDriver({
-      async loadNativeIAMState() {
+    iamDriver: createNativeIAMDriver(
+      inMemoryNativeIAMStateStore(async () => {
         throw new Error("IAM state is unavailable during route generation.");
-      },
-    }),
+      }),
+    ),
     auditSink: new InMemoryAuditSink(),
     resolveHarness() {
       throw new Error("Harness resolution is unavailable during route generation.");

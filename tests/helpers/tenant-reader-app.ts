@@ -10,7 +10,11 @@ import {
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { RequestId } from "../../packages/contracts/src/api/common.ts";
 import type { Identity, Permission, ResourceKind } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import {
   type ControllerOptions,
   InMemoryPlatformState,
@@ -140,7 +144,7 @@ export async function createTenantReaderFixture<Overrides extends object>({
     restrictions: options.restrictions ?? [],
   };
   const iamDriver = new NativeIAMDriver(
-    { loadNativeIAMState: async () => state },
+    inMemoryNativeIAMStateStore(async () => state),
     { id: `iam-${label}` },
   );
   const auditSink = new InMemoryAuditSink();

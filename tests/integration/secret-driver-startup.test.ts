@@ -13,7 +13,11 @@ import {
   OpenClawController,
   ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
-import { createBootstrapAdministratorSeed, NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import {
+  createBootstrapAdministratorSeed,
+  inMemoryNativeIAMStateStore,
+  NativeIAMDriver,
+} from "../../packages/iam/src/index.ts";
 import {
   bindGitHubApp,
   installTokenServiceDriver,
@@ -351,9 +355,9 @@ test("OCC verifies the configured GitHub App before storing or rotating the Clie
     { id: "admin" },
   );
   const actor = admin.principal.id;
-  const iam = new NativeIAMDriver({
-    loadNativeIAMState: async () => createDevelopmentIAMState(admin),
-  });
+  const iam = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => createDevelopmentIAMState(admin)),
+  );
   registerAndSelectDrivers(controller, [iam, owner]);
   const registry = {
     version: 1 as const,

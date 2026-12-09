@@ -1,5 +1,6 @@
 import { type ErrorDetail } from "@openclaw-enterprise/contracts";
 import { isImmutableSnapshot, isNonEmptyString } from "@openclaw-enterprise/utils";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   AGENT_CHILD_RESOURCE_KINDS,
@@ -48,8 +49,65 @@ export interface NativeIAMState {
   readonly restrictions: readonly Restriction[];
 }
 
+export interface NativeIAMAuthorizationScope {
+  readonly principalId: string;
+  readonly action: PermissionAction;
+  readonly resourceKind: ResourceKind;
+  readonly namespaceId?: string;
+  readonly resourceId?: string;
+  readonly parentAgentId?: string;
+  /**
+   * When set, the caller is authorizing a list of targets of `(action, resourceKind)` within
+   * one read unit: `"namespace"` scopes bindings and restrictions to `namespaceId` (plus
+   * Installation-wide rows) for single-Namespace lists; `"installation"` loads across all
+   * Namespaces for cross-Namespace lists.
+   */
+  readonly listDomain?: "namespace" | "installation";
+  /**
+   * When true, the caller is evaluating multiple heterogeneous `(action, resourceKind)` probes
+   * for one principal inside a single read snapshot (such as permission advice); scoped stores
+   * load the caller's full binding/restriction slice once instead of overlapping queries.
+   */
+  readonly callerSlice?: boolean;
+}
+
 export interface NativeIAMStateStore {
   loadNativeIAMState(): Promise<NativeIAMState>;
+  loadNativeIAMIdentityLookupState(input: IdentityLookup): Promise<NativeIAMState>;
+  loadNativeIAMAuthorizationState(scope: NativeIAMAuthorizationScope): Promise<NativeIAMState>;
+}
+
+/**
+ * Adapts an in-memory full-policy loader to `NativeIAMStateStore` for test fixtures and
+ * non-PostgreSQL callers that already hold the entire policy snapshot in memory.
+ */
+export function inMemoryNativeIAMStateStore(
+  load: () => Promise<NativeIAMState>,
+): NativeIAMStateStore {
+  return {
+    loadNativeIAMState: () => load(),
+    loadNativeIAMIdentityLookupState: () => load(),
+    loadNativeIAMAuthorizationState: () => load(),
+  };
+}
+
+const nativeIAMListDomain = new AsyncLocalStorage<{ readonly namespaceId?: string }>();
+const nativeIAMCallerSlice = new AsyncLocalStorage<boolean>();
+
+/**
+ * Marks a list-filtering loop so scoped native IAM loaders batch by `(principal, action, kind)`
+ * (and `namespaceId` when the loop inspects a single Namespace).
+ */
+export function withNativeIAMListDomain<T>(
+  work: () => Promise<T>,
+  namespaceId?: string,
+): Promise<T> {
+  return nativeIAMListDomain.run(namespaceId === undefined ? {} : { namespaceId }, work);
+}
+
+/** Marks a multi-decision snapshot so scoped native IAM loaders load one caller slice per unit. */
+export function withNativeIAMCallerSlice<T>(work: () => Promise<T>): Promise<T> {
+  return nativeIAMCallerSlice.run(true, work);
 }
 
 export interface NativeIAMDriverOptions {
@@ -1205,7 +1263,12 @@ export class NativeIAMDriver implements IAMDriver {
     if (!isNonEmptyString(this.implementation)) {
       throw new TypeError("Native IAM Driver implementation must be nonempty.");
     }
-    if (!state || typeof state.loadNativeIAMState !== "function") {
+    if (
+      !state ||
+      typeof state.loadNativeIAMState !== "function" ||
+      typeof state.loadNativeIAMIdentityLookupState !== "function" ||
+      typeof state.loadNativeIAMAuthorizationState !== "function"
+    ) {
       throw new TypeError("Native IAM Driver requires a platform state store.");
     }
     this.state = state;
@@ -1232,7 +1295,7 @@ export class NativeIAMDriver implements IAMDriver {
       return undefined;
     }
 
-    const state = await this.state.loadNativeIAMState();
+    const state = await this.state.loadNativeIAMIdentityLookupState(input);
     let policy: NativeIAMPolicy;
     try {
       policy = nativeIAMPolicy(state);
@@ -1259,7 +1322,30 @@ export class NativeIAMDriver implements IAMDriver {
   }
 
   async authorize(request: AuthorizationRequest): Promise<AuthorizationDecision> {
-    const state = await this.state.loadNativeIAMState();
+    const listStore = nativeIAMListDomain.getStore();
+    const state = validRequest(request)
+      ? await this.state.loadNativeIAMAuthorizationState({
+          principalId: request.principalId,
+          action: request.action,
+          resourceKind: request.resource.kind,
+          ...(request.resource.namespaceId === undefined
+            ? {}
+            : { namespaceId: request.resource.namespaceId }),
+          resourceId: request.resource.id,
+          ...(request.parentAgentId === undefined ? {} : { parentAgentId: request.parentAgentId }),
+          ...(nativeIAMCallerSlice.getStore() === true
+            ? { callerSlice: true }
+            : listStore !== undefined
+              ? {
+                  listDomain:
+                    listStore.namespaceId !== undefined &&
+                    request.resource.namespaceId === listStore.namespaceId
+                      ? "namespace"
+                      : "installation",
+                }
+              : {}),
+        })
+      : await this.state.loadNativeIAMState();
     let policy: NativeIAMPolicy;
     try {
       policy = nativeIAMPolicy(state);

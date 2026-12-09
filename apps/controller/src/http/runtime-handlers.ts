@@ -7,7 +7,8 @@ import type {
 import { createRuntimeLogCursorCodec, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
-import { relayAgentChat } from "./agent-chat.ts";
+import { relayAgentChat, validateChatRequestInputs } from "./agent-chat.ts";
+import type { IdentityResolutionResult } from "./request-admission.ts";
 import { dependencyUnavailable, failure } from "./errors.ts";
 import {
   isRuntimeLogDownload,
@@ -42,13 +43,21 @@ export interface RuntimeHandlersDeps {
     error: unknown,
   ) => void;
   readonly admit: (request: FastifyRequest, operation: RequestOperation) => Promise<void>;
-  readonly resolveIdentity: (request: FastifyRequest, operation: RequestOperation) => Promise<void>;
+  readonly resolveIdentityReadOnly: (
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ) => Promise<IdentityResolutionResult>;
+  readonly finishResolveIdentity: (
+    resolved: IdentityResolutionResult,
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ) => Promise<RequestContext>;
   readonly event: CreateAuditEvent;
 }
 
 export interface ChatDispatchInput {
   readonly operation: OccApiRoute;
-  readonly context: RequestContext;
+  readonly context: RequestContext | undefined;
   readonly request: FastifyRequest;
   readonly reply: FastifyReply;
 }
@@ -79,18 +88,29 @@ export function createRuntimeHandlers(deps: RuntimeHandlersDeps) {
   }: ChatDispatchInput): Promise<void> {
     const controller = deps.getController();
     const admission = deps.getAdmission(request);
-    if (controller === undefined || admission === undefined) {
+    if (admission === undefined) {
+      throw dependencyUnavailable();
+    }
+    if (controller === undefined) {
+      if (context === undefined) {
+        await deps.finishResolveIdentity(
+          await deps.resolveIdentityReadOnly(request, operation),
+          request,
+          operation,
+        );
+      }
       throw dependencyUnavailable();
     }
     const activeController = controller;
     const { auditContentSecret } = deps;
+    const { agentId } = request.params as { agentId: string };
     return deps.chatDrain.track((abort) =>
       relayAgentChat({
         installationId: deps.installationId,
         controller: activeController,
         request,
         reply,
-        context,
+        ...(context === undefined ? {} : { context }),
         admission,
         factory: deps.factory,
         auditSink: deps.auditSink,
@@ -107,12 +127,61 @@ export function createRuntimeHandlers(deps: RuntimeHandlersDeps) {
         permissionCheckUnavailable: () => deps.markChatCheckUnavailable(request),
         auditFailure: (error) =>
           deps.logRequestAuditFailure(request, operation, operation.action, error),
-        reauthenticate: async () => {
+        ...(context === undefined
+          ? {
+              initialAdmission: async () => {
+                const inputError = validateChatRequestInputs(request);
+                const outcome = await activeController.withReadContext(async () => {
+                  const idRes = await deps.resolveIdentityReadOnly(request, operation);
+                  if (!idRes.ok) {
+                    return { ok: false as const, idRes };
+                  }
+                  if (inputError !== undefined) {
+                    return { ok: true as const, context: idRes.context };
+                  }
+                  const selection = await activeController.resolveAgentChat(
+                    idRes.context.actorId,
+                    agentId,
+                    admission.admittedScope.namespaceId,
+                  );
+                  return { ok: true as const, context: idRes.context, selection };
+                });
+                if (!outcome.ok) {
+                  await deps.finishResolveIdentity(outcome.idRes, request, operation);
+                  throw dependencyUnavailable();
+                }
+                if (inputError !== undefined) {
+                  throw inputError;
+                }
+                return {
+                  context: outcome.context,
+                  ...(outcome.selection === undefined ? {} : { selection: outcome.selection }),
+                };
+              },
+            }
+          : {}),
+        recheckAdmission: async (actorId) => {
           await deps.admit(request, operation);
-          await deps.resolveIdentity(request, operation);
-          if (deps.getContext(request)?.actorId !== context.actorId) {
+          const outcome = await activeController.withReadContext(async () => {
+            const idRes = await deps.resolveIdentityReadOnly(request, operation);
+            if (!idRes.ok) {
+              return { ok: false as const, idRes };
+            }
+            if (idRes.context.actorId !== actorId) {
+              throw dependencyUnavailable();
+            }
+            const selection = await activeController.resolveAgentChat(
+              idRes.context.actorId,
+              agentId,
+              admission.admittedScope.namespaceId,
+            );
+            return { ok: true as const, selection };
+          });
+          if (!outcome.ok) {
+            await deps.finishResolveIdentity(outcome.idRes, request, operation);
             throw dependencyUnavailable();
           }
+          return outcome.selection;
         },
       }),
     );

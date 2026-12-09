@@ -34,7 +34,11 @@ import {
   type OpenClawConfigurationDocument,
   type CredentialSourceReference,
 } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import {
   authenticatedHeaders,
@@ -146,7 +150,10 @@ export async function createInjectedControllerFixture(
   };
   const iamDriver =
     options.iamDriver ??
-    new NativeIAMDriver({ loadNativeIAMState: async () => state }, { id: "iam-integration" });
+    new NativeIAMDriver(
+      inMemoryNativeIAMStateStore(async () => state),
+      { id: "iam-integration" },
+    );
   const computeCalls: { ensureNamespace: string[]; deleteNamespace: string[] } = {
     ensureNamespace: [],
     deleteNamespace: [],

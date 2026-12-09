@@ -5,6 +5,7 @@ import type {
   InstallationDeploymentInventory,
   RepositoryWorkerRestartDisposition,
 } from "@openclaw-enterprise/contracts";
+import { withNativeIAMListDomain } from "@openclaw-enterprise/iam";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
@@ -123,111 +124,115 @@ async function deploymentInventorySnapshot(
     kind: "installation",
     id: dependencies.installationId,
   });
-  return dependencies.read(async (state) => {
-    const revisions = new Map<string, Readonly<AgentRevision> | undefined>();
-    const deploymentsInProgress = new Set<string>();
-    // Credential withdrawal targets an active revision without deploying it.
-    const deployments = (await state.operations.list())
-      .filter(
-        (operation) =>
-          operation.kind === "agent_revision" && operation.target !== "credentials_withdrawn",
-      )
-      .map(({ namespaceId, resourceId }) => ({
-        namespaceId,
-        revisionId: resourceId,
-        key: `agent_revision:${resourceId}:reconcile`,
-      }));
-    const workByKey = await state.operations.findWorkByKeys(deployments.map(({ key }) => key));
-    for (const { namespaceId, revisionId, key } of deployments) {
-      const work = workByKey.get(key);
-      if (
-        work === undefined ||
-        work.namespaceId !== namespaceId ||
-        work.revisionId !== revisionId ||
-        !isNonEmptyString(work.agentId)
-      ) {
-        throw new DependencyUnavailableError("The Agent deployment inventory is incomplete.");
+  return dependencies.read(async (state) =>
+    withNativeIAMListDomain(async () => {
+      const revisions = new Map<string, Readonly<AgentRevision> | undefined>();
+      const deploymentsInProgress = new Set<string>();
+      // Credential withdrawal targets an active revision without deploying it.
+      const deployments = (await state.operations.list())
+        .filter(
+          (operation) =>
+            operation.kind === "agent_revision" && operation.target !== "credentials_withdrawn",
+        )
+        .map(({ namespaceId, resourceId }) => ({
+          namespaceId,
+          revisionId: resourceId,
+          key: `agent_revision:${resourceId}:reconcile`,
+        }));
+      const workByKey = await state.operations.findWorkByKeys(deployments.map(({ key }) => key));
+      for (const { namespaceId, revisionId, key } of deployments) {
+        const work = workByKey.get(key);
+        if (
+          work === undefined ||
+          work.namespaceId !== namespaceId ||
+          work.revisionId !== revisionId ||
+          !isNonEmptyString(work.agentId)
+        ) {
+          throw new DependencyUnavailableError("The Agent deployment inventory is incomplete.");
+        }
+        if (work.state === "queued" || work.state === "claimed") {
+          deploymentsInProgress.add(`${work.namespaceId}\u0000${work.agentId}`);
+        }
       }
-      if (work.state === "queued" || work.state === "claimed") {
-        deploymentsInProgress.add(`${work.namespaceId}\u0000${work.agentId}`);
-      }
-    }
 
-    const namespaces = [];
-    for (const namespace of await state.namespaces.listNamespaces()) {
-      await dependencies.authorize(principalId, "read", {
-        kind: "namespace",
-        id: namespace.id,
-        namespaceId: namespace.id,
-      });
-      const agents = [];
-      for (const agent of await state.agents.listAgents(namespace.id)) {
+      const namespaces = [];
+      for (const namespace of await state.namespaces.listNamespaces()) {
         await dependencies.authorize(principalId, "read", {
-          kind: "agent",
-          id: agent.id,
+          kind: "namespace",
+          id: namespace.id,
           namespaceId: namespace.id,
         });
-        const deploymentInProgress = deploymentsInProgress.has(`${namespace.id}\u0000${agent.id}`);
-        if (
-          agent.status === "active" &&
-          agent.desiredRuntimeState === "running" &&
-          agent.activeRevisionId !== undefined &&
-          !deploymentInProgress
-        ) {
-          await dependencies.authorize(principalId, "deploy", {
+        const agents = [];
+        for (const agent of await state.agents.listAgents(namespace.id)) {
+          await dependencies.authorize(principalId, "read", {
             kind: "agent",
             id: agent.id,
             namespaceId: namespace.id,
           });
-          await dependencies.authorize(principalId, "read", {
-            kind: "agent_revision",
-            id: agent.activeRevisionId,
-            namespaceId: namespace.id,
-            parentAgentId: agent.id,
-          });
-          const revision = await state.revisions.findRevisionForBrowsing(
-            namespace.id,
-            agent.id,
-            agent.activeRevisionId,
+          const deploymentInProgress = deploymentsInProgress.has(
+            `${namespace.id}\u0000${agent.id}`,
           );
-          revisions.set(
-            agent.activeRevisionId,
-            revision !== undefined &&
-              !("configurationReadError" in revision) &&
-              revision.id === agent.activeRevisionId &&
-              revision.namespaceId === namespace.id &&
-              revision.agentId === agent.id
-              ? revision
-              : undefined,
+          if (
+            agent.status === "active" &&
+            agent.desiredRuntimeState === "running" &&
+            agent.activeRevisionId !== undefined &&
+            !deploymentInProgress
+          ) {
+            await dependencies.authorize(principalId, "deploy", {
+              kind: "agent",
+              id: agent.id,
+              namespaceId: namespace.id,
+            });
+            await dependencies.authorize(principalId, "read", {
+              kind: "agent_revision",
+              id: agent.activeRevisionId,
+              namespaceId: namespace.id,
+              parentAgentId: agent.id,
+            });
+            const revision = await state.revisions.findRevisionForBrowsing(
+              namespace.id,
+              agent.id,
+              agent.activeRevisionId,
+            );
+            revisions.set(
+              agent.activeRevisionId,
+              revision !== undefined &&
+                !("configurationReadError" in revision) &&
+                revision.id === agent.activeRevisionId &&
+                revision.namespaceId === namespace.id &&
+                revision.agentId === agent.id
+                ? revision
+                : undefined,
+            );
+          }
+          agents.push(
+            Object.freeze({
+              id: agent.id,
+              status: agent.status,
+              desiredRuntimeState: agent.desiredRuntimeState,
+              executionMode: agent.executionMode,
+              ...(agent.activeRevisionId === undefined
+                ? {}
+                : { activeRevisionId: agent.activeRevisionId }),
+              deploymentInProgress,
+            }),
           );
         }
-        agents.push(
+        namespaces.push(
           Object.freeze({
-            id: agent.id,
-            status: agent.status,
-            desiredRuntimeState: agent.desiredRuntimeState,
-            executionMode: agent.executionMode,
-            ...(agent.activeRevisionId === undefined
-              ? {}
-              : { activeRevisionId: agent.activeRevisionId }),
-            deploymentInProgress,
+            id: namespace.id,
+            status: namespace.status,
+            agents: Object.freeze(agents),
           }),
         );
       }
-      namespaces.push(
-        Object.freeze({
-          id: namespace.id,
-          status: namespace.status,
-          agents: Object.freeze(agents),
+      return {
+        inventory: Object.freeze({
+          installationId: dependencies.installationId,
+          namespaces: Object.freeze(namespaces),
         }),
-      );
-    }
-    return {
-      inventory: Object.freeze({
-        installationId: dependencies.installationId,
-        namespaces: Object.freeze(namespaces),
-      }),
-      revisions,
-    };
-  });
+        revisions,
+      };
+    }),
+  );
 }

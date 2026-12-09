@@ -8,7 +8,11 @@ import type {
   ResourceRef,
   ResourceKind,
 } from "@openclaw-enterprise/contracts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import {
   InMemoryPlatformState,
   OpenClawController,
@@ -68,7 +72,7 @@ export async function fixture(options: ControllerOptions = {}) {
     permissions: { agent: ["deploy"] },
   });
   const iam = new NativeIAMDriver(
-    { loadNativeIAMState: async () => iamState },
+    inMemoryNativeIAMStateStore(async () => iamState),
     { id: "configuration-occ-iam" },
   );
   const compute: ComputeDriver = {

@@ -5,7 +5,11 @@ import {
   ConfigurationValidationError as SharedConfigurationValidationError,
   type IdentityLookup,
 } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 
 export function registerIdentityCases(
   state: NativeIAMState,
@@ -64,7 +68,7 @@ export function registerIdentityCases(
     }
 
     const driver = new NativeIAMDriver(
-      { loadNativeIAMState: async () => state },
+      inMemoryNativeIAMStateStore(async () => state),
       {
         id: "iam-configured",
         implementation: "native",

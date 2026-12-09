@@ -433,6 +433,20 @@ export function postgresAgentRepositories(
           Object.freeze({ id: text(row, "id"), namespaceId: text(row, "namespace_id") }),
         ),
       ),
+    findAgentReference: async (agentId) => {
+      const [row] = decodeQueryRows(
+        await client.query(
+          `SELECT a.id, a.namespace_id
+               FROM occ.agents AS a
+               JOIN occ.namespaces AS n ON n.id = a.namespace_id AND n.deleted_at IS NULL
+               WHERE a.id = $1`,
+          [agentId],
+        ),
+      );
+      return row === undefined
+        ? undefined
+        : Object.freeze({ id: text(row, "id"), namespaceId: text(row, "namespace_id") });
+    },
     lockAgent: async (namespaceId, agentId) => {
       const row = await findAgentRow(namespaceId, agentId, true);
       return row === undefined ? undefined : agentFromRow(row);
