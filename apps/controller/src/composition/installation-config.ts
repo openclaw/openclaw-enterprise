@@ -979,7 +979,7 @@ function resolveStockKubernetesNamespace(input: {
     environment.OCC_PREPROVISIONED_NAMESPACE !== undefined
   ) {
     throw new Error(
-      "Stock tenant admission requires bundled Kubernetes Compute and Configuration Drivers with matching cluster settings, a Secret Driver, and the matching stock Box launcher namespace.",
+      "Stock tenant admission requires bundled Kubernetes Compute and Configuration Drivers with the same cluster settings, a Secret Driver, and the matching stock Box launcher namespace.",
     );
   }
   if (

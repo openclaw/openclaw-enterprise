@@ -162,7 +162,9 @@ test(
         state,
         store,
         controller.resolveConnectionClient.bind(controller),
-        async ({ grant }) => {
+        async ({ grant, attempt }) => {
+          await attempt.claim();
+          attempt.sending();
           // Simulate an issuer that rotates the grant just as the initiating waiter departs.
           departingWaiter.abort();
           return {
@@ -437,22 +439,28 @@ test(
     );
 
     const clientSecret = randomUUID();
+    const issuer = "https://issuer.example.test";
     const client = await inject("POST", "/credential-clients", {
       kind: "oauth2",
       namespaceId,
       displayName: "Vault OAuth Client",
-      issuer: "https://issuer.example.test",
+      issuer,
       clientId: "vault-client",
+      allowedTokenUrls: [`${issuer}/token`],
       tokenEndpointAuthMethod: "client_secret_basic",
       clientSecret,
     });
     assert.equal(client.statusCode, 201, client.body);
     assert.ok(!client.body.includes(clientSecret));
-    assert.equal(
-      (await inject("DELETE", `/credential-clients/${client.json().data.id}`)).statusCode,
-      204,
-    );
+    const clientId = client.json().data.id;
+    assert.equal((await inject("DELETE", `/credential-clients/${clientId}`)).statusCode, 204);
+    // Client deletion schedules cleanup. Make it due and verify that custody retirement completes.
+    await pool.query("UPDATE occ.oauth_clients SET cleanup_after=now() WHERE id=$1", [clientId]);
     await controller.cleanupCredentialClients();
+    assert.equal(
+      (await pool.query("SELECT 1 FROM occ.oauth_clients WHERE id=$1", [clientId])).rowCount,
+      0,
+    );
 
     // The real post-exchange caller commits OAuth grant custody and Source state together.
     const accessToken = randomUUID();
