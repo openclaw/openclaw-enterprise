@@ -92,7 +92,7 @@ export async function probePackagedCodex(
         }
       : {
           "stock-codex-0.164.0-dependency-pin.patch":
-            "2c45151c8d631a80b56af62d3d7ff2dd3af0567847fa9e4ed571174b7c5e1dcc",
+            "326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40",
           "openclaw-planned-completion.patch":
             "4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef",
           "openclaw-http-chat-input.patch":

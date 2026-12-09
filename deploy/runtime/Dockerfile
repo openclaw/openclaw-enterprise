@@ -154,7 +154,7 @@ RUN echo 'dd689c8b85a2ac6a86cb1cfb4673acc74a9cc47e5cad1364a82dcca0d2daaf96  /tmp
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
 COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch
-RUN echo '2c45151c8d631a80b56af62d3d7ff2dd3af0567847fa9e4ed571174b7c5e1dcc  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
+RUN echo '326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
     && git apply /tmp/stock-codex-0.164.0-dependency-pin.patch
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
