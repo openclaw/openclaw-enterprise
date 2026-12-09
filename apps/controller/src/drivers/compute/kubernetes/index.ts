@@ -241,6 +241,7 @@ import {
   KubernetesApiUnavailableError,
 } from "../../kubernetes/client.ts";
 import {
+  ADMITTED_WORKSPACE_SETUP_RUNTIME,
   HARNESS_WORKSPACE,
   MANAGED_WORKSPACE,
   requireWorkspaceSetupConfiguration,
@@ -17173,13 +17174,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   ) {
     const { images, ...settings } = this.options;
     // Existing repository-scoped records freeze these original comparison inputs.
-    const harnessEntrypoints =
+    const entrypoints =
       revision.sandboxPolicy?.repositoryNetworkPolicy === undefined
         ? {
             harnessEntrypoint: COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
             harnessWithNodeEntrypoint: COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+            workspaceSetup: WORKSPACE_SETUP_RUNTIME,
           }
-        : LEGACY_COMPUTE_CODEX_ENTRYPOINTS;
+        : {
+            ...LEGACY_COMPUTE_CODEX_ENTRYPOINTS,
+            workspaceSetup: ADMITTED_WORKSPACE_SETUP_RUNTIME,
+          };
     return replacementCompatibility(
       revision,
       {
@@ -17194,10 +17199,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             : undefined,
           revision.harness.id === "openclaw",
         ),
-        ...harnessEntrypoints,
+        ...entrypoints,
         runtimeWrapper: RUNTIME_WRAPPER_COMMAND,
         setupWrapper: SETUP_WRAPPER_COMMAND,
-        workspaceSetup: WORKSPACE_SETUP_RUNTIME,
       },
       policyAdmission,
     );

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+updated: 2026-12-09
+last_updated_session: authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f
 ---
 
 # Agent Workspace Files Flow
@@ -111,8 +111,8 @@ template digest to match `WORKSPACE_DEFAULTS_VERSION` and `WORKSPACE_DEFAULTS_ID
 in `packages/contracts/src/workspace-defaults.ts`.
 Native `setup` initializes workspace/Git without starting Gateway. Kubernetes init
 containers use Gateway resource budgets. Supplied files, including empty strings,
-atomically replace only absent, stock, or already-submitted content. The runner
-reruns setup for `BOOTSTRAP.md`, verifies results, and atomically writes
+atomically replace only absent or byte-identical stock or submitted content.
+The runner reruns setup for `BOOTSTRAP.md`, verifies exact bytes, and atomically writes
 `.oce-workspace-setup.json`.
 
 Matching markers skip replay; incomplete writes revalidate. After recorded
@@ -361,6 +361,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-09 22:00: Compare setup files byte for byte. (authoring-run/36e3bcd7-c778-42dc-8f70-15ffab503b4f - d7937fcee7e6b48fa4df56f792268e79c3415ed2)
 - 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)
 - 2026-12-04 01:20: Explain exception recovery. (authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc - 53b38f4d2686d0c333d73c8d863c165e8a6efad3)
 - 2026-12-04 00:56: Verify routes before granting exceptions. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
