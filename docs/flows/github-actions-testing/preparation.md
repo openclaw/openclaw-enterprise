@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-03 23:52"
-last_updated_session: "authoring-run/400c23a7-0344-4885-a387-602e222a2554"
+updated: "2026-12-08 15:51"
+last_updated_session: "authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1"
 ---
 
 # CI resource preparation
@@ -122,8 +122,7 @@ builds source. Failures enter cleanup, which checks k3d inventory before and aft
 deletion, then matching Docker containers, networks and volumes. Invalid inventory
 or possible survivors retain state.
 
-The retired CLI-only installed repository lane is absent from the manifest:
-`assertLane` rejects it before allocation; its preparation below is unreachable.
+`assertLane` rejects the retired CLI-only repository lane before allocation.
 
 `scripts/ci/prepare.ts:retainRuntimeProvenance` compares platform-selected host
 and CRI config digests. `scripts/ci/runtime-provenance.ts:readImageCodexProvenance`
@@ -131,23 +130,25 @@ reads bounded metadata; results and diagnostics retain only their preparation's 
 Missing metadata records `unavailable`; image policy is unchanged.
 Extraction journals IDs before removal. Cleanup removes containers and anonymous volumes. Journal and cleanup errors fail preparation; unresolved resources retain receipts.
 
-`scripts/ci/prepare-postgres.ts:ensurePostgresServer` journals its new bootstrap
-directory and SQL copy. It rejects existing paths and retires failed records.
-`OPENCLAW_CI_POSTGRES_INIT_SQL` selects the container-readable `migrations/init-local.sql` copy.
+`ensurePostgresServer` journals bootstrap ownership, rejects existing paths,
+and retires failed records. `OPENCLAW_CI_POSTGRES_INIT_SQL` selects staged SQL.
 
-Docker requests `0`, Podman an empty port. The Docker CLI test checks mappings
-and Docker’s request. Missing, non-loopback and `55432` mappings are rejected.
-Mixed lanes start PostgreSQL before k3d; model lanes attach PostgreSQL to k3d
-before discovery (attachment can reassign ports) and remove PostgreSQL first.
+`compose.postgres.ci.yaml` ignores developer ports. `OPENCLAW_CI_POSTGRES_PORT`
+requests `0` (Docker) or empty (Podman). Missing, non-loopback or `55432` mappings
+leave port `0` and block setup. Mixed lanes start PostgreSQL first. Model lanes
+attach it before discovery because k3d can reassign ports. PostgreSQL cleanup runs first.
 
-`scripts/ci/cleanup.ts:cleanupComposePostgres` validates the directory against state.
-Unconfirmed ownership preserves contents/state. Directory confirmation alone permits
-empty-directory removal; confirmed SQL is removed after Compose teardown. Unexpected
-contents or teardown failure retain state. Subnet exhaustion preserves the original
-error and planned resource and prints [owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
+`cleanupComposePostgres` uses the journaled port (automatic if pending), including
+for retained journals. It removes owned empty directories or, after Compose teardown,
+owned SQL. Unconfirmed ownership, unexpected contents or teardown failure retain state.
+See [subnet exhaustion and owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
 
-`scripts/ci/prepare.ts:readState` rejects malformed lane, selected-file, env, and defaults fields; owners validate resources.
-`prepareLane` atomically publishes without replacement; `prepareFile` registers fresh children. Cleanup verifies files, identity, lane, and path. Worker death remains recoverable; mismatches, symlinks, and failures preserve journals and parent references.
+Keycloak OIDC gets the browser executable; QA Matrix gets the Keycloak host port.
+
+`scripts/ci/prepare.ts:readState` validates metadata; owners validate resources.
+`prepareLane` publishes without replacement; `prepareFile` registers children.
+Cleanup checks files, identity, lane and path. Worker death remains recoverable;
+mismatches, symlinks and failures retain journals and parent references.
 
 For hosted QA, `scripts/ci/qa-matrix-credentials.mjs` reads the selected
 reviewed registry file only when a repository scenario is selected. It copies
@@ -279,9 +280,13 @@ See [lane verification](../../testing/ci/run-lanes.md).
 
 ## Changelog
 
+- 2026-12-08 15:51: Reconcile CI PostgreSQL and Keycloak inputs. (authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1 - 00cd0208a70f)
+
 - 2026-12-04 00:50: Document Podman cache exclusion and engine-neutral PostgreSQL port checks.
 
 - 2026-12-03 18:27: Link selection. (authoring-run/10bb176f-6233-426b-b957-bf2ac24232fd - d15276cbe49c96cec687f9f02068a5ec947c3ebb)
+
+- 2026-11-24 23:36: Document CI ports and Keycloak inputs. (authoring-run/2e4d0492-b360-4c65-9f72-ebb69a66d7c6 - 479aefcd311f5f2e7c53691e6f1a19c6d370e424)
 
 - 2026-11-19 23:19: Stop queued logging pulls after failure. (authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60 - d271eef41c4169a072750dca326fd4a00d19da00)
 

@@ -26,7 +26,7 @@ export async function usesEachHarnessCatalog(t: TestContext) {
   const fixture = await createDiscoveryConsole(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Mixed plugin catalogs", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Discovery Secret", accessToken);
+  const source = await fixture.createStaticSource(namespace.id, "Discovery Source", accessToken);
   const path = `/namespaces/${namespace.id}/agents/plugins`;
   fixture.controller.installPluginDrivers([
     new OCCPluginDriver(),
@@ -78,8 +78,8 @@ export async function usesEachHarnessCatalog(t: TestContext) {
   for (const body of [
     { q: "Linear" },
     { harnessId: "unknown", q: "Linear" },
-    { secretRef: secret.ref },
-    { harnessId: "openclaw", secretRef: secret.ref },
+    { sourceId: source.id },
+    { harnessId: "openclaw", sourceId: source.id },
   ]) {
     const rejected = await fixture.request("POST", path, { body });
     assert.equal(rejected.status, 400, JSON.stringify(rejected.body));

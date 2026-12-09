@@ -1,25 +1,30 @@
 import {
   createKeycloakTestRealm,
-  keycloakBrowserRoute,
   keycloakHostPort,
   keycloakRealmAdmin,
   keycloakRealmRows,
   rotateKeycloakClientSecret,
 } from "../helpers/ci-keycloak-realm.ts";
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
+import { keycloakTokenHost } from "../../scripts/ci/keycloak.ts";
+import { keycloakAdminRequestUrl, parseKeycloakIssuer } from "../helpers/ci-keycloak-urls.ts";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { after } from "node:test";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { enrollmentWait } from "../helpers/keycloak-enrollment-wait.ts";
 import { tlsPeerCertificate } from "../helpers/tls-peer-certificate.ts";
 import pg from "pg";
+import { launchTrustingBrowser } from "../helpers/trusted-chromium.ts";
 import { chromium } from "playwright";
 import { oidcLoginConfiguration, oidcProviderId } from "../../apps/controller/src/auth/oidc.ts";
 import { providerJSON } from "../../apps/controller/src/auth/provider-transport.ts";
 import { createOccMetrics } from "../../apps/controller/src/metrics/index.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
-import { chromiumTrustArg, startHttpsIngress } from "../helpers/console-app.mjs";
+import { startHttpsIngress } from "../helpers/console-app.mjs";
 import { installationRoles } from "../helpers/postgres-sign-in-installation.ts";
 import {
   accountPrincipalId,
@@ -34,6 +39,7 @@ import {
 } from "../helpers/production-sign-in.mjs";
 import { integer, record, recordData, text } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import {
+  assertScimLifecycle,
   readBrowserSession,
   readKeycloakSecrets,
   registerKeycloakSessionLifecycleCases,
@@ -240,7 +246,7 @@ async function prepareInstallationFixture(t) {
       },
     });
     assert.equal(attached.statusCode, 200, attached.body);
-    return { ...prepared, aliceId, adminId, adminPassword, authSecret };
+    return { ...prepared, aliceId, recoveryHeaders: headers, adminId, adminPassword, authSecret };
   } finally {
     await app.close();
   }
@@ -317,15 +323,15 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
     checkActive();
     ingress = await startHttpsIngress({ port: consolePort, upstreamPort: () => upstreamPort, tls });
     checkActive();
-    await composeAndListen(overrides);
-    return tls;
+    return composeAndListen(overrides);
   }
 
-  const listening = startListeners();
+  let listening = startListeners();
   t.after(async () => {
     closing = true;
     upstreamPort = undefined;
-    // A cancelled test can leave either bind in flight. Setup reports its own failure.
+    // A timeout can race either the initial bind or a replacement. The caller
+    // receives the original failure. Drain the operation before closing its app.
     await listening.catch(() => {});
     try {
       if (ingress) {
@@ -337,21 +343,19 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
       }
     }
   });
-  const tls = await listening;
+  await listening;
   checkActive();
   if (browser === undefined) {
-    const leaf = await keycloakLeaf();
+    await keycloakLeaf();
+    const directory = await mkdtemp(join(tmpdir(), "oce-keycloak-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
     checkActive();
-    const launched = await chromium.launch({
-      headless: true,
-      // Trusts exactly the two lane leaves: the Console origin and Keycloak.
-      args: [
-        chromiumTrustArg([tls.cert, leaf]),
-        `--host-resolver-rules=${keycloakBrowserRoute(new URL(issuer).hostname)}`,
+    const launched = await launchTrustingBrowser(chromium, directory, {
+      caFiles: [text(process.env.OCC_TEST_KEYCLOAK_CA_CERT)],
+      hosts: [
+        { host: new URL(origin).hostname, address: "127.0.0.1" },
+        { host: `${new URL(issuer).hostname}:443`, address: `127.0.0.1:${keycloakHostPort}` },
       ],
-      ...(process.env.OCC_TEST_BROWSER_EXECUTABLE
-        ? { executablePath: process.env.OCC_TEST_BROWSER_EXECUTABLE }
-        : {}),
     });
     if (closing || t.signal.aborted) {
       await launched.close();
@@ -362,19 +366,23 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
   }
   return {
     ...prepared,
+    upstream: `http://127.0.0.1:${upstreamPort}`,
     getApp: () => {
       assert.ok(app, "expected Console API to be running");
       return app;
     },
     /** @param {ConsoleOverrides} nextOverrides */
-    restart: async (nextOverrides) => {
-      upstreamPort = undefined;
-      if (app) {
-        const previous = app;
+    restart: (nextOverrides) => {
+      checkActive();
+      listening = listening.then(async (previous) => {
+        checkActive();
+        upstreamPort = undefined;
         app = undefined;
         await wait("close-console", previous.close());
-      }
-      return composeAndListen(nextOverrides);
+        checkActive();
+        return composeAndListen(nextOverrides);
+      });
+      return listening;
     },
   };
 }
@@ -604,7 +612,44 @@ test(
   "attached alice signs in through Keycloak with client_secret_basic",
   { skip: requiresKeycloak },
   async (t) => {
-    await signInAlice(await openConsole(t, "client_secret_basic"));
+    // The two names serve the same realm. A successful sign-in alone can't detect
+    // accidental use of the public issuer for either server request.
+    const backchannel = `https://${keycloakTokenHost}`;
+    assert.ok(process.env.OCC_TEST_KEYCLOAK_TOKEN_ORIGIN === backchannel);
+    const { realm } = parseKeycloakIssuer(text(issuer));
+    const token = `/realms/${realm}/protocol/openid-connect/token`;
+    const keys = `/realms/${realm}/protocol/openid-connect/certs`;
+    const prepared = await serveConsole(t, "client_secret_basic", {
+      settings: {
+        OCC_AUTH_OIDC_TOKEN_URL: backchannel + token,
+        OCC_AUTH_OIDC_JWKS_URL: backchannel + keys,
+      },
+    });
+    const opened = await openPage(t, prepared);
+    const responses = channel("undici:request:headers");
+    /** @type {string[]} */
+    const seen = [];
+    /** @param {unknown} event */
+    function observe(event) {
+      const message = asRecord(event);
+      const request = asRecord(message?.request);
+      if (request?.path !== token && request?.path !== keys) {
+        return;
+      }
+      const method = request.path === token ? "POST" : "GET";
+      const ok =
+        request.method === method &&
+        request.origin === backchannel &&
+        asRecord(message?.response)?.statusCode === 200;
+      seen.push(ok ? method : "unexpected");
+    }
+    responses.subscribe(observe);
+    try {
+      await signInAlice(opened);
+    } finally {
+      responses.unsubscribe(observe);
+    }
+    assert.deepEqual(seen, ["POST", "GET"]);
   },
 );
 
@@ -863,6 +908,7 @@ function providerPaths(provider) {
   const route = provider.legacyCallback === true ? "oidc" : `oidc/${provider.key}`;
   return {
     buttonName: `Continue with ${provider.displayName}`,
+    startPath: `/api/auth/providers/${route}/start`,
     callbackPath: `/api/auth/providers/${route}/callback`,
     resultPath: `/api/auth/providers/${route}/result`,
   };
@@ -922,12 +968,19 @@ function groupMembershipMapper(claimName) {
 function realmFixture(t, realmIssuer, admin, cleanup) {
   const call = (method, path, body) => keycloakRealmAdmin(realmIssuer, admin, method, path, body);
   async function create(collection, body, query, match = (row) => Boolean(row)) {
-    await call("POST", collection, body);
-    const row = keycloakRealmRows(await call("GET", `${collection}?${query}`)).find(match);
-    assert.ok(row, `expected created Keycloak row in ${collection}`);
+    const created = await call("POST", collection, body);
+    // Record ownership before the lookup so even a failed read leaves a cleanup target.
+    assert.ok(created instanceof Response && created.status === 201);
+    const prefix = keycloakAdminRequestUrl(realmIssuer, collection) + "/";
+    const location = created.headers.get("location");
+    assert.ok(location && location.startsWith(prefix), "Unexpected Keycloak creation location");
+    const id = location.slice(prefix.length);
+    assert.ok(/^[A-Za-z0-9_-]+$/.test(id), "Expected one Keycloak resource ID");
     if (cleanup) {
-      t.after(() => call("DELETE", `${collection}/${row.id}`));
+      t.after(() => call("DELETE", `${collection}/${id}`));
     }
+    const row = keycloakRealmRows(await call("GET", `${collection}?${query}`)).find(match);
+    assert.ok(row && row.id === id, `expected created Keycloak row in ${collection}`);
     return row;
   }
   return {
@@ -1071,13 +1124,19 @@ async function startProviderSignIn(t, prepared, provider, user, options = {}) {
     callbackPath: paths.callbackPath,
   });
   const result = nextResponse(opened.page, paths.resultPath);
-  await signInThroughKeycloak(opened, user.username, user.password, {
-    buttonName: paths.buttonName,
-    expectedIssuer: provider.endpoints.issuer,
-    expectedButtons: options.expectedButtons,
-    submit: options.submit,
-  });
-  return { opened, paths, result };
+  const [start] = await Promise.all([
+    nextResponse(opened.page, paths.startPath).then(async (response) => {
+      assert.equal(response.status(), 200);
+      return recordData(await response.json());
+    }),
+    signInThroughKeycloak(opened, user.username, user.password, {
+      buttonName: paths.buttonName,
+      expectedIssuer: provider.endpoints.issuer,
+      expectedButtons: options.expectedButtons,
+      submit: options.submit,
+    }),
+  ]);
+  return { opened, paths, result, start };
 }
 
 async function completeProviderSignIn(t, prepared, provider, user, options = {}) {
@@ -1374,7 +1433,53 @@ test(
       "/console/?authError=oidc/partner",
       "Could not sign in with Partner Keycloak",
     );
+    // An unmatched callback has the same redirect but never writes a login audit.
+    assert.equal(refused.opened.callbacks.length, 1);
+    const [returned] = refused.opened.callbacks;
+    assert.ok(returned);
+    const callback = returned.searchParams;
+    const original = new URL(text(refused.start.url)).searchParams;
+    assert.match(text(original.get("state")), /^[A-Za-z0-9_-]{43}$/);
+    assert.deepEqual(callback.getAll("state"), original.getAll("state"));
+    assert.equal(callback.has("error"), false);
+    assert.equal(callback.getAll("code").length, 1);
+    assert.ok(callback.get("code"));
+    const attemptId = text(refused.start.attemptId);
+    assert.match(attemptId, /^[A-Za-z0-9_-]{43}$/);
+    const audit = await prepared.state.transact((unit) => unit.audit.list());
+    const matches = audit.filter(
+      (event) => event.action === "authentication.login" && event.details?.attemptId === attemptId,
+    );
+    assert.equal(matches.length, 1);
+    const [denial] = matches;
+    assert.ok(denial);
+    assert.equal(denial.outcome, "denied");
+    assert.equal(denial.details?.provider, "oidc");
+    assert.equal(
+      denial.details?.providerId,
+      oidcProviderId({
+        issuer: enrolledPartner.endpoints.issuer,
+        clientId: enrolledPartner.clientId,
+      }),
+    );
     assert.deepEqual(await authRowCounts(prepared.pool), beforeRefusal);
+
+    // Only the missing membership changes before this same user retries.
+    await keycloakRealmAdmin(
+      enrolledPartner.endpoints.issuer,
+      prepared.secrets.admin,
+      "PUT",
+      `/users/${encodeURIComponent(guestUser.id)}/groups/${encodeURIComponent(partnerGroup.id)}`,
+    );
+    const admitted = await assertEnrolled(
+      enrolledPartner,
+      guestUser,
+      partnerRoleId,
+      partnerGroupId,
+      403,
+    );
+    assert.notEqual(admitted, partnerUserId);
+    assert.notEqual(admitted, corpUserId);
   },
 );
 
@@ -1593,5 +1698,24 @@ test(
       expectedButtons: ["Continue with Corp Keycloak"],
     });
     await signInRecoveryBrowser(t, prepared, "Continue with Corp Keycloak");
+  },
+);
+
+// Run last because enabling SCIM takes over enrollment for this file's Installation.
+test(
+  "SCIM deactivation ends a provisioned Keycloak user's OCE session and blocks fresh sign-in",
+  { skip: requiresKeycloak },
+  async (t) => {
+    const prepared = await serveConsole(t, "client_secret_post", {
+      settings: { OCC_SCIM_SOURCE: "keycloak-test", OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only" },
+    });
+    const [carol] = keycloakRealmRows(
+      await keycloakAdmin(prepared, "GET", "/users?username=carol&exact=true"),
+    );
+    await assertScimLifecycle(prepared, text(carol.id), async () => {
+      const flow = await openPage(t, prepared);
+      await signInThroughKeycloak(flow, "carol");
+      return flow;
+    });
   },
 );

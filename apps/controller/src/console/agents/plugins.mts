@@ -275,10 +275,7 @@ export function renderAgentPlugins(
   let openClawDriver = false;
   // Codex serves curated plugins only to ChatGPT logins; an API-key Agent gets each
   // selected plugin disabled at deployment with PLUGIN_AUTH_REQUIRED.
-  const apiKeyAuth = () =>
-    codex &&
-    (agent.harnessAuth?.method === "api_key" ||
-      initialCapabilities?.hostedCredential === "api_key");
+  const apiKeyAuth = () => codex && initialCapabilities?.hostedCredential === "api_key";
   const hasCodexAccount = () => initialCapabilities?.hostedCredential === "codex_account";
   const sourceNotice = statusBlock(
     "info",

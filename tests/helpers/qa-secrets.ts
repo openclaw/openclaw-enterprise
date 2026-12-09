@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { constants, type PathLike } from "node:fs";
 import { open } from "node:fs/promises";
 import { inspect, types } from "node:util";
-import type {
-  Agent,
-  CreateIAMAccessBindingBody,
-  CreateIAMRoleBody,
-} from "@openclaw-enterprise/contracts";
+import type { CreateIAMAccessBindingBody, CreateIAMRoleBody } from "@openclaw-enterprise/contracts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -376,7 +372,7 @@ export async function protectedModelApiKey(env: NodeJS.ProcessEnv = process.env)
 export async function protectedText(
   path: PathLike | undefined,
   label: string,
-  { trim = true } = {},
+  { trim = true, exactMode }: { trim?: boolean; exactMode?: number } = {},
 ): Promise<string> {
   assert.ok(path, `${label} path is required`);
   // Check and read the same opened file; never follow a substituted symlink.
@@ -387,6 +383,12 @@ export async function protectedText(
       info.isFile() && (info.mode & 0o077) === 0,
       `${label} must be a private regular file`,
     );
+    if (exactMode !== undefined) {
+      assert.ok(
+        info.uid === process.getuid?.() && (info.mode & 0o7777) === exactMode,
+        `${label} must be owned by the runner with mode 0${exactMode.toString(8)}`,
+      );
+    }
     const text = await file.readFile("utf8");
     const value = trim ? text.trim() : text;
     assert.ok(value.length > 0, `${label} must not be empty`);
@@ -410,16 +412,17 @@ type QaIamTransport = {
   ): Promise<unknown>;
 };
 
-export async function grantQaCredential(
+export async function grantQaSource(
   f: QaIamTransport,
-  agent: Pick<Agent, "namespaceId" | "servicePrincipalId">,
-  credential: { kind: "secret" | "credential_source"; id: string },
+  namespaceId: string,
+  principalId: string,
+  sourceId: string,
   name: string,
 ): Promise<void> {
-  const base: `/namespaces/${string}` = `/namespaces/${agent.namespaceId}`;
+  const base: `/namespaces/${string}` = `/namespaces/${namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
-    permissions: [{ action: "operate", resourceKind: credential.kind }],
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
   };
   const role = await f.api("POST", `${base}/iam/roles`, roleBody);
   const roleId = typeof role === "object" && role !== null && "id" in role ? role.id : undefined;
@@ -429,10 +432,10 @@ export async function grantQaCredential(
   );
   const bindingBody: CreateIAMAccessBindingBody = {
     subjectKind: "identity",
-    subjectId: agent.servicePrincipalId,
+    subjectId: principalId,
     roleId,
-    resourceKind: credential.kind,
-    resourceId: credential.id,
+    resourceKind: "credential_source",
+    resourceId: sourceId,
   };
   await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
 }

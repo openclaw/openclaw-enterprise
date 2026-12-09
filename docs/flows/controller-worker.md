@@ -28,17 +28,16 @@ See the [controller reference](../reference/controller.md) and
 ```mermaid
 graph TD
     subgraph Admission["HTTP API and PostgreSQL"]
-        A["Authenticate and authorize the mutation"] --> B["Commit state, audit, and work together"]
+        A["Authenticate and authorize the mutation"] --> B["Commit business state and work"]
     end
     subgraph Worker["Independent controller worker"]
         C["Validate startup and attach lifecycle Drivers"] --> D["Recover expired claims and claim eligible work"]
         B --> D
         D -->|claim saved| E["Reload exact resources and current IAM state"]
-        D -->|claim audit insert fails| D
         E --> F{"Authorized and valid?"}
         F -->|scoped deployment| S{"Dispatch fence passes?"}
         S -->|yes| G["Invoke Compute under the claim"]
-        S -->|no| H["Persist refusal and audit"]
+        S -->|no| H["Persist refusal; queue observation"]
         F -->|other work| G
         F -->|no| H
         G --> I{"Observed result"}
@@ -116,9 +115,7 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. With auditing, PostgreSQL commits
-the claim and `controller_work.claimed` together before processing. Audit failure
-leaves work queued. Attempt IDs remain unique across refunds. Lease tokens stay private.
+`FOR UPDATE SKIP LOCKED` protects claims. PostgreSQL commits the claim before processing and attempts `controller_work.claimed` independently. Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds. Lease tokens stay private.
 
 If shutdown starts during `claim()`, the worker defers the unprocessed claim
 under its lease, restoring the attempt. Audited claims record `WORKER_STOPPING`
@@ -294,25 +291,23 @@ defers without an attempt record.
 `packages/occ/src/state/postgres-work-queue.ts:PostgresWorkQueue.defer`,
 `packages/occ/src/state/postgres-work-queue.ts:PostgresWorkQueue.retry`
 
-Pending convergence refunds the attempt and requeues unready versions on the
-cadence in
-[pending deployment progress](../reference/agents/deployment.md#pending-deployment-progress),
-others with backoff. Compute's `pendingReason` selects the pending code.
-`PostgresWorkQueue.defer` appends `reconcile` evidence only when its outcome or
-code changes. `retry` outcomes consume attempts; permanent failure, exhaustion, deadline, or `AUTHENTICATION_FAILED`
-terminates work. See [outcomes](../reference/controller.md) and
-[timing controls](../reference/settings/operations.md#controller-worker-environment).
+Pending convergence refunds the attempt. The Worker
+[rechecks unready versions](../reference/agents/deployment.md#pending-deployment-progress)
+and backs off otherwise.
+Compute supplies `pendingReason`. Deferrals normally append `reconcile` evidence
+only when the outcome or code changes. Retries consume attempts. Permanent failure, exhaustion,
+deadline or `AUTHENTICATION_FAILED` ends work. See [outcomes](../reference/controller.md)
+and [timing controls](../reference/settings/operations.md#controller-worker-environment).
 
-`ControllerWorker.readRefusalWait` can mark a scoped candidate untouched only on
-its original first claim, with no earlier attempt evidence and no rescheduling.
-The worker clears that state before a potential effect. An explicit permanent
-admission refusal then records `candidateNotStarted` with the matching terminal
-code; a deferred, recovered or already-dispatched claim cannot supply it.
+If admission refuses the first claim before any effect, the Worker can record
+`candidateNotStarted`. Otherwise `stopRefusedCandidate` stops inactive exclusive
+versions and prepared shared versions with no active version. Pod waits yield.
+Held failures retain diagnostics. Startup copies can require cleanup at timeout
+or retry exhaustion.
 
-Otherwise, before publishing a permanent refusal (except a held runtime failure,
-deadline or exhausted retries), `ControllerWorker.stopRefusedCandidate` stops an
-inactive exclusive candidate or one prepared without a selected version. Pod
-waits yield to due work.
+After stop and retirement, the queue records `candidateStopped` unless an
+earlier claim expired. That claimant could still write. For a shared successor without repository policy,
+this lets an older unpublished version resume startup under current permissions.
 
 An unfinished stop defers as `REFUSED_CANDIDATE_STOP_PENDING`, preserving the
 refusal across retries, deadlines and recovered claims. Rechecks back off to five

@@ -21,14 +21,14 @@ export function operatorTls() {
   };
 }
 
-export function openShellSourceBackend(sandbox: string, operator: boolean) {
+export function openShellSourceBackend(sandbox: string | undefined, operator: boolean) {
   const endpoint = new URL(required("GATEWAY_ENDPOINT"));
   assert.equal(endpoint.protocol, "https:");
   assert.ok(["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname));
   return {
     type: "openshell",
     id: "openshell-token-service-gateway",
-    drivers: { sandbox, token_service: "openshell" },
+    drivers: { ...(sandbox && { sandbox }), token_service: "openshell" },
     configuration: {
       endpoint: endpoint.origin,
       rootCertificatePath: required("CA_FILE"),
@@ -60,6 +60,16 @@ export async function createSourceWorkspace(
       throw error;
     });
   assert.ok(workspaceId);
+  return trackSourceWorkspace(t, gateway, workspace, workspaceId);
+}
+
+export function trackSourceWorkspace(
+  t: TestContext,
+  gateway: OpenShellGateway,
+  workspace: string,
+  workspaceId: string,
+) {
+  const client = gateway.clientForNamespace(workspace);
   const retainedSources: string[] = [];
   t.after(async () => {
     try {

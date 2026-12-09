@@ -1,3 +1,8 @@
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+} from "./github-repository-admission.ts";
 import { createHash } from "node:crypto";
 
 import {
@@ -11,15 +16,9 @@ import {
   type PlatformReadView,
 } from "@openclaw-enterprise/occ";
 
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { type GitHubRepositoryRegistration } from "../drivers/repo/github/access/registry.ts";
-import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-} from "./openshell-credential-admission.ts";
-import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
+
 import {
   repositoryPolicyOwner,
   type RepositoryPolicyInput,
@@ -29,8 +28,7 @@ import {
  * Namespace's policy on the shared Driver, or infer a grant from discovery alone. */
 export function composeLiveRepositoryPolicy(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
-  supportsIssueCreation: () => boolean = () => false,
-  supportsReads: () => boolean = () => false,
+  supportsGitHubApi: boolean,
 ) {
   const owner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
@@ -71,7 +69,7 @@ export function composeLiveRepositoryPolicy(
     );
     const readable = (level: string | undefined) => level === "read" || level === "write";
     const repositoryReads =
-      supportsReads() &&
+      supportsGitHubApi &&
       readable(installation.permissions.issues) &&
       readable(installation.permissions.pull_requests);
     const limits = [];
@@ -94,11 +92,12 @@ export function composeLiveRepositoryPolicy(
       const permissions = {
         metadata: "read",
         contents: access,
+        ...(supportsGitHubApi && readable(installation.permissions.actions) && { actions: "read" }),
         ...(repositoryReads && { issues: "read", pull_requests: "read" }),
         ...apiLimits,
         ...(access === "write" &&
           installation.permissions.issues === "write" &&
-          supportsIssueCreation() && { issues: "write" }),
+          supportsGitHubApi && { issues: "write" }),
       };
       const review = createHash("sha256")
         .update(
@@ -157,12 +156,9 @@ export function composeLiveRepositoryPolicy(
       policy: selected,
       version,
       options,
-      prepare: (selection) => prepareOpenShellRepositorySource(registry, selection),
-      projectCeiling: (selection) => openShellRepositorySourceCeiling(registry, selection),
-      admit: (selection) =>
-        selection.sandbox instanceof StrandsBoxSandboxDriver
-          ? admitStrandsBoxRepositoryCredentials(registry, selection)
-          : admitOpenShellRepositoryCredentials(registry, selection),
+      prepare: (selection) => prepareGitHubRepositorySource(registry, selection),
+      projectCeiling: (selection) => githubRepositorySourceCeiling(registry, selection),
+      admit: (selection) => admitGitHubRepositoryCredentials(registry, selection),
     };
   };
   return Object.freeze({

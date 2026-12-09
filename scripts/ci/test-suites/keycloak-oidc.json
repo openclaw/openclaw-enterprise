@@ -10,7 +10,7 @@
     "NODE_EXTRA_CA_CERTS",
     "OCC_TEST_KEYCLOAK_TOKEN_ORIGIN"
   ],
-  "optionalEnv": ["OCC_TEST_KEYCLOAK_HOST_PORT"],
+  "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE", "OCC_TEST_KEYCLOAK_HOST_PORT"],
   "prepare": {
     "postgres": true,
     "keycloak": true,
@@ -29,7 +29,8 @@
         "real Keycloak enrollment enforces groups and email policy without inventing verification",
         "two Keycloak realms with distinct RS256 JWKS sign in the same admin-attached user with equivalent scoped namespace access",
         "separate Keycloak realms parse group-membership mappers under independent enrollment policies",
-        "Keycloak partner client secret rotation and provider removal isolate sessions and preserve sibling sign-in"
+        "Keycloak partner client secret rotation and provider removal isolate sessions and preserve sibling sign-in",
+        "SCIM deactivation ends a provisioned Keycloak user's OCE session and blocks fresh sign-in"
       ]
     },
     {
@@ -42,6 +43,12 @@
         "manual consent pins the callback and checks the issuer on success and provider errors",
         "MCP verifies issuer metadata at consent and renews only at the original allowed endpoint",
         "OAuth callback persists issuer-granted initial scopes and refuses refresh escalation"
+      ]
+    },
+    {
+      "path": "tests/integration/keycloak-realm-rotation.test.ts",
+      "expectedTests": [
+        "Keycloak rotates a client secret before cleanup removes the disposable realm"
       ]
     }
   ]
