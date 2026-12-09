@@ -208,6 +208,7 @@ export class PostgresAuditArchiveWorker {
         availability.availableBytes >= ARCHIVE_MIN_FREE_BYTES;
       const deferred: string[] = [];
       let full = false;
+      let waiting: readonly ArchiveRecord[] | undefined;
       for (;;) {
         if (!(await this.removeRetired(client, state, deadline))) {
           break;
@@ -231,11 +232,10 @@ export class PostgresAuditArchiveWorker {
           }
           continue;
         }
-        if (this.options.paused) {
-          break;
-        }
-        if (!room) {
-          full = true;
+        if (this.options.paused || !room) {
+          // Nothing is published now. Report up to one segment of what is waiting.
+          waiting = (await this.select(client, state, "scan"))?.rows;
+          full = !this.options.paused;
           break;
         }
         if (
@@ -246,10 +246,14 @@ export class PostgresAuditArchiveWorker {
         }
       }
       this.more = Date.now() >= deadline;
+      this.update({
+        pendingEvents: waiting?.length ?? 0,
+        oldestPendingAt: waiting?.[0] ? waiting[0].occurredAt.slice(0, 23) + "Z" : null,
+      });
       if (full) {
         this.failure("AUDIT_ARCHIVE_FULL");
       } else {
-        this.update({ pendingEvents: 0, oldestPendingAt: null, reasonCode: null });
+        this.update({ reasonCode: null });
       }
     } catch (error) {
       failed = true;
