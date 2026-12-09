@@ -370,7 +370,8 @@ async function createScopedController(context, identifier, platformNamespace, ku
     "--resource=secrets",
   );
   // Match Helm's tenant-api role: credential creation verifies that this exact
-  // Agent has no existing Deployment before creating its runtime Secrets.
+  // Agent has no existing Deployment before creating its runtime Secrets, and
+  // browser access reads the Agent's route before it resolves a transport.
   await kubectl(
     "patch",
     "clusterrole",
@@ -382,6 +383,15 @@ async function createScopedController(context, identifier, platformNamespace, ku
         op: "add",
         path: "/rules/-",
         value: { apiGroups: ["apps"], resources: ["deployments"], verbs: ["list"] },
+      },
+      {
+        op: "add",
+        path: "/rules/-",
+        value: {
+          apiGroups: ["gateway.networking.k8s.io"],
+          resources: ["httproutes"],
+          verbs: ["get"],
+        },
       },
     ]),
   );
