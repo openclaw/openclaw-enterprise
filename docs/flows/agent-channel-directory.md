@@ -178,8 +178,9 @@ the result. Search and saved-name hydration use the selected app-password
 Credential Source and exact Configuration edit target. Selecting a candidate
 adds its exact ID; names and search text are not saved.
 The existing channel transaction persists channel and personal rules. Native
-Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent,
-so the editor shows that inherited list and follows personal-list edits. Channel
+Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent
+or empty, so the editor shows that inherited list and follows personal-list
+edits. Channel
 access stays inherited until the user changes channel people or the access
 choice, and while it equals the personal list; save then leaves
 `groupAllowFrom` unset. A draft restore replays field values without bubbling

@@ -160,7 +160,7 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
     (config.teams === undefined || isRecord(config.teams)) &&
     entries.length <= 1 &&
     (config.groupPolicy === "disabled" ||
-      (config.groupAllowFrom ?? config.allowFrom ?? []).length === 0 ||
+      channelSenders(config).length === 0 ||
       entries.some(([, team]) => Object.keys(team?.channels ?? {}).length > 0)) &&
     new Set(mentions).size <= 1 &&
     entries.every(
@@ -181,6 +181,14 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
     reason:
       "This Teams configuration uses advanced native settings. Edit it through the Configuration API to preserve its access rules.",
   };
+}
+
+/**
+ * The senders native Teams admits in channels: it applies `allowFrom` while `groupAllowFrom` has
+ * no entries, so an empty list inherits like an absent one.
+ */
+function channelSenders(config: TeamsConfig): string[] {
+  return (config.groupAllowFrom?.length ? config.groupAllowFrom : config.allowFrom) ?? [];
 }
 
 /** The native `allowFrom` that a personal-message policy and its people produce. */
@@ -231,7 +239,9 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   const channelField = directory("channels", channelInput, "Channels");
   const groupInput = input(
     "msteams-group-users",
-    (config.groupAllowFrom ?? config.allowFrom ?? []).filter((id) => id !== "*").join(", "),
+    channelSenders(config)
+      .filter((id) => id !== "*")
+      .join(", "),
   );
   const groupField = directory("users", groupInput, "Allowed people in these channels");
   const personalInput = input(
@@ -255,17 +265,17 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   const channelAccess = select(
     "msteams-channel-access",
     CHANNEL_ACCESS,
-    (config.groupAllowFrom ?? config.allowFrom)?.includes("*") ? "everyone" : "selected",
+    channelSenders(config).includes("*") ? "everyone" : "selected",
   );
   const dmPolicy = select(
     "msteams-dm-policy",
     DM_POLICIES.map((policy) => [policy, policy.charAt(0).toUpperCase() + policy.slice(1)]),
     config.dmPolicy ?? "pairing",
   );
-  // Native Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent. Channel
-  // access keeps inheriting the personal-message list until the reader changes channel access or
-  // opens personal messages, and a save leaves `groupAllowFrom` unset while it inherits.
-  let inherits = config.groupAllowFrom === undefined;
+  // Channel access keeps inheriting the personal-message list (see `channelSenders`) until the
+  // reader changes channel access or opens personal messages, and a save leaves `groupAllowFrom`
+  // unset while it inherits.
+  let inherits = !config.groupAllowFrom?.length;
   const channelUsers = () =>
     channelAccess.value === "everyone" ? ["*"] : uniqueList(groupInput.value.split(","));
   const personalUsers = () => personalAccess(dmPolicy.value, personalInput.value);

@@ -1456,7 +1456,12 @@ test("Teams editor shows channel access inherited from personal access and keeps
   const agent = await fixture.createAgent(
     namespace.id,
     "Inherited Teams Agent",
-    nativeValues("teams-inherited", { harnessId: "codex", channels: { msteams: teams } }),
+    // Native Teams treats an empty groupAllowFrom like an absent one, and so does the editor. The
+    // first save below leaves it absent.
+    nativeValues("teams-inherited", {
+      harnessId: "codex",
+      channels: { msteams: { ...teams, groupAllowFrom: [] } },
+    }),
     { executionMode: "dedicated", secretBindings: await teamsPasswordBinding(enroll) },
   );
   const path = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
