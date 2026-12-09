@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-08
-last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
+updated: 2026-12-09
+last_updated_session: oidc-cleanup-20261209
 ---
 
 # Production image upgrade flow
@@ -86,15 +86,15 @@ graph TD
 ### 1. Prepare the candidate
 
 `internal/occcli/installation_upgrade.go:installationUpgradeCommand` calls
-`scripts/upgrade-production:main`. `report_status` compares local evidence.
-Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
+`scripts/upgrade-production:main`. `report_status` compares local evidence; plan
+checks profile, images and HEAD. `profile_input` requires colocated profile/receipt;
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
-Operators authenticate receipts. Resume and migration apply recover journaled
-digests. Preview shows target and CA. Apply and resume recheck approval.
+Operators authenticate receipts; resume and migration apply recover journaled
+digests. Preview shows target/CA; apply and resume recheck approval.
 
-Both entrypoints refuse active kubectl preferences. Approved exec plugin environments
-must already disable preferences. Private snapshots reject built-in `auth-provider`.
-Profiled recovery rechecks target, CA and parameters under lock.
+Entrypoints refuse active kubectl preferences (exec plugins must disable them),
+and private snapshots reject built-in `auth-provider`. Profiled recovery rechecks
+target, CA and parameters under lock.
 
 Before `scripts/upgrade-production-images:prepare_upgrade`, the helper refuses
 other Helm stores, [endpoint and TLS overrides](../guides/deploy/production-upgrade.md),
@@ -115,24 +115,25 @@ copies and preserves the original files for recovery.
 Other exceptions cover curated Codex plugins, registration wrapping and
 retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
-(explicit or published) on the local baseline. `check_stock_box_images` checks before
-allocating evidence and again after matching the live Secret. Controller-only upgrades
-and prepared recovery continue.
+For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime
+selection on the local baseline; `check_stock_box_images` checks before evidence
+allocation and after matching the live Secret. Controller-only upgrades and
+prepared recovery continue. Preparation rejects extra active Deployments or
+StatefulSets matching the drain selector.
 
-Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
+`read_restart_inventory` requires complete authorized inventory without
+nonterminal deployments; running revisions need saved Harness settings and an
+accepted [restart assessment](../reference/repository-credentials/worker-replacement.md)
+(unknown assessments block rehearsal; standalone preflight records original-worker
+requirements). Runtime upgrades record replacements and check draft images,
+sizes, baseline versions and Namespace readiness, excluding stopped/deleting
+Agents and allowing pending repository cleanup.
 
-`read_restart_inventory` requires full authorized inventory without nonterminal deployments.
-Running revisions need saved Harness settings and an accepted
-[restart assessment](../reference/repository-credentials/worker-replacement.md).
-Standalone preflight records original-worker requirements. Unknown assessments from the incumbent API block rehearsal.
-Runtime upgrades record replacements and check draft images, sizes, baseline versions
-and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
-
-`deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
-reports unreadable snapshots as unknown and propagates database or identity errors.
-`readDeploymentInventory` gives Compute ten seconds outside transactions, then
-rechecks fleet authorization and Driver selections. Owner failures return unknown.
+`deploymentInventorySnapshot` refuses missing/mismatched work in one snapshot.
+`findRevisionForBrowsing` reports unreadable snapshots as unknown and propagates
+database/identity errors. `readDeploymentInventory` gives Compute 10s outside
+transactions before rechecking fleet authorization and Driver selections; owner
+failures return unknown.
 
 `scripts/upgrade-evidence.py:validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane)
 and image digests. With reports, preview and preflight warn unless the sole history
@@ -148,43 +149,40 @@ blob, 32 MiB total). `scripts/upgrade-repository-image-probe.ts:main` probes
 before preparation and resume. Its negative control needs an absent socket
 and Docker-confirmed broker exit without OOM or daemon error.
 
-Changing immutable Secret data requires a staged successor via `--candidate-values`.
-`prepare_upgrade` checks both identities, unrelated data and candidate YAML.
-`upgrade-evidence.py` binds the snapshots. Prepared attempts retain their recorded Secret.
+Immutable Secret changes need a staged successor via `--candidate-values`.
+`prepare_upgrade` checks both identities, unrelated data and candidate YAML;
+`upgrade-evidence.py` binds snapshots, and prepared attempts keep their recorded Secret.
 
-`preflight_startup` dry-runs Certificate admission before Jobs (45-second
-timeout, 30 for the webhook). Failure keeps protected diagnostics, blocks shutdown.
+`preflight_startup` dry-runs Certificate admission before Jobs (45s timeout, 30s
+webhook); failure retains protected diagnostics and blocks shutdown.
 
-`scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadline and zero retries. UID changes, multiple
-children or Job failure override Pod success. A refusal reports an unstarted
-Pod's last Warning.
+`scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs (candidate images,
+credentials, mounts, deadline, zero retries). UID changes, multiple children or
+Job failure override Pod success; refusals report an unstarted Pod's last Warning.
 
-`migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
-policy labels. Separate mode (`--require-current`) requires
-`migration.checked-for-installation`. After cleanup, record rechecked migrator
-and CA Secret identities.
+`migrationMode` rejects invalid/new-install Jobs; `migrationJob` keeps policy
+labels. Separate mode (`--require-current`) requires `migration.checked-for-installation`.
+After cleanup, rechecked migrator and CA Secret identities are recorded.
 
-`--check` and `--check-for-installation` call
-`scripts/migration-history.mjs:migrateWithHistory`.
-[0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
-before shutdown. For every supported schema with legacy Proxy delivery, both
-commands run the migration's settlement check in a read-only transaction.
-The migration checks again before removing the old Sources. Cleanup advice
-requires a failed Job whose sole migration event confirms refusal.
+`--check` and `--check-for-installation` call `scripts/migration-history.mjs:migrateWithHistory`.
+[0095/0097 preflight](production-startup.md) refuses cutover/OAuth blockers before
+shutdown and runs the legacy Proxy settlement check in a read-only transaction
+(rechecked before removing old Sources). Cleanup advice requires a failed Job
+whose sole migration event confirms refusal.
 
-The API Job tests themes. Both Jobs check candidate startup with Helm routing
-and token readability without database access.
+Rehearsal and initial apply invoke `apps/controller/src/auth/index.ts:humanLoginConfiguration`
+with Kubernetes-resolved `process.env` Secret references; import or parse failure
+stops preparation with a fixed message. The API Job tests themes; both Jobs
+verify Helm routing and token readability before database access.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
-(five seconds per statement or lock, 15 overall). Logs omit connection errors
-and rows.
+(5s per statement or lock, 15s overall). Logs omit connection errors and rows.
 
-`preflight_resume` checks history and writer identities before shutdown or Helm,
-even when stopped. Completed Helm releases skip these Jobs. Preflight verifies
-Job and Pod identities around log retrieval and rejects NUL bytes.
-`formatStartupConfigurationFailure` reports up to 32 field diagnostics.
+`preflight_resume` rechecks history and writer identities before shutdown or Helm,
+skipping sign-in parsing. Completed Helm releases skip these Jobs. Preflight
+verifies Job/Pod identities around log reads, rejects NUL bytes, and reports up
+to 32 field diagnostics via `formatStartupConfigurationFailure`.
 
 Kubernetes Compute uses the Pod service account and refuses single-cluster
 [split-layout Gateway storage](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
@@ -199,51 +197,49 @@ Pod patch and Job get, create and delete access. Missing grants require the
 [execution chart upgrade](../testing/kubernetes.md#upgrade-the-execution-chart).
 Verify enforcement of default-deny and dependency egress policies.
 
-Writers keep serving during preflight. `scripts/upgrade-preflight-state.py`
-records create intent and acknowledged UIDs. [Cleanup](coordinated-production-upgrade/preflight-cleanup.md)
-confirms that Jobs and children are gone before deleting dependencies. Unknown
-consumers retain them.
+Writers serve during preflight. `scripts/upgrade-preflight-state.py` records
+create intent and acknowledged UIDs; [cleanup](coordinated-production-upgrade/preflight-cleanup.md)
+verifies Jobs and children are gone before deleting dependencies (unknown consumers
+retain them).
 
 After cleanup, recheck switch Secrets and record `startup-preflight-passed`.
-Standalone preflight prepares no deployment. Original-worker requirements
-produce `preflight-blocked-original-worker` and exit 1. Apply refreshes inventory
-and binds candidates, inventory and target parameters. On interruption, retain
-the lock and skip cleanup. Confirm termination and reconcile accepted operations
-before unlocking. Follow the [maintenance freeze](../guides/deploy/production-upgrade.md).
+Standalone preflight prepares no deployment; original-worker needs emit
+`preflight-blocked-original-worker` and exit 1. Apply refreshes and binds
+inventory, candidates and targets. On interruption, retain the lock, skip cleanup,
+and reconcile before unlocking ([maintenance freeze](../guides/deploy/production-upgrade.md)).
 
 ### 2. Reconcile a prior attempt
 
-Resume locks evidence and dispatch journals, checks prepared identities and
-inputs, and requalifies images and nodes. Values must match baseline, candidate
-or recorded predecessor and revision. Switches recheck both Secret UIDs and data.
-`new_attempt` synchronizes evidence before publishing pointers.
-Failed identity or history checks leave stopped writers down.
-A verified candidate or recovery successor skips Helm submission.
+Resume locks evidence and dispatch journals, checks prepared identities/inputs,
+and requalifies images and nodes. Values must match baseline, candidate or
+recorded predecessor and revision; switches recheck Secret UIDs and data.
+`new_attempt` syncs evidence before publishing pointers. Failed identity/history
+checks leave stopped writers down; a verified candidate or recovery successor
+skips Helm submission.
 
 For pending mutable Installation Secret writes, preparation and resume call
-`check_installation_update_access` before stopping Agents or writers.
-Denials block. Inconclusive reviews warn.
+`check_installation_update_access` before stopping Agents or writers (denials
+block; inconclusive reviews warn).
 
-Before retry preparation or preflight, verify the submitted migration mode.
-At the original separate revision, check both handoff identities, ownership
-labels, zero replicas, no deletion, Pod absence and the Worker receipt.
-Recheck Helm status and terminal initializers before submission.
+Before retry preparation or preflight, verify the submitted migration mode. At
+the original separate revision, check handoff identities, ownership labels, zero
+replicas, no deletion, Pod absence, Worker receipt, Helm status and terminal
+initializers before submission.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
 `scripts/upgrade-helm-state.py:recover` checks Helm payload, ownership, completed
-Job and Pod, and security contexts. `pod_matches` compares resource quantities.
-Reads use manifest namespaces and release ownership. `check-recovery` checks the
-original attempt before preflight and both application identities before rollback.
-Repeat admission before exclusive intent and dispatch. Accepted or uncertain
-recovery permits readback only.
+Job/Pod and security contexts (`pod_matches` compares resource quantities) using
+manifest namespaces and release ownership. `check-recovery` checks the original
+attempt before preflight and both application identities before rollback. Repeat
+admission before exclusive intent/dispatch; accepted or uncertain recovery allows
+readback only.
 
 `require_absent` rejects predecessor-only resources through rollback and resume.
-`verify_workload_changes` checks retired entries and placements before rollback,
-and changed selections afterward. These checks leave resources intact. Match
-changed nonnative specs and recorded UIDs, allowing resource-version changes.
-Require pre-upgrade hooks and successor acknowledgement. Operators attest
-client shutdown, exclusive ownership, resource reconciliation and database
-history.
+`verify_workload_changes` checks retired entries/placements before rollback and
+changed selections afterward without mutating resources, matching changed
+nonnative specs and recorded UIDs (allowing resource-version changes). Require
+pre-upgrade hooks, successor acknowledgement, and operator attestation of client
+shutdown, exclusive ownership, resource reconciliation and database history.
 
 ### 3. Quiesce writers and run the candidate release
 
@@ -397,7 +393,10 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-09 22:47: Check API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 12718f0be67)
+
 - 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
+
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)
 
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
@@ -430,7 +429,7 @@ requires no Agents or Secrets.
 
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
-- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
+- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a748-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
 
 - 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
 

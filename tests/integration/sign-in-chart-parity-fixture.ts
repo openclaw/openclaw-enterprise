@@ -5,7 +5,10 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
 import { startApi, startupFailureFields } from "../../apps/controller/src/api-startup.ts";
-import { humanLoginConfiguration } from "../../apps/controller/src/auth/index.ts";
+import {
+  humanLoginConfiguration,
+  type OidcSignInConfiguration,
+} from "../../apps/controller/src/auth/index.ts";
 import {
   bootstrapConfiguration,
   bootstrapFailureCode,
@@ -248,6 +251,11 @@ export async function renders(label: string, values: ChartValues, settings: Sign
   return resolveSecrets(rendered);
 }
 
+export type ExpectedOidc = Omit<OidcSignInConfiguration, "tokenUrl" | "jwksUrl"> & {
+  tokenUrl: string;
+  jwksUrl: string;
+};
+
 // Each accepted case renders as `settings`, parses as `parsed` and starts the API.
 export type AcceptedSignInCase = {
   label: string;
@@ -255,13 +263,7 @@ export type AcceptedSignInCase = {
   settings: SignInSettings;
   parsed: {
     google?: ReturnType<typeof humanLoginConfiguration>["google"];
-    oidc?: Omit<
-      NonNullable<ReturnType<typeof humanLoginConfiguration>["oidc"]>,
-      "tokenUrl" | "jwksUrl"
-    > & {
-      tokenUrl: string;
-      jwksUrl: string;
-    };
+    oidcProviders?: { route: string; config: ExpectedOidc }[];
     passwordSignIn?: "recovery-only";
   };
 };
