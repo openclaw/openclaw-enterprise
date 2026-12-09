@@ -10,9 +10,6 @@
 {{- include "openclaw.auditArchive.normalize" . -}}
 {{- if and (kindIs "map" .Values.auditArchive) (eq (toString .Values.auditArchive.enabled) "true") -}}true{{- end -}}
 {{- end -}}
-{{- define "openclaw.auditArchive.claim" -}}
-archive-openclaw-enterprise-audit-archive-0
-{{- end -}}
 {{- /* One IPv4 host. Go's ParseCIDR rejects an octet above 255 and a leading zero. */ -}}
 {{- define "openclaw.ipv4Host32" -}}^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])){3}/32${{- end -}}
 {{- /* IPv4 CIDR with prefix 1 through 32; rejects leading-zero octets the API and profile preflight refuse. */ -}}

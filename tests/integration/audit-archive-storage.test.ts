@@ -20,7 +20,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 
 import { createArchiveReader, createArchiveWriter } from "../../packages/occ/src/index.ts";
-import { prepareArchiveVolume } from "../../apps/controller/src/audit-archive/volume.ts";
+import { removeArchiveScratch } from "../../apps/controller/src/audit-archive/volume.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   fetchArchiveStatus,
@@ -406,34 +406,21 @@ test("archive storage persists immutable bounded files and refuses unsafe keys a
   await assert.rejects(reader.read("unknown", "file", 100), /Unknown/);
 });
 
-test("a writer only initializes an empty volume and reaps its own unpublished scratch", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "oce-archive-identity-"));
+test("the writer reaps only its own unpublished scratch and leaves other files", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "oce-archive-scratch-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const owner = "system/oce/claim";
-  const unknown = join(root, "older.parquet");
   const scratch = join(root, ".oce-archive-write-12345678-1234-1234-1234-123456789abc");
-  await writeFile(scratch, "unconfirmed");
-  await writeFile(unknown, "retained");
-  await assert.rejects(prepareArchiveVolume(root, "primary", owner), /nonempty/);
-  assert.equal(await readFile(unknown, "utf8"), "retained");
-  assert.equal(await readFile(scratch, "utf8"), "unconfirmed");
-  await rm(unknown);
-  await prepareArchiveVolume(root, "primary", owner);
-  await assert.rejects(readFile(scratch), { code: "ENOENT" });
-  await writeFile(scratch, "orphan");
-  await writeFile(unknown, "retained");
+  const probe = join(root, ".oce-archive-probe-12345678-1234-1234-1234-123456789abc");
+  const retained = join(root, "older.parquet");
   const similar = join(root, ".oce-archive-write-user");
-  await writeFile(similar, "unrelated");
-  await assert.rejects(prepareArchiveVolume(root, "another", owner), /different owner/);
-  await assert.rejects(
-    prepareArchiveVolume(root, "primary", "other/release/disk"),
-    /different owner/,
-  );
-  assert.equal(await readFile(scratch, "utf8"), "orphan");
-  await prepareArchiveVolume(root, "primary", owner);
+  for (const file of [scratch, probe, retained, similar]) {
+    await writeFile(file, "contents");
+  }
+  await removeArchiveScratch(root);
   await assert.rejects(readFile(scratch), { code: "ENOENT" });
-  assert.equal(await readFile(unknown, "utf8"), "retained");
-  assert.equal(await readFile(similar, "utf8"), "unrelated");
+  await assert.rejects(readFile(probe), { code: "ENOENT" });
+  assert.equal(await readFile(retained, "utf8"), "contents");
+  assert.equal(await readFile(similar, "utf8"), "contents");
 });
 
 test(
