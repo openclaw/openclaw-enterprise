@@ -213,7 +213,10 @@ test("A publisher pins a GitHub marketplace plugin and reviews an MCP URL indepe
         }),
       ],
       ["repo/reports/.codex-plugin/plugin.json", JSON.stringify({ name: "reports" })],
-      ["repo/reports/skills/summary/SKILL.md", "Summarize the report."],
+      [
+        "repo/reports/skills/summary/SKILL.md",
+        "---\ndescription: Summarize the report.\n---\nSummarize the report.\n",
+      ],
     ]),
     "base64",
   );

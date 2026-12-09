@@ -1660,6 +1660,10 @@ export class OpenClawController {
     return this.composition.pluginReleases.authorizePluginPublication(principalId, namespaceId);
   }
 
+  async requirePluginPackageImport(principalId: string, namespaceId: string): Promise<void> {
+    return this.composition.pluginReleases.requirePluginPackageImport(principalId, namespaceId);
+  }
+
   async importPluginRelease(
     principalId: string,
     namespaceId: string,

@@ -49,7 +49,7 @@ test("marketplace listing isolates broken entries and preserves the selected pac
       ],
     }),
     ".codex-plugin/plugin.json": JSON.stringify({ name: "notes", description: "Write notes." }),
-    "skills/write/SKILL.md": "Write a note.",
+    "skills/write/SKILL.md": "---\ndescription: Write a note.\n---\nWrite a note.\n",
     "wrong/.codex-plugin/plugin.json": JSON.stringify({ name: "different" }),
     "broken/.codex-plugin/plugin.json": "{",
     "shared/plugin.json": JSON.stringify({
@@ -73,7 +73,7 @@ test("marketplace listing isolates broken entries and preserves the selected pac
   );
   for (const row of rows.slice(1, 9)) {
     assert.ok(row.unavailableReason);
-    assert.doesNotMatch(row.unavailableReason, /example\.org/);
+    assert.equal(row.unavailableReason.includes("example.org"), false);
     await assert.rejects(inspectPluginPackage(archive, row.name), {
       message: row.unavailableReason,
     });
@@ -149,10 +149,11 @@ test("a selected GitHub package has identical review bytes across archive orderi
   // Like the Stripe package, this manifest declares a skill root and uses the default MCP file.
   const file = (body: string, executable = false) => ({ bytes: Buffer.from(body), executable });
   const instruction = "plugins/billing/skills/upgrade/SKILL.md";
+  const skillText = "---\ndescription: Review the upgrade guide.\n---\nReview the upgrade guide.\n";
   const files = new Map([
     [path, file(index)],
     ["plugins/billing/.codex-plugin/plugin.json", file('{"name":"billing","skills":"./skills"}')],
-    [instruction, file("Review the upgrade guide.")],
+    [instruction, file(skillText)],
     [
       "plugins/billing/.mcp.json",
       file('{"mcpServers":{"billing":{"type":"http","url":"https://billing.example.org"}}}'),
@@ -169,7 +170,7 @@ test("a selected GitHub package has identical review bytes across archive orderi
   assert.deepEqual(reviewed.mcpServers, [{ name: "billing", url: "https://billing.example.org/" }]);
 
   // Repacking must never turn an executable file into an admissible Codex text file.
-  files.set(instruction, file("Review the upgrade guide.", true));
+  files.set(instruction, file(skillText, true));
   await assert.rejects(
     inspectPluginPackage(await packPluginArchive(files), "billing"),
     /non-executable/,

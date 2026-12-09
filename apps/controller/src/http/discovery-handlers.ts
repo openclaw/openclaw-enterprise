@@ -117,6 +117,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
       reply.header("cache-control", "no-store");
       const ref = typeof body?.ref === "string" ? { ref: body.ref } : {};
       if (operation.operationId === "listPluginMarketplace") {
+        await controller.requirePluginPackageImport(context.actorId, namespaceId);
         const data = await deps.marketplace.list(
           { repositoryUrl: body?.repositoryUrl as string, ...ref },
           pluginDiscoveryRequestSignal(reply),
@@ -128,21 +129,22 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         typeof body?.marketplaceEntry === "string"
           ? { marketplaceEntry: body.marketplaceEntry }
           : {};
-      const github =
-        typeof body?.repositoryUrl === "string"
-          ? await deps.marketplace.resolve(
-              {
-                repositoryUrl: body.repositoryUrl,
-                ...entry,
-                ...ref,
-                ...(typeof body.commit === "string" && { commit: body.commit }),
-                ...(typeof body.archiveSha256 === "string" && {
-                  archiveSha256: body.archiveSha256,
-                }),
-              },
-              pluginDiscoveryRequestSignal(reply),
-            )
-          : undefined;
+      let github: Awaited<ReturnType<typeof deps.marketplace.resolve>> | undefined;
+      if (typeof body?.repositoryUrl === "string") {
+        await controller.requirePluginPackageImport(context.actorId, namespaceId);
+        github = await deps.marketplace.resolve(
+          {
+            repositoryUrl: body.repositoryUrl,
+            ...entry,
+            ...ref,
+            ...(typeof body.commit === "string" && { commit: body.commit }),
+            ...(typeof body.archiveSha256 === "string" && {
+              archiveSha256: body.archiveSha256,
+            }),
+          },
+          pluginDiscoveryRequestSignal(reply),
+        );
+      }
       const result = await controller.importPluginRelease(
         context.actorId,
         namespaceId,

@@ -129,8 +129,6 @@ test("GitHub marketplace resolves once and verifies the archive on anonymous pin
     [repositoryUrl + ".git", undefined, "HEAD"],
     [repositoryUrl, "v1.2.0", "v1.2.0"],
     [repositoryUrl + "/tree/feature/catalog", undefined, "feature%2Fcatalog"],
-    [repositoryUrl + "/blob/main/.agents/plugins/marketplace.json", undefined, "main"],
-    [repositoryUrl + "/blob/release/v2/.claude-plugin/marketplace.json", undefined, "release%2Fv2"],
   ] as const) {
     const preview = await fetchGithubMarketplace({ repositoryUrl: url, ...(ref && { ref }) });
     assert.deepEqual(requests.splice(0), [codeload + expected]);
@@ -255,4 +253,154 @@ test("GitHub marketplace refuses redirects, read limits and cancelled requests",
     abort.abort();
   });
   await assert.rejects(fetchGithubMarketplace(pinned, abort.signal), /cancelled or timed out/);
+});
+
+test("GitHub marketplace file links select only the linked index and require it to exist", async (t) => {
+  const { respond, requests } = await github(t);
+  const codexIndex = JSON.stringify({
+    plugins: [
+      { name: "shared", source: { source: "local", path: "./plugins/codex-shared" } },
+      { name: "codex-only", source: { source: "local", path: "./plugins/codex-only" } },
+    ],
+  });
+  const claudeIndex = JSON.stringify({
+    plugins: [
+      { name: "shared", source: "./" },
+      { name: "claude-only", source: "./plugins/claude-only" },
+    ],
+  });
+  const rootIndex = JSON.stringify({
+    plugins: [{ name: "root-only", source: "./a-early" }],
+  });
+  const dualArchive = await gitArchive([
+    ["a-early/", "", { type: "directory" }],
+    ["a-early/skills/early-skill/SKILL.md", "Early skill before root marketplace.json."],
+    [".agents/plugins/marketplace.json", codexIndex],
+    [".claude-plugin/marketplace.json", claudeIndex],
+    ["marketplace.json", rootIndex],
+    [".claude-plugin/plugin.json", JSON.stringify({ name: "shared", description: "Claude root." })],
+    ["skills/claude-root/SKILL.md", "Read the Claude root skill."],
+    [
+      "plugins/codex-shared/.codex-plugin/plugin.json",
+      JSON.stringify({ name: "shared", description: "Codex shared." }),
+    ],
+    ["plugins/codex-shared/skills/codex-skill/SKILL.md", skill],
+    ["plugins/codex-only/.codex-plugin/plugin.json", JSON.stringify({ name: "codex-only" })],
+    ["plugins/codex-only/skills/only/SKILL.md", skill],
+    ["plugins/claude-only/.claude-plugin/plugin.json", JSON.stringify({ name: "claude-only" })],
+    ["plugins/claude-only/skills/only/SKILL.md", "Claude-only skill."],
+  ]);
+  respond((_req, res) => res.end(dualArchive));
+
+  // Without a file link, coexisting marketplace indexes remain ambiguous.
+  await assert.rejects(
+    fetchGithubMarketplace({ repositoryUrl, listOnly: true }),
+    /one marketplace index/,
+  );
+  requests.splice(0);
+
+  // Linking the Codex index lists, previews and publishes only its entries.
+  const codexUrl = repositoryUrl + "/blob/main/.agents/plugins/marketplace.json";
+  const codexList = await fetchGithubMarketplace({ repositoryUrl: codexUrl, listOnly: true });
+  assert.deepEqual(requests.splice(0), [codeload + "main"]);
+  assert.deepEqual(
+    (await listPluginMarketplaceEntries(codexList.archive)).map(({ name, available }) => [
+      name,
+      available,
+    ]),
+    [
+      ["shared", true],
+      ["codex-only", true],
+    ],
+  );
+  const codexPreview = await fetchGithubMarketplace({
+    repositoryUrl: codexUrl,
+    commit: codexList.commit,
+    marketplaceEntry: "shared",
+  });
+  assert.deepEqual(requests.splice(0), [codeload + commit]);
+  const codexInspected = await inspectPluginPackage(codexPreview.archive, "shared");
+  assert.equal(codexInspected.format, "codex");
+  assert.deepEqual(
+    codexInspected.skills.map(({ name }) => name),
+    ["import-probe"],
+  );
+  const codexPublish = await fetchGithubMarketplace({
+    repositoryUrl: codexUrl,
+    commit: codexList.commit,
+    marketplaceEntry: "shared",
+    archiveSha256: codexPreview.archiveSha256,
+  });
+  assert.equal(codexPublish.archiveSha256, codexPreview.archiveSha256);
+  requests.splice(0);
+
+  // Linking the Claude index selects its root entry without leaking sibling marketplace indexes.
+  const claudeUrl = repositoryUrl + "/blob/release/v2/.claude-plugin/marketplace.json";
+  const claudeList = await fetchGithubMarketplace({ repositoryUrl: claudeUrl, listOnly: true });
+  assert.deepEqual(requests.splice(0), [codeload + "release%2Fv2"]);
+  assert.deepEqual(
+    (await listPluginMarketplaceEntries(claudeList.archive)).map(({ name, available }) => [
+      name,
+      available,
+    ]),
+    [
+      ["shared", true],
+      ["claude-only", true],
+    ],
+  );
+  const claudePreview = await fetchGithubMarketplace({
+    repositoryUrl: claudeUrl,
+    commit: claudeList.commit,
+    marketplaceEntry: "shared",
+  });
+  const claudeInspected = await inspectPluginPackage(claudePreview.archive, "shared");
+  assert.equal(claudeInspected.format, "claude");
+  assert.deepEqual(
+    claudeInspected.skills.map(({ name }) => name),
+    ["claude-root"],
+  );
+  const claudePublish = await fetchGithubMarketplace({
+    repositoryUrl: claudeUrl,
+    commit: claudeList.commit,
+    marketplaceEntry: "shared",
+    archiveSha256: claudePreview.archiveSha256,
+  });
+  assert.equal(claudePublish.archiveSha256, claudePreview.archiveSha256);
+  requests.splice(0);
+
+  // Linking root marketplace.json honors that exact file even when .claude-plugin/marketplace.json exists,
+  // including replaying when the package sorts before marketplace.json.
+  const rootUrl = repositoryUrl + "/blob/main/marketplace.json";
+  const rootPreview = await fetchGithubMarketplace({
+    repositoryUrl: rootUrl,
+    commit,
+    marketplaceEntry: "root-only",
+  });
+  assert.deepEqual(requests.splice(0), [codeload + commit, codeload + commit]);
+  const rootInspected = await inspectPluginPackage(rootPreview.archive, "root-only");
+  assert.equal(rootInspected.format, "claude");
+  assert.deepEqual(
+    rootInspected.skills.map(({ name }) => name),
+    ["early-skill"],
+  );
+
+  // Linking a missing marketplace index fails even when another supported index exists.
+  const codexOnlyArchive = await gitArchive([
+    [".agents/plugins/marketplace.json", codexIndex],
+    ["plugins/codex-shared/.codex-plugin/plugin.json", JSON.stringify({ name: "shared" })],
+    ["plugins/codex-shared/skills/codex-skill/SKILL.md", skill],
+  ]);
+  respond((_req, res) => res.end(codexOnlyArchive));
+  for (const input of [
+    { repositoryUrl: claudeUrl, listOnly: true },
+    { repositoryUrl: claudeUrl, commit, marketplaceEntry: "shared" },
+    {
+      repositoryUrl: claudeUrl,
+      commit,
+      marketplaceEntry: "shared",
+      archiveSha256: codexPreview.archiveSha256,
+    },
+  ]) {
+    await assert.rejects(fetchGithubMarketplace(input), /linked marketplace index is missing/);
+  }
 });

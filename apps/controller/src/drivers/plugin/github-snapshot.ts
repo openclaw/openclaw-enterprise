@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { posix } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
@@ -22,6 +23,7 @@ const maxEntries = 16_384;
 interface Selection {
   readonly marketplaceEntry?: string;
   readonly listOnly?: boolean;
+  readonly indexPath?: string;
 }
 
 function invalid(reason: string): never {
@@ -52,7 +54,7 @@ async function* boundedDownload(source: AsyncIterable<Buffer>) {
 
 async function selectFiles(
   tar: Extract,
-  { listOnly, marketplaceEntry }: Selection,
+  { listOnly, marketplaceEntry, indexPath: requestedIndex }: Selection,
   knownRoot?: string,
 ) {
   const files = new Map<string, { bytes: Buffer; executable: boolean }>();
@@ -86,10 +88,19 @@ async function selectFiles(
     if (type !== "file") {
       invalid("The GitHub archive contains a link or a special file.");
     }
-    const index = MARKETPLACE_INDEX_PATHS.includes(path);
-    const keep = listOnly
-      ? PLUGIN_MANIFEST_PATHS.some((manifest) => path === manifest || path.endsWith("/" + manifest))
-      : packageRoot !== undefined && path.startsWith(packageRoot);
+    for (let dir = posix.dirname(path); dir !== "."; dir = posix.dirname(dir)) {
+      directories.add(dir);
+    }
+    const isMarketplaceIndex = MARKETPLACE_INDEX_PATHS.includes(path);
+    const index = requestedIndex !== undefined ? path === requestedIndex : isMarketplaceIndex;
+    const skipOtherIndex = requestedIndex !== undefined && isMarketplaceIndex && !index;
+    const keep =
+      !skipOtherIndex &&
+      (listOnly
+        ? PLUGIN_MANIFEST_PATHS.some(
+            (manifest) => path === manifest || path.endsWith("/" + manifest),
+          )
+        : packageRoot !== undefined && path.startsWith(packageRoot));
     if (!index && !keep) {
       stream.resume();
       continue;
@@ -114,13 +125,24 @@ async function selectFiles(
           knownRoot === undefined &&
           [...paths].some((item) => {
             const prior = item.slice(wrapper!.length + 1);
-            return prior !== path && !directories.has(prior) && prior.startsWith(packageRoot!);
+            return (
+              prior !== path &&
+              !directories.has(prior) &&
+              !(requestedIndex !== undefined && MARKETPLACE_INDEX_PATHS.includes(prior)) &&
+              prior.startsWith(packageRoot!)
+            );
           })
         ) {
           retryRoot = packageRoot;
         }
       }
     }
+  }
+  if (requestedIndex !== undefined && indexPath !== requestedIndex) {
+    invalid("The linked marketplace index is missing from this repository.");
+  }
+  if (marketplaceEntry !== undefined && !indexPath) {
+    invalid("Supply a marketplace index for the selected entry.");
   }
   if (retryRoot !== undefined) {
     return { retryRoot };
@@ -174,10 +196,16 @@ export async function readGithubSnapshot(
     }
   }
   const tar = extract();
-  const [selected] = await Promise.all([
-    selectFiles(tar, selection, knownRoot),
-    pipeline(response, boundedDownload, createGunzip(), boundedTar, tar),
-  ]);
+  let selected: Awaited<ReturnType<typeof selectFiles>>;
+  try {
+    [selected] = await Promise.all([
+      selectFiles(tar, selection, knownRoot),
+      pipeline(response, boundedDownload, createGunzip(), boundedTar, tar),
+    ]);
+  } finally {
+    response.destroy();
+    tar.destroy();
+  }
   if (!commit) {
     invalid("GitHub returned a missing or mismatched commit SHA.");
   }

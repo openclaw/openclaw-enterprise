@@ -41,11 +41,13 @@ function repositorySource({ repositoryUrl, ref, commit, archiveSha256 }: GithubM
     );
   }
   let urlRef = match[4];
+  let indexPath: string | undefined;
   if (match[3]?.toLowerCase() === "blob" && urlRef !== undefined) {
     const suffix = MARKETPLACE_INDEX_PATHS.find((path) => urlRef?.endsWith("/" + path));
     if (!suffix) {
       invalid("Use the GitHub file URL of a supported marketplace.json.");
     }
+    indexPath = suffix;
     urlRef = urlRef.slice(0, -suffix.length - 1);
   }
   if (ref !== undefined && urlRef !== undefined && ref !== urlRef) {
@@ -70,7 +72,11 @@ function repositorySource({ repositoryUrl, ref, commit, archiveSha256 }: GithubM
   if (archiveSha256 !== undefined && (!commit || !/^[a-f0-9]{64}$/.test(archiveSha256))) {
     invalid("Use the commit and archive digest returned by the preview.");
   }
-  return { slug: `${match[1]}/${repository}`, ref: selected };
+  return {
+    slug: `${match[1]}/${repository}`,
+    ref: selected,
+    ...(indexPath === undefined ? {} : { indexPath }),
+  };
 }
 
 async function download(slug: string, ref: string, signal: AbortSignal) {
@@ -110,14 +116,15 @@ async function download(slug: string, ref: string, signal: AbortSignal) {
 
 /** Resolve a moving ref only during discovery. Later reads address the reviewed commit directly. */
 export async function fetchGithubMarketplace(input: GithubMarketplaceSource, signal?: AbortSignal) {
-  const { slug, ref } = repositorySource(input);
+  const { slug, ref, indexPath } = repositorySource(input);
+  const selection = { ...input, ...(indexPath === undefined ? {} : { indexPath }) };
   const timeout = AbortSignal.timeout(45_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     const target = input.commit ?? ref;
     const first = await readGithubSnapshot(
       await download(slug, target, deadline),
-      input,
+      selection,
       commitPattern.test(target) ? target : undefined,
     );
     // A package may sort before its index in git archive. Re-read that exact commit once
@@ -126,7 +133,7 @@ export async function fetchGithubMarketplace(input: GithubMarketplaceSource, sig
       "retryRoot" in first
         ? await readGithubSnapshot(
             await download(slug, first.commit, deadline),
-            input,
+            selection,
             first.commit,
             first.retryRoot,
           )

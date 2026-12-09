@@ -37,6 +37,20 @@ export function createPluginReleases(dependencies: {
     });
   }
 
+  async function requirePluginPackageImport(
+    principalId: string,
+    namespaceId: string,
+  ): Promise<void> {
+    await authorizePluginPublication(principalId, namespaceId);
+    await dependencies.transactions.read((state) => exactNamespace(state, namespaceId));
+    if (!dependencies.pluginDriver().inspectPackage) {
+      throw new NotImplementedError(
+        "plugin_releases.import",
+        "The selected Plugin Driver cannot import a plugin package.",
+      );
+    }
+  }
+
   async function importPluginRelease(
     principalId: string,
     namespaceId: string,
@@ -121,5 +135,5 @@ export function createPluginReleases(dependencies: {
     };
   }
 
-  return { authorizePluginPublication, importPluginRelease };
+  return { authorizePluginPublication, requirePluginPackageImport, importPluginRelease };
 }
