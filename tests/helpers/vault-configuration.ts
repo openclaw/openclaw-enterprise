@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import { requireConfiguration } from "@openclaw-enterprise/contracts";
+import { requireConfiguration } from "../../packages/contracts/src/index.ts";
 import {
   vaultConfiguration,
   type VaultSecretDriverConfiguration,
