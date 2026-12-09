@@ -68,7 +68,7 @@ type Container = {
   args?: string[];
   ports?: { name: string; containerPort: number }[];
   readinessProbe?: { tcpSocket?: { port: string } };
-  volumeMounts: { readOnly: boolean }[];
+  volumeMounts: { name: string; readOnly: boolean }[];
   env: { name: string; value?: string; valueFrom?: unknown }[];
 };
 type Resource = {
@@ -96,7 +96,6 @@ type Resource = {
     template: {
       metadata: { labels: Record<string, string> };
       spec: {
-        affinity?: unknown;
         containers: Container[];
         volumes: Volume[];
         restartPolicy: string;
@@ -508,11 +507,14 @@ test("Argo bootstrap and verify opt-in renders stay within the supplied AppProje
     );
     const optedIn = await chart({ ...values, ...enabled });
     assert.ok(named(optedIn, "StatefulSet", archiveName));
-    await assert.rejects(
-      chart({ ...values, ...enabled, "auditArchive.publication.enabled": true }),
-      /publication needs Helm upgrade checks/,
-    );
-    for (const resource of [...resources, ...optedIn]) {
+    // Argo CD renders offline: nothing reads the live StatefulSet, so publication renders.
+    const publishing = await chart({
+      ...values,
+      ...enabled,
+      "auditArchive.publication.enabled": true,
+    });
+    assert.ok(named(publishing, "NetworkPolicy", `${archiveName}-database`));
+    for (const resource of [...resources, ...optedIn, ...publishing]) {
       const group = resource.apiVersion.includes("/") ? resource.apiVersion.split("/")[0] : "";
       assert.ok(
         allowed.some((rule) => rule.group === group && rule.kind === resource.kind),
@@ -550,61 +552,54 @@ test("reusing values from a chart without archive settings keeps the archive opt
   );
 });
 
-test("archive publication isolates database access and coordinates reader status with the locked writer", async () => {
-  const disabled = await chart(enabled);
-  const storage = named(disabled, "StatefulSet", archiveName)!;
-  const defaultPod = storage.spec.template.spec;
+test("archive publication gives database access only to the writer container", async () => {
+  const storageOnly = await chart(enabled);
+  const plain = named(storageOnly, "StatefulSet", archiveName)!;
+  assert.equal(plain.metadata.annotations?.["openclaw.dev/archive-publication"], "false");
   assert.equal(
-    defaultPod.containers.some((c) =>
-      c.env.some((e) => ["OCC_DATABASE_URL", "OCC_AUDIT_ARCHIVE_DATABASE_URL"].includes(e.name)),
+    plain.spec.template.spec.containers.some((c) =>
+      c.env.some((e) => e.name.startsWith("OCC_AUDIT_ARCHIVE_P") || e.name.includes("DATABASE")),
     ),
     false,
   );
   assert.equal(
-    named(disabled, "NetworkPolicy", "openclaw-enterprise-audit-archive-database"),
+    named(storageOnly, "NetworkPolicy", "openclaw-enterprise-audit-archive-database"),
     undefined,
   );
-  const published = await chart({
+  const resources = await chart({
     ...enabled,
     "auditArchive.publication.enabled": true,
     "auditArchive.publication.minimumAgeSeconds": 3600,
     "auditArchive.publication.pressurePercent": 90,
+    "database.caSecretName": "database-ca",
   });
-  const writerSet = named(published, "StatefulSet", archiveName)!;
-  const readerWorkload = named(published, "Deployment", `${archiveName}-reader`)!;
-  assert.deepEqual(writerSet.spec.selector, storage.spec.selector);
-  assert.deepEqual(writerSet.spec.volumeClaimTemplates, storage.spec.volumeClaimTemplates);
-  assert.equal(writerSet.metadata.annotations?.["openclaw.dev/archive-publication"], "true");
-  assert.equal(writerSet.spec.template.metadata.labels["openclaw.dev/archive-role"], "writer");
-  assert.equal(readerWorkload.spec.template.metadata.labels["openclaw.dev/archive-role"], "reader");
   assert.equal(
-    readerWorkload.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName,
-    claimName,
+    resources.some((r) => r.kind === "Job" && r.metadata.name.includes("audit-archive")),
+    false,
   );
-  assert.equal(
-    named(published, "Service", archiveName)!.spec.selector["app.kubernetes.io/component"],
-    readerWorkload.spec.template.metadata.labels["app.kubernetes.io/component"],
+  assert.deepEqual(
+    resources
+      .filter((r) => r.metadata.name.startsWith(archiveName))
+      .map((r) => `${r.kind}/${r.metadata.name}`)
+      .sort(),
+    [
+      `NetworkPolicy/${archiveName}-database`,
+      `NetworkPolicy/${archiveName}-ingress`,
+      `Service/${archiveName}`,
+      `Service/${archiveName}-pods`,
+      `StatefulSet/${archiveName}`,
+    ],
   );
-  const [writer] = writerSet.spec.template.spec.containers;
-  const [reader] = readerWorkload.spec.template.spec.containers;
-  assert.equal(writerSet.spec.template.spec.containers.length, 1);
-  assert.equal(readerWorkload.spec.template.spec.containers.length, 1);
-  const probePort = reader!.readinessProbe?.tcpSocket?.port;
-  assert.equal(reader!.ports?.find((p) => p.name === probePort)?.containerPort, 8080);
-  assert.equal(
-    writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_OWNER")?.value,
-    `openclaw-system/oce/${claimName}`,
-  );
-  assert.equal(
-    writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS")?.value,
-    "3600",
-  );
-  assert.equal(
-    writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT")?.value,
-    "90",
-  );
+  const archive = named(resources, "StatefulSet", archiveName)!;
+  assert.equal(archive.metadata.annotations?.["openclaw.dev/archive-publication"], "true");
+  const [writer, reader] = archive.spec.template.spec.containers;
+  assert.equal(writer!.name, "writer");
   assert.deepEqual(writer!.args, ["apps/controller/src/archive-writer-lock.sh"]);
-  assert.equal(writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_PUBLISH")?.value, "true");
+  const value = (c: Container, name: string) => c.env.find((e) => e.name === name)?.value;
+  assert.equal(value(writer!, "OCC_AUDIT_ARCHIVE_PUBLISH"), "true");
+  assert.equal(value(writer!, "OCC_AUDIT_ARCHIVE_PAUSED"), "false");
+  assert.equal(value(writer!, "OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS"), "3600");
+  assert.equal(value(writer!, "OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT"), "90");
   assert.deepEqual(
     writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_DATABASE_URL")?.valueFrom,
     { secretKeyRef: { name: "occ-audit-archive-database", key: "writer-url" } },
@@ -613,107 +608,91 @@ test("archive publication isolates database access and coordinates reader status
     writer!.env.some((e) => e.name === "OCC_DATABASE_URL"),
     false,
   );
-  assert.equal(
-    reader!.env.some((e) =>
-      ["OCC_DATABASE_URL", "OCC_AUDIT_ARCHIVE_DATABASE_URL"].includes(e.name),
-    ),
-    false,
+  assert.deepEqual(
+    writer!.volumeMounts.map((m) => [m.name, m.readOnly]),
+    [
+      ["archive", false],
+      ["database-ca", true],
+    ],
   );
-  assert.equal(
-    reader!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_REMOTE_WRITER")?.value,
-    "true",
+  assert.equal(reader!.name, "reader");
+  assert.deepEqual(
+    reader!.env.map((e) => e.name),
+    ["OCC_AUDIT_ARCHIVE_LOCATION_ID", "OCC_AUDIT_ARCHIVE_OWNER", "OCC_AUDIT_ARCHIVE_DIRECTORY"],
   );
-  assert.equal(reader!.volumeMounts[0]!.readOnly, true);
-  assert.ok(readerWorkload.spec.template.spec.affinity);
-  const db = named(published, "NetworkPolicy", "openclaw-enterprise-audit-archive-database")!;
-  assert.equal(db.spec.podSelector.matchLabels?.["openclaw.dev/archive-role"], "writer");
-  const readerEgress = named(
-    published,
-    "NetworkPolicy",
-    "openclaw-enterprise-audit-archive-reader-egress",
-  )!;
-  assert.equal(readerEgress.spec.podSelector.matchLabels?.["openclaw.dev/archive-role"], "reader");
-  assert.equal(JSON.stringify(readerEgress.spec.egress).includes("10.45.0.12"), false);
-  await assert.rejects(
-    renderProductionChart({
+  assert.deepEqual(
+    reader!.volumeMounts.map((m) => [m.name, m.readOnly]),
+    [["archive", true]],
+  );
+  assert.deepEqual(
+    archive.spec.template.spec.volumes.map((v) => v.name),
+    ["database-ca"],
+  );
+  const operator = named(
+    await chart({
       ...enabled,
       "auditArchive.publication.enabled": true,
-      "auditArchive.publication.databaseSecretName": "occ-database",
+      "auditArchive.existingClaim": "operator-archive",
+      "database.caSecretName": "database-ca",
     }),
-    /dedicated Secret/,
+    "StatefulSet",
+    archiveName,
+  )!;
+  assert.deepEqual(
+    operator.spec.template.spec.volumes.map((v) => [v.name, v.persistentVolumeClaim?.claimName]),
+    [
+      ["archive", "operator-archive"],
+      ["database-ca", undefined],
+    ],
   );
-  await assert.rejects(
-    renderProductionChart({ ...enabled, "auditArchive.publication.pressurePercent": 101 }),
-    /between 1 and 100/,
-  );
+  const database = named(resources, "NetworkPolicy", `${archiveName}-database`)!;
+  assert.deepEqual(database.spec.podSelector.matchLabels, {
+    "app.kubernetes.io/name": "openclaw-enterprise",
+    "app.kubernetes.io/instance": "oce",
+    "app.kubernetes.io/component": "audit-archive",
+  });
+  assert.match(JSON.stringify(database.spec.egress), /"cidr":"10\.45\.0\.12\/32"/);
+  assert.match(JSON.stringify(database.spec.egress), /"port":5432/);
+  const publishing = { ...enabled, "auditArchive.publication.enabled": true };
+  for (const [values, refusal] of [
+    [
+      { ...publishing, "auditArchive.publication.databaseSecretName": "occ-database" },
+      /dedicated Secret/,
+    ],
+    [{ ...publishing, "auditArchive.publication.pressurePercent": 101 }, /between 1 and 100/],
+    [{ ...publishing, "auditArchive.publication.minimumAgeSeconds": 0 }, /between 1 and 315360000/],
+    [{ ...enabled, "auditArchive.publication.paused": true }, /cleanup worker enabled/],
+    [{ "auditArchive.publication.enabled": true }, /requires auditArchive.enabled/],
+  ] as const) {
+    await assert.rejects(renderProductionChart(values), refusal);
+  }
 });
 
-test("publication upgrades preserve the cleanup worker and its original claim when paused", async () => {
-  const publication = { ...enabled, "auditArchive.publication.enabled": true };
-  await assert.rejects(
-    chart({ "auditArchive.publication.enabled": true }),
-    /requires auditArchive.enabled/,
-  );
-  await assert.rejects(
-    chart({ ...enabled, "auditArchive.publication.paused": true }),
-    /cleanup worker enabled/,
-  );
-  const storage = named(await chart(enabled), "StatefulSet", archiveName)!;
-  const claim = managedClaim(storage);
-  const resources = await upgradeWithLookup([storage, claim], publication);
-  const set = named(resources, "StatefulSet", archiveName)!;
-  const writer = named(resources, "Service", `${archiveName}-writer`)!;
-  const reader = named(resources, "Service", archiveName)!;
-  for (const records of [[set, claim], [writer]]) {
-    await assert.rejects(upgradeWithLookup(records, enabled), /cannot be disabled/);
-    await assert.rejects(upgradeWithLookup(records), /cannot be disabled/);
+test("an upgrade refuses to disable publication once the live StatefulSet records it", async () => {
+  const publishing = { ...enabled, "auditArchive.publication.enabled": true };
+  const live = named(await chart(publishing), "StatefulSet", archiveName)!;
+  const records = [live, managedClaim(live)];
+  for (const values of [{}, { "auditArchive.enabled": false }, enabled]) {
+    await assert.rejects(upgradeWithLookup(records, values), /cannot be disabled/);
   }
-  const uncertain = structuredClone(set);
-  uncertain.metadata.annotations!["openclaw.dev/archive-publication"] = "unknown";
-  await assert.rejects(upgradeWithLookup([uncertain, claim]), /state is uncertain/);
-  const legacy: Resource = {
-    ...claim,
-    kind: "ConfigMap",
-    metadata: { ...claim.metadata, name: archiveName },
-    data: { managed: "true", claim: archiveName, locationId: "primary" },
-  };
-  await assert.rejects(upgradeWithLookup([legacy, writer]), /cannot be disabled/);
-  await assert.rejects(
-    upgradeWithLookup([{ ...legacy, data: { publicationEnabled: "true" } }]),
-    /cannot be disabled/,
-  );
-  await assert.rejects(
-    upgradeWithLookup([{ ...legacy, data: { publicationEnabled: "unknown" } }]),
-    /state is uncertain/,
-  );
-  for (const records of [[legacy], [reader], [legacy, reader]]) {
-    await assert.rejects(upgradeWithLookup(records), /state is uncertain/);
-  }
-  const paused = await upgradeWithLookup([set, claim, writer, reader], {
-    ...publication,
+  const paused = await upgradeWithLookup(records, {
+    ...publishing,
     "auditArchive.publication.paused": true,
   });
-  const pausedSet = named(paused, "StatefulSet", archiveName)!;
-  assert.deepEqual(pausedSet.spec.volumeClaimTemplates, set.spec.volumeClaimTemplates);
+  const writer = named(paused, "StatefulSet", archiveName)!.spec.template.spec.containers[0]!;
+  assert.equal(writer.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_PAUSED")?.value, "true");
+  // A storage-only predecessor carries no publication record and may still be disabled.
+  const storageOnly = named(await chart(enabled), "StatefulSet", archiveName)!;
   assert.equal(
-    pausedSet.spec.template.spec.containers[0]!.env.find(
-      (e) => e.name === "OCC_AUDIT_ARCHIVE_PAUSED",
-    )?.value,
-    "true",
+    named(
+      await upgradeWithLookup([storageOnly, managedClaim(storageOnly)], {}),
+      "StatefulSet",
+      archiveName,
+    ),
+    undefined,
   );
-  const selected = await chart({
-    ...publication,
-    "auditArchive.existingClaim": "operator-archive",
-  });
-  for (const workload of [
-    named(selected, "StatefulSet", archiveName)!,
-    named(selected, "Deployment", `${archiveName}-reader`)!,
-  ]) {
-    assert.equal(
-      workload.spec.template.spec.volumes[0]!.persistentVolumeClaim?.claimName,
-      "operator-archive",
-    );
-  }
+  // Without cluster access there is nothing to look up, so an offline render succeeds.
+  assert.equal(named(await chart({}, true), "StatefulSet", archiveName), undefined);
 });
 
 test("coordinated upgrades allow publication and pause without releasing the retained disk", async (t) => {

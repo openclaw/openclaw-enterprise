@@ -86,24 +86,26 @@ only for a newly generated claim that has **never bound or held data**.
 ## Enable and pause publication
 
 Keep `auditArchive.enabled: true` and set `auditArchive.publication.enabled: true`
-after provisioning the writer role. The StatefulSet keeps the same claim and runs
-the writer under its exclusive lock. The read-only status service moves to a
-separate Deployment on the writer's node. Only the writer receives database
-credentials and database network access. The reader can reach DNS and the
-writer's status port. Argo CD supports storage alone because offline renders
-cannot check the previous publication state.
+after provisioning the writer role. The archive Pod keeps the same claim and both
+containers. Only the writer container receives the publication settings, the
+database URL and the database CA mount. It runs under its exclusive lock and
+serves its status to the reader on `127.0.0.1:8081`. A NetworkPolicy lets the
+archive Pod reach DNS and the database; the reader shares that network but holds
+no database credential.
 
 To pause new writes, set `auditArchive.publication.paused: true` and keep
 publication enabled. The writer continues removing expired and purged events.
 Resume by setting `paused: false`. A coordinated upgrade can change publication
-settings while preserving the storage settings. Helm refuses to remove an
-active or unconfirmed cleanup worker. If the identity is missing but the writer
-Service survives, preserve the original claim and enable publication in paused
-mode while reconciling the installation.
+settings while preserving the storage settings. The StatefulSet annotation
+`openclaw.dev/archive-publication: "true"` records that publication was enabled.
+While it is set, a Helm upgrade refuses to disable publication or archive storage.
 
 There is no supported drain to disable publication. Do not uninstall or roll
 back to a revision without cleanup while archive data remains. Older charts
-and Helm rollback cannot enforce this guard. A disk containing segments without
+and Helm rollback cannot enforce this guard. An offline render (`helm template`,
+Argo CD) cannot read the previous state either, so nothing stops it from dropping
+publication. The events of a purge are then deleted in PostgreSQL, but the purge
+does not complete until a writer runs again. A disk containing segments without
 the release identity requires operator investigation. The writer will not adopt it.
 
 ### Provision the writer

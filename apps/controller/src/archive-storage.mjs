@@ -50,15 +50,10 @@ const server = await startArchiveService({
   role,
   locationId,
   directory,
-  host: role === "writer" && !worker ? "127.0.0.1" : "0.0.0.0",
+  host: role === "writer" ? "127.0.0.1" : "0.0.0.0",
   port: role === "writer" ? 8081 : 8080,
   ...(role === "reader"
-    ? {
-        writerStatusUrl:
-          process.env.OCC_AUDIT_ARCHIVE_REMOTE_WRITER === "true"
-            ? "http://openclaw-enterprise-audit-archive-writer:8081/internal/audit-archive/status"
-            : "http://127.0.0.1:8081/internal/audit-archive/status",
-      }
+    ? { writerStatusUrl: "http://127.0.0.1:8081/internal/audit-archive/status" }
     : {}),
   ...(worker ? { progress: () => worker.progress() } : {}),
 });
