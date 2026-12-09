@@ -5081,7 +5081,7 @@ export async function renderAgentDetail(
             return `${repository} (${level}${restrictions ? ` · ${restrictions}` : ""})`;
           })
           .join(", ");
-        setText(confirmation, `${label}: ${grants || "No repositories allowed"}`);
+        setText(confirmation, `${label}: ${grants || "No repository grants"}`);
       } else {
         setText(confirmation, "");
       }
@@ -7663,7 +7663,9 @@ export async function renderAgentDetail(
         ],
         ["Backend (experimental)", draft ? agent.backendId : snapshot.backendId],
         [
-          draft && reviewRepositories ? "Repository credential profiles" : "Repository access",
+          draft && reviewRepositories
+            ? "Repository credential profiles"
+            : "Managed repository access",
           repositoryLabels?.join(", ") || (draft ? "None selected" : "None"),
         ],
         [
@@ -7881,7 +7883,7 @@ export async function renderAgentDetail(
         { className: "muted" },
         bindings.length
           ? "These are the version draft’s repository selections, read-only with your access. The next deployment uses them as saved."
-          : "The version draft selects no repositories. The Agent runs without repository access.",
+          : "This draft selects no repositories. Network policy may still allow the Agent to clone and fetch public repositories.",
       ),
       bindings.length
         ? element(
