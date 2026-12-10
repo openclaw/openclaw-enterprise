@@ -129,6 +129,11 @@ test("Static Templates canonicalize and version every approved HTTP destination"
     () => normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "post" }]),
     ConnectionTemplateValidationError,
   );
+  // The database refuses "{" in a destination path, so the field check must refuse it first.
+  assert.throws(
+    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, path: "/v1/items/{number}" }]),
+    ConnectionTemplateValidationError,
+  );
   assert.equal(
     normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "M-SEARCH" }])[0]?.method,
     "M-SEARCH",
@@ -272,6 +277,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     [{ host: "api.example.org", path: "/v1/items;all", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1//items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/*/items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/items/{number}", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%2f/items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%ZZ", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%C3%28", methods: ["GET"] }],

@@ -9,6 +9,7 @@ import type {
   CredentialSource,
   InstallationCapabilities,
   StoredCredentialSource,
+  DeploymentRequestMatch,
   Namespace,
   OpenClawConfigurationDocument,
   PluginApprovers,
@@ -61,6 +62,11 @@ export interface PluginDriver extends Driver {
    * credential values.
    */
   readonly credentials?: {
+    /** Requests eligible for credentials on a manual OAuth slot before sign-in. */
+    credentialRequests?(
+      pluginId: string,
+      slotId: string,
+    ): readonly DeploymentRequestMatch[] | undefined;
     choices(
       sources: readonly StoredCredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,

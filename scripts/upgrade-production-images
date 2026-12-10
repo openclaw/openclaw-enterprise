@@ -1758,6 +1758,9 @@ run_preflight_jobs() {
             fi
           elif [[ "$component" == migration ]]; then
             message="the selected controller image could not confirm database migration compatibility. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No additional OCC writer was stopped; reconcile the database history, migrator access, or database connectivity before retrying."
+          elif [[ "$component" == api && "$preflight_action" == job && "$logs_status" == 0 ]] &&
+            grep -Fxq 'API sign-in check failed.' "$evidence_dir/preflight-api.log"; then
+            message="API sign-in check failed. No OCC writer was stopped. Check the selected controller image, chart authentication settings and referenced Secrets privately. See docs/guides/deploy/upgrade-checklist.md. Confirm cleanup before repeating preflight with a new evidence directory."
           elif [[ -n "$draft_refusals" ]]; then
             message="the selected controller image refuses to deploy $(grep -c '^Agent draft refused: ' "$evidence_dir/preflight-api.log") recorded Agent draft(s):
 $draft_refusals
@@ -1885,6 +1888,8 @@ preflight_startup() {
     guarded_migration_id=$installation_id
   fi
   if [[ "$preflight_action" == job ]]; then
+    python3 scripts/upgrade-helm-state.py check-oidc "$evidence_dir" "$namespace" ||
+      die "Cannot confirm unchanged OIDC settings. No OCC writer was stopped. See docs/guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade."
     # Helm's server-side dry-run renders the release but does not submit each
     # Certificate for admission. Check these before creating the startup Jobs.
     local certificates="$evidence_dir/preflight-certificates.json"

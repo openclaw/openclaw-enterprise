@@ -1553,6 +1553,7 @@ async function prepareLane({
     case "postgres-auth":
     case "openshell-token-service":
     case "openshell-token-service-renewable":
+    case "vault-token-service":
     case "postgres-platform":
       // Verify the same workspace that the file's migrator will use.
       try {
@@ -1576,6 +1577,51 @@ async function prepareLane({
     case "keycloak-oidc": // Browser sign-in composes the production API on PostgreSQL.
       await ensurePostgresServer(resolvedStatePath, state);
       break;
+    case "keycloak-oidc-k3d": {
+      // Helm/k3d single-to-multi-provider OIDC upgrades deploy PostgreSQL inside k3d
+      // using the built controller image, so host PostgreSQL preparation is skipped.
+      await commandAvailable(process.env.OCC_HELM_BIN ?? "helm", ["version", "--short"]);
+      const inputs = effectiveLaneEnv(name, env);
+      const postgresImage = inputs.OCC_TEST_PRODUCTION_POSTGRES_IMAGE!;
+      const [cluster, built] = await timedPreparation(name, "cluster-controller-build", () =>
+        prepareTogether([
+          () =>
+            timedPreparation(name, "k3d-create", () => ensureK3dCluster(resolvedStatePath, state)),
+          async () => {
+            await ensureDockerSourceImage(state, inputs.NODE_BASE_IMAGE!, "NODE_BASE_IMAGE");
+            return buildRuntimeImages(resolvedStatePath, state, {
+              controller: true,
+              nodeBaseImage: inputs.NODE_BASE_IMAGE,
+              localStore: true,
+            });
+          },
+          () => ensureDockerSourceImage(state, postgresImage, "OCC_TEST_PRODUCTION_POSTGRES_IMAGE"),
+        ]),
+      );
+      env.OCC_TEST_KUBERNETES_KUBECONFIG = cluster.kubeconfig;
+      env.OCC_TEST_KUBERNETES_CONTEXT = cluster.context;
+      const controllerImage = built.env.OCC_TEST_PRODUCTION_CONTROLLER_IMAGE;
+      if (!controllerImage) {
+        throw new Error("Controller image build did not report an image reference.");
+      }
+      await timedPreparation(name, "workload-image-imports", () =>
+        prepareTogether(
+          (
+            [
+              ["OCC_TEST_PRODUCTION_CONTROLLER_IMAGE", controllerImage],
+              ["OCC_TEST_PRODUCTION_POSTGRES_IMAGE", postgresImage],
+            ] as const
+          ).map(([variable, image]) => async () => {
+            progress(name, `Importing ${variable}.`);
+            env[variable] = (
+              await registerImageInK3d(resolvedStatePath, state, cluster, image, variable)
+            ).reference;
+          }),
+          1,
+        ),
+      );
+      break;
+    }
     case "runtime-image-fixture":
       // The test builds and owns its own unique image on the job's engine.
       // Do not register it with generic force-removal cleanup.

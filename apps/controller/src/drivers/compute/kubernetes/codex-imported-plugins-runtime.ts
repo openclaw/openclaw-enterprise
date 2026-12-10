@@ -70,7 +70,7 @@ function stageImportedCodexPlugins(manifest, root, env) {
       // Public entries allow only the URL and tools, with no header overrides.
       codexImportCheck(!servers.has(server.name) && server.tools.length > 0 &&
         typeof definition?.url === "string" &&
-        (variable === undefined || isManagedPluginPlaceholder(variable, env[variable], "mcp")) &&
+        (variable === undefined || isManagedPluginPlaceholder(variable, env[variable], { requireAlias: false })) &&
         pluginDeepEqual(definition, {
           url: definition.url, enabled_tools: server.tools,
           ...(variable === undefined ? {} : { bearer_token_env_var: variable }),

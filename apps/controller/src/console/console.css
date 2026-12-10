@@ -1387,6 +1387,21 @@ p {
 .resource-list .resource-linked:has(.resource-name :focus-visible) {
   outline-offset: var(--focus-offset-inset);
 }
+.automation-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+.automation-row p {
+  margin: 0;
+}
+.automation-row .resource-row-actions {
+  flex-wrap: wrap;
+}
 /* Namespace rows are list items; each cell names itself for a screen reader. */
 .namespace-table {
   --namespace-columns: minmax(0, 1fr) 8rem 13rem 11rem;
@@ -3524,6 +3539,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .dialog--framed {
   width: min(38rem, calc(100% - 2 * var(--space-4)));
 }
+.plugin-connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 .connection-template-dialog {
   width: min(54rem, calc(100% - 2 * var(--space-4)));
 }
@@ -3536,6 +3556,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: 0;
   margin: 0;
   border: 0;
+}
+.template-import {
+  float: inline-end;
+  margin-block-start: calc(-1 * var(--space-1));
 }
 .connection-template-fields legend {
   font-weight: var(--weight-semibold);

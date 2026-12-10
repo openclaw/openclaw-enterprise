@@ -22,6 +22,7 @@ export const EligibleOAuthClientsResponse = Type.Object(
 export const StartNamespaceConnectionBody = Type.Object(
   {
     connectionTemplateId: ConnectionTemplateId,
+    expectedTemplateVersion: Type.Optional(Type.Integer({ minimum: 1 })),
     oauthClientId: CredentialClientId,
     selectedScopes: Type.Optional(Type.Array(OAuthScope, { uniqueItems: true })),
   },

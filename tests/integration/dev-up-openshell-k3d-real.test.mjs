@@ -884,11 +884,11 @@ test(
           ...kubectl,
           "get",
           "secret",
-          "occ-gateway-acce0c8a7f22-root",
+          "occ-private-gateway-ca",
           "-n",
           "oce-system",
           "-o",
-          "jsonpath={.data.tls\\.crt}",
+          "jsonpath={.data.ca\\.crt}",
         ],
         { env: environment },
       )

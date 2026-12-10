@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-06
-last_updated_session: authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd
+updated: 2026-12-09
+last_updated_session: authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -52,11 +52,18 @@ supplies its public CA through an immutable ConfigMap selected by
 inspected upstream TLS; workload trust alone is insufficient. An invalid CA
 or failed chart upgrade stops startup.
 
-The documented local quickstart runs
-`docs/snippets/openshell-quickstart/configure-installation.mts` before the Helm
-reload. It selects the Console-managed GitHub Backend and Repo Driver and
-removes the generated GitHub Git inspection bypass. The EKS quickstart renders
-the same repository configuration from
+`internal/occdev/sandbox_network_policy.go:loadSandboxNetworkPolicies` checks
+[startup policy](../guides/deploy/local-sandbox-network-policy.md) (1 MiB maximum)
+before provisioning. Installation-level `sandboxNetworkPolicyDefaults` preserves
+`[]` across reloads. Omission selects compatible defaults for new revisions only.
+
+`writeInstallation` selects the GitHub Backend and Repo Driver only for the
+Kubernetes-only profile (`authenticatedOpenShell()`). The bundled Gateway uses
+mutual TLS. An external Gateway uses OIDC client credentials. Compose
+omits both. The local quickstart selects the plugin artifact rule in
+`docs/snippets/openshell-quickstart/configure-installation.mts` and preserves
+the repository settings. The EKS quickstart renders the same repository
+configuration from
 `docs/snippets/openshell-quickstart/kubernetes/installation.jq`. Both start
 without a GitHub App key or repository grants. OCC TokenService owns GitHub
 credential custody. The paired Credential Proxy delivers credentials after an
@@ -215,6 +222,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 01:27: Trace local built-in network policy defaults and authenticated OpenShell managed GitHub setup. (authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b - c91470cd78f8dc536a0c58b39b88d65455a58b6c)
 
 - 2026-12-07 22:54: Trace development Gateway CA delivery to OpenShell supervisors with the accompanying setup fix. (authoring-run/ee959bb2-a3d1-4b9a-851a-338c8a4a642d - 6e4e92a45ef58bb2311154916d43089dc30d14ac)
 

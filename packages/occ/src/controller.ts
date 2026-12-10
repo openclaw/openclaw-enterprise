@@ -37,6 +37,7 @@ import type {
 import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 import {
   type CompleteNamespaceConnectionInput,
+  type PluginTemplateFilter,
   type StartNamespaceConnectionInput,
 } from "./oauth-consent.ts";
 import {
@@ -835,10 +836,12 @@ export class OpenClawController {
   async listUsableConnectionTemplates(
     principalId: string,
     namespaceId: string,
+    slot?: PluginTemplateFilter,
   ): Promise<readonly Readonly<ConnectionTemplate>[]> {
     return this.composition.credentials.oauthConsent.listUsableConnectionTemplates(
       principalId,
       namespaceId,
+      slot,
     );
   }
 
@@ -964,23 +967,8 @@ export class OpenClawController {
       principalId,
       input,
       discover,
-      "configured",
       audit,
       holdSession,
-    );
-  }
-
-  /** An administrator must save the starter settings before anyone can connect an account. */
-  async seedBootstrapConnectionTemplate(
-    principalId: string,
-    input: CreateConnectionTemplateInput,
-    discover: DiscoverMcp,
-  ): Promise<Readonly<ConnectionTemplate>> {
-    return this.composition.credentials.connectionAdministration.createConnectionTemplate(
-      principalId,
-      input,
-      discover,
-      "starter",
     );
   }
 

@@ -150,6 +150,7 @@ import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -161,6 +162,8 @@ export {
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
   SandboxNetworkPolicyConfiguration,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
   createSandboxNetworkGrantChecker,
 } from "./sandbox-policy.ts";
@@ -1025,7 +1028,7 @@ export interface AgentPluginCredentialSlot {
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
-    | { readonly mode: "manual"; readonly tokenUrl: string }
+    | { readonly mode: "manual" }
     | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly resource: string };
   readonly sources: readonly { readonly id: string; readonly name: string }[];
 }
@@ -2025,6 +2028,7 @@ export {
 } from "./api/agent-audit.ts";
 export {
   ConnectionTemplateSchema,
+  CreateConnectionTemplateBody,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
@@ -2173,6 +2177,7 @@ export {
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,
+  requestCovered,
   validateInjectionRules,
 } from "./deployment-request-match.ts";
 
