@@ -10,7 +10,6 @@ import {
 } from "../../scripts/ci/openshell-model-inputs.ts";
 import { openShellGatewayErrorForm } from "../../scripts/ci/reporter-measurements.ts";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -83,10 +82,6 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
-import {
-  createEnvoyWorkspaceGatewayPlan,
-  ensureEnvoyGatewayControllers,
-} from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
 import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
@@ -979,6 +974,9 @@ async function prepareProductionInstallation(
     waitFor,
     startPortForwardTarget: fixture.startPortForwardTarget,
   };
+  // Discovery and prerequisite refusals never need the Kubernetes SDK.
+  const { createEnvoyWorkspaceGatewayPlan, ensureEnvoyGatewayControllers } =
+    await import("./envoy-workspace-gateway.mjs");
   await ensureEnvoyGatewayControllers(gatewayHelpers);
   const workspaceGateway = await createEnvoyWorkspaceGatewayPlan(
     context,
@@ -2590,6 +2588,8 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.ok(attached?.id && attached.mainProcessInstanceId);
   // The Harness installs its runtime files through an Agent-owned Provider. The model
   // binding attaches a separate Source-owned delivery copy. Enumeration order is immaterial.
+  const { openShellProviderName } =
+    await import("../../apps/controller/src/backends/openshell/backend.ts");
   const runtimeName = `oce-runtime-${hash(agentId, 24)}`;
   const modelName = openShellProviderName(sourceId);
   assert.deepEqual(attached.spec?.providers?.toSorted(), [runtimeName, modelName].toSorted());
