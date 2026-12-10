@@ -77,7 +77,8 @@ export const SandboxPolicySchema = Type.Object(
     additions: SandboxNetworkGrantsSchema,
     repositoryNetworkPolicy: Type.Optional(
       Type.Array(RepositoryNetworkGrantSchema, {
-        description: "Saved repository grants. An empty array denies all repositories.",
+        description:
+          "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
         maxItems: maxRepositoryNetworkGrants,
       }),
     ),
@@ -136,7 +137,7 @@ export const SandboxPolicyViewResponse = Type.Object(
         ),
         repositoryNetworkPolicySaveSupported: Type.Boolean({
           description:
-            "Whether the editor can request withdrawal or submit a repository list for legacy protected Git. PUT validates the complete list against the Agent selections and policy ceiling.",
+            "Whether an authorized editor can withdraw or reset a saved legacy Repository network policy.",
         }),
         defaults: Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())]),
         defaultsRevisionId: Type.Optional(RevisionId),
@@ -177,8 +178,14 @@ export const SandboxPolicyUpdateBody = Type.Object(
     repositoryNetworkPolicy: Type.Optional(
       Type.Array(RepositoryNetworkGrantSchema, {
         description:
-          "Omit to preserve the saved grants. An empty list requires SandboxPolicy read permission and requests denial of all repository access. Save the first list before the first deployment unless TokenService Git qualifies an earlier dedicated standalone model-only history. A qualified TokenService Git policy can retain model network additions. Send empty arrays for both fields to withdraw an existing list even if the current Driver pair is unsupported.",
+          "Omit this field to keep the saved legacy grants. To withdraw them, send empty arrays for additions and repositoryNetworkPolicy. Withdrawal requires SandboxPolicy read permission and saves an empty list.",
         maxItems: maxRepositoryNetworkGrants,
+      }),
+    ),
+    resetLegacyRepositoryPolicy: Type.Optional(
+      Type.Literal(true, {
+        description:
+          "Remove the saved empty legacy list. Send an empty repositoryNetworkPolicy and keep additions unchanged. Reset requires SandboxPolicy read permission. The Agent must be stopped with no selected revision, unfinished deployment, pending Stop or saved repository selections. If a Stop was requested, the latest one must have succeeded.",
       }),
     ),
   },

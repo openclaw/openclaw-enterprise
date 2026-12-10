@@ -250,11 +250,11 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
           resource.count ? `${resource.kind} (${resource.count})` : resource.kind,
         ),
       );
-      let page: "agents" | "secrets" | null = null;
+      let page: "agents" | "credentials" | null = null;
       if (resource.kind === "Agents") {
         page = "agents";
-      } else if (resource.kind === "Secrets") {
-        page = "secrets";
+      } else if (resource.kind === "credential sources") {
+        page = "credentials";
       }
       if (page) {
         const destination = page;

@@ -13,6 +13,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformOperation, PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import {
   adminEmail,
@@ -91,6 +92,7 @@ export async function refuseUninitializedInstallation(context: TestContext): Pro
     id: `rev_${randomUUID()}`,
     namespaceId,
     agentId,
+    development: true,
     revision: 1,
     backendId: null,
     gatewayManagedMode: agent.gatewayManagedMode,
@@ -180,10 +182,19 @@ export async function persistNamespaceLifecycle(context: TestContext): Promise<v
   assert.equal(created.data.status, "provisioning");
   const namespaceId = created.data.id;
 
-  const ledger = await state.transact((unit) => unit.audit.list());
-  const creation = ledger.find(
-    (event) => event.action === "openclaw.namespaces.create" && event.resource.id === namespaceId,
-  );
+  const { ledger, creation } = await waitFor("Namespace creation and request records", async () => {
+    const ledger = await state.transact((unit) => unit.audit.list());
+    const creation = ledger.find(
+      (event) => event.action === "openclaw.namespaces.create" && event.resource.id === namespaceId,
+    );
+    if (!creation?.requestId) {
+      return undefined;
+    }
+    const requests = ledger.filter(
+      (event) => event.kind === "api_request" && event.requestId === creation.requestId,
+    );
+    return requests.length >= 2 ? { ledger, creation } : undefined;
+  });
   assert.ok(creation?.requestId);
   assert.deepEqual(
     ledger
@@ -349,14 +360,24 @@ export async function persistNamespaceLifecycle(context: TestContext): Promise<v
   assert.ok(Check(NamespaceListResponse.properties.data, listed.data));
   assert.ok(listed.data.every(({ id }) => id !== namespaceId));
 
-  const audits = await pool.query<{
-    kind: string;
-    action: string;
-    outcome: string;
-    details: unknown;
-  }>("SELECT kind, action, outcome, details FROM occ.audit_events WHERE resource_id = $1", [
-    namespaceId,
-  ]);
+  const audits = await waitFor("namespace lifecycle and driver records", async () => {
+    const result = await pool.query<{
+      kind: string;
+      action: string;
+      outcome: string;
+      details: unknown;
+    }>("SELECT kind, action, outcome, details FROM occ.audit_events WHERE resource_id = $1", [
+      namespaceId,
+    ]);
+    return result.rows.filter(
+      ({ kind, action }) => kind === "mutation" && action.startsWith("openclaw.namespaces."),
+    ).length >= 6 &&
+      result.rows.filter(({ kind }) => kind === "api_request").length >= 3 &&
+      result.rows.filter(({ action }) => action === "openclaw.controller_work.queued").length >=
+        lifecycleWork.rows.length
+      ? result
+      : undefined;
+  });
   const namespaceAudits = audits.rows
     .filter(({ kind, action }) => kind === "mutation" && action.startsWith("openclaw.namespaces."))
     .map(({ action, details }) => {
@@ -392,7 +413,7 @@ export async function persistNamespaceLifecycle(context: TestContext): Promise<v
       outcome: "complete",
     })),
   );
-  // Each HTTP write commits a queued record with the exact job ID and the same request ID.
+  // Each admitted HTTP write produces a queued record with the exact job ID and the same request ID.
   const queued = audits.rows.filter(({ action }) => action === "openclaw.controller_work.queued");
   assert.equal(queued.length, lifecycleWork.rowCount);
   for (const { idempotency_key: workId, namespace_target: target } of lifecycleWork.rows) {

@@ -397,7 +397,44 @@ function redactDetailText(text: unknown, secrets: RedactionSecrets, root: string
   const raw = dropCredentialLines(
     stripControl(filtered.slice(0, failureInputLimit)).replace(privateKeyShape, "[redacted]"),
   );
+  if (raw.length > failureInputLimit) {
+    // Credential-line markers can expand the bounded reporter input. If the
+    // next input cut would split a registered line value, omit the field
+    // before formatting can expose or duplicate the incomplete match.
+    const input = withoutStructuredLogLines(raw);
+    const splitsValue = secrets.some(([value]) => {
+      if (value.includes("\n")) {
+        return false;
+      }
+      const start = input.indexOf(value, Math.max(0, failureInputLimit - value.length + 1));
+      return start >= 0 && start < failureInputLimit;
+    });
+    if (splitsValue) {
+      return undefined;
+    }
+  }
   return redactText(raw, failureInputLimit, secrets, root, cut, dropCredentialLines);
+}
+
+// A summary can bring a category past the ordinary display cutoff. Only
+// promote a fixed value that was present before filtering and survives both
+// masks in context. In particular, private detail can drop a line that opened
+// a quoted secret in the ordinary message.
+export function visibleFailureCategory(
+  message: unknown,
+  secrets: RedactionSecrets,
+  root: string,
+  category: (text: string) => string | undefined,
+) {
+  if (typeof message !== "string" || message.length >= failureInputLimit) {
+    return undefined;
+  }
+  const value = category(message);
+  return value &&
+    category(redactText(message, failureInputLimit, secrets, root) ?? "") === value &&
+    category(redactDetailText(message, secrets, root) ?? "") === value
+    ? value
+    : undefined;
 }
 
 export function redactFailureDetail(error: unknown, secrets: RedactionSecrets, root: string) {

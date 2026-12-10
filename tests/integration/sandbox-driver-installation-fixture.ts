@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
+import type { OpenClawController } from "../../packages/occ/src/index.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import {
   ConfigurationValidationError,
   type OpenShellBackendConfiguration,
@@ -14,7 +19,6 @@ type RefusalDetail = ConfigurationValidationError["error"]["details"][number];
 
 export function openShellWorkspaceHarnessConfiguration() {
   const configuration = {
-    integrationMode: "legacy" as NonNullable<OpenShellSandboxDriverOptions["integrationMode"]>,
     gateway: {},
     kubernetes: {
       userNamespaces: false,
@@ -23,7 +27,7 @@ export function openShellWorkspaceHarnessConfiguration() {
       } satisfies OpenShellSandboxDriverOptions["kubernetes"]["serviceAccount"],
       sandboxDataMount: {
         subPath: "workspace",
-        mountPath: "/sandbox/enterprise",
+        mountPath: "/sandbox/oce/workspace",
         readOnly: false,
       },
     },
@@ -74,6 +78,48 @@ export function buildSandboxInstallation() {
   };
 }
 
+// Use the installed Sandbox and Proxy pair for model admission. These HTTP cases
+// stop at admission and leave Namespace provisioning to their existing fixtures.
+export async function modelAdmission(t: TestContext) {
+  const installation = buildSandboxInstallation();
+  Object.assign(installation.drivers, {
+    token_service: { id: "occ", configuration: {} },
+    credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+  });
+  const runtime = await loadInstallationFile(t, installation);
+  assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);
+  assert.ok(runtime.computeDriver.resolveHarnessConfiguration);
+  const selected = installationControllerOptions(runtime);
+  return {
+    selection: {
+      sandboxDriver: runtime.sandboxDriver,
+      credentialDeliveryRegistration: runtime.credentialDeliveryRegistration,
+    },
+    resolveHarnessConfiguration: runtime.computeDriver.resolveHarnessConfiguration.bind(
+      runtime.computeDriver,
+    ),
+    options: {
+      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings ?? [],
+      dedicatedModelDelivery: selected.dedicatedModelDelivery,
+      modelCredentialPreset: selected.modelCredentialPreset,
+      supportsCredentialDeployment: selected.supportsCredentialDeployment,
+      driverConfigurations: selected.driverConfigurations,
+      nativeWorkerSupport: "custom-image" as const,
+      sandboxNetworkPolicyCeiling: ["/usr/local/bin/node", OPEN_SHELL_CODEX_BINARIES[0]].map(
+        (binary, index) => ({
+          id: `model-${index}`,
+          binary,
+          host: "api.openai.com",
+          ports: [{ from: 443, to: 443 }],
+        }),
+      ),
+    },
+    install(controller: OpenClawController) {
+      installSelectedSandboxDrivers(controller, runtime);
+    },
+  };
+}
+
 // Exercise the production Installation loader and selected Compute with controlled external SDK transports.
 export async function loadSelectedOpenShellAgentInstallation(
   t: TestContext,
@@ -81,18 +127,21 @@ export async function loadSelectedOpenShellAgentInstallation(
     installation,
     computeId,
     tokenServiceId,
+    proxyId = installation.drivers.sandbox.id,
     core,
     gatewayClient,
   }: {
     installation: ReturnType<typeof buildSandboxInstallation>;
     computeId: string;
     tokenServiceId: string;
+    proxyId?: string | null;
     core: object;
     gatewayClient: OpenShellGatewayClient;
   },
 ) {
   Object.assign(installation.drivers, {
     token_service: { id: tokenServiceId, configuration: {} },
+    ...(proxyId === null ? {} : { credential_proxy: { id: proxyId, implementation: "openshell" } }),
   });
   installation.drivers.compute.id = computeId;
   Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
@@ -170,5 +219,13 @@ export async function assertStartupRefusal(
     assert.ok(error instanceof ConfigurationValidationError);
     assert.deepEqual(error.error.details, expected);
     return true;
+  });
+}
+
+export function openShellAdmissionSandbox() {
+  const installation = buildSandboxInstallation();
+  return new ManagedOpenShellSandbox(installation.drivers.sandbox.configuration, {
+    id: installation.drivers.sandbox.id,
+    backend: createOpenShellBackend({ ...installation.backend[0]!, type: "openshell" }),
   });
 }

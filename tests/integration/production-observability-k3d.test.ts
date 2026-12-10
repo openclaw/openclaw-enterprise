@@ -76,7 +76,7 @@ test(
   "Helm defaults expose private OCC metrics and operational logs through real collection",
   observabilitySelection,
   async (t) => {
-    const f = await installObservabilityControlPlane(t);
+    const f = await installObservabilityControlPlane(t, { monitoring: "metrics-and-logs" });
     const assertScrapes = async (checks: [string, string, string, number][]) => {
       const results = await Promise.allSettled(
         checks.map(async ([pod, namespace, url, status]) => {
@@ -160,13 +160,19 @@ test(
     const exporting = f.waitFor("attributed API and worker OTLP records", async () => {
       const payloads = await readLogs();
       const records = payloads.flatMap((payload) =>
-        decodeOtlpLogs(payload).flatMap((resource) =>
-          resource.records.map((record) => ({
-            service: attributes(resource.attributes)["service.name"],
+        decodeOtlpLogs(payload).flatMap((resource) => {
+          // The Collector tails all namespaces. A concurrent release cannot
+          // prove that this installation exported its API and worker logs.
+          const source = attributes(resource.attributes);
+          if (source["k8s.namespace.name"] !== f.system) {
+            return [];
+          }
+          return resource.records.map((record) => ({
+            service: source["service.name"],
             attributes: attributes(record.attributes),
             body: record.body,
-          })),
-        ),
+          }));
+        }),
       );
       const api = records.find(
         (record) =>
@@ -214,7 +220,10 @@ test(
   "worker observer retains two real restartable-init worker exits",
   observabilitySelection,
   async (t) => {
-    const f = await installObservabilityControlPlane(t, { nativeRepository: true });
+    const f = await installObservabilityControlPlane(t, {
+      nativeRepository: true,
+      monitoring: "logs",
+    });
     const readLogs = await f.installLogReceiver();
     await verifyInstalledWorkerRestarts(f, readLogs, "restartable-init", getCollectorBinary);
     assert.ok(object(await f.api("GET", "/installation")).id);

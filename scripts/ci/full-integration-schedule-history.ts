@@ -206,7 +206,7 @@ function createMarkerReader(read: ReadGithub, currentRunId: number): ReadMarkers
 async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json | null> {
   const run = record(await read(`/actions/runs/${marker.runId}/attempts/1`));
   requireValid(run.id === marker.runId && run.run_attempt === 1);
-  if (run.workflow_id !== workflowId) {
+  if (id(run.workflow_id) !== workflowId) {
     return null;
   }
   requireValid(
@@ -224,6 +224,7 @@ async function attemptJobs(read: ReadGithub, marker: Marker): Promise<Json[]> {
     await read(`/actions/runs/${marker.runId}/attempts/1/jobs?per_page=${pageSize}`),
     "jobs",
   );
+  requireValid(new Set(jobs.map((job) => id(job.id))).size === jobs.length);
   requireValid(
     jobs.every(
       (job) => job.run_id === marker.runId && job.run_attempt === 1 && job.head_sha === marker.sha,
@@ -461,7 +462,6 @@ async function readSkipFromShortPages(
     throw new HistoryError("incomplete-artifact-list");
   }
   const jobs = await attemptJobs(request, marker);
-  requireValid(new Set(jobs.map((job) => id(job.id))).size === jobs.length);
   const { job: admissionJob, completedAt: admittedAt } = requireMarkerStep(
     jobs,
     preflight,
@@ -533,13 +533,18 @@ async function readSkipFromShortPages(
   }
   requireValid(
     fresh.updated_at === run.updated_at &&
-      jobs.every(
-        (job) =>
+      jobs.every((job) => {
+        const start = timestamp(job.started_at);
+        const end = timestamp(job.completed_at);
+        // GitHub can stamp a skipped job's start after its completion.
+        // Both timestamps must still fall within the completed run's upper bound.
+        return (
           job.status === "completed" &&
           typeof job.conclusion === "string" &&
-          timestamp(job.started_at) <= timestamp(job.completed_at) &&
-          timestamp(job.completed_at) <= finishedAt,
-      ),
+          end <= finishedAt &&
+          start <= (job.conclusion === "skipped" ? finishedAt : end)
+        );
+      }),
   );
   // The full clock starts no earlier than admission. Using the verified lane's
   // own start could overstate the wait if another suite job started first.

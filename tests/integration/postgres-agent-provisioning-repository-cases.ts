@@ -1,5 +1,6 @@
 import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import type { GitHubProfile } from "../../apps/controller/src/drivers/repo/github/access/types.ts";
 import {
@@ -10,15 +11,13 @@ import {
   AgentResponse,
   AgentRevisionReadResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import type { ProvisionAgentBody, SandboxDriver } from "../../packages/contracts/src/index.ts";
+import type { ProvisionAgentBody } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkState } from "../../packages/occ/src/index.ts";
-import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { createFailedPreHandoffAgent } from "./postgres-agent-provisioning-handoff-cases.ts";
 import {
   type Fixture,
   type FixtureOptions,
   handedOff,
-  type ProvisioningSecrets,
   required,
 } from "./postgres-agent-provisioning-setup.ts";
 
@@ -32,7 +31,6 @@ import {
   BROKER_PROXY_DISABLED,
   COMPUTE_REPOSITORY_UNSUPPORTED,
   COMPUTE_TOPOLOGY_REPOSITORY_UNSUPPORTED,
-  CREDENTIAL_PROXY_INSTALLATION_ACCESS,
   PROVISIONING_NOT_COMPLETED,
   SAVED_REPOSITORY_SELECTION_NOT_APPROVED,
 } from "../helpers/refusal-text.mjs";
@@ -40,9 +38,9 @@ import { waitFor } from "../helpers/wait-for.ts";
 import { failingTransportDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 import {
-  assertProvisionedSecretAccess,
+  assertProvisionedSourceAccess,
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   identifier,
   provisioningBody,
   provisioningError,
@@ -88,11 +86,10 @@ function provisioningRepositoryPolicy(
   );
 }
 
-// A fresh Namespace with its provisioning Secrets, and a fixture that exercises real repository
+// A fresh Namespace with its Harness key, and a fixture that exercises real repository
 // policy for `project` (approved for `profiles`; with `installationAccess`, also installation-wide
 // access) and Kubernetes topology admission (`topologyId`, with the Sandbox Driver in `options`,
-// if any) without contacting either external system. `compose` opens another app on the same
-// Drivers, as after a change of the Installation's selection.
+// if any) without contacting either external system.
 async function repositoryProvisioningFixture(
   context: TestContext,
   topologyId: string,
@@ -116,35 +113,26 @@ async function repositoryProvisioningFixture(
   const computeDriver = initial.computeDriver;
   computeDriver.validateRepositoryCredentials =
     topology.validateRepositoryCredentials.bind(topology);
-  const compose = (composeOptions: FixtureOptions = {}) =>
-    createFixture(context, {
-      computeDriver,
-      configurationDriver: initial.configurationDriver,
-      secretDriver: initial.secretDriver,
-      repoDriver,
-      ...composeOptions,
-    });
-  const fixture = await compose(options);
-  const secrets = await createProvisioningSecrets(fixture, namespace.id);
+  const fixture = await createFixture(context, {
+    computeDriver,
+    configurationDriver: initial.configurationDriver,
+    repoDriver,
+    ...options,
+  });
+  const sourceId = await createModelSource(fixture, namespace.id);
   return {
     namespace,
     repoDriver,
     computeDriver,
     fixture,
-    secrets,
-    compose,
-    secretDriver: initial.secretDriver,
+    sourceId,
   };
 }
 
 // A provisioning request for `project` at git-read, with no Plugin approvers.
-function repositoryProvisioningBody(
-  namespaceId: string,
-  secrets: ProvisioningSecrets,
-  overrides: Partial<ProvisionAgentBody> = {},
-) {
+function repositoryProvisioningBody(sourceId: string, overrides: Partial<ProvisionAgentBody> = {}) {
   return {
-    ...provisioningBody(namespaceId, secrets, overrides),
+    ...provisioningBody(sourceId, overrides),
     repositoryAccess: {
       defaultProfile: "git-read",
       repositories: [{ repositoryRef: "project" }],
@@ -174,19 +162,15 @@ async function workerFailure(
 
 export function registerRepositoryCases() {
   test(
-    "provisioning worker creates Configuration and Agent from existing Secrets, then hands off one revision",
+    "provisioning worker creates the Configuration and Agent, then hands off one revision",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      const { namespace, repoDriver, computeDriver, secretDriver, fixture, secrets } =
+      const { namespace, repoDriver, computeDriver, fixture, sourceId } =
         await repositoryProvisioningFixture(context, "provisioning-topology", {
           profiles: ["git-read", "git-write"],
-          stopAfterProvisioning: true,
         });
       const repositoryBindings = [{ repositoryRef: "project", profile: "git-read" }];
-      const secretCreateCallCount = secretDriver.calls.filter(
-        ({ operation }) => operation === "create",
-      ).length;
-      const body = repositoryProvisioningBody(namespace.id, secrets, { gatewayManagedMode: false });
+      const body = repositoryProvisioningBody(sourceId, { gatewayManagedMode: false });
       const { repositoryAccess } = body;
       const bound = context.mock.method(repoDriver, "resolveBindings");
       const legacy = context.mock.method(repoDriver, "resolve");
@@ -209,8 +193,7 @@ export function registerRepositoryCases() {
       assert.deepEqual(queued.plan.pluginApprovers, []);
       assert.equal(queued.agent_id, null);
       assert.equal(Object.hasOwn(queued.plan, "reservedAgentId"), false);
-      // Ordinary admission retains the pre-opt-in plan shape. Reopen the API before
-      // a new worker consumes it, without rewriting persisted work or signing in again.
+      // A new API and Worker must use the same accepted plan.
       await fixture.restartApi();
       const replay = await fixture.requestChecked(
         AgentProvisioningResponse,
@@ -239,7 +222,7 @@ export function registerRepositoryCases() {
 
       const boundCallsBeforeWorker = bound.mock.callCount();
       const legacyCallsBeforeWorker = legacy.mock.callCount();
-      await fixture.startWorker();
+      await fixture.startWorker({ stopAtHandoff: admitted.data.provisioning.workId });
       const status = await waitFor(
         "Agent provisioning to queue its initial deployment wait",
         async () => {
@@ -304,12 +287,7 @@ export function registerRepositoryCases() {
           : { phase: "deployment", lastAttempt: deploymentWait },
       );
 
-      await assertProvisionedSecretAccess(
-        { ...fixture, secretDriver },
-        namespace,
-        status,
-        secretCreateCallCount,
-      );
+      await assertProvisionedSourceAccess(fixture, namespace, status, sourceId);
       const revisions = await fixture.state.read((view) =>
         view.revisions.listRevisions(namespace.id, status.agentId),
       );
@@ -340,6 +318,7 @@ export function registerRepositoryCases() {
       assert.equal(revision.status, 200, JSON.stringify(revision.body));
       assert.ok("repositoryCredentials" in revision.data);
       assert.equal(revision.data.gatewayManagedMode, false);
+      assert.equal(revision.data.development, true);
       assert.deepEqual(required(revision.data.repositoryCredentials).bindings, repositoryBindings);
       assert.equal(
         required(required(required(revisions[0]).repositoryCredentials).bindings[0]).grant
@@ -390,7 +369,7 @@ export function registerRepositoryCases() {
       assert.equal(historical.status, 200, JSON.stringify(historical.body));
       assert.ok("repositoryCredentials" in historical.data);
       assert.deepEqual(historical.data.repositoryCredentials, revision.data.repositoryCredentials);
-      assert.equal(required(revisions[0]).harnessAuth.method, "api_key");
+      assert.equal(required(revisions[0]).harnessAuth.method, "credential_source");
       assert.deepEqual(
         computeDriver.calls
           .filter(({ operation }) => operation === "provisionAgentRuntimeCredentials")
@@ -418,7 +397,7 @@ export function registerRepositoryCases() {
     "a provisioning job whose saved repository access can no longer be delivered fails before its Agent",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      const { namespace, repoDriver, computeDriver, fixture, secrets } =
+      const { namespace, repoDriver, computeDriver, fixture, sourceId } =
         await repositoryProvisioningFixture(context, "provisioning-saved-access");
       const validateRepositoryCredentials = required(computeDriver.validateRepositoryCredentials);
       let policyRefusal: { mock: { restore(): void } } | undefined;
@@ -426,7 +405,7 @@ export function registerRepositoryCases() {
         {
           change: "compute",
           // The Installation now selects a Compute Driver without repository credentials.
-          refuse: () => delete computeDriver.validateRepositoryCredentials,
+          refuse: () => Reflect.set(computeDriver, "validateRepositoryCredentials", undefined),
           message: COMPUTE_REPOSITORY_UNSUPPORTED,
         },
         {
@@ -454,7 +433,7 @@ export function registerRepositoryCases() {
       ]) {
         // Each case starts from an Installation that delivers the access.
         computeDriver.validateRepositoryCredentials = validateRepositoryCredentials;
-        const body = repositoryProvisioningBody(namespace.id, secrets);
+        const body = repositoryProvisioningBody(sourceId);
         const admitted = await fixture.requestChecked(
           AgentProvisioningResponse,
           "POST",
@@ -505,95 +484,105 @@ export function registerRepositoryCases() {
     },
   );
 
-  // Finding 2536 (review-3732): installation-wide repository access needs a Credential Proxy, and
-  // this Installation selects none. The request names one repository at an approved profile, so it
-  // is accepted; the worker's deploy step refuses it, and every attempt would. The job fails at once
-  // and its status names the refusal in fixed text, not "could not complete".
   test(
-    "a provisioning job whose installation-wide access needs a Credential Proxy names the refusal in its status",
+    "provisioning refuses retired installation-wide Repository access before creating resources",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      const { namespace, fixture, secrets } = await repositoryProvisioningFixture(
+      const { namespace, fixture, sourceId } = await repositoryProvisioningFixture(
         context,
         "provisioning-installation-access",
         { installationAccess: true },
       );
-      const body = repositoryProvisioningBody(namespace.id, secrets, {
-        repositoryAccess: {
-          defaultProfile: "git-write",
-          repositories: [{ repositoryRef: "installation", profile: "github-installation" }],
-        },
-      });
-      const admitted = await fixture.requestChecked(
-        AgentProvisioningResponse,
-        "POST",
-        `/namespaces/${namespace.id}/agents/provision`,
-        {
-          body,
-        },
-      );
-      assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-      const failed = await workerFailure(fixture, namespace.id, body.requestId, "installation");
-      const error = {
-        code: "PROVISIONING_REJECTED",
-        message: CREDENTIAL_PROXY_INSTALLATION_ACCESS,
+      const repositoryAccess = {
+        defaultProfile: "git-write",
+        repositories: [{ repositoryRef: "installation", profile: "github-installation" }],
       };
+      const message =
+        "Installation-wide repository access (profile github-installation) is unavailable. Select the approved repositories individually.";
+      const body = repositoryProvisioningBody(sourceId, { repositoryAccess });
+      const path = `/namespaces/${namespace.id}/agents/provision`;
+      const rejected = await fixture.request("POST", path, { body });
+      assertApiError(rejected, 409, "RESOURCE_CONFLICT");
+      assert.equal(provisioningError(rejected).message, message);
+      const queued = await fixture.pool.query(
+        "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id=$1 AND request_id=$2",
+        [namespace.id, body.requestId],
+      );
+      assert.equal(queued.rowCount, 0);
+
+      // Use the production storage port to seed work accepted by an earlier Installation.
+      // The current API refuses that plan, and PostgreSQL keeps accepted plans immutable.
+      const actorId = await fixture.administratorPrincipalId();
+      const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
+      await fixture.state.transact((unit) =>
+        unit.provisioning.create({
+          workId,
+          namespaceId: namespace.id,
+          actorId,
+          requestId: body.requestId,
+          requestFingerprint: "0".repeat(64),
+          plan: {
+            name: body.name,
+            configuration: body.configuration,
+            harnessAuth: body.harnessAuth,
+            executionMode: body.executionMode,
+            gatewayManagedMode: true,
+            repositoryAccess,
+            drivers: {
+              compute: fixture.computeDriver.id,
+              configuration: fixture.configurationDriver.id,
+              iam: "native-iam",
+            },
+          },
+        }),
+      );
+      const configurationDriver = fixture.configurationDriver;
+      const createExact = configurationDriver.createExact?.bind(configurationDriver);
+      assert.ok(createExact);
+      let configurationWrites = 0;
+      configurationDriver.createExact = (...args) => {
+        configurationWrites++;
+        return createExact(...args);
+      };
+      const failed = await workerFailure(fixture, namespace.id, body.requestId, "retired profile");
+      assert.equal(configurationWrites, 0);
+      const error = { code: "PROVISIONING_REJECTED", message };
       assert.equal(failed.status, "failed");
+      assert.equal(failed.configuration_id, null);
+      assert.equal(failed.agent_id, null);
       assert.deepEqual(failed.progress.error, error);
+      const statusPath = `${path}/${workId}`;
       const status = await fixture.requestChecked(
         AgentProvisioningStatusResponse,
         "GET",
-        admitted.data.provisioning.url,
+        statusPath,
       );
       assert.equal(status.status, 200, JSON.stringify(status.body));
       assert.deepEqual(status.data.error, error);
+      const retried = await fixture.request("POST", `${statusPath}/retry`);
+      assertApiError(retried, 409, "RESOURCE_CONFLICT");
+      assert.equal(provisioningError(retried).message, message);
+      assert.equal(
+        (await provisioningRow(fixture.pool, namespace.id, body.requestId)).status,
+        "failed",
+      );
     },
   );
 
-  // Finding 2350: a Codex network proxy setting that blocks the repository credential broker is
-  // refused at the provisioning request, and the worker and retry repeat the check for the stored
-  // record. A Sandbox Driver with its own repository path carries the broker traffic instead, so
-  // the request is accepted while one is selected; when the Installation then drops that Sandbox
-  // Driver, the stored record would send it through the blocking proxy and is refused.
   test(
-    "a stored provisioning record whose Codex proxy blocks the repository broker is refused after its Sandbox repository path goes away",
+    "provisioning with the independent Repository broker rejects a disabled Codex proxy",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      // This case ends before the worker reaches the Sandbox: only that it has a repository path
-      // matters, so every Sandbox operation fails the test.
-      const unused = () => assert.fail("this case ends before repository delivery");
-      const sandboxDriver: SandboxDriver = {
-        id: "sandbox-repository-path",
-        capability: "sandbox",
-        implementation: "test-provisioning",
-        supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-        facets: ["networking", "filesystem", "process"],
-        repositoryAccess: {
-          verifyExecution: unused,
-          retireExpired: unused,
-          routeReadiness: unused,
-          materialSettledAt: unused,
-          isRouteBlockedError: unused,
-        },
-        async provisionHarness() {
-          assert.fail("this case ends before provisioning effects");
-        },
-        async cleanup() {},
-      };
-      const { namespace, computeDriver, fixture, secrets, compose } =
-        await repositoryProvisioningFixture(context, "provisioning-sandbox-repositories", {
-          sandboxDriver,
-        });
-      const withoutSandbox = createTestKubernetesComputeDriver("provisioning-proxy-repositories", {
-        repositoryCredentials: true,
-      });
-      const { agents, models } = createHarnessConfiguration("codex", "gpt-6-astra");
-      const body = repositoryProvisioningBody(namespace.id, secrets, {
+      const { namespace, fixture, sourceId } = await repositoryProvisioningFixture(
+        context,
+        "provisioning-proxy-repositories",
+      );
+      const values = createHarnessConfiguration("codex", "gpt-6-astra");
+      const body = repositoryProvisioningBody(sourceId, {
         configuration: {
           kind: "agent",
           values: {
-            agents,
-            models,
+            ...values,
             plugins: {
               entries: {
                 codex: {
@@ -605,28 +594,20 @@ export function registerRepositoryCases() {
           },
         },
       });
-      const admitted = await fixture.requestChecked(
-        AgentProvisioningResponse,
+      const rejected = await fixture.request(
         "POST",
         `/namespaces/${namespace.id}/agents/provision`,
         {
           body,
         },
       );
-      assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-
-      // The Installation now has no Sandbox Driver: the Codex network proxy carries the broker
-      // traffic, and the stored setting blocks it.
-      computeDriver.validateRepositoryCredentials =
-        withoutSandbox.validateRepositoryCredentials.bind(withoutSandbox);
-      const switched = await compose();
-      const failed = await workerFailure(switched, namespace.id, body.requestId, "Codex proxy");
-      assert.equal(failed.status, "failed");
-      assert.equal(failed.agent_id, null, "the refusal comes before the work creates its Agent");
-      // Retry names the setting, as Agent save and the request do.
-      const retried = await switched.request("POST", `${admitted.data.provisioning.url}/retry`);
-      assertApiError(retried, 400, "INVALID_REQUEST");
-      assert.equal(provisioningError(retried).message, BROKER_PROXY_DISABLED);
+      assertApiError(rejected, 400, "INVALID_REQUEST");
+      assert.equal(provisioningError(rejected).message, BROKER_PROXY_DISABLED);
+      const queued = await fixture.pool.query(
+        "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id=$1 AND request_id=$2",
+        [namespace.id, body.requestId],
+      );
+      assert.equal(queued.rowCount, 0);
     },
   );
 }

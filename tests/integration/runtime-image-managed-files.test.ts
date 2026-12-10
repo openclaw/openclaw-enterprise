@@ -9,10 +9,11 @@ import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/san
 import {
   OPTIONAL_BOOTSTRAP_FILES,
   RETIRED_OPENCLAW_SETTINGS,
+  UTILITY_MODEL_KEYS,
 } from "../../packages/occ/src/configuration-settings.ts";
 import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
 import {
-  AGENT_WITH_NODE_ENTRYPOINT,
+  COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
   gatewayRuntimeEntrypoint,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { runDocker, waitForDockerLog } from "../helpers/runtime-image-docker.ts";
@@ -41,7 +42,7 @@ async function gatewayProcessEnvironment(containerName: string) {
     containerName,
     "node",
     "-e",
-    'const fs = require("node:fs"); for (const pid of fs.readdirSync("/proc")) { try { if (fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway")) { process.stdout.write(fs.readFileSync("/proc/" + pid + "/environ", "utf8")); break; } } catch {} }',
+    'const fs = require("node:fs"); for (const pid of fs.readdirSync("/proc")) { try { const argv = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split(String.fromCharCode(0)); if (argv[0]?.trim() === "openclaw-gateway" || (argv[1] === "/app/openclaw.mjs" && argv[2] === "gateway")) { process.stdout.write(fs.readFileSync("/proc/" + pid + "/environ", "utf8")); break; } } catch {} }',
   ]);
   assert.notEqual(stdout, "", "the native Gateway process must be running");
   return stdout.split("\0");
@@ -101,11 +102,20 @@ for (let attempt = 0; attempt < 3; attempt++) {
     assert.equal(existsSync("/home/node/workspace/AGENTS.md"), false);
     continue;
   }
-  for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md"]) {
+  for (const name of ["AGENTS.md", "SOUL.md", "USER.md"]) {
     assert.ok(readFileSync("/home/node/workspace/" + name, "utf8").length > 0);
   }
-  if (attempt === 2) assert.equal(readFileSync("/home/node/workspace/AGENTS.md", "utf8"), sentinel);
+  if (attempt === 1) {
+    assert.ok(readFileSync("/home/node/workspace/IDENTITY.md", "utf8").length > 0);
+    assert.ok(readFileSync("/home/node/workspace/BOOTSTRAP.md", "utf8").length > 0);
+  } else {
+    assert.equal(readFileSync("/home/node/workspace/AGENTS.md", "utf8"), sentinel);
+    assert.equal(readFileSync("/home/node/workspace/IDENTITY.md", "utf8"), "");
+    // Native setup treats the explicit identity as an already configured profile.
+    assert.equal(existsSync("/home/node/workspace/BOOTSTRAP.md"), false);
+  }
   writeFileSync("/home/node/workspace/AGENTS.md", sentinel);
+  writeFileSync("/home/node/workspace/IDENTITY.md", "");
 }
 // An invalid bootstrap setting fails native setup. The Harness holds instead of
 // exiting and serves the held check on its Compute status port (finding 2686).
@@ -169,7 +179,7 @@ for (let attempt = 0; attempt < 3; attempt++) {
         "node",
         "-e",
         launch,
-        AGENT_WITH_NODE_ENTRYPOINT,
+        COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
       ],
       { timeout: 120_000 * imageSmokeTimeoutMultiplier },
     );
@@ -217,7 +227,7 @@ for (let attempt = 0; attempt < 3; attempt++) {
 );
 
 test(
-  "runtime image accepts exactly the optional bootstrap files Configuration save accepts and none of the retired settings",
+  "runtime image schema matches Configuration save's optional bootstrap files, retired settings, and utilityModel",
   imageTestOptions,
   async () => {
     // Configuration save refuses skipOptionalBootstrapFiles names outside OCE's list, which
@@ -270,6 +280,43 @@ test(
       assert.ok(lastKey);
       assert.equal(properties[lastKey], undefined, `the image schema has no ${setting}`);
     }
+    const checkUtilityModelSchema = (node: unknown, label: string) => {
+      const variants = asRecord(node)?.anyOf;
+      assert.ok(Array.isArray(variants), `${label} uses anyOf`);
+      assert.equal(variants.length, 2, `${label} has string and object variants only`);
+      const stringVariant = asRecord(
+        variants.find((variant) => asRecord(variant)?.type === "string"),
+      );
+      const objectVariant = asRecord(
+        variants.find((variant) => asRecord(variant)?.type === "object"),
+      );
+      assert.ok(stringVariant, `${label} accepts a string`);
+      assert.equal(stringVariant.minLength, undefined, `${label} accepts empty string ""`);
+      assert.ok(objectVariant, `${label} accepts an object`);
+      assert.equal(objectVariant.required, undefined, `${label} accepts empty object {}`);
+      assert.equal(objectVariant.additionalProperties, false, `${label} rejects unknown keys`);
+      const objectProperties = requiredRecord(objectVariant.properties);
+      assert.deepEqual(
+        Object.keys(objectProperties).sort(),
+        [...UTILITY_MODEL_KEYS].sort(),
+        `${label} object keys match UTILITY_MODEL_KEYS`,
+      );
+      assert.equal(asRecord(objectProperties.primary)?.type, "string");
+      assert.equal(asRecord(objectProperties.primary)?.minLength, undefined);
+      assert.equal(asRecord(objectProperties.fallbacks)?.type, "array");
+      assert.equal(asRecord(asRecord(objectProperties.fallbacks)?.items)?.type, "string");
+    };
+    checkUtilityModelSchema(
+      ["agents", "defaults", "utilityModel"].reduce<unknown>(schemaProperty, schema),
+      "agents.defaults.utilityModel",
+    );
+    const entrySchema = asRecord(
+      ["agents", "entries"].reduce<unknown>(schemaProperty, schema),
+    )?.additionalProperties;
+    checkUtilityModelSchema(
+      schemaProperty(entrySchema, "utilityModel"),
+      "agents.entries.*.utilityModel",
+    );
   },
 );
 

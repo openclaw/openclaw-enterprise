@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   ComputeDriver,
   Driver,
@@ -5,13 +6,15 @@ import type {
   Namespace,
   NamespaceDeleteResult,
   NamespaceEnsureResult,
+  NamespaceLifecycleContext,
   NamespaceLifecycleHooks,
   NamespaceLifecycleParticipant,
 } from "@openclaw-enterprise/contracts";
-import { immutableCopy } from "@openclaw-enterprise/utils";
+import { immutableCopy, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { validNamespaceLifecycleHooks } from "./driver-contract.ts";
 import { InstalledDriver } from "./installed-driver.ts";
-import { DriverSelectionError } from "./errors.ts";
+import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
+import { DependencyUnavailableError, DriverSelectionError } from "./errors.ts";
 import { publicNamespaceShape, type PersistedNamespace } from "./ports/namespaces.ts";
 
 /** Composition binds a capability adapter to its exact selected registration. */
@@ -92,13 +95,18 @@ export function participantCleanupSkippedDetail(evidence: readonly NamespaceLife
 
 /** Extra state an entry point derives from the persisted Namespace record. */
 export interface NamespaceLifecycleOptions {
+  /** Commit after Compute is ready and before any participant can leave external state. */
+  readonly beforeParticipants?: (cleanupOwner?: string) => Promise<void>;
+  readonly cleanupOwner?: string;
   readonly skipParticipantCleanup?: boolean;
+  readonly onClientCleanupWarning?: (warning: ClientCleanupWarning) => void;
 }
 
 export interface NamespaceCleanupPlan {
   /** The public Namespace shape; persistence-only fields never reach a Driver. */
   readonly namespace: Readonly<Namespace>;
   readonly skipParticipantCleanup: boolean;
+  readonly cleanupOwner?: string;
 }
 
 /**
@@ -114,11 +122,58 @@ export interface NamespaceCleanupPlan {
 export function namespaceCleanupPlan(record: Readonly<PersistedNamespace>): NamespaceCleanupPlan {
   return Object.freeze({
     namespace: publicNamespaceShape(record),
+    ...(record.cleanupOwner !== undefined && { cleanupOwner: record.cleanupOwner }),
     // Only a recorded `false` skips: unknown history keeps participant cleanup, the
     // fail-closed choice the backfill makes for rows that predate the column.
     skipParticipantCleanup:
       record.participantsRan === false && record.existingNamespace === undefined,
   });
+}
+
+/** Registration order is stable. Only the fingerprint belongs in the private checkpoint. */
+async function namespaceCleanupOwner(
+  participants: readonly NamespaceLifecycleParticipant[],
+  context: NamespaceLifecycleContext,
+): Promise<string | undefined | { failure: "retryable" | "permanent"; reason?: string }> {
+  const owners: [string, string][] = [];
+  for (const { id, hooks } of participants) {
+    if (!hooks.cleanupIdentity) {
+      continue;
+    }
+    context.signal.throwIfAborted();
+    try {
+      const identity = await hooks.cleanupIdentity(context);
+      context.signal.throwIfAborted();
+      if (typeof identity === "string" && identity.trim()) {
+        owners.push([id, identity]);
+        continue;
+      }
+      if (
+        typeof identity === "object" &&
+        identity?.failure === "permanent" &&
+        typeof identity.reason === "string" &&
+        printableComputeFailureMessage(identity.reason)
+      ) {
+        return { failure: "permanent", reason: identity.reason };
+      }
+      return { failure: "permanent" };
+    } catch {
+      context.signal.throwIfAborted();
+      return { failure: "retryable" };
+    }
+  }
+  return owners.length
+    ? createHash("sha256").update(JSON.stringify(owners)).digest("hex")
+    : undefined;
+}
+
+function cleanupOwnerUnavailable(namespaceId: string): NamespaceDeleteResult {
+  return {
+    namespaceId,
+    namespaceDeleted: false,
+    failure: "retryable",
+    reason: "Retry Namespace cleanup with the recorded Driver, store and placement.",
+  };
 }
 
 type Result = NamespaceEnsureResult | NamespaceDeleteResult;
@@ -132,6 +187,7 @@ export async function reconcileNamespaceLifecycle(
   signal: AbortSignal,
   record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
   options?: NamespaceLifecycleOptions,
+  recoverClients?: (mode: "teardown" | "confirm") => Promise<ClientCleanupWarning | undefined>,
 ): Promise<Result> {
   const context = Object.freeze({ namespace: immutableCopy(namespace), signal });
   const completeKey = target === "ready" ? "namespaceReady" : "namespaceDeleted";
@@ -200,6 +256,14 @@ export async function reconcileNamespaceLifecycle(
     if (!complete(prepared)) {
       return prepared;
     }
+    const owner = await namespaceCleanupOwner(participants, context);
+    if (typeof owner === "object") {
+      return { namespaceId: namespace.id, namespaceReady: false, ...owner };
+    }
+    if (owner !== undefined && !options?.beforeParticipants) {
+      throw new DependencyUnavailableError("Namespace cleanup requires a durable owner.");
+    }
+    await options?.beforeParticipants?.(owner);
     for (const participant of participants) {
       const result = await observe(participant.id, "participant", () =>
         participant.hooks.ensureNamespace(context),
@@ -210,7 +274,24 @@ export async function reconcileNamespaceLifecycle(
     }
     return { namespaceId: namespace.id, namespaceReady: true };
   }
-  if (participants.some(({ hooks }) => hooks.deleteNamespace !== undefined)) {
+  const clientsReady = async (mode: "teardown" | "confirm") => {
+    const blocked = await recoverClients?.(mode);
+    signal.throwIfAborted();
+    if (!blocked) {
+      return true;
+    }
+    options?.onClientCleanupWarning?.(blocked);
+    if (blocked.reasonCode === "unconfirmed") {
+      return false;
+    }
+    throw new DependencyUnavailableError("Credential Client cleanup is blocked.");
+  };
+  // A saved store still needs cleanup even if its Driver is no longer selected.
+  const needsCleanup = participants.some(({ hooks }) => hooks.deleteNamespace !== undefined);
+  if (options?.cleanupOwner !== undefined && !needsCleanup) {
+    return cleanupOwnerUnavailable(namespace.id);
+  }
+  if (needsCleanup) {
     if (compute.checkNamespaceDeletion === undefined) {
       return incomplete("permanent");
     }
@@ -238,7 +319,24 @@ export async function reconcileNamespaceLifecycle(
         : options?.skipParticipantCleanup === true
           ? "never-ready"
           : undefined;
+    if (options?.cleanupOwner !== undefined) {
+      // An unclaimed Compute namespace says nothing about a previous external store.
+      if (cleanupSkip !== undefined) {
+        return cleanupOwnerUnavailable(namespace.id);
+      }
+      const owner = await namespaceCleanupOwner(participants, context);
+      if (typeof owner === "object") {
+        return { namespaceId: namespace.id, namespaceDeleted: false, ...owner };
+      }
+      if (owner !== options.cleanupOwner) {
+        return cleanupOwnerUnavailable(namespace.id);
+      }
+    }
     if (cleanupSkip !== undefined) {
+      // Skipping participants does not establish that their private store disappeared.
+      if (!(await clientsReady("confirm"))) {
+        return incomplete();
+      }
       return observe(
         compute.id,
         "compute",
@@ -246,6 +344,9 @@ export async function reconcileNamespaceLifecycle(
         cleanupSkip,
       );
     }
+  }
+  if (!(await clientsReady("teardown"))) {
+    return incomplete();
   }
   for (const participant of [...participants].reverse()) {
     const cleanup = participant.hooks.deleteNamespace;
@@ -258,6 +359,9 @@ export async function reconcileNamespaceLifecycle(
     if (!complete(result)) {
       return result;
     }
+  }
+  if (!(await clientsReady("confirm"))) {
+    return incomplete();
   }
   return observe(compute.id, "compute", () => compute.deleteNamespace(context.namespace));
 }

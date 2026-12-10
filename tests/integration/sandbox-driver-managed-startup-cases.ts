@@ -1,7 +1,8 @@
+import { stagedManagedRelease } from "../conformance/kubernetes-managed-release-cases.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { openShellWorkspaceName } from "../../apps/controller/src/backends/openshell.ts";
+import { openShellWorkspaceName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -77,20 +78,23 @@ function assertSerializedRevision(
   value: unknown,
   expected: AgentRevision,
 ): asserts value is AgentRevision {
-  assert.deepEqual(value, expected, "Serialization must retain the admitted revision");
+  assert.deepEqual(
+    value,
+    JSON.parse(JSON.stringify(expected)),
+    "Serialization must retain the admitted revision",
+  );
 }
 
 function managedSandboxInstallation() {
   const installation = buildSandboxInstallation();
   const configuration = installation.drivers.sandbox.configuration;
-  configuration.integrationMode = "service";
   configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
   return installation;
 }
 
 export function registerManagedOpenShellStartupCases(): void {
   test("managed preparation admits workspace nodes through Envoy without Sandbox network peers", async (t) => {
-    for (const harnessId of ["codex", "openclaw"]) {
+    for (const harnessId of ["codex", "openclaw"] as const) {
       await t.test(harnessId, async () => {
         const configuration = managedSandboxInstallation().drivers.sandbox.configuration;
         const client = workspaceGatewayClient();
@@ -98,12 +102,15 @@ export function registerManagedOpenShellStartupCases(): void {
           id: "openshell-sandbox",
           backend: backendFor(client),
         });
+        const staged = stagedManagedRelease(sandbox, { harnessId });
         const fixture = providerEndpointFixture({
+          credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
           sandboxDriver: sandbox,
           servicePrincipalCredentials: { mode: "disabled" },
           revisionOverrides:
             harnessId === "openclaw"
               ? {
+                  ...staged.revision,
                   harness: {
                     id: "openclaw",
                     version: "1.0.0",
@@ -112,7 +119,7 @@ export function registerManagedOpenShellStartupCases(): void {
                     configuration: {},
                   },
                 }
-              : {},
+              : staged.revision,
         });
         if (harnessId === "openclaw") {
           const native = createHarnessConfiguration("openclaw", "gpt-5");
@@ -127,7 +134,7 @@ export function registerManagedOpenShellStartupCases(): void {
         }
         // Exercise real Compute preparation and the managed Sandbox collaborator.
         // Transport fixtures prove the rendered boundary, not live packet delivery.
-        const result = await fixture.prepare();
+        const result = await fixture.prepare(fixture.revision, staged.context);
         assert.equal(result.ready, false, "the Gateway must become ready before enrollment");
         const objects: Iterable<unknown> = fixture.objects.values();
         const policies = [...objects]
@@ -174,7 +181,7 @@ export function registerManagedOpenShellStartupCases(): void {
     }
   });
 
-  test("startup selects managed OpenShell through integrationMode alone and preserves storage ownership", async (t) => {
+  test("startup selects managed OpenShell without a selector and preserves storage ownership", async (t) => {
     const configuration = managedSandboxInstallation();
     const composed = await loadInstallationFile(t, configuration);
     assert.ok(composed && composed.computeDriver instanceof KubernetesComputeDriver);
@@ -229,81 +236,41 @@ export function registerManagedOpenShellStartupCases(): void {
         ),
       );
     }
-    // Restart with the same Driver IDs but a different storage owner. Admission and
-    // lifecycle checks are real; Kubernetes must not be contacted on either mismatch.
-    const legacy = structuredClone(configuration);
-    legacy.drivers.sandbox.configuration.integrationMode = "legacy";
-    const original = await loadInstallationFile(t, legacy);
-    assert.ok(
-      original &&
-        original.computeDriver instanceof KubernetesComputeDriver &&
-        original.sandboxDriver,
-    );
-    Reflect.deleteProperty(legacy.drivers.sandbox.configuration, "integrationMode");
-    const defaultIntegration = await loadInstallationFile(t, legacy);
-    assert.ok(
-      defaultIntegration &&
-        defaultIntegration.computeDriver instanceof KubernetesComputeDriver &&
-        defaultIntegration.sandboxDriver,
-    );
-    assert.equal(defaultIntegration.sandboxDriver instanceof ManagedOpenShellSandbox, false);
-    for (const [source, changed] of [
-      [original, composed],
-      [composed, original],
-      [defaultIntegration, composed],
-      [composed, defaultIntegration],
-    ] satisfies [typeof original, typeof composed][]) {
-      assert.ok(
-        source.computeDriver instanceof KubernetesComputeDriver &&
-          changed.computeDriver instanceof KubernetesComputeDriver,
-      );
-      assert.ok(source.sandboxDriver && changed.sandboxDriver);
-      assert.equal(source.computeDriver.id, changed.computeDriver.id);
-      assert.equal(source.sandboxDriver.id, changed.sandboxDriver.id);
-      const revision = routedRevision(source.computeDriver, {
-        sandboxDriverId: source.sandboxDriver.id,
-      });
-      const admission = source.computeDriver.admitRevision(revision);
-      assert.ok(admission, "Compute must record the storage owner in its admission");
-      const { runtimeInputs, ...compute } = revision.compute;
-      const admitted: AgentRevision = {
-        ...revision,
-        compute: {
-          ...compute,
-          ...(runtimeInputs === undefined ? {} : { runtimeInputs }),
-          admission,
-        },
-      };
-      // A stored revision must retain its storage owner through serialization and retry.
-      const stored: unknown = JSON.parse(JSON.stringify(admitted));
-      assertSerializedRevision(stored, admitted);
-      let reads = 0;
-      Object.assign(changed.computeDriver, {
-        apiClients: Promise.resolve({
-          core: {
-            async listNamespace() {
-              reads += 1;
-              throw new Error("Storage mismatch reached Kubernetes");
-            },
+    const revision = routedRevision(computeDriver, { sandboxDriverId: composed.sandboxDriver.id });
+    const admission = computeDriver.admitRevision(revision);
+    assert.ok(admission, "Compute must record the storage owner in its admission");
+    const { admission: _admission, ...compute } = revision.compute;
+    const admitted: AgentRevision = { ...revision, compute: { ...compute, admission } };
+    const stored: unknown = JSON.parse(JSON.stringify(admitted));
+    assertSerializedRevision(stored, admitted);
+    assert.doesNotThrow(() => computeDriver["pluginRuntimeSnapshot"](stored));
+
+    // Legacy standalone revisions did not record the managed storage admission.
+    // The same selected Driver IDs must not let the worker act on those Sandboxes.
+    const legacy = { ...admitted, compute };
+    let reads = 0;
+    Object.assign(computeDriver, {
+      apiClients: Promise.resolve({
+        core: {
+          async listNamespace() {
+            reads += 1;
+            throw new Error("Storage mismatch reached Kubernetes");
           },
-        }),
-      });
-      for (const operation of [
-        "stopRevision",
-        "retireRevision",
-        "prepareRevision",
-        "activateRevision",
-      ] satisfies ("stopRevision" | "retireRevision" | "prepareRevision" | "activateRevision")[]) {
-        await assert.rejects(
-          changed.computeDriver[operation](stored),
-          /Harness storage mode differs from the Installation/,
-        );
-      }
-      assert.equal(reads, 0);
-      // The original Installation can still interpret the revision's launch admission.
-      const computeDriver = source.computeDriver;
-      assert.doesNotThrow(() => computeDriver["pluginRuntimeSnapshot"](stored));
+        },
+      }),
+    });
+    for (const operation of [
+      "stopRevision",
+      "retireRevision",
+      "prepareRevision",
+      "activateRevision",
+    ] as const) {
+      await assert.rejects(
+        computeDriver[operation](legacy),
+        /Harness storage mode differs from the Installation/,
+      );
     }
+    assert.equal(reads, 0);
     // These Compute restrictions depend on the actual Sandbox collaborator, not
     // an independent flag that could be omitted to bypass them.
     for (const [field, value, message] of [

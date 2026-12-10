@@ -15,7 +15,7 @@ import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 
 const origin = "https://console.oce.localhost";
@@ -100,7 +100,6 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   controller.registerDriver(iam);
   controller.selectDriver("iam", iam.id);
   const { core, driver } = useInstallationSecretDriver(controller);
-  assert.ok(driver.privateSecrets);
   const instanceId = await controller.activateTokenServiceInstance(
     "private-client-token-service",
     "private-client-store",
@@ -108,7 +107,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const owner = new OCCTokenServiceDriver(
     "private-client-token-service",
     installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     state,
   );
@@ -180,6 +179,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
     displayName: "Private client",
     issuer: manual.issuer,
     clientId: randomUUID(),
+    allowedTokenUrls: [manual.tokenUrl],
     tokenEndpointAuthMethod: "client_secret_basic" as const,
     clientSecret: inventedValue(),
   });
@@ -346,6 +346,7 @@ test(
       "delete-403",
       "delete-503",
       "delete-dropped",
+      "delete-held",
       "same-name-absent",
       "alternate-name-absent",
       "create-request-failed",
@@ -371,6 +372,11 @@ test(
             assert.ok(stored);
             stored.immutable = true;
             result.immutable = true;
+            // A finalizer can keep a refused value readable after Kubernetes accepts DELETE.
+            if (scenario === "delete-held") {
+              stored.metadata.finalizers = ["example.test/hold"];
+              result.metadata.finalizers = [...stored.metadata.finalizers];
+            }
             if (scenario === "missing-uid") {
               delete result.metadata.uid;
             }
@@ -475,6 +481,13 @@ test(
         }
         assert.equal(f.core.calls.createNamespacedSecret, 1);
         assert.equal(f.core.calls.deleteNamespacedSecret, calls);
+        if (scenario === "delete-held") {
+          assert.ok(f.core.secrets.get(key)?.metadata.deletionTimestamp);
+          f.core.secrets.delete(key); // Kubernetes completes deletion after the finalizer clears.
+          await f.due(input.clientId);
+          await f.recovered.cleanupCredentialClients();
+          assert.equal(await f.row(input.clientId), undefined);
+        }
       });
     }
   },
@@ -700,7 +713,6 @@ test(
       await f.controller.withOAuthClientSecret(client, async (value) => value === replacement),
       true,
     );
-    assert.equal(f.core.calls.deleteNamespacedSecret, 0);
     const listed = await f.inject("GET", "/credential-clients");
     assert.equal(
       listed.body.includes(input.clientSecret) ||
@@ -711,6 +723,32 @@ test(
     assert.equal((await f.inject("DELETE", "/connection-templates/" + templateId)).statusCode, 204);
     assert.equal((await f.inject("DELETE", "/credential-clients/" + client.id)).statusCode, 204);
     await f.absentFromPublic(replacement, input.clientId);
+
+    // A retired Client can lose ownership of the object at its address.
+    // Keep the cleanup record and leave the foreign value untouched.
+    const [entry] = f.core.secrets;
+    assert.ok(entry);
+    const [address, stored] = entry;
+    const annotations = stored.metadata.annotations;
+    assert.ok(annotations);
+    annotations["openclaw.dev/secret-driver-id"] = "another-driver";
+    await f.due(input.clientId);
+    await f.recovered.cleanupCredentialClients();
+    assert.equal(f.core.calls.deleteNamespacedSecret, 0);
+    assert.equal((await f.row(input.clientId))?.due, false);
+
+    // Kubernetes can accept DELETE while a finalizer keeps the value readable.
+    annotations["openclaw.dev/secret-driver-id"] = f.driver.id;
+    stored.metadata.finalizers = ["example.test/hold"];
+    await f.due(input.clientId);
+    await f.recovered.cleanupCredentialClients();
+    assert.ok(f.core.secrets.get(address)?.metadata.deletionTimestamp);
+    const retry = await f.row(input.clientId);
+    assert.equal(retry?.id, client.id);
+    assert.equal(retry?.due, false);
+
+    // Simulate the finalizer completing between cleanup attempts.
+    f.core.secrets.delete(address);
     await f.due(input.clientId);
     await f.recovered.cleanupCredentialClients();
     assert.equal(await f.row(input.clientId), undefined);

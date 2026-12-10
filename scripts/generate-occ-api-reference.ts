@@ -324,7 +324,6 @@ function schemaTable(schema: unknown, document: unknown): string {
 const permissionScopeQualifiers: Record<string, string> = {
   associated_service_account: " (when associated)",
   existing_namespace: " (when selecting an existing namespace)",
-  bound_secret: " (when bound)",
   imported_plugin_release: " (when using an imported plugin release)",
   bound_credential_source: " (when bound)",
   native_chat: " (chat access)",
@@ -477,7 +476,13 @@ function errorSchema(document: unknown, operationList: Entry[]) {
       "details",
     ),
   );
-  return detailed.find((schema) => field(schema, "$ref")) ?? detailed[0] ?? schemas[0];
+  return (
+    detailed.find(
+      (schema) => optionalField(resolveSchema(schema, document), "title") === "ErrorResponse",
+    ) ??
+    detailed[0] ??
+    schemas[0]
+  );
 }
 
 function generatedComment() {
@@ -589,9 +594,12 @@ function referencePage(document: unknown, groups: Group[], operationList: Entry[
         "object key or path parameter is refused with `400 INVALID_REQUEST`.",
         "Agent HTTP chat bodies bypass this persisted-text validation because OCC",
         "does not store their content; path parameters still use it.",
-        "A JSON body with a value more than 24 levels below its root is refused",
-        "with `400 INVALID_REQUEST` and a `TOO_DEEP` detail before it is parsed,",
-        "so that answer comes before any other body error.",
+        "The depth limit is 24 levels below the JSON body root.",
+        "Within its 448 KiB body limit, Agent create preflight skips the `configuration`",
+        "wrapper when counting depth under `/configuration/values`, so those values",
+        "can reach the same depth as in a Configuration write.",
+        "A value beyond its depth limit is refused with `400 INVALID_REQUEST` and a",
+        "`TOO_DEEP` detail before JSON parsing.",
         "Operations that take a request body list `413` and `415`. Any request whose",
         "declared body size exceeds the route's limit is refused with",
         "`413 PAYLOAD_TOO_LARGE`, and any POST, PUT, PATCH or DELETE request with a",

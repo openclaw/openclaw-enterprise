@@ -178,9 +178,11 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       const maintenanceRow = required(maintenance.rows[0], "scheduled maintenance");
       const crashedKey = maintenanceRow.idempotency_key;
       const queue = new fixture.PostgresWorkQueue(fixture.observerPool, {
+        observeAudit: (observation) => fixture.state.observeWorkAudit(observation),
         leaseDurationMs: 30_000,
         maxAttempts: 1,
         random: () => 0,
+        controlPlaneAuditEnabled: true,
       });
       const crashed = required(await queue.claim(), "claimed work");
       assert.equal(crashed.idempotencyKey, crashedKey);
@@ -218,6 +220,28 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
         attempt_count: 0,
         actor_id: crashed.actorId,
       });
+      // Rerunning recovery after the committed failure must not record a second
+      // registration for the already queued continuation.
+      await queue.recoverStale();
+      await fixture.waitForAudit();
+      const auditedSuccessor = await fixture.observerPool.query(
+        `SELECT actor_id, namespace_id, resource_kind, resource_id, outcome,
+                details->>'agentId' AS agent_id, details->>'attemptId' AS attempt_id
+         FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
+           AND details->>'workId' = $1 AND details->>'reasonCode' = 'MAINTENANCE_RECOVERY_QUEUED'`,
+        [nextRow.idempotency_key],
+      );
+      assert.deepEqual(auditedSuccessor.rows, [
+        {
+          actor_id: crashed.actorId,
+          namespace_id: candidate.namespaceId,
+          resource_kind: "agent_revision",
+          resource_id: candidate.id,
+          outcome: "success",
+          agent_id: candidate.agentId,
+          attempt_id: null,
+        },
+      ]);
       await fixture.start(compute);
       await fixture.work(
         { id: candidate.id, idempotencyKey: nextRow.idempotency_key },
@@ -293,6 +317,7 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
         ? first
         : await fixture.revision(owner, 2, { repositoryCredentials: repository.snapshot });
       const queue = new fixture.PostgresWorkQueue(fixture.observerPool, {
+        observeAudit: (observation) => fixture.state.observeWorkAudit(observation),
         leaseDurationMs: 30_000,
         maxAttempts: 1,
         random: () => 0,
@@ -330,6 +355,7 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
         [`agent_revision:${second.id}:repository_cleanup:retire:%`],
       );
       assert.equal(retirement.rowCount, 0, "recovery must not retire the active runtime");
+      await fixture.waitForAudit();
       const evidence = await fixture.observerPool.query<{ reason_code: string | null }>(
         `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events
            WHERE kind = 'mutation' AND action = 'reconcile' AND details->>'workId' = $1

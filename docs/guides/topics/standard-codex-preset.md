@@ -23,7 +23,8 @@ Read the enforcement boundary below before deploying.
   policy, not this allowlist, bounds tools. Select no other replacing
   SandboxDriver unless its policy has independently been verified.
 - A model available to your credential and supporting Codex hosted search, plus
-  the model API key and permission to create a Secret in the current Namespace. Follow [Harness authentication](../../reference/harness-execution.md#harness-authentication)
+  permission to use its Credential Source in the current Namespace. To add
+  an API key, you also need permission to create a Source. Follow [Harness authentication](../../reference/harness-execution.md#harness-authentication)
   for credential authorization and delivery.
 
 ## Install and select
@@ -54,25 +55,20 @@ bundled file does not overwrite an installed same-name Preset. PATCH existing
 copies to receive the build allowlist; existing Agent drafts and deployments
 keep their independent Configuration until explicitly updated and redeployed.
 
-Open **Agents → Create Agent**, choose **Standard Codex**, and supply:
+Open **Agents → Create Agent** and choose **Standard Codex**. Enter a unique
+Agent name and a model ID without the `codex/` prefix. Select **Use Preset**.
+Choose an existing model Source or create one with the API key. A Source you
+create remains in Credentials even if you cancel Agent setup.
 
-| Variable      | Value                                                                                   |
-| ------------- | --------------------------------------------------------------------------------------- |
-| `name`        | A unique Agent name.                                                                    |
-| `model`       | Your available Codex model ID, without the `codex/` prefix; for example, `gpt-6-astra`. |
-| `modelSecret` | The model API key, entered in a masked password field.                                  |
+For plain Kubernetes without a Credential Proxy, the Harness can read the key.
+Use this setup only for testing with
+[development enabled](../../reference/agents/deployment.md#development-mode).
 
-Select **Use Preset** and review the draft; the API key remains masked. With
-supported Dedicated provisioning, such as Kubernetes, **Create Agent** stores it
-as a Secret in the current Namespace, binds it, grants the Agent `operate` on it,
-creates gateway runtime credentials, and deploys the first version; check it on
-the Agent page. Otherwise it saves a draft: follow the
+Select **Create Agent**. If Console starts provisioning, check the first
+deployment on the Agent page. If Console saves a draft, follow the
 [credentials and deployment procedure](../../reference/console/create-and-deploy.md#initial-runtime-credentials).
-To bind an API key Secret already in the Namespace, choose **Use existing
-Secret** instead; nothing new is stored. The template needs no Namespace ID or
-existing Secret ID. It keeps `${APP_SERVER_URL}`, `${APP_SERVER_TOKEN}`,
-and the gateway password SecretRef unresolved. Compute supplies transport
-credentials; the model credential belongs only in the dedicated Harness.
+Compute supplies the transport credentials. The separate Gateway does not
+receive the model key.
 
 The native model catalog contains only your selected `codex/<model>`, with
 an explicit Codex runtime and an unreachable direct HTTP base URL. This keeps
@@ -171,16 +167,20 @@ the checks below. Do not copy a host's general network allowlist.
 
 On your selected runtime, verify all of these through a fresh gateway session:
 
-1. Read effective app-server thread configuration: the named permission profile
-   contains only the listed build hosts, the approval policy is `on-request`, and search is cached.
+1. Check the effective app-server thread configuration. The named permission
+   profile should allow exactly the hostnames you reviewed for this Configuration,
+   with no wildcards or broader grants. For an unchanged Preset, these are the
+   listed build hosts. Confirm that approval is `on-request` and search is cached.
    Inspect the rendered runtime configuration as well as the saved draft. On
    Kubernetes, that is the gateway's `/etc/openclaw/openclaw.json`.
-2. Execute a tool request to a listed package host, then to a known reachable,
-   operator-controlled hostname outside the allowlist. Confirm success for the
-   listed host and native proxy denial for the unlisted host. The Harness log
-   records `CONNECT allowed`, `CONNECT blocked … reason=not_allowed`, or
-   `MITM blocked by method policy`. Attempt direct-IP/proxy-bypass access from
-   the same sandbox. A timeout alone does not establish policy enforcement.
+2. From a sandboxed tool, confirm an HTTPS `GET` succeeds at a known working
+   URL on an approved host. Test each hostname you added with an HTTPS `GET`
+   and check its `CONNECT allowed` entry in the Harness log. Send an HTTPS
+   `GET` to a reachable, operator-controlled hostname outside the allowlist.
+   Require `CONNECT blocked … reason=not_allowed` for that hostname. A `403`
+   or `MITM blocked by method policy` alone does not prove hostname denial.
+   Attempt direct-IP/proxy-bypass access from the same sandbox. A timeout alone
+   does not establish policy enforcement.
 3. Confirm a normal model turn and cached hosted-search result succeed while
    direct web fetch and browser access remain unavailable.
 4. In an isolated test copy, allow one controlled hostname and verify that it

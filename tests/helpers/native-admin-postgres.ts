@@ -7,7 +7,6 @@ import type { IncomingHttpHeaders } from "node:http";
 import type { TestContext } from "node:test";
 import {
   AgentResponse,
-  SecretResponse,
   type ComputeDriver,
   type PermissionAction,
   type ConfigurationDriver,
@@ -42,7 +41,6 @@ import {
 import { createHarnessConfiguration, withNativeAdminGateway } from "./harness-configuration.ts";
 import { createReadyComputeDriver } from "./development.ts";
 import { selfSigned } from "./certificates.ts";
-import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import { fixtureOidcIssuer } from "./production-sign-in.mjs";
 import { temporaryDirectory } from "./temporary-directory.mjs";
 import { waitUntil } from "./wait-for.ts";
@@ -375,27 +373,14 @@ export async function createNativeAgent(
   assert.equal(configurationResponse.statusCode, 201, configurationResponse.body);
   const configuration = configurationResponse.json().data;
 
-  const secretResponse = await inject(api.app, "POST", `/namespaces/${namespace.id}/secrets`, {
-    session,
-    body: {
-      name: `Native admin harness ${randomUUID()}`,
-      value: `test-key-${randomUUID()}`,
-    },
-  });
   const fixtureResponse = createFixtureResponse(api.app.getSchemas());
-  const { data: secret } = fixtureResponse(
-    { status: secretResponse.statusCode, body: secretResponse.json<unknown>() },
-    201,
-    SecretResponse,
-    "create native admin harness Secret",
-  );
 
   const agentResponse = await inject(api.app, "POST", `/namespaces/${namespace.id}/agents`, {
     session,
     body: {
       name: `Native admin Agent ${randomUUID()}`,
       configurationId: configuration.id,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
       gatewayManagedMode: false,
     },
   });
@@ -426,11 +411,10 @@ export async function createNativeAgent(
     },
   );
   assert.equal(compatibleConfiguration.statusCode, 200, compatibleConfiguration.body);
-  await grantAgentSecretOperate(api.pool, agent, secret.ref.id);
 
   const revision = await api.controller.deployAgent(
     principal.id,
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedHarness,
   );
   await api.state.transact((unit) =>

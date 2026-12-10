@@ -7,7 +7,7 @@ import {
   type OpenShellSandboxResponse,
   type OpenShellStoredProviderProfile,
   type OpenShellWorkspaceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 
@@ -93,7 +93,12 @@ export function workspaceGatewayClient(
     async createWorkspace(name: string, labels: StringValues) {
       calls.push(["createWorkspace", name, structuredClone(labels)]);
       events.push(["gateway", "createWorkspace", name]);
-      const workspace = { name, labels: structuredClone(labels), phase: "WORKSPACE_PHASE_ACTIVE" };
+      const workspace = {
+        id: crypto.randomUUID(),
+        name,
+        labels: structuredClone(labels),
+        phase: "WORKSPACE_PHASE_ACTIVE",
+      };
       workspaces.set(name, workspace);
       return workspace;
     },

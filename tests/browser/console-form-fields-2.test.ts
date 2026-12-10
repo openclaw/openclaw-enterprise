@@ -1,7 +1,9 @@
 import {
   openAdvancedSettings,
-  openCreateSecretDialog,
+  openCreateTab,
+  enterManualModel,
   waitForCreateFormReads,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -9,7 +11,6 @@ import type { BrowserContextOptions, Locator, Page } from "playwright";
 
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { RESOURCE_CONFLICT } from "../helpers/refusal-text.mjs";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
   apiRequests,
@@ -23,11 +24,12 @@ import {
   nativeValues,
   newPage,
   nonAuthWriteRequests,
-  selectSecret,
-  shippedPreset,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
-import { routeInstallationWithoutProvisioning } from "./console-agents-test-support.ts";
+import {
+  createModelConsoleAppFixture,
+  routeInstallationWithoutProvisioning,
+} from "./console-agents-test-support.ts";
 
 // The forms #2907 left on the browser's check (finding 1979): Plugin selections, the
 // authentication source form and the workspace file editor. Each now checks its fields itself
@@ -37,8 +39,6 @@ import { routeInstallationWithoutProvisioning } from "./console-agents-test-supp
 // picker passes, so no supported state reaches its check.
 
 const browser = fileBrowser();
-
-const defaultCodexPreset = await shippedPreset("default-codex");
 
 // The control's error as a reader meets it: under the control, inside its field, in the danger
 // colour, linked to the control, which has focus.
@@ -81,11 +81,16 @@ async function assertShownError(control: Locator, text: string) {
 const PLUGIN_JSON_ERROR = "Enter a valid Plugin selections JSON object.";
 
 async function openPluginJson(page: Page) {
+  // Create Agent keeps the plugin fields on the Plugins tab; an Agent page needs no such step.
+  await page.locator("#agent-plugins").waitFor({ state: "attached" });
+  if (await page.locator("#create-tab-plugins").count()) {
+    await openCreateTab(page, "plugins");
+  }
   await page.locator("summary", { hasText: "Plugin selections JSON" }).first().click();
   return page.getByLabel("Plugin selections JSON", { exact: true });
 }
 
-test("the authentication source form shows a missing Secret under its field", async (t) => {
+test("the authentication source form shows a missing Credential Source under its field", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Auth fields");
   const agent = await fixture.createAgent(namespace.id, "Auth Fields", nativeValues("af"), {
     harnessAuth: null,
@@ -100,12 +105,12 @@ test("the authentication source form shows a missing Secret under its field", as
   await save.click();
   assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
   await assertShownError(
-    page.getByLabel("API key Secret", { exact: true }),
-    "API key Secret is required.",
+    page.getByLabel("Model credential", { exact: true }),
+    "Model credential is required.",
   );
-  // A source without a Secret field drops the error with the field.
+  // Runtime authentication removes the model credential field and its error.
   await method.selectOption("runtime");
-  assert.equal(await page.locator("#harness-auth-secret-error:not([hidden])").count(), 0);
+  assert.equal(await page.locator("#harness-auth-existing-source-error:not([hidden])").count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
@@ -249,33 +254,6 @@ test("the workspace file editor drops an oversized file's error when Reload find
 
 // Choosing an issued ChatGPT service account without picking one is the console's check too: the
 // error under the account list, which takes focus, not only the grey status line (finding 1997).
-test("the authentication source form shows a missing service account under its field", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Account fields");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Account Fields",
-    nativeValues("acf", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: null },
-  );
-  const { page } = await newPage(t, fixture, { browser });
-  const invalidEvents = await countInvalidEvents(page);
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByLabel("Authentication source", { exact: true }).selectOption("service_account");
-  // The list is enabled once the Namespace's accounts are read; it has none.
-  await page
-    .getByText("No issued ChatGPT accounts available in this Namespace.", { exact: true })
-    .waitFor();
-  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
-  assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-  await assertShownError(
-    page.getByLabel("Issued ChatGPT service account", { exact: true }),
-    "Issued ChatGPT service account is required.",
-  );
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-});
-
-// Plugin selections on a draft Agent's Plugins tab: one console, an Agent for each case.
 test("Plugin selections JSON", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Plugin fields");
   let agents = 0;
@@ -380,33 +358,23 @@ test("Plugin selections JSON", async (t) => {
   }
 });
 
-// Create Agent and its inline Create Secret dialog check what the API would refuse before any
-// write, naming the field and the rule (findings 2339-2341). The API stays the authority.
+// Create Agent checks supported fields before any write; the API remains authoritative.
 test("Create Agent refuses what the API would refuse before any write", async (t) => {
-  const fixture = await createConsoleAppFixture(t, { defaultPresets: [defaultCodexPreset] });
+  const fixture = await createModelConsoleAppFixture(t);
   await fixture.bootstrap();
   const NAME_RULE = "Remove tabs, line breaks and other control characters from the name.";
-  // The form lists the Namespace's Secrets when it opens, so a Secret to choose exists first.
-  const createForm = async (t: TestContext, label: string, secretName?: string) => {
+  // Complete the model credential fields before checking another field.
+  const createForm = async (t: TestContext, label: string, credentialName?: string) => {
     const namespace = await fixture.createNamespace(label, { ready: true });
-    const secret = secretName
-      ? await fixture.createSecret(namespace.id, secretName, `${label} value`)
-      : null;
     const { page } = await newPage(t, fixture, { browser });
     const invalidEvents = await countInvalidEvents(page);
     await routeInstallationWithoutProvisioning(page, fixture);
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start with default Preset" }).click();
+    await useDefaultPreset(page);
     await waitForCreateFormReads(page);
-    if (secret) {
-      // A complete form apart from the field under test, so that field is the first to fix.
-      await selectSecret(page, "API key Secret", secret);
-      const model = page.getByLabel("Model ID", { exact: true });
-      if (!(await model.isVisible())) {
-        await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
-      }
-      await model.fill("gpt-4.1");
+    if (credentialName) {
+      await enterManualModel(page, `${credentialName} value`);
     }
     return { page, invalidEvents, requests };
   };
@@ -501,15 +469,18 @@ test("Create Agent refuses what the API would refuse before any write", async (t
       const malformedConfiguration = "{,}";
       const configurationMessage = "Invalid JSON at line 1, column 2. Enter a valid JSON object.";
       const malformedPlugins = '{“sample":{}}';
+      await openCreateTab(page, "plugins");
       await plugins.fill(malformedPlugins);
       await waitForEnabled(create);
       await create.press("Enter");
       assert.equal((await shownError(plugins))?.focused, true);
 
+      await openCreateTab(page, "basics");
       await name.fill("");
       await create.press("Enter");
       await assertShownError(name, "Agent name is required.");
       await name.fill("Plugin JSON order");
+      await openCreateTab(page, "configuration");
       await configuration.fill(malformedConfiguration);
       await create.press("Enter");
       await assertShownError(configuration, configurationMessage);
@@ -521,6 +492,7 @@ test("Create Agent refuses what the API would refuse before any write", async (t
       assert.equal((await shownError(plugins))?.focused, true);
       const harness = page.getByLabel("Harness", { exact: true });
       assert.equal(await harness.inputValue(), "codex");
+      await openCreateTab(page, "basics");
       await harness.selectOption("openclaw");
       assert.equal(await plugins.inputValue(), "{}");
       assert.equal(await shownError(plugins), null);
@@ -530,6 +502,7 @@ test("Create Agent refuses what the API would refuse before any write", async (t
         false,
       );
       // Keep the replacement untouched and make only Configuration invalid before Create.
+      await openCreateTab(page, "configuration");
       await configuration.fill(malformedConfiguration);
       await waitForEnabled(create);
       await create.press("Enter");
@@ -539,8 +512,7 @@ test("Create Agent refuses what the API would refuse before any write", async (t
     },
   );
 
-  // Finding 2340: a control character in the Agent name was sent, and in the existing-Secret
-  // flow the Configuration was saved before the API refused the name.
+  // A refused Agent name must not save the Configuration or enroll a Source.
   await t.test("the Agent name follows the API's Name rule", async (t) => {
     const { page, invalidEvents, requests } = await createForm(t, "Agent name rule", "Name key");
     const name = page.getByLabel("Agent name", { exact: true });
@@ -555,14 +527,14 @@ test("Create Agent refuses what the API would refuse before any write", async (t
   });
 
   // Finding 2341: an oversized or NUL workspace file was refused by the API with a message that
-  // named no file, inside the collapsed Advanced settings.
+  // named no file, inside a section the reader could not see.
   await t.test("initial workspace files follow the Workspace tab's rule", async (t) => {
     const { page, invalidEvents, requests } = await createForm(t, "Workspace rule", "Files key");
     await page.getByLabel("Agent name", { exact: true }).fill("Workspace rule");
-    await openAdvancedSettings(page);
+    await openCreateTab(page, "workspace");
     const agents = page.getByLabel("AGENTS.md", { exact: true });
     const create = page.getByRole("button", { name: "Create Agent", exact: true });
-    const advanced = page.locator(".launch-advanced");
+    const workspaceTab = page.locator("#create-tab-workspace");
     const tooLarge = "Use at most 16 KiB (16,384 UTF-8 bytes) in AGENTS.md.";
     for (const [content, error] of [
       ["a".repeat(16_385), tooLarge],
@@ -570,81 +542,62 @@ test("Create Agent refuses what the API would refuse before any write", async (t
       ["x\0y", "Use valid Unicode without NUL characters in AGENTS.md."],
     ] as const) {
       await agents.fill(content);
-      // Advanced settings closes, so the check must open it to show the file.
-      await advanced.locator("> summary").click();
+      // Another tab shows, so the check must select the Workspace files tab to show the file.
+      await openCreateTab(page, "basics");
       await create.click();
       assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-      assert.equal(await advanced.evaluate((node) => (node as HTMLDetailsElement).open), true);
+      assert.equal(await workspaceTab.getAttribute("aria-selected"), "true");
+      assert.equal(await page.locator("#create-panel-basics").isVisible(), false);
       await assertShownError(agents, error);
     }
     assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
   });
 
-  // Finding 2339: the dialog checked only that its fields were filled, and its password input
-  // dropped a pasted value's line breaks.
-  await t.test("the inline Create Secret dialog follows the API's Secret rules", async (t) => {
-    const { page, invalidEvents, requests } = await createForm(t, "Secret dialog rules");
-    // The suggested Name carries the Agent name and arrives without an input event: the submit
-    // checks it too.
-    await page.getByLabel("Agent name", { exact: true }).fill("Support\tbot");
-    await openCreateSecretDialog(page, "API key Secret");
-    const dialog = page.getByRole("dialog", { name: "Create model credential Secret" });
-    const name = dialog.getByLabel("Name", { exact: true });
-    const value = dialog.getByLabel("Value", { exact: true });
-    const submit = dialog.getByRole("button", { name: "Create Secret", exact: true });
-    // The value help says in plain words what is kept, short enough for the phone sheet
-    // (finding 2388).
-    assert.match(
-      await dialog.locator(".secret-value-field").innerText(),
-      /The value is never read back\. Spaces kept; line breaks normalized\./,
-    );
-    assert.equal(await name.inputValue(), "Support\tbot model credential");
-    await value.fill("token");
-    await submit.click();
+  // The Gateway channel proxy is on the Channels tab, outside the form. A URL the form refuses
+  // must select that tab, or the field to correct stays hidden and takes no focus.
+  await t.test("a refused Network proxy URL selects the Channels tab", async (t) => {
+    const { page, requests } = await createForm(t, "Proxy rule", "Proxy key");
+    await page.getByLabel("Agent name", { exact: true }).fill("Proxy rule");
+    await openCreateTab(page, "channels");
+    const proxy = page.getByLabel("Network proxy URL", { exact: true });
+    await proxy.fill("http://proxy.example/path");
+    await openCreateTab(page, "basics");
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await page
+      .getByText("Use an HTTP or HTTPS proxy endpoint without credentials or a path.", {
+        exact: true,
+      })
+      .waitFor();
+    assert.equal(await page.locator("#create-tab-channels").getAttribute("aria-selected"), "true");
+    assert.equal(await hasFocus(proxy), true, "the field to correct takes focus");
+    assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
+  });
+
+  // Direct API credentials are on Basics. A row the form refuses must select that tab from
+  // another one, or the row to correct stays hidden and takes no focus.
+  await t.test("an unfinished Direct API credential selects the Basics tab", async (t) => {
+    const { page, requests } = await createForm(t, "Direct rule", "Direct key");
+    await page.getByLabel("Agent name", { exact: true }).fill("Direct rule");
+    await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+    await openCreateTab(page, "workspace");
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await page.getByText("Choose a Credential Source.", { exact: true }).waitFor();
+    assert.equal(await page.locator("#create-tab-basics").getAttribute("aria-selected"), "true");
+    const source = page
+      .locator("section.direct-credentials-section")
+      .getByLabel("Credential Source", { exact: true });
+    assert.equal(await hasFocus(source), true, "the row to correct takes focus");
+    assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
+  });
+
+  await t.test("a new model credential is required before any Source is enrolled", async (t) => {
+    const { page, invalidEvents, requests } = await createForm(t, "Model credential rule");
+    await page.getByLabel("Agent name", { exact: true }).fill("Model credential rule");
+    await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+    const value = page.getByLabel("API key", { exact: true });
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
     assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-    await assertShownError(name, NAME_RULE);
-    // An edited Name is checked too.
-    await name.fill("model\tkey");
-    await submit.click();
-    assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-    await assertShownError(name, NAME_RULE);
-    // Show value unmasks the value and says so; pressing it again masks it.
-    const reveal = dialog.getByRole("button", { name: "Show value", exact: true });
-    await reveal.click();
-    const hide = dialog.getByRole("button", { name: "Hide value", exact: true });
-    assert.equal(await hide.getAttribute("aria-pressed"), "true");
-    assert.equal(
-      await value.evaluate((node) => node.classList.contains("secret-value--masked")),
-      false,
-    );
-    await hide.click();
-    assert.equal(await reveal.getAttribute("aria-pressed"), "false");
-    assert.equal(
-      await value.evaluate((node) => node.classList.contains("secret-value--masked")),
-      true,
-    );
-    await name.fill("Model key");
-    for (const [content, rule] of [
-      ["to\0ken", "Use valid UTF-8 without NUL characters."],
-      ["\u00e9".repeat(32_769), "Use at most 65,536 UTF-8 bytes."],
-    ] as const) {
-      await value.fill(content);
-      await submit.click();
-      assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-      await assertShownError(value, rule);
-    }
-    assert.deepEqual(nonAuthWriteRequests(requests), [], "no Secret is created");
-    // A multiline credential is sent exactly as entered.
-    const multiline = "-----BEGIN KEY-----\nline two\n  indented\n-----END KEY-----";
-    await value.fill(multiline);
-    await submit.click();
-    await dialog.waitFor({ state: "hidden" });
-    const created = nonAuthWriteRequests(requests).filter((request) =>
-      request.path.endsWith("/secrets"),
-    );
-    assert.deepEqual(
-      created.map((request) => request.body),
-      [{ name: "Model key", value: multiline }],
-    );
+    await assertShownError(value, "API key is required.");
+    assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
   });
 });
