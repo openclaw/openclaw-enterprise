@@ -34,10 +34,25 @@ func (r *runner) checkChannelEgressProfile(profile Profile) error {
 	return nil
 }
 
+func (r *runner) readDevelopmentChartValues(ctx context.Context, state *developmentState) ([]byte, error) {
+	chart, err := r.prepareDevelopmentChart(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	if !chart.remote {
+		return os.ReadFile(filepath.Join(r.opts.Repository, localDevelopmentChartRef, "values.yaml"))
+	}
+	args := []string{"show", "values", chart.ref}
+	if chart.version != "" {
+		args = append(args, "--version", chart.version)
+	}
+	return r.output(ctx, "helm", args...)
+}
+
 // Read the chart's normal channel defaults and use the same settings in the
 // external Installation. Discovery belongs to local setup, not the worker.
 func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *developmentState) (map[string]any, error) {
-	data, err := os.ReadFile(filepath.Join(r.opts.Repository, "deploy/helm/openclaw-enterprise/values.yaml"))
+	data, err := r.readDevelopmentChartValues(ctx, state)
 	if err != nil {
 		return nil, err
 	}

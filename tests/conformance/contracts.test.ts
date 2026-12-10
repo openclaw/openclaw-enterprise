@@ -26,7 +26,6 @@ import {
   freezeAgentRevision,
   validPluginRevisionState,
   isDriverCapability,
-  isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
   isResourceKind,
   isSandboxFacet,
@@ -35,11 +34,11 @@ import {
   ConfigurationValidationError,
   ConnectionTemplateValidationError,
   sandboxNetworkGrantsWithinCeiling,
+  createSandboxNetworkGrantChecker,
   validateSandboxNetworkGrants,
   type AgentRevision,
   type PluginApprovalMode,
   type PluginReviewer,
-  type SecretReference,
   type ServiceAccountReference,
   type SandboxNetworkGrant,
 } from "../../packages/contracts/src/index.ts";
@@ -128,6 +127,11 @@ test("Static Templates canonicalize and version every approved HTTP destination"
   );
   assert.throws(
     () => normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "post" }]),
+    ConnectionTemplateValidationError,
+  );
+  // The database refuses "{" in a destination path, so the field check must refuse it first.
+  assert.throws(
+    () => normalizeStaticKeyDestinations([{ ...destinations[0]!, path: "/v1/items/{number}" }]),
     ConnectionTemplateValidationError,
   );
   assert.equal(
@@ -273,6 +277,7 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     [{ host: "api.example.org", path: "/v1/items;all", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1//items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/*/items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/items/{number}", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%2f/items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%ZZ", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%C3%28", methods: ["GET"] }],
@@ -472,6 +477,35 @@ test("network delegation covers every requested host label and port without broa
     ),
     false,
   );
+  // Exact-host and wildcard grants can jointly cover a range; indexing must retain that union.
+  assert.equal(
+    sandboxNetworkGrantsWithinCeiling([grant], [{ ...ceiling[0], host: grant.host }, ceiling[1]]),
+    true,
+  );
+  // Fragmented shared-host coverage must retain gaps and exact/wildcard union semantics.
+  const fragmented = Array.from({ length: 16_384 }, (_, index) => ({
+    ...grant,
+    id: `fragment-${index}`,
+    host: index % 2 === 0 ? grant.host : "*.example.org",
+    ports: [{ from: index * 3 + 1, to: index * 3 + 1 }],
+  }));
+  const fragmentedChecker = createSandboxNetworkGrantChecker(fragmented);
+  for (const entry of fragmented) {
+    assert.equal(fragmentedChecker({ ...entry, host: grant.host }), true);
+    assert.equal(
+      fragmentedChecker({
+        ...entry,
+        host: grant.host,
+        ports: [{ from: entry.ports[0]!.from + 1, to: entry.ports[0]!.from + 1 }],
+      }),
+      false,
+    );
+  }
+  const mutableCeiling = structuredClone(ceiling);
+  const admits = createSandboxNetworkGrantChecker(mutableCeiling);
+  mutableCeiling[0].ports[0]!.to = 443;
+  assert.equal(admits(grant), true, "compiled admission retains its ceiling snapshot");
+  assert.equal(sandboxNetworkGrantsWithinCeiling([grant], mutableCeiling), false);
   assert.equal(sandboxNetworkGrantsWithinCeiling([grant], []), false);
   // Coverage needs a port: an empty or reversed range never proves containment.
   for (const ports of [[], [{ from: 445, to: 443 }], [{ from: 65535, to: 1 }]]) {
@@ -488,7 +522,7 @@ test("network delegation covers every requested host label and port without broa
       [{ ...grant, host: "api..example.org" }],
       "/additions/0/host",
       "INVALID_VALUE",
-      "Use a valid DNS host or single-label wildcard.",
+      "Use a valid DNS hostname pattern supported by the selected Sandbox Driver.",
     ],
     [
       [{ ...grant, ports: [{ from: 445, to: 443 }] }],
@@ -660,7 +694,6 @@ test("the singleton platform resource model keeps Namespace ownership explicit",
     "configuration",
     "preset",
     "service_account",
-    "secret",
     "agent",
     "agent_revision",
     "credential_source",
@@ -671,7 +704,16 @@ test("the singleton platform resource model keeps Namespace ownership explicit",
   for (const kind of RESOURCE_KINDS) {
     assert.equal(isResourceKind(kind), true);
   }
-  for (const unsupported of ["provider", "driver", "plugin", "gateway", "claw", "", undefined]) {
+  for (const unsupported of [
+    "secret",
+    "provider",
+    "driver",
+    "plugin",
+    "gateway",
+    "claw",
+    "",
+    undefined,
+  ]) {
     assert.equal(isResourceKind(unsupported), false);
   }
 });
@@ -695,6 +737,7 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
     id: "revision-a-1",
     namespaceId: "namespace-a",
     agentId: "agent-a",
+    development: true,
     revision: 1,
     executionAdmission: { version: 2, mode: "unprotected" },
     backendId: "chatgpt",
@@ -887,6 +930,7 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     id: `rev_${randomUUID()}`,
     namespaceId,
     agentId: `agt_${randomUUID()}`,
+    development: true,
     revision: 1,
     executionAdmission: { version: 8, mode: "standalone" },
     backendId: null,
@@ -952,33 +996,22 @@ test("only a codex_pat Harness binding names a ServiceAccount source, and only e
     kind: "secret",
     namespaceId,
     id: `sec_${randomUUID()}`,
-  } satisfies SecretReference;
+  };
   const managed = { method: "codex_pat", source: account } as const;
   assert.deepEqual(normalizeHarnessAuthBinding(managed), managed);
   assert.equal(isServiceAccountHarnessAuth(managed), true);
-  assert.equal(isSecretHarnessAuth(managed), false);
-  for (const binding of [
-    { method: "api_key", source: secret },
-    { method: "codex_pat", source: secret },
-  ] as const) {
-    const { method } = binding;
-    assert.deepEqual(normalizeHarnessAuthBinding(binding), binding);
-    assert.equal(isSecretHarnessAuth(binding), true, method);
-    assert.equal(isServiceAccountHarnessAuth(binding), false, method);
-  }
-  // The predicates read the method and the source kind together.
   for (const method of ["api_key", "oauth"] as const) {
     const binding = { method, source: account };
     // @ts-expect-error Exercise the predicate on an unsupported JavaScript input.
     assert.equal(isServiceAccountHarnessAuth(binding), false, method);
-    // @ts-expect-error Exercise the predicate on an unsupported JavaScript input.
-    assert.equal(isSecretHarnessAuth(binding), false, method);
   }
   for (const invalid of [
     // A managed account authenticates only through the Codex PAT login.
     { method: "api_key", source: account },
     { method: "oauth", source: account },
-    // Browser OAuth now binds a Gateway credential source, never a Secret.
+    // Only a Credential Source can supply a model key or token.
+    { method: "api_key", source: secret },
+    { method: "codex_pat", source: secret },
     { method: "oauth", source: secret },
     // The retired managed-account shape.
     { method: "chatgpt_service_account", serviceAccountId: account.id },

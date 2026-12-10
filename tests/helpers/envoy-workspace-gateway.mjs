@@ -83,7 +83,7 @@ export async function createEnvoyWorkspaceGatewayPlan(
   const apiKeySecretName = `oce-gateway-api-key-${hash(platformNamespace)}`;
 
   await applyGatewayApiKeySecret(helpers, platformNamespace, apiKeySecretName, apiKey);
-  await ensureCertificateAuthority(platformNamespace, helpers);
+  const caPem = await ensureCertificateAuthority(platformNamespace, helpers);
   const previewDomain = `preview-${hash(platformNamespace)}.${envoyNamespace}.svc.cluster.local`;
   const publicRouting = sandboxPreview
     ? {
@@ -174,6 +174,7 @@ export async function createEnvoyWorkspaceGatewayPlan(
       "app.kubernetes.io/component": "api",
     },
     caSecretName,
+    caPem,
     tlsSecretName,
     routing,
     nativeOptions: {
@@ -502,7 +503,7 @@ async function ensureCertificateAuthority(namespace, { applyManifest, waitFor, r
     readFile(caCertPath, "utf8"),
     readFile(caKeyPath, "utf8"),
   ]);
-  new X509Certificate(certificate);
+  const ca = new X509Certificate(certificate);
   await applyManifest(
     `apiVersion: v1
 kind: Secret
@@ -543,6 +544,8 @@ spec:
       ? issuer
       : undefined;
   });
+  // Expose only the public signing certificate, never the key or an entire host trust bundle.
+  return ca.toString();
 }
 
 async function ensureGatewayClass({ applyManifest, waitFor, resource }, gatewayClassName) {

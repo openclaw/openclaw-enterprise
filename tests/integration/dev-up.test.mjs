@@ -117,6 +117,7 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
     mode: "development",
     environment: { OCC_CONFIG_PATH: installationPath },
   });
+  assert.equal(installation.occ.development, undefined);
   assert.equal(installation.presets.includeDefaults, true);
   assert.deepEqual(
     Object.fromEntries(
@@ -235,26 +236,30 @@ for (const controlPlane of ["compose", "kubernetes"]) {
   }
 }
 
-test("Compose Kubernetes startup rejects missing Node before creating resources", async (t) => {
-  const fixture = await createFixture(t);
-  await prepareLifecycleCommands(fixture);
-  // Invoke the compiled CLI directly: a host may have the CLI and container
-  // tools installed without the Node runtime required by sandbox preparation.
-  const result = await runCommand(fixture.cli, ["dev", "up"], {
-    cwd: fixture.fixtureRepository,
-    env: {
-      ...fixture.env,
-      PATH: join(fixture.directory, "bin"),
-      OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
-      OCC_DEVELOPMENT_CONTROL_PLANE: "compose",
-      OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+test("Compose Kubernetes startup with Sandbox Driver none succeeds without Node on PATH", async (t) => {
+  const fixture = await kubernetesFixture(t);
+  await fixture.writeBrowserTlsDirectory();
+  // Invoke the compiled CLI directly with PATH restricted to the fake engine and
+  // cluster tools (no host node binary).
+  const result = await runCommand(
+    fixture.cli,
+    ["dev", "up", "--", "--env-file", fixture.emptyEnv],
+    {
+      cwd: fixture.fixtureRepository,
+      env: {
+        ...fixture.env,
+        PATH: join(fixture.directory, "bin"),
+        OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
+        OCC_DEVELOPMENT_CONTROL_PLANE: "compose",
+        OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+      },
+      timeout: 30_000,
     },
-    timeout: 30_000,
-  });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /node is required on PATH/);
-  assert.deepEqual(await readJsonLines(fixture.env.SAFETY_LOG), []);
-  await assert.rejects(stat(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY), { code: "ENOENT" });
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /node is required on PATH/);
+  const cleaned = await runDevDown(fixture.env);
+  assert.equal(cleaned.status, 0, cleaned.stderr);
 });
 
 test("Kubernetes dev-up forwards an explicit K3s image and startup timeout to k3d", async (t) => {
