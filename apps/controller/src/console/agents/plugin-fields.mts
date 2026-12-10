@@ -7,6 +7,7 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
+  PluginDiscoveryDecision,
   PluginPolicyCapabilities,
   PluginReviewer,
   SavedAgentPluginCredentialSlot,
@@ -82,6 +83,7 @@ export interface PluginFieldsOptions {
   catalog?: PluginFieldCatalog | null;
   capabilities?:
     | (NonNullable<InstallationCapabilities["pluginCatalogs"]>[number]["pluginPolicies"] & {
+        catalog?: PluginDiscoveryDecision["catalog"] | undefined;
         credentialSlots?: readonly (AgentPluginCredentialSlot | SavedAgentPluginCredentialSlot)[];
       })
     | null;
@@ -571,7 +573,10 @@ export function createPluginFields({
     if (
       value &&
       catalog?.access !== "checking" &&
-      !(catalog?.canLoad && capabilities?.driver?.implementation === "occ/openclaw-plugin")
+      !(
+        catalog?.canLoad &&
+        (capabilities?.catalog === "combined" || capabilities?.catalog === "namespace")
+      )
     ) {
       onCancelDiscovery?.();
     }
@@ -1826,8 +1831,6 @@ export function createPluginFields({
           }
         }
       }
-      const codex =
-        catalog?.namespacePlugins || capabilities?.driver?.implementation === "occ/codex-plugin";
       // Configured can open before discovery finishes or after a catalog refusal.
       const enablementOnly =
         (entry.id.startsWith("occ-import:") && !hasManagedTools) ||
@@ -2013,12 +2016,12 @@ export function createPluginFields({
           }),
         );
         // A raw JSON edit can change the draft while the saved Agent's catalog stays open.
-        const mixedCodexSelection =
-          codex &&
+        const mixedCatalogs =
+          (capabilities?.catalog === "default" || capabilities?.catalog === "namespace") &&
           Object.keys(values).some(
             (id) => id.startsWith("occ-import:") !== entry.id.startsWith("occ-import:"),
           );
-        if (mixedCodexSelection) {
+        if (mixedCatalogs) {
           details.append(
             element(
               "p",
@@ -2028,7 +2031,7 @@ export function createPluginFields({
           );
         }
         add.dataset.policyUnsupported = String(
-          mixedCodexSelection ||
+          mixedCatalogs ||
             !capabilities ||
             entry.available === false ||
             (entry.remoteId &&

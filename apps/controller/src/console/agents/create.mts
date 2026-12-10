@@ -57,6 +57,7 @@ import {
   modelCredentialPolicy,
   harnessAuthDescription,
   modelSourceProvider,
+  type CodexHostedCredential,
   type ModelDeliveryCapabilities,
 } from "./harness-auth.mjs";
 import {
@@ -130,6 +131,7 @@ import {
   rejectionMessage,
 } from "./list.mjs";
 
+type PluginCatalog = NonNullable<InstallationCapabilities["pluginCatalogs"]>[number];
 type ApplyPreset = Parameters<typeof createPresetFields>[1];
 type PresetOptions = Partial<Parameters<ApplyPreset>[1]>;
 type Permissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
@@ -1891,49 +1893,53 @@ function renderAgentForm(
   let presetModelSourceState: "idle" | "loading" | "loaded" | "failed" = "idle";
   let presetModelSourceSummary: CredentialSourceSummary | undefined;
   let savedCredentialSourceSummary: CredentialSourceSummary | undefined;
-  let pluginCatalog: NonNullable<InstallationCapabilities["pluginCatalogs"]>[number] | undefined;
+  let pluginCatalog: PluginCatalog | undefined;
   const checkingPresetModelSource = () =>
     Boolean(presetModelSource) &&
     harness.value === "codex" &&
     mode.value === "dedicated" &&
     (presetModelSourceState === "loading" ||
       (presetModelSourceState === "idle" && capabilitiesPending));
-  function effectiveCodexLogin() {
-    if (harness.value !== "codex") {
+  function selectedModelSummary() {
+    if (presetModelSource) {
+      return presetModelSourceSummary;
+    }
+    return savedCredentialSource ? savedCredentialSourceSummary : modelSourcePicker.summary;
+  }
+  function effectiveCodexLogin(): CodexHostedCredential | undefined {
+    if (harness.value !== "codex" || checkingPresetModelSource()) {
       return undefined;
     }
-    const delivery = installationCapabilities?.dedicatedModelDelivery;
-    if (presetModelSource) {
-      if (checkingPresetModelSource()) {
-        return "checking" as const;
-      }
-      return presetModelSourceSummary
-        ? classifyCodexModelSource(presetModelSourceSummary, delivery)
-        : undefined;
-    }
     if (binding?.method === "codex_pat") {
-      return "codex_account" as const;
+      return "codex_account";
     }
-    const selectedSummary =
-      savedCredentialSource !== undefined
-        ? savedCredentialSourceSummary
-        : modelSourcePicker.summary;
-    if (selectedSummary) {
-      return classifyCodexModelSource(selectedSummary, delivery);
+    const summary = selectedModelSummary();
+    if (summary) {
+      return classifyCodexModelSource(summary, installationCapabilities?.dedicatedModelDelivery);
     }
-    if (authMethod.value === "api_key") {
-      return "api_key" as const;
+    if (presetModelSource) {
+      return undefined;
     }
-    if (authMethod.value === "codex_pat" || authMethod.value === "device_login") {
-      return "codex_account" as const;
+    if (usesCodexLogin()) {
+      return "codex_account";
     }
-    return undefined;
+    return authMethod.value === "api_key" ? "api_key" : undefined;
   }
-  const apiKeyCodex = () => effectiveCodexLogin() === "api_key";
+  function incompatibleLogin(catalog: PluginCatalog | undefined) {
+    const login = effectiveCodexLogin();
+    return login && catalog?.pluginDiscovery?.incompatibleLogins?.includes(login);
+  }
   function catalogForDraft() {
-    const catalogs = installationCapabilities?.pluginCatalogs;
-    const native = catalogs?.find(({ harnessId }) => harnessId === harness.value);
-    if (harness.value !== "codex" || mode.value !== "dedicated") {
+    const catalogs = installationCapabilities?.pluginCatalogs?.filter(
+      ({ harnessId }) => harnessId === harness.value,
+    );
+    const namespace = catalogs?.find(
+      ({ pluginDiscovery }) => pluginDiscovery?.catalog === "namespace",
+    );
+    const native = catalogs?.find(
+      ({ pluginDiscovery }) => pluginDiscovery?.catalog !== "namespace",
+    );
+    if (mode.value !== "dedicated" || native?.pluginDiscovery?.catalog === "combined") {
       return native;
     }
     // Preserve the catalog that owns existing selections, including disabled ones.
@@ -1942,27 +1948,15 @@ function renderAgentForm(
       return pluginCatalog;
     }
     const ids = Object.keys(draft.value);
-    const imported = ids.some((id) => id.startsWith("occ-import:"));
-    if (ids.some((id) => !id.startsWith("occ-import:"))) {
-      return imported ? undefined : native;
+    if (ids.length) {
+      const imported = ids.filter((id) => id.startsWith("occ-import:")).length;
+      return !imported ? native : imported === ids.length ? namespace : undefined;
     }
-    if (!imported && !apiKeyCodex() && native?.pluginDiscovery) {
-      return native;
-    }
-    const namespace = catalogs?.find(
-      ({ pluginPolicies }) => pluginPolicies.driver.implementation === "occ/openclaw-plugin",
-    );
-    return namespace ?? (imported ? undefined : native);
+    return native?.pluginDiscovery && !incompatibleLogin(native) ? native : (namespace ?? native);
   }
-  const namespacePlugins = () =>
-    harness.value === "codex" &&
-    pluginCatalog?.pluginPolicies.driver.implementation === "occ/openclaw-plugin";
+  const namespacePlugins = () => pluginCatalog?.pluginDiscovery?.catalog === "namespace";
   function discoveryCredential() {
-    if (
-      catalogUnavailable ||
-      checkingPresetModelSource() ||
-      (apiKeyCodex() && !namespacePlugins())
-    ) {
+    if (catalogUnavailable || checkingPresetModelSource() || incompatibleLogin(pluginCatalog)) {
       return null;
     }
     if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
@@ -1971,35 +1965,12 @@ function renderAgentForm(
     if (
       nativeProvider.value !== "openai" ||
       harness.value !== "codex" ||
-      !["codex_pat", "credential_source", "device_login"].includes(
-        binding?.method ?? authMethod.value,
-      )
+      (!usesCodexLogin() && !presetModelSource) ||
+      (selectedModelSummary() && effectiveCodexLogin() !== "codex_account")
     ) {
       return null;
     }
-    if (
-      presetModelSource &&
-      presetModelSourceState === "loaded" &&
-      effectiveCodexLogin() !== "codex_account"
-    ) {
-      return null;
-    }
-    if (savedCredentialSource !== undefined) {
-      if (savedCredentialSourceSummary && effectiveCodexLogin() !== "codex_account") {
-        return null;
-      }
-      return {
-        credentialSource: {
-          kind: "credential_source" as const,
-          namespaceId,
-          id: savedCredentialSource.id,
-        },
-      };
-    }
-    if (modelSourcePicker.summary && effectiveCodexLogin() !== "codex_account") {
-      return null;
-    }
-    const source = boundSource ?? modelCredentialSource;
+    const source = savedCredentialSource ?? boundSource ?? modelCredentialSource;
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
   }
   let configurationSecretBindings = structuredClone(
@@ -2099,7 +2070,7 @@ function renderAgentForm(
       if (catalogUnavailable) {
         return "This Installation has no plugin catalog for the selected Harness.";
       }
-      return apiKeyCodex()
+      return incompatibleLogin(pluginCatalog)
         ? binding?.method === "credential_source"
           ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Start without a Preset to choose Service Accounts or ChatGPT OAuth."
           : "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
@@ -2121,22 +2092,15 @@ function renderAgentForm(
   const pluginFields = pluginDiscovery.fields;
   plugins.after(pluginsError.node);
   function setPluginFieldCapabilities() {
-    const policies = pluginCatalog?.pluginPolicies;
-    if (!policies || !namespacePlugins()) {
-      pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
-      return;
-    }
-    // Create gets the Installation's OpenClaw policies. Match the saved Codex
-    // Agent's restricted capabilities while keeping managed tool selection.
-    const noOverrides = { enabled: false, approval: [], reviewer: [] };
-    pluginFields.setCapabilities({
-      driver: policies.driver,
-      driverPolicySchema: policies.driverPolicySchema,
-      credentialSlots: pluginSlots,
-      approvers: { agent: true, plugin: false, tools: false },
-      toolDefaults: noOverrides,
-      tools: noOverrides,
-    });
+    pluginFields.setCapabilities(
+      pluginCatalog
+        ? {
+            ...pluginCatalog.pluginPolicies,
+            catalog: pluginCatalog.pluginDiscovery?.catalog,
+            credentialSlots: pluginSlots,
+          }
+        : null,
+    );
   }
   function applyPluginCapabilities() {
     const capabilities = installationCapabilities;
