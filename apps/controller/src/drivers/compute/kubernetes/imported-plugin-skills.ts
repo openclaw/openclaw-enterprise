@@ -9,8 +9,11 @@ import { validateImportedSkillSize } from "../../plugin/imported-skill-size.ts";
 export const IMPORTED_PLUGIN_DIRECTORY = "/run/oce/imported-plugins";
 const SOURCE_DIRECTORY = "/run/oce/imported-plugin-input";
 
-export function openClawPluginPayload(releases: Readonly<Record<string, InspectedPluginPackage>>) {
-  const ids = Object.keys(releases).sort();
+/** Verify the pinned content before either Harness builds its runtime files. */
+export function verifiedPluginPackages(
+  ids: readonly string[],
+  releases: Readonly<Record<string, InspectedPluginPackage>>,
+) {
   const names = new Map<string, string>();
   const payload = ids.map((id) => {
     const release = releases[id]!;
@@ -29,7 +32,7 @@ export function openClawPluginPayload(releases: Readonly<Record<string, Inspecte
     return release;
   });
   validateImportedSkillSize(payload.flatMap((release) => release.skills));
-  return { ids, bytes: Buffer.from(JSON.stringify(payload)) };
+  return payload;
 }
 
 export const IMPORTED_PLUGIN_INIT = String.raw`
