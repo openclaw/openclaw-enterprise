@@ -3624,7 +3624,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 @media (max-width: 520px) {
   .github-grant.field {
-    grid-template-columns: minmax(0, 1fr) 7rem;
     column-gap: var(--space-2);
     padding: var(--space-3);
   }

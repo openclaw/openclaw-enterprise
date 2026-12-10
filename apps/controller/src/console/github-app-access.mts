@@ -546,7 +546,7 @@ function repositoryEditor(
         // Older Write grants are kept as saved. Reselecting Write adds PR write access.
         if (grant?.access === "write" && canGrantWrite && pullRequests && !writesPullRequests) {
           help.textContent +=
-            " This Write grant omits PR writes. Choose Read, then Write, to update it.";
+            " No PR writes. Choosing Read then Write can add PR access, including approvals and merges where the runtime supports issue and PR reads.";
         }
       }
       describeAccess();

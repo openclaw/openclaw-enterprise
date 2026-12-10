@@ -69,9 +69,10 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 
 1. Open a repository, such as `acme/site`. A Namespace Client shows its own
    Namespace. For a shared Client, add each Namespace that needs access.
-2. Choose **Read** or **Write** for each Namespace. **Write** includes pushes
-   plus issue and pull request writes (including merges where permitted) when
-   the GitHub App allows them.
+2. Choose **Read** or **Write** for each Namespace. **Write** adds push.
+   Where permitted, Agents can file or edit issues and open, review, approve
+   or merge pull requests. Check the
+   [Write limits](../reference/repository-credentials/access-levels.md#writing-issues-and-pull-requests).
    [Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
    can restrict the available choices. Select **Save repository access**.
 3. As an Installation administrator, open **Repositories** on a new or existing

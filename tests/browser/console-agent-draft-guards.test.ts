@@ -1848,11 +1848,14 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   );
   assert.equal(
     await accessibleDescription(payrollAccess),
-    "Read and push code, and write issues and PRs (including merges) where permitted.",
+    "Read and push code. File issues and open PRs if the runtime and GitHub allow it for every selected repository. Issue edits, PR reviews, approvals and merges also require issue and PR reads.",
   );
   assert.equal(await save.isDisabled(), true);
   await siteAccess.selectOption("write");
-  assert.equal(await accessibleDescription(siteAccess), "Read and push code, and create issues.");
+  assert.equal(
+    await accessibleDescription(siteAccess),
+    "Read and push code. File issues if the runtime and GitHub allow it for every selected repository.",
+  );
   await memberPage
     .getByRole("alert")
     .filter({ hasText: /pull request writes/ })
@@ -2351,7 +2354,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(await engineering.inputValue(), "write");
   assert.equal(
     await accessibleDescription(engineering),
-    "Read and push code, and create issues. This Write grant omits PR writes. Choose Read, then Write, to update it.",
+    "Read and push code. File issues if the runtime and GitHub allow it for every selected repository. No PR writes. Choosing Read then Write can add PR access, including approvals and merges where the runtime supports issue and PR reads.",
   );
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
@@ -2368,7 +2371,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(await access.getByRole("checkbox").count(), 0);
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Read and push code, and write issues and PRs (including merges) where permitted.",
+    "Read and push code. File issues and open PRs if the runtime and GitHub allow it for every selected repository. Issue edits, PR reviews, approvals and merges also require issue and PR reads.",
   );
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
@@ -2429,7 +2432,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByText(/Reopen the list/).waitFor();
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Read and push code, and write issues and PRs (including merges) where permitted.",
+    "Read and push code. File issues and open PRs if the runtime and GitHub allow it for every selected repository. Issue edits, PR reviews, approvals and merges also require issue and PR reads.",
   );
   await access.getByRole("button", { name: "Close" }).click();
 
@@ -2439,7 +2442,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await savedSite.click();
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Read and push code, and write PRs (including merges) where permitted.",
+    "Read and push code. Open PRs if the runtime and GitHub allow it for every selected repository. PR reviews, approvals and merges also require issue and PR reads.",
   );
   const pair = new URLSearchParams({
     githubAppClientId: sharedId,
@@ -2456,7 +2459,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(githubSelection.issueCreation, false);
 });
 
-test("Restoring a saved push-only Write grant while capped, saved-only, or suspended does not widen it", async (t) => {
+test("GitHub saved-only edits preserve narrower Write grants and respect later caps and suspension", async (t) => {
   const { fixture, namespaceId, github } = await discoveryConsole(t);
   const operations = await fixture.createNamespace("Operations", { ready: true });
   const key = {
@@ -2477,18 +2480,19 @@ test("Restoring a saved push-only Write grant while capped, saved-only, or suspe
     },
   });
   assert.equal(created.status, 201);
-  const shared = `/credential-clients/${text(created.data.id)}/github-app/installations/${fixtureInstallationId}/repositories`;
+  const installations = `/credential-clients/${text(created.data.id)}/github-app/installations`;
+  const shared = `${installations}/${fixtureInstallationId}/repositories`;
   const site = { repositoryId: "73", repository: "acme/site" };
   github.setRepositories([site]);
   const read = async () => (await fixture.request("GET", shared + "?savedOnly=true")).data;
-  const savedPushOnly = { namespaceId, access: "write" };
+  const savedWrite = { namespaceId, access: "write" };
   const initial = await fixture.request("PUT", shared, {
     body: {
       version: (await read()).version,
       changes: [
         {
           ...site,
-          namespaces: [savedPushOnly, { namespaceId: operations.id, access: "read" }],
+          namespaces: [savedWrite, { namespaceId: operations.id, access: "read" }],
         },
       ],
     },
@@ -2497,14 +2501,15 @@ test("Restoring a saved push-only Write grant while capped, saved-only, or suspe
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
-  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
+  const manage = page.getByRole("button", { name: "Manage repositories for Shared" });
+  await manage.click();
   const access = page.getByRole("dialog", { name: "GitHub repository access" });
   const engineering = access.getByLabel("Repository grants", { exact: true });
   const operationsAccess = access.getByLabel("Operations", { exact: true });
   const save = access.getByRole("button", { name: "Save repository access" });
 
-  // Saved-only (!canWrite): toggling Write -> Read -> Write restores the saved push-only grant
-  // without fabricating apiLimits or enabling Save, and narrowing another Namespace still saves.
+  // Restoring Write offline must preserve the restriction on PR writes, even when
+  // the editor then removes access for another Namespace.
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByText(/GitHub was not checked/).waitFor();
   await access.getByRole("button", { name: /acme\/site.*Saved only/ }).click();
@@ -2527,50 +2532,36 @@ test("Restoring a saved push-only Write grant while capped, saved-only, or suspe
   await save.click();
   assert.equal((await savedOnlyPut).status(), 200);
   await access.getByText("Saved access for acme/site.").waitFor();
-  assert.deepEqual((await read()).limits[0].namespaces, [savedPushOnly]);
+  assert.deepEqual((await read()).limits[0].namespaces, [savedWrite]);
   await access.getByRole("button", { name: "Close" }).click();
 
-  async function verifyRestoreDoesNotWiden(mutate: (data: Record<string, unknown>) => void) {
-    await page.route(
-      fixture.origin + shared,
-      async (route) => {
-        if (route.request().method() !== "GET") {
-          await route.continue();
-          return;
-        }
-        const response = await route.fetch();
-        const body = await response.json();
-        mutate(body.data);
-        await route.fulfill({ response, json: body });
-      },
-      { times: 1 },
-    );
-    await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
-    await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
-    assert.equal(await engineering.inputValue(), "write");
-    assert.equal(
-      await accessibleDescription(engineering),
-      "Saved access only. You can reduce or remove it.",
-    );
-    assert.equal(await save.isDisabled(), true);
-    await engineering.selectOption("read");
-    assert.equal(await save.isDisabled(), false);
-    await engineering.selectOption("write");
-    assert.equal(await save.isDisabled(), true);
-    assert.equal(
-      await accessibleDescription(engineering),
-      "Saved access only. You can reduce or remove it.",
-    );
-    await access.getByRole("button", { name: "Close" }).click();
-  }
+  // An Installation cap narrows the saved grant. Reopening it cannot offer Write.
+  const capped = await fixture.request("PUT", shared, {
+    body: {
+      version: (await read()).version,
+      installationLimits: [{ ...site, access: "read" }],
+    },
+  });
+  assert.equal(capped.status, 200);
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
+  assert.equal(await engineering.inputValue(), "read");
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No grant", "Read"]);
+  assert.equal(await save.isDisabled(), true);
+  assert.deepEqual((await read()).limits[0].namespaces, [{ namespaceId, access: "read" }]);
+  await access.getByRole("button", { name: "Close" }).click();
 
-  // Online Read cap (canRead && !canWrite) and suspended installation (!canGrantWrite).
-  await verifyRestoreDoesNotWiden((data) => {
-    (data.limits as Array<Record<string, unknown>>)[0]!.installationLimit = "read";
-  });
-  await verifyRestoreDoesNotWiden((data) => {
-    (data.installation as Record<string, unknown>).suspended = true;
-  });
+  // Suspension invalidates the approval. Discovery must refuse the list before any edit.
+  github.installations[0]!.suspended_at = new Date().toISOString();
+  const discovery = responseTo(page, "GET", fixture.origin + shared);
+  await manage.click();
+  assert.equal((await discovery).status(), 409);
+  await access.getByRole("button", { name: "Retry" }).waitFor();
+  assert.equal(await engineering.count(), 0);
+  assert.equal(await save.count(), 0);
+  const approvals = await fixture.request("GET", installations + "?savedOnly=true");
+  assert.equal(approvals.status, 200);
+  assert.deepEqual(approvals.data.approved, []);
 });
 
 test("Without guided deployment, Create Agent saves a Source-backed draft with no repositories selected", async (t) => {

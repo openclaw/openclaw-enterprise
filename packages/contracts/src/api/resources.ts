@@ -1145,7 +1145,7 @@ export const RepositoryOptionSchema = Type.Object(
         {
           additionalProperties: false,
           description:
-            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, the Namespace approves pull request writes (creation, plus /pulls/** and /issues/** writes where reads are admitted) with Write on supported runtimes. This choice is independent of issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+            "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
         },
       ),
     ),

@@ -1231,19 +1231,23 @@ export function createRepositoryFields(
           issues: selection?.issueCreation,
           pullRequests: selection?.apiLimits?.pull_requests === "write",
         };
-        const description =
-          available && entry && state.discovery === "ready"
-            ? selection && grant
-              ? element(
-                  "span",
-                  {
-                    className: "repository-description repository-access-summary",
-                    id: `repository-grant-help-${index}`,
-                  },
-                  githubAccessSummary(grant.access, permissions),
-                )
-              : repositoryDescription(entry.description)
-            : null;
+        function grantDescription() {
+          if (!available || !entry || state.discovery !== "ready") {
+            return null;
+          }
+          if (!selection || !grant) {
+            return repositoryDescription(entry.description);
+          }
+          return element(
+            "span",
+            {
+              className: "repository-description repository-access-summary",
+              id: `repository-grant-help-${index}`,
+            },
+            githubAccessSummary(grant.access, permissions),
+          );
+        }
+        const description = grantDescription();
         const level = element(
           "select",
           {
@@ -1252,12 +1256,12 @@ export function createRepositoryFields(
             disabled: !editable() || !available,
           },
           element("option", { value: "read" }, "Read-only Git"),
-          limit?.access === "write"
-            ? element("option", { value: "write" }, "Read/write Git")
-            : grant?.access === "write"
-              ? element("option", { value: "write", disabled: true }, "Unavailable")
-              : null,
         );
+        if (limit?.access === "write") {
+          level.append(element("option", { value: "write" }, "Read/write Git"));
+        } else if (grant?.access === "write") {
+          level.append(element("option", { value: "write", disabled: true }, "Unavailable"));
+        }
         level.value = grant?.access ?? "read";
         level.addEventListener("change", () => {
           if (grant) {

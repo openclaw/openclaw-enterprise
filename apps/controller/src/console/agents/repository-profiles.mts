@@ -42,15 +42,15 @@ export function githubAccessSummary(
   if (access === "read") {
     return "Clone and fetch code without pushing changes.";
   }
-  if (permissions.issues) {
-    return permissions.pullRequests
-      ? "Read and push code, and write issues and PRs (including merges) where permitted."
-      : "Read and push code, and create issues.";
+  let summary = "Read and push code.";
+  if (permissions.pullRequests) {
+    const create = permissions.issues ? "File issues and open PRs" : "Open PRs";
+    const writes = permissions.issues ? "Issue edits, PR reviews" : "PR reviews";
+    summary += ` ${create} if the runtime and GitHub allow it for every selected repository. ${writes}, approvals and merges also require issue and PR reads.`;
+  } else if (permissions.issues) {
+    summary += " File issues if the runtime and GitHub allow it for every selected repository.";
   }
-  const write = permissions.pullRequests
-    ? "Read and push code, and write PRs (including merges) where permitted."
-    : "Read and push code.";
-  return permissions.issues === false ? write : write + " Issue write access unknown.";
+  return permissions.issues === undefined ? summary + " Issue creation unknown." : summary;
 }
 
 export function githubAccessLabel(access: "read" | "write") {

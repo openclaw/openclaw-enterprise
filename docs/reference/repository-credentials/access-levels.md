@@ -16,27 +16,25 @@ repository limit.
 ## Console-managed access
 
 Without a [configured registry](../backends.md#github-repository-credentials),
-an Installation administrator approves GitHub installations per Client (listing
-accounts or repositories grants no access) and grants each Namespace **Read** or
-**Write** for that Client and account. **Write** adds push plus issue and PR
-writes (including merges) where permitted; the Namespace editor and Agent picker
-describe the scope with no separate switch. Changes leave other Clients and
-Namespaces alone.
+an Installation administrator approves GitHub installations per Client and grants
+each Namespace **Read** or **Write**. Listing accounts or repositories grants
+no access. Changes leave other Clients and Namespaces alone.
 
 <a id="issue-creation" class="anchor-alias"></a>
 With OCC TokenService on OpenShell or Box, any Sandbox process can file issues
-(`POST /repos/{owner}/{repo}/issues`) when the App has Issues write and every
-selection has **Read/write Git** (Box needs `api.github.com:443`). GitHub
-handles the whole issue, including parent links. Repository options report
-`githubSelection.issueCreation`; if absent, check approval and runtime.
-Review changed permissions before deploying, even for Read; renewal cannot add
-issue access to a running revision.
+(`POST /repos/{owner}/{repo}/issues`) without PR writes. This requires App Issues
+write and **Read/write Git** on every selection. Box needs `api.github.com:443`.
+GitHub handles parent links. Omitted `githubSelection.issueCreation` means unknown.
 
 <a id="writing-issues-and-pull-requests"></a>
-**Write** also admits REST writes under `/repos/{owner}/{repo}/issues/**` and
-`/pulls/**` beside pull request creation, including merging, when pull request
-creation covers every repository with [reads below](#reading-private-issues-and-pull-requests).
-Branch protection, not OCE, limits them.
+With [reads](#reading-private-issues-and-pull-requests) and [pull request creation](#pull-request-creation)
+on every selected repository, **Write** permits all REST writes under
+`/repos/{owner}/{repo}/pulls/**`, including reviews, approvals and merges.
+Writes under `/repos/{owner}/{repo}/issues/**` also require issue creation.
+GitHub rules apply.
+
+Review permission changes before deploying, even for Read. Redeploying with
+saved Write permissions can add these operations. Renewal preserves existing routes.
 
 OCC requires complete GitHub lists: the App's installations and each
 installation's repositories each cap at 100 pages of 20 entries; longer lists
@@ -319,8 +317,8 @@ The GitHub App and Namespace registration must allow `pull_requests: write`.
 Namespace `apiLimits` can withhold creation while Git Write remains available.
 `pull_requests: read` or `none`, or `default: none` without a
 `pull_requests: write` override, withholds creation. Console **Write** includes
-`pull_requests: write` when the App permits it; an API grant can omit it. To
-update an older push-only grant, select **Read**, then **Write**, and save.
+`pull_requests: write` when the App permits it. An API grant can omit it. To
+**add** PR writes to an existing Write grant, select **Read**, then **Write**, and save.
 The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.

@@ -16,8 +16,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
 2. Register the Client for Engineering. Open `acme/site`. Check that only
    Engineering appears. Choose **Read** and save. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
-   Client. Engineering's older **Write** grant omits PR writes; check that its
-   description says so. Change Operations from **No grant** to **Write**. Check
+   Client. Check that Engineering’s saved **Write** excludes PR writes.
+   Its description should warn what reselecting **Write** can add. Change Operations from **No grant** to **Write**. Check
    that the description under each Namespace matches its selection.
    Check the limits on `handbook` and `payroll`.
    Use **All installations → Review installations** to approve `example`. It starts
@@ -32,7 +32,7 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
    **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
-   Both should describe writing issues and PRs (including merges where permitted).
+   Both should describe issue and PR writes, including approvals and merges where permitted.
    Choose **Read-only Git** for both. Remove `acme/site` and select **Undo**. Uncheck and
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
