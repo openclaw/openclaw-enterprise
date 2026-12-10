@@ -58,6 +58,9 @@ export function namespaceConnectionHandlers(publicOrigin: string | undefined): R
         {
           namespaceId,
           connectionTemplateId: body!.connectionTemplateId as string,
+          ...(body!.expectedTemplateVersion === undefined
+            ? {}
+            : { expectedTemplateVersion: body!.expectedTemplateVersion as number }),
           oauthClientId: body!.oauthClientId as string,
           ...(body!.selectedScopes === undefined
             ? {}

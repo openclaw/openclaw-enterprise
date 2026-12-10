@@ -25342,6 +25342,28 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
+                                      "endpoints": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "authorizationUrl": { "type": "string" },
+                                            "issuer": { "type": "string" },
+                                            "tokenUrl": { "type": "string" }
+                                          },
+                                          "required": ["issuer", "authorizationUrl", "tokenUrl"],
+                                          "type": "object"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                      },
+                                      "mode": { "const": "manual", "type": "string" }
+                                    },
+                                    "required": ["mode", "endpoints"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
                                       "mode": { "const": "mcp_discovery", "type": "string" },
                                       "resource": { "type": "string" },
                                       "serverUrl": { "type": "string" }
@@ -40640,6 +40662,28 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
+                                      "endpoints": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "authorizationUrl": { "type": "string" },
+                                            "issuer": { "type": "string" },
+                                            "tokenUrl": { "type": "string" }
+                                          },
+                                          "required": ["issuer", "authorizationUrl", "tokenUrl"],
+                                          "type": "object"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                      },
+                                      "mode": { "const": "manual", "type": "string" }
+                                    },
+                                    "required": ["mode", "endpoints"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
                                       "mode": { "const": "mcp_discovery", "type": "string" },
                                       "resource": { "type": "string" },
                                       "serverUrl": { "type": "string" }
@@ -40991,6 +41035,28 @@
                                       "tokenUrl": { "type": "string" }
                                     },
                                     "required": ["mode", "tokenUrl"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "endpoints": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "authorizationUrl": { "type": "string" },
+                                            "issuer": { "type": "string" },
+                                            "tokenUrl": { "type": "string" }
+                                          },
+                                          "required": ["issuer", "authorizationUrl", "tokenUrl"],
+                                          "type": "object"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                      },
+                                      "mode": { "const": "manual", "type": "string" }
+                                    },
+                                    "required": ["mode", "endpoints"],
                                     "type": "object"
                                   },
                                   {
@@ -49648,6 +49714,7 @@
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
+                  "expectedTemplateVersion": { "minimum": 1, "type": "integer" },
                   "oauthClientId": {
                     "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"

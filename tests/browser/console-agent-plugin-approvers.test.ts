@@ -25,6 +25,7 @@ import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import {
   type LookupBody,
@@ -129,7 +130,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     }),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const id = "occ-plugin:google@1.1.0";
+  const id = "occ-plugin:google@1.1.1";
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -222,7 +223,7 @@ test("A superseded Google package selection is removed before the current packag
     }),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const id = "occ-plugin:google@1.1.0";
+  const id = "occ-plugin:google@1.1.1";
   const supersededId = "occ-plugin:google@1.0.0";
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
@@ -695,7 +696,7 @@ async function openPendingCatalog(
 }
 
 async function openPendingConfiguredCatalog(t: TestContext) {
-  const id = "occ-plugin:google@1.1.0";
+  const id = "occ-plugin:google@1.1.1";
   const picker = await openPendingCatalog(t, "openclaw", id);
   const { page, dialog, configure, catalogUrl, releaseCapabilities } = picker;
   const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
@@ -1345,7 +1346,7 @@ for (const moveToBack of [false, true]) {
       once: true,
       afterServer: true,
     });
-    const id = "occ-plugin:google@1.1.0";
+    const id = "occ-plugin:google@1.1.1";
     const enable = (name: string) =>
       dialog.getByRole("checkbox", { name: `Enable ${name}`, exact: true });
     await row.click();
@@ -2022,8 +2023,8 @@ test("Unreadable Plugin selections JSON keeps tool details without claiming inhe
   await ui.checkDraft();
 });
 
-const googlePluginId = "occ-plugin:google@1.1.0";
-const slackPluginId = "occ-plugin:slack@1.0.0";
+const googlePluginId = "occ-plugin:google@1.1.1";
+const slackPluginId = "occ-plugin:slack@1.0.1";
 const managedTool = "Controlled Slack tool";
 const accessDenied = { status: 403, code: "FORBIDDEN" } as const;
 const agentDeleting = { status: 409, code: "AGENT_DELETING" } as const;
@@ -3189,7 +3190,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.ok(Array.isArray(capabilities.credentialSlots));
   const slot = capabilities.credentialSlots
     .map(record)
-    .find((item) => item.pluginId === "occ-plugin:slack@1.0.0");
+    .find((item) => item.pluginId === "occ-plugin:slack@1.0.1");
   assert.ok(slot);
   const digest = text(slot.releaseSha256);
   const { page } = await newPage(t, fixture, { browser });
@@ -3211,7 +3212,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
       }
       const createPluginFields =
         module.createPluginFields as typeof import("../../apps/controller/src/console/agents/plugin-fields.mjs").createPluginFields;
-      const pluginId = "occ-plugin:slack@1.0.0";
+      const pluginId = "occ-plugin:slack@1.0.1";
       const tool = { id: "slack_search_public", name: "slack_search_public", ownerId: pluginId };
       const input = document.querySelector("#agent-plugins");
       if (!(input instanceof HTMLTextAreaElement)) {
@@ -3343,7 +3344,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   );
   const input = page.locator("#agent-plugins");
   const selected = record(JSON.parse(await input.inputValue()));
-  assert.deepEqual(record(selected["occ-plugin:slack@1.0.0"]).tools, {
+  assert.deepEqual(record(selected["occ-plugin:slack@1.0.1"]).tools, {
     slack_search_public: { approval: "all_actions" },
   });
   await page.evaluate(() => globalThis.setManagedMcpCatalog("error"));
@@ -3356,12 +3357,12 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await approval.inputValue(), "all_actions");
   await approval.selectOption("none");
   assert.equal(
-    record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.0"]).tools,
+    record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]).tools,
     undefined,
   );
   await approval.selectOption("all_actions");
   await checkbox.click();
-  const disabled = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.0"]);
+  const disabled = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
   assert.deepEqual(record(disabled.driverPolicy).toolNames, []);
   assert.equal(disabled.tools, undefined);
   assert.equal(await toolRow.count(), 0);
@@ -3372,7 +3373,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   await dialog
     .getByRole("combobox", { name: "Slack account" })
     .selectOption({ label: "Another account" });
-  const rebound = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.0"]);
+  const rebound = record(record(JSON.parse(await input.inputValue()))["occ-plugin:slack@1.0.1"]);
   assert.equal(rebound.tools, undefined);
   assert.equal(
     record(record(rebound.driverPolicy).credentials).account,
@@ -3399,7 +3400,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   assert.equal(await checkbox.isChecked(), true);
   await checkbox.click();
   const revoked = record(JSON.parse(await input.inputValue()));
-  const revokedPlugin = record(revoked["occ-plugin:slack@1.0.0"]);
+  const revokedPlugin = record(revoked["occ-plugin:slack@1.0.1"]);
   assert.equal(revokedPlugin.enabled, true);
   assert.equal(record(record(revokedPlugin.driverPolicy).credentials).account, sourceId);
   assert.deepEqual(record(revokedPlugin.driverPolicy).toolNames, []);
@@ -3420,7 +3421,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
 
   // Save rebuilds the tab. Stage Ask again in its real JSON editor, then disable the plugin.
   const restored = structuredClone(revoked);
-  const restoredPlugin = record(restored["occ-plugin:slack@1.0.0"]);
+  const restoredPlugin = record(restored["occ-plugin:slack@1.0.1"]);
   record(restoredPlugin.driverPolicy).toolNames = ["slack_search_public"];
   restoredPlugin.tools = { slack_search_public: { approval: "all_actions" } };
   await page.locator(".plugin-json > summary").click();
@@ -3429,7 +3430,7 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
   await dialog.getByRole("checkbox", { name: "Enable Slack", exact: true }).uncheck();
   const pluginDisabled = record(JSON.parse(await page.locator("#agent-plugins").inputValue()));
-  assert.deepEqual(pluginDisabled["occ-plugin:slack@1.0.0"], { enabled: false });
+  assert.deepEqual(pluginDisabled["occ-plugin:slack@1.0.1"], { enabled: false });
   await save(pluginDisabled);
 });
 
@@ -5540,7 +5541,7 @@ test("plugin prefetch remains usable after leaving during its debounce", async (
     }),
   );
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const initialSelections = { "occ-plugin:google@1.1.0": { enabled: false } };
+  const initialSelections = { "occ-plugin:google@1.1.1": { enabled: false } };
   const saved = record(
     await fixture.request("PATCH", agentPath, {
       body: { configurationId: agent.configurationId, plugins: initialSelections },
@@ -6166,4 +6167,125 @@ test("driver policy controls distinguish saved types, empty strings, and inherit
     });
     assert.equal(await input.inputValue(), retained);
   }
+});
+
+test("Microsoft Graph offers only Templates with a complete trusted Entra endpoint set", async (t) => {
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace: resource } = await createReadyConsoleNamespace(t, "Mail accounts", {
+    publicOrigin: true,
+    wrapState(store: PlatformStateStore) {
+      state = store;
+      return store;
+    },
+  });
+  assert.ok(state);
+  await installDeviceTokenService(
+    fixture.controller,
+    state,
+    fixture.controller.selectedDriver("secret"),
+  );
+  const namespace = entity(resource);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-microsoft-graph"),
+  ]) {
+    fixture.controller.registerDriver(driver);
+    fixture.controller.selectDriver(driver.capability, driver.id);
+  }
+  const agent = agentEntity(
+    await fixture.createAgent(namespace.id, "Mail reader", nativeValues("mail"), {
+      executionMode: "dedicated",
+      harnessAuth: null,
+    }),
+  );
+  // Each URL in the mixed Templates is valid on its own. The picker must match all
+  // three URLs to a single authority before it lets a user start sign-in.
+  const base = "https://login.microsoftonline.com/";
+  const settings = {
+    mode: "manual",
+    scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+    destinations: [
+      {
+        host: "graph.microsoft.com",
+        port: 443,
+        path: "/v1.0/me/mailFolders/inbox/messages",
+        methods: ["GET"],
+      },
+    ],
+  };
+  for (const [displayName, issuer, authorize, token] of [
+    ["Personal", "consumers", "consumers", "consumers"],
+    ["Both", "common", "common", "common"],
+    ["Work", "organizations", "organizations", "organizations"],
+    ["Mixed sign-in", "consumers", "common", "consumers"],
+    ["Mixed token", "consumers", "consumers", "organizations"],
+    ["Mixed issuer", "organizations", "consumers", "consumers"],
+  ] as const) {
+    const created = await fixture.request("POST", "/connection-templates", {
+      body: {
+        namespaceId: namespace.id,
+        displayName,
+        ...settings,
+        issuer: base + issuer + "/v2.0",
+        authorizationUrl: base + authorize + "/oauth2/v2.0/authorize",
+        tokenUrl: base + token + "/oauth2/v2.0/token",
+      },
+    });
+    assert.equal(created.status, 201);
+  }
+  const issuer = base + "consumers/v2.0";
+  const tokenUrl = base + "consumers/oauth2/v2.0/token";
+  const client = await fixture.request("POST", "/credential-clients", {
+    body: {
+      kind: "oauth2",
+      namespaceId: namespace.id,
+      displayName: "Personal mail",
+      issuer,
+      allowedTokenUrls: [tokenUrl],
+      tokenEndpointAuthMethod: "client_secret_post",
+      clientId: crypto.randomUUID(),
+      clientSecret: crypto.randomUUID(),
+    },
+  });
+  assert.equal(client.status, 201);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: "Microsoft Graph", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Microsoft Graph", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
+  const connect = page.getByRole("dialog", { name: "Connect an account" });
+  const picker = connect.getByRole("combobox", { name: /Connection template/ });
+  async function availableTemplates() {
+    await picker.waitFor();
+    return (await picker.locator('option:not([value=""])').allTextContents()).sort();
+  }
+  assert.deepEqual(await availableTemplates(), ["Both", "Personal", "Work"]);
+  await picker.selectOption({ label: "Personal" });
+  await connect.getByRole("combobox", { name: /OAuth client/ }).waitFor();
+
+  // A concurrent edit keeps the Client eligible but changes the sign-in destination.
+  // Never let the browser contact the replacement authority, even on regression.
+  const authorizationUrl = "https://redirect.example.org/authorize";
+  await page.context().route(authorizationUrl + "**", (route) => route.abort());
+  const changed = await fixture.request(
+    "PATCH",
+    "/connection-templates/" + (await picker.inputValue()),
+    {
+      body: { ...settings, issuer, authorizationUrl, tokenUrl },
+    },
+  );
+  assert.equal(changed.status, 200);
+  const started = responseTo(
+    page,
+    "POST",
+    fixture.origin + "/namespaces/" + namespace.id + "/connections",
+  );
+  await connect.getByRole("button", { name: "Connect and attach" }).click();
+  const response = await started;
+  assert.equal(response.status(), 409);
+  await connect.getByText(/Refresh the templates and try again/).waitFor();
+  await connect.getByRole("button", { name: "Refresh templates" }).click();
+  assert.deepEqual(await availableTemplates(), ["Both", "Work"]);
 });

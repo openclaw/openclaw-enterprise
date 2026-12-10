@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: "2026-12-08"
-last_updated_session: "authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4"
 ---
 
 # How OCC saves a connection template
@@ -143,7 +143,9 @@ checks the scope for the Client's authentication method. Both Drivers accept
 public Clients from the Installation or the destination Namespace. OpenShell
 accepts confidential Clients only in that Namespace with operator credentials.
 
-OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
+OCC verifies Namespace permission and TokenService, then locks the Template. If the Plugin picker’s `expectedTemplateVersion` differs, OCC returns `409` before sign-in.
+
+OCC stores the Client, Template version, state hash, callback URL, browser session, principal, scopes and Proof Key for Code Exchange (PKCE) verifier in an `oauth_connection` row in `occ.authentication_states`. The provider receives state and the PKCE challenge. OCC includes the resource for MCP and omits scope for provider defaults. The worker removes expired attempts. Device login has a separate lifecycle in the same store.
 
 ### 4. Exchange the code and save the account
 
@@ -240,6 +242,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-09 18:34: Check the selected Template version before consent. (authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4 - 2c527f8dfbe7a318c16b8a031f32342ed48ed23c)
 - 2026-12-08 17:45: Explain renewal through the Vault Driver. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)
 
 - 2026-12-08 07:21: Distinguish retry after a missed Box copy from shared Provider delivery. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)

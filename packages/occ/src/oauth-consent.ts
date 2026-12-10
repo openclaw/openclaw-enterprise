@@ -40,6 +40,7 @@ export interface StartNamespaceConnectionInput {
   readonly sessionId: string;
   readonly namespaceId: string;
   readonly connectionTemplateId: string;
+  readonly expectedTemplateVersion?: number;
   readonly oauthClientId: string;
   readonly publicOrigin: string;
 }
@@ -224,6 +225,15 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const version = template.current;
       if (version.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
+      }
+      // The picker checked the displayed endpoints. Pin that decision under the Template lock.
+      if (
+        input.expectedTemplateVersion !== undefined &&
+        input.expectedTemplateVersion !== version.version
+      ) {
+        throw new ResourceStateConflictError(
+          "The connection template changed. Refresh the templates and try again.",
+        );
       }
       const selectedScopes = connectionConsentScopes(version, input.selectedScopes);
       const client = await connectionClientForVersion(
