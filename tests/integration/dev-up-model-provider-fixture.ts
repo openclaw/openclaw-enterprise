@@ -53,6 +53,7 @@ type ScenarioOptions = {
   beforeCreate?: (creation: Creation) => void | Promise<void>;
   beforeBuild?: (build: Build) => void | Promise<void>;
   builder?: string;
+  echoPattern?: string;
 };
 
 type CommandCall = { command: string; args: string[]; options: CommandOptions };
@@ -77,6 +78,7 @@ export async function providerScenario(
     beforeCreate,
     beforeBuild,
     builder,
+    echoPattern,
   }: ScenarioOptions = {},
 ) {
   const root = await temporaryDirectory(t, "oce-provider-contract-");
@@ -229,6 +231,7 @@ export async function providerScenario(
     directory,
     cluster: "owned-cluster",
     environment,
+    ...(echoPattern === undefined ? {} : { echoPattern }),
     ...(signal === undefined ? {} : { signal }),
     run,
   });

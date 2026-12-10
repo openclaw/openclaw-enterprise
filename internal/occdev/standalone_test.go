@@ -6,18 +6,21 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -85,6 +88,7 @@ func clearStandaloneDevEnv(t *testing.T) {
 		"OCC_DEVELOPMENT_KUBERNETES_NAMESPACE",
 		"OCC_DEVELOPMENT_KUBERNETES_API_PORT",
 		"OCC_DEVELOPMENT_BROWSER_PORT",
+		"OCC_DEVELOPMENT_BROWSER_DOMAIN",
 		"OPENCLAW_DEV_PORT",
 		"DOCKER_CONTEXT",
 	} {
@@ -809,6 +813,20 @@ func TestDevelopmentOCCCommandAndCleanupHints(t *testing.T) {
 }
 
 func TestStandaloneUpCheckDownLifecycleWithoutCheckoutOrDevTools(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		browserDomain string
+	}{
+		{"default domain", ""},
+		{"custom browser domain", "oce.localtest.me"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runStandaloneUpCheckDownLifecycle(t, tc.browserDomain)
+		})
+	}
+}
+
+func runStandaloneUpCheckDownLifecycle(t *testing.T, browserDomain string) {
 	clearStandaloneDevEnv(t)
 
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -1046,6 +1064,22 @@ esac`)
 	t.Setenv("OCC_DEVELOPMENT_K3D_DNS_RESOLVER", "k3d")
 	t.Setenv("OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS", "5")
 	t.Setenv("DISPLAY", ":99")
+	if browserDomain != "" {
+		t.Setenv("OCC_DEVELOPMENT_BROWSER_DOMAIN", browserDomain)
+		prevLookup := lookupBrowserDomainIP
+		var lookedUp []string
+		lookupBrowserDomainIP = func(_ context.Context, _ string, host string) ([]netip.Addr, error) {
+			lookedUp = append(lookedUp, host)
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1")}, nil
+		}
+		t.Cleanup(func() { lookupBrowserDomainIP = prevLookup })
+		t.Cleanup(func() {
+			wantConsole, wantAgents, _ := developmentBrowserHosts(cluster, browserDomain)
+			if !slices.Equal(lookedUp, []string{wantConsole, "agent." + wantAgents}) {
+				t.Errorf("browser domain lookups = %v, want [%s agent.%s]", lookedUp, wantConsole, wantAgents)
+			}
+		})
+	}
 
 	// 1. Standalone Up with --open.
 	var upOut, upErr bytes.Buffer
@@ -1053,8 +1087,9 @@ esac`)
 		t.Fatalf("standalone Up failed: %v\nstdout:\n%s\nstderr:\n%s", err, upOut.String(), upErr.String())
 	}
 	output := upOut.String()
-	consoleHost, _, _ := developmentBrowserHosts(cluster)
-	wantConsoleURL := developmentBrowserOrigin(consoleHost, 18443) + "/console/"
+	consoleHost, agentDomain, _ := developmentBrowserHosts(cluster, browserDomain)
+	wantOrigin := developmentBrowserOrigin(consoleHost, 18443)
+	wantConsoleURL := wantOrigin + "/console/"
 	for _, want := range []string{
 		"Pulling controller image " + ctrlImage + "...",
 		"Pulling runtime image " + rtImage + "...",
@@ -1115,6 +1150,34 @@ esac`)
 	}
 	if state.Repository != "" || state.DeploymentMode != "k3d" {
 		t.Fatalf("recorded state = %+v, want empty repository and k3d mode", state)
+	}
+	if state.BrowserDomain != browserDomain || state.BrowserOrigin != wantOrigin || state.NativeAdminDomain != agentDomain {
+		t.Fatalf("recorded browser state = (domain=%q, origin=%q, agentDomain=%q), want (%q, %q, %q)",
+			state.BrowserDomain, state.BrowserOrigin, state.NativeAdminDomain, browserDomain, wantOrigin, agentDomain)
+	}
+	browserCAPEM, err := os.ReadFile(filepath.Join(expectedStateDir, "browser-ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserCA := parseDevelopmentCertificate(t, browserCAPEM)
+	if !slices.Equal(browserCA.PermittedDNSDomains, []string{consoleHost, agentDomain}) {
+		t.Fatalf("standalone browser CA constraints = %v, want [%s %s]", browserCA.PermittedDNSDomains, consoleHost, agentDomain)
+	}
+	browserLeafPEM, err := os.ReadFile(filepath.Join(expectedStateDir, "browser-tls.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(browserCA)
+	if _, err := parseDevelopmentCertificate(t, browserLeafPEM).Verify(x509.VerifyOptions{Roots: roots, DNSName: consoleHost}); err != nil {
+		t.Fatalf("standalone browser leaf did not verify for %q: %v", consoleHost, err)
+	}
+	values := readJSONFile(t, filepath.Join(expectedStateDir, "helm-values.json"))
+	if auth, _ := values["auth"].(map[string]any); auth["baseUrl"] != wantOrigin {
+		t.Fatalf("standalone helm auth.baseUrl = %#v, want %q", auth["baseUrl"], wantOrigin)
+	}
+	if nativeAdmin, _ := values["agentNativeAdmin"].(map[string]any); nativeAdmin["domain"] != agentDomain {
+		t.Fatalf("standalone helm agentNativeAdmin.domain = %#v, want %q", nativeAdmin["domain"], agentDomain)
 	}
 
 	// 2. Standalone Check succeeds on recorded standalone state.

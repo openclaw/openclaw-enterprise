@@ -36,6 +36,7 @@ type developmentState struct {
 	APIPort                     int    `json:"apiPort,omitzero"`
 	BrowserPort                 int    `json:"browserPort,omitzero"`
 	BrowserOrigin               string `json:"browserOrigin,omitempty"`
+	BrowserDomain               string `json:"browserDomain,omitempty"`
 	NativeAdminDomain           string `json:"nativeAdminDomain,omitempty"`
 	ContainerEngine             string `json:"containerEngine"`
 	ComposeProject              string `json:"composeProject"`
@@ -415,6 +416,9 @@ func readState(directory string) (*developmentState, error) {
 			return nil, fmt.Errorf("unsupported development state")
 		}
 	default:
+		return nil, fmt.Errorf("unsupported development state")
+	}
+	if state.BrowserDomain != "" && (state.DeploymentMode != "k3d" || state.SignIn != "" || !validDevelopmentBrowserDomain(state.BrowserDomain)) {
 		return nil, fmt.Errorf("unsupported development state")
 	}
 	switch state.SignIn {

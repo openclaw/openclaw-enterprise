@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-09 06:22
-last_updated_session: authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0
+updated: 2026-12-09 20:30
+last_updated_session: authoring-run/ecae50a4-a2a8-41ea-925c-8b8a0348c928
 ---
 
 # Compose development startup
@@ -294,6 +294,11 @@ unchanged and state stays `0700`. Pre-start failures remove incomplete state
 despite `OCC_DEVELOPMENT_KEEP_ON_FAILURE`; retention requires a snapshot and
 resource startup. Kubernetes-only mode enters `upK3d` before Compose rendering.
 
+`browser_k3d.go:developmentBrowserDomain` reads `OCC_DEVELOPMENT_BROWSER_DOMAIN`,
+refused outside this profile or with Keycloak. `checkDevelopmentBrowserDomain`
+requires the Console and a sample Agent host to resolve to `127.0.0.1` and only
+loopback. State records the domain; browser hosts derive from it.
+
 `repository_k3d.go` validates inputs. After authenticated bootstrap and
 Namespace readiness, it binds the server-assigned Namespace ID, generates CA and
 exact-host certificates, and upgrades Helm with Kubernetes inputs, Repo Driver,
@@ -434,10 +439,8 @@ stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-09 20:30: Select the local browser domain with `OCC_DEVELOPMENT_BROWSER_DOMAIN` in the Kubernetes-only profile; startup requires its sampled hosts to resolve to `127.0.0.1`. (authoring-run/ecae50a4-a2a8-41ea-925c-8b8a0348c928 - 2d48f474bb)
 - 2026-12-09 06:22: Document Podman retry. (authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0 - 11485e834358a1bc5ad38cbe04ba43767c847898)
 - 2026-12-08: Trace standalone `occ dev up` (checkout-only `git`, release image/OCI chart pull, private standalone state ancestors, in-process Go Codex seccomp verification) and `--open`.
-- 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
-- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
-- 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

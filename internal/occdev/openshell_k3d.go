@@ -164,8 +164,14 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if err := validateClusterName(state.Cluster); err != nil {
 		return err
 	}
+	if state.BrowserDomain, err = developmentBrowserDomain(r.env); err != nil {
+		return err
+	}
+	if err := checkDevelopmentBrowserDomain(ctx, lookupBrowserDomainIP, state.Cluster, state.BrowserDomain); err != nil {
+		return err
+	}
 	{
-		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster)
+		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 		state.BrowserOrigin = developmentBrowserOrigin(consoleHost, browserPort)
 		state.NativeAdminDomain = agentDomain
 	}
@@ -519,8 +525,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		}
 	}
 	if state.BrowserPort != 0 {
-		consoleHost, _, _ := developmentBrowserHosts(state.Cluster)
-		fmt.Fprintf(r.opts.Out, "Browser console: %s/console/\nBrowser CA certificate: %s\n", developmentBrowserOrigin(consoleHost, state.BrowserPort), filepath.Join(directory, "browser-ca.crt"))
+		fmt.Fprintf(r.opts.Out, "Browser console: %s/console/\nBrowser CA certificate: %s\n", state.BrowserOrigin, filepath.Join(directory, "browser-ca.crt"))
 		fmt.Fprintln(r.opts.Out, "Browser CA trust: required before sign-in. See docs/guides/operate/troubleshooting.md#the-local-console-reports-a-certificate-error.")
 	} else {
 		fmt.Fprintf(r.opts.Out, "Console: %s/console/\n", apiURL)
@@ -1380,7 +1385,7 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		values["backend"] = map[string]any{"openshell": map[string]string{"clientSecretName": "openshell-client-tls"}}
 	}
 	if state.BrowserPort != 0 {
-		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster)
+		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 		if err := writeDevelopmentTLS(state.directory, "browser", "OCC development browser CA", []string{consoleHost, "*." + agentDomain}); err != nil {
 			return err
 		}

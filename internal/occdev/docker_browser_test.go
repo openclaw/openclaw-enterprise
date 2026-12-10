@@ -15,7 +15,7 @@ func TestDockerBrowserEnvironmentCleansUpDirectoryOnTLSWriteFailure(t *testing.T
 	temporary := t.TempDir()
 	t.Setenv("TMPDIR", temporary)
 	repository := t.TempDir()
-	console, agents, _ := developmentBrowserHosts("occ-docker-test")
+	console, agents, _ := developmentBrowserHosts("occ-docker-test", "")
 	directory := filepath.Join(temporary, "occ-docker-test")
 
 	sentinel := errors.New("simulated TLS generation failure")
@@ -64,12 +64,31 @@ func TestDockerBrowserEnvironmentPreservesPreexistingDirectory(t *testing.T) {
 	if err := os.Mkdir(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	console, agents, _ := developmentBrowserHosts("occ-docker-existing")
+	console, agents, _ := developmentBrowserHosts("occ-docker-existing", "")
 	if err := ensureDockerBrowserTLS(directory, console, agents, writeDevelopmentTLS); err == nil {
 		t.Fatal("expected error for pre-existing directory missing TLS files")
 	}
 	if _, err := os.Lstat(directory); err != nil {
 		t.Fatalf("pre-existing directory was unexpectedly removed: %v", err)
+	}
+}
+
+func TestDockerBrowserEnvironmentDomainRefusedOnlyOnCreate(t *testing.T) {
+	temporary := t.TempDir()
+	t.Setenv("TMPDIR", temporary)
+	t.Setenv("OCC_DEVELOPMENT_BROWSER_DOMAIN", "oce.localtest.me")
+	repository := t.TempDir()
+
+	if _, err := DockerBrowserEnvironment(repository, true); err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_BROWSER_DOMAIN") {
+		t.Fatalf("DockerBrowserEnvironment(create=true) = %v, want OCC_DEVELOPMENT_BROWSER_DOMAIN refusal", err)
+	}
+	// Teardown passes create=false and must ignore an exported domain so a running Docker stack can still stop.
+	env, err := DockerBrowserEnvironment(repository, false)
+	if err != nil {
+		t.Fatalf("DockerBrowserEnvironment(create=false) failed with exported domain: %v", err)
+	}
+	if !strings.HasSuffix(env["OCC_DEVELOPMENT_AGENT_NATIVE_ADMIN_DOMAIN"], ".oce.localhost") {
+		t.Fatalf("unexpected Docker agent domain %q", env["OCC_DEVELOPMENT_AGENT_NATIVE_ADMIN_DOMAIN"])
 	}
 }
 

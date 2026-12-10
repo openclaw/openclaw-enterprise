@@ -72,6 +72,16 @@ If you build from source and your network inspects HTTPS, [configure the proxy C
 
 The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-policy.yaml), copied to `$RUN_DIR/artifacts.yaml`, lists the package hosts and pinned Codex binaries. When the Agent enables a hosted plugin, both listed Codex binaries can download packages from those hosts without sending the model credential.
 
+To connect OAuth accounts from providers that refuse `.localhost` redirect URIs,
+such as Google, also export `OCC_DEVELOPMENT_BROWSER_DOMAIN=oce.localtest.me`.
+The Console and Agent host names then end in `.oce.localtest.me`, whose public
+DNS records resolve to loopback. Before it creates the cluster, startup resolves
+the Console host and one sample Agent host once. It refuses the domain unless each
+resolves to `127.0.0.1`, where the HTTPS port is published, and to no address
+outside loopback. Startup does not check the other Agent hosts or later DNS
+changes: your browser must also resolve them to loopback. See
+[development settings](../../reference/settings/development.md).
+
 ```bash
 # Select an isolated state directory and the Kubernetes-only OpenShell profile.
 export OCC_DEVELOPMENT_STATE_DIRECTORY="$RUN_DIR/k3d-state"

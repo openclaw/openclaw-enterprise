@@ -665,7 +665,7 @@ func (f *fakeConsoleAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestKeycloakSignInRunsTheSecondPassAndAttachesAlice(t *testing.T) {
 	directory := t.TempDir()
 	record := t.TempDir()
-	consoleHost, _, _ := developmentBrowserHosts("occ-dev-test")
+	consoleHost, _, _ := developmentBrowserHosts("occ-dev-test", "")
 	if err := writeDevelopmentTLS(directory, "browser", "test browser CA", []string{consoleHost}); err != nil {
 		t.Fatal(err)
 	}
@@ -744,7 +744,7 @@ func TestKeycloakSignInRunsTheSecondPassAndAttachesAlice(t *testing.T) {
 
 func TestKeycloakSignInStopsWhenThePasswordIsRefused(t *testing.T) {
 	directory := t.TempDir()
-	consoleHost, _, _ := developmentBrowserHosts("occ-dev-test")
+	consoleHost, _, _ := developmentBrowserHosts("occ-dev-test", "")
 	if err := writeDevelopmentTLS(directory, "browser", "test browser CA", []string{consoleHost}); err != nil {
 		t.Fatal(err)
 	}

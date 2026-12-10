@@ -455,6 +455,12 @@ test("first-Agent validates launcher-owned HTTPS endpoints before external calls
     ["mismatched port", { browserPort: 8444 }],
     ["missing port", { browserPort: undefined }],
     ["invalid port", { browserPort: 65536 }],
+    ["invalid browser domain", { browserDomain: "Oce.Localtest.me" }],
+    // A recorded domain must also be the one in the recorded origin and Agent domain.
+    ["unowned browser domain", { browserDomain: "oce.localtest.me" }],
+    // Local Setup records a custom domain only for the Kubernetes control plane;
+    // the Compose controller admits only .localhost browser origins.
+    ["Compose browser domain", withBrowserDomain(state, "oce.localtest.me")],
   ] as const;
   for (const [label, change] of invalidSettings) {
     await writeFile(join(directory, "state.json"), JSON.stringify({ ...state, ...change }));
@@ -468,6 +474,19 @@ test("first-Agent validates launcher-owned HTTPS endpoints before external calls
   );
   await assert.rejects(readFile(engineLog), { code: "ENOENT" });
 });
+
+// OCC_DEVELOPMENT_BROWSER_DOMAIN replaces oce.localhost in every recorded browser host.
+function withBrowserDomain(state: Fields, browserDomain: string): Fields {
+  return {
+    ...state,
+    browserDomain,
+    browserOrigin: String(state.browserOrigin).replace(".oce.localhost", `.${browserDomain}`),
+    nativeAdminDomain: String(state.nativeAdminDomain).replace(
+      ".oce.localhost",
+      `.${browserDomain}`,
+    ),
+  };
+}
 
 test("first-Agent admits a native admin origin on the default HTTPS port", async (t) => {
   const { directory, engineLog, env } = await fixture(t, "openshell");
@@ -608,6 +627,47 @@ async function runFirstAgentAsync(env: NodeJS.ProcessEnv, ...args: string[]): Pr
 
 const lifecycleDependencies = { k3dFixture, runFirstAgentAsync, firstAgent, repository };
 registerFirstAgentDeploymentCases(lifecycleDependencies);
+
+test("first-Agent continues Kubernetes Local Setup with a recorded browser domain", async (t) => {
+  const { directory, engineLog, env, requests } = await k3dFixture(t);
+  // Launcher-shaped k3d state with OCC_DEVELOPMENT_BROWSER_DOMAIN: the helper
+  // accepts the recorded hosts, confirms the Installation and reaches Source
+  // discovery, which the fixture refuses.
+  const state = await developmentState(directory);
+  await writeFile(
+    join(directory, "state.json"),
+    JSON.stringify(withBrowserDomain(state, "oce.localtest.me")),
+    { mode: 0o600 },
+  );
+
+  assert.match(await runFirstAgentAsync(env), /credential-sources \(HTTP 403 FORBIDDEN\)/);
+  assert.ok(requests.includes("GET /installation"), requests.join("\n"));
+  await assert.rejects(readFile(engineLog), { code: "ENOENT" });
+});
+
+test("first-Agent refuses invalid recorded browser domains in Kubernetes Local Setup state", async (t) => {
+  const { directory, engineLog, env, requests } = await k3dFixture(t);
+  const state = await developmentState(directory);
+  const invalidCases = [
+    ["null browser domain", { ...state, browserDomain: null }],
+    ["empty browser domain", { ...state, browserDomain: "" }],
+    ["decimal suffix", withBrowserDomain(state, "dev.123")],
+    ["hex suffix", withBrowserDomain(state, "dev.0x10")],
+    ["bare hex suffix", withBrowserDomain(state, "dev.0x")],
+    ["overlong domain", withBrowserDomain(state, `${"a.".repeat(75)}me`)],
+    ["Keycloak sign-in", { ...withBrowserDomain(state, "oce.localtest.me"), signIn: "keycloak" }],
+  ] as const;
+  for (const [label, candidate] of invalidCases) {
+    await writeFile(join(directory, "state.json"), JSON.stringify(candidate), { mode: 0o600 });
+    assert.match(
+      await runFirstAgentAsync(env),
+      /recorded Local Setup browser domain is invalid/,
+      label,
+    );
+  }
+  assert.deepEqual(requests, []);
+  await assert.rejects(readFile(engineLog), { code: "ENOENT" });
+});
 
 test("first-Agent refuses missing or mismatched confirmed Installation state", async (t) => {
   for (const scenario of ["missing", "mismatched"]) {
