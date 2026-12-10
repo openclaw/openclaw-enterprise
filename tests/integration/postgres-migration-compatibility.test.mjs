@@ -1924,7 +1924,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
-      [136, "preGitHubNumberedWriteAcls"],
+      [136, "preGitHubWriteSubtrees"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3892,7 +3892,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
-      [136, "preGitHubNumberedWriteAcls"],
+      [136, "preGitHubWriteSubtrees"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6804,7 +6804,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
-      [136, "preGitHubNumberedWriteAcls"],
+      [136, "preGitHubWriteSubtrees"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6986,7 +6986,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
-      [136, "preGitHubNumberedWriteAcls"],
+      [136, "preGitHubWriteSubtrees"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7727,7 +7727,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
-      [136, "preGitHubNumberedWriteAcls"],
+      [136, "preGitHubWriteSubtrees"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7855,7 +7855,7 @@ test(
         } else if (
           history === "preGitHubActionsRepositoryReads" ||
           history === "preGitHubChecksAndStatusesReads" ||
-          history === "preGitHubNumberedWriteAcls"
+          history === "preGitHubWriteSubtrees"
         ) {
           // Fail the final authority guard replacement after the request validator changed.
           rollbackEvent = "ddl_command_end";
