@@ -687,6 +687,7 @@ export class PostgresHumanAuthentication {
       await this.audit(unit, "authentication.method.attach", actorId, {
         userId: prepared.id,
         methodId,
+        providerId: external.providerId,
         principalId: seed.principal.id,
       });
     }
@@ -1536,6 +1537,7 @@ export class PostgresHumanAuthentication {
       await this.audit(unit, "authentication.method.attach", actor.principalId, {
         userId,
         methodId,
+        providerId,
         principalId: account.principal_id,
       });
       return { methodId, created: true };

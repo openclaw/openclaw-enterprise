@@ -286,18 +286,27 @@ test(
         await accountPrincipalId(pool, admin.id),
         await accountPrincipalId(pool, second.id),
       ];
+      const expectedProviderId = providerInstanceId("oidc", {
+        issuer: flat.OCC_AUTH_OIDC_ISSUER,
+        clientId: flatClientId,
+      });
       const audits = (await state.transact((unit) => unit.audit.list()))
         .filter(({ action }) =>
           /^authentication\.(method\.(attach|detach)|account\.(disable|enable))$/.test(action),
         )
-        .map(({ action, actorId, details }) => [action, actorId, record(details).userId]);
+        .map(({ action, actorId, details }) => [
+          action,
+          actorId,
+          record(details).userId,
+          record(details).providerId,
+        ]);
       assert.deepEqual(audits, [
-        ["authentication.method.attach", adminPrincipal, admin.id],
-        ["authentication.method.attach", secondPrincipal, second.id],
-        ["authentication.method.detach", adminPrincipal, second.id],
-        ["authentication.method.attach", adminPrincipal, second.id],
-        ["authentication.account.disable", adminPrincipal, second.id],
-        ["authentication.account.enable", adminPrincipal, second.id],
+        ["authentication.method.attach", adminPrincipal, admin.id, expectedProviderId],
+        ["authentication.method.attach", secondPrincipal, second.id, expectedProviderId],
+        ["authentication.method.detach", adminPrincipal, second.id, expectedProviderId],
+        ["authentication.method.attach", adminPrincipal, second.id, expectedProviderId],
+        ["authentication.account.disable", adminPrincipal, second.id, undefined],
+        ["authentication.account.enable", adminPrincipal, second.id, undefined],
       ]);
     });
 
@@ -557,7 +566,7 @@ test(
             .filter(
               (e) => e.action === "authentication.method.attach" && e.details?.userId === user.id,
             )
-            .map((e) => e.details?.methodId);
+            .map((e) => [e.details?.methodId, e.details?.providerId]);
 
         const cur = { ...id, ...partner.expected };
         // Permission check precedes unkeyed/mismatch conflicts.
@@ -602,9 +611,9 @@ test(
         );
         assert.ok(pMethod);
         await waitUntil("named partner attach audit", async () =>
-          (await audits()).includes(pMethod.methodId),
+          (await audits()).some(([mid]) => mid === pMethod.methodId),
         );
-        assert.deepEqual(await audits(), [pMethod.methodId]);
+        assert.deepEqual(await audits(), [[pMethod.methodId, partnerId]]);
 
         const corpBody = { ...id, ...corp.expected };
         await conflict("oidc/corp", corpBody);
@@ -614,6 +623,13 @@ test(
           (m) => m.providerId === corpId && m.subject === id.subject,
         );
         assert.ok(cMethod);
+        await waitUntil("named corp attach audit", async () =>
+          (await audits()).some(([mid]) => mid === cMethod.methodId),
+        );
+        assert.deepEqual(await audits(), [
+          [pMethod.methodId, partnerId],
+          [cMethod.methodId, corpId],
+        ]);
         const mAcct = await readAccount(multiApp, hdrs, member.id);
         await conflict("oidc/corp", { ...corpBody, expectedVersion: mAcct.version }, member.id);
 

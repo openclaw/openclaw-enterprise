@@ -249,7 +249,6 @@ export function registerStartupAdmission(): void {
             baseConfig: configuration,
             env: {
               OPENCLAW_MANAGED_PLUGIN_JSON: JSON.stringify({
-                kind: "cli",
                 id: managedGoogleInstall.id,
                 packageName: managedGoogleInstall.packageName,
                 slotId: "account",

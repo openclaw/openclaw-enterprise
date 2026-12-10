@@ -391,6 +391,15 @@ test(
           methodRows.map((r) => [text(r.provider_id), text(r.account_id)]),
           expectedDualMethods,
         );
+        const dualAttachAudits = await waitFor("dual attach audits", async () => {
+          const ids = (await state.transact((u) => u.audit.list()))
+            .filter(
+              (e) => e.action === "authentication.method.attach" && e.details?.userId === dual.id,
+            )
+            .map((e) => e.details?.providerId);
+          return ids.length >= 2 ? ids : undefined;
+        });
+        assert.deepEqual(dualAttachAudits, [corpId, partnerId]);
 
         for (const [route, idp, sub] of [
           ["oidc", corp, "dual-corp-sub"],
@@ -468,8 +477,8 @@ test(
           email_verified: true,
           name: "Partner Member",
         };
-        for (const [route, idp, sub, claims, grp, okNs, badNs] of [
-          ["oidc", corp, "corp-enrolled-sub", corpClaims, groupCorp, nsCorp, nsPartner],
+        for (const [route, idp, sub, claims, grp, okNs, badNs, expectedProviderId] of [
+          ["oidc", corp, "corp-enrolled-sub", corpClaims, groupCorp, nsCorp, nsPartner, corpId],
           [
             "oidc/partner",
             partner,
@@ -478,6 +487,7 @@ test(
             groupPartner,
             nsPartner,
             nsCorp,
+            partnerId,
           ],
         ] as const) {
           const { userId, headers } = await sessionFor(
@@ -485,6 +495,15 @@ test(
           );
           assert.deepEqual(await groupsOf(await accountPrincipalId(pool, userId)), [grp]);
           await assertNsAccess(headers, okNs, badNs);
+          const attachAudits = await waitFor(`${route} enrollment attach audit`, async () => {
+            const ids = (await state.transact((u) => u.audit.list()))
+              .filter(
+                (e) => e.action === "authentication.method.attach" && e.details?.userId === userId,
+              )
+              .map((e) => e.details?.providerId);
+            return ids.length > 0 ? ids : undefined;
+          });
+          assert.deepEqual(attachAudits, [expectedProviderId]);
         }
 
         const assertNoEnroll = async (

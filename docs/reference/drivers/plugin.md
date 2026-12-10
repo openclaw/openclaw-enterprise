@@ -104,7 +104,15 @@ to discover tools. Missing `writes` or
 
 ### Credential slots
 
-The optional `credentials` object has three required operations. OCC passes only authorized Source metadata to slot operations that need it. These operations receive no credential values. OpenClaw rejects the model Source for a managed plugin slot.
+OCC passes only authorized Source metadata to slot operations that need it. These operations receive no credential values. OpenClaw rejects the model Source for a managed plugin slot.
+
+Optional `credentials.credentialRequests(pluginId, slotId)` declares the API requests for
+a manual OAuth slot. Return `undefined` for other slots. OCC offers a manual
+Template when its destinations permit at least one declared request. The same
+check applies to existing Sources. The Template defines the issuer, authorization
+URL and token URL.
+
+The optional `credentials` object has three required operations.
 
 - `choices` filters readable, ready Sources for `credentialSlots`. A saved
   `boundSourceId` can identify a verified binding outside those choices.

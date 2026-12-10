@@ -35,6 +35,7 @@
     },
     {
       "path": "tests/integration/postgres-saved-oauth-connections.test.ts",
+      "optionalEnv": ["OCC_TEST_VAULT_CONFIGURATION_FILE"],
       "expectedTests": [
         "OAuth consent creates an owner-bound Source and refreshes it through the TokenService",
         "manual consent and renewal use the configured HTTPS endpoints",

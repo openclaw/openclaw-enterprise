@@ -15,7 +15,7 @@ import {
   ConfigurationValidationError,
 } from "@openclaw-enterprise/contracts";
 import {
-  managedCliCredentialBindings,
+  managedSkillCredentialBindings,
   managedInstalls,
   managedPluginCredentials,
   managedSelectionsForImportedReleases,
@@ -460,7 +460,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     const { managed, native, imported } = splitOpenClawSelections(selections);
     const skillNames = new Set(
       managed.flatMap((install) =>
-        selections[install.id]!.enabled && install.kind === "cli" ? [install.skill] : [],
+        selections[install.id]!.enabled && "skill" in install ? [install.skill] : [],
       ),
     );
     for (const id of imported) {
@@ -494,18 +494,18 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         typeof policy.enabled !== "boolean" ||
         Object.keys(policy).some(
           (key) =>
-            key !== "enabled" && key !== "driverPolicy" && !(pkg.kind === "mcp" && key === "tools"),
+            key !== "enabled" && key !== "driverPolicy" && !("server" in pkg && key === "tools"),
         ) ||
-        (pkg.kind === "mcp" && policy.tools !== undefined && policy.driverPolicy === undefined)
+        ("server" in pkg && policy.tools !== undefined && policy.driverPolicy === undefined)
       ) {
         throw new ConfigurationHarnessError(
-          pkg.kind === "mcp"
+          "server" in pkg
             ? `The ${pkg.entry.name} package supports enablement, a credential slot, and per-tool human approval.`
             : `The ${pkg.entry.name} package supports enablement and an optional credential slot.`,
         );
       }
     }
-    managedCliCredentialBindings(selections);
+    managedSkillCredentialBindings(selections);
     if (imported.length) {
       managedSelectionsForImportedReleases(selections, releases ?? {});
     } else {
@@ -581,7 +581,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       );
     }
     if (input.discoveredMcpToolNames !== undefined) {
-      if (pkg.kind !== "mcp") {
+      if (!("server" in pkg)) {
         throw new ConfigurationHarnessError(
           "Only a managed MCP Plugin can describe discovered tools.",
         );

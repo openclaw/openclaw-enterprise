@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/9f84640b-92f5-4389-a242-7f858a86deff"
 ---
 
 # Agent repository credential flow
@@ -121,19 +121,18 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. For an existing versioned
-GitHub assignment, the Console offers **Reload draft** if its preflight finds a
-change. Otherwise it sends the saved assignment version with a repository Save
-or Clear. An unassigned Agent has no saved version to submit.
+New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
+The Console and OCC require matching token permissions.
+If preflight finds a changed assignment, the Console offers **Reload draft**.
+Otherwise Save and Clear send the saved version. Unassigned Agents have none.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
-server's assignment version before discovery. At save,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
-authority. Under the Agent lock,
-`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks
-assignment authority and the prepared and any submitted versions before checking
-whether the edit only removes repositories. A mismatch returns
-`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
-offers **Reload draft** on first refusal, even for identical concurrent removals.
+server's assignment version before discovery.
+At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
+Under the Agent lock, `packages/occ/src/repository-policy.ts:validateRepositoryClientSelection`
+checks assignment authority, the prepared version and any submitted version
+before applying the removal-only exception. A mismatch returns
+`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
+The Console offers **Reload draft** even for identical concurrent removals.
 Deployment rechecks selected IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -183,6 +182,8 @@ Native compilers retain enforcement and withdrawal.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
 adds credentialed GET run, job and artifact families per verified repository.
+`githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
+and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
@@ -400,6 +401,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
+- 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
 - 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)
 
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
@@ -411,7 +413,5 @@ and Pod generation without printing credentials.
 - 2026-12-07 09:01: Distinguish unassigned Agents from saved accounts. (authoring-run/ae17c483-ed71-491a-92cf-52e3ff268d7b - aeff3bab7164521509f3bab0833aab2da86b3f78)
 - 2026-12-07 00:54: Clarify empty Box selections. (authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9 - 80f3cc8100da223d25944c299bdecf6d0a0bc43a)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
-- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
-- 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
 
 [Earlier changes](agent-repository-credentials/history.md)
