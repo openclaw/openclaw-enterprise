@@ -692,12 +692,13 @@ func TestKeycloakSignInRunsTheSecondPassAndAttachesAlice(t *testing.T) {
 `)
 	fakeEngine(t, "helm", `"upgrade --install openclaw-enterprise "*) while [ $# -gt 0 ]; do [ "$1" = -f ] && cp "$2" "`+record+`/helm-values.json"; shift; done; touch "`+record+`/upgraded" ;;
 `)
-	_, realm, err := readDevelopmentKeycloakFixtures(repositoryRoot(t))
+	repository := repositoryRoot(t)
+	_, realm, err := readDevelopmentKeycloakFixtures(repository)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := &developmentState{Cluster: "occ-dev-test", PlatformNamespace: "oce-system", BrowserPort: port, directory: directory}
-	r := newRunner(Options{})
+	r := newRunner(Options{Repository: repository})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := r.signInDevelopmentKeycloak(ctx, state, developmentKeycloakSecrets{ClientSecret: "client-secret-value"}, realm, 20*time.Second); err != nil {
