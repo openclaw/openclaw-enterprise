@@ -159,11 +159,13 @@ debug traces and raw errors out of the conversation.
 
 ## Work on issues and pull requests with Write
 
-When the deployed Repository grant is Write and permits `issues: write` or
-`pull_requests: write`, the binding admits `POST`, `PATCH`, `PUT` and `DELETE`
-under `repos/$repo/issues/` or `repos/$repo/pulls/`. GitHub decides the rest:
-its permissions, branch protection and rulesets. Set lowercase `repo` and
-positive decimal `number`, save any JSON body in a private file outside the
+When the Agent's grant is Write with pull request creation on every repository
+on its token, the binding admits `POST`, `PATCH`, `PUT` and `DELETE` under
+`repos/$repo/issues/` and `repos/$repo/pulls/`. The issue commands also need
+Issues write. Without that grant, only creating an issue (and a pull request
+where allowed) works; other writes answer 403 from the Sandbox. GitHub decides
+the rest: its permissions, branch protection and rulesets. Set lowercase `repo`
+and positive decimal `number`, save any JSON body in a private file outside the
 checkout (`payload`), and use the prepared placeholder.
 
 ```sh
