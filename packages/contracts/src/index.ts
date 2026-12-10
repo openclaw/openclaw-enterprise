@@ -1019,7 +1019,7 @@ export interface AgentPluginCredentialSlot {
   readonly toolDiscovery?: true;
   readonly issuers?: readonly string[];
   readonly recipient?:
-    | { readonly mode: "manual"; readonly tokenUrl: string }
+    | { readonly mode: "manual" }
     | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly resource: string };
   readonly sources: readonly { readonly id: string; readonly name: string }[];
 }
@@ -2107,6 +2107,7 @@ export {
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,
+  requestCovered,
   validateInjectionRules,
 } from "./deployment-request-match.ts";
 
