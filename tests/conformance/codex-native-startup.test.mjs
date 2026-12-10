@@ -19,6 +19,7 @@ import {
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
 } from "../../apps/controller/src/drivers/sandbox/openshell/staged-harness.ts";
+import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
@@ -31,6 +32,53 @@ import {
   transientProbeRetryCases,
 } from "./codex-native-startup-retry-cases.ts";
 import { startSupervisor } from "./workspace-node-supervisor-fixture.ts";
+
+test("managed OpenShell fits the staged Codex command with inspected workspace and direct credentials", async (t) => {
+  const fixture = providerEndpointFixture();
+  await fixture.prepare();
+  fixture.setGatewayServing();
+  await fixture.prepare();
+  const [context] = fixture.provisions;
+  const { sandboxDriver } = openShellSandbox(t);
+  // Capture the serialized command after prepareManaged adds the actual retained directories.
+  sandboxDriver.harnessSpecForLayout = (_context, _provider, _environment, _binding, layout) =>
+    layout.command;
+  function managed(program, loginMode) {
+    return sandboxDriver.harnessSpec(
+      {
+        ...context,
+        revision: { ...context.revision, sandboxPolicy: { repositoryNetworkPolicy: {} } },
+        requirements: {
+          ...context.requirements,
+          loginMode,
+          workspaceMounts: [],
+          command: [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(program)],
+        },
+      },
+      "runtime",
+      new Set(),
+      { inspected: true },
+    );
+  }
+  for (const [openShellProgram, loginMode] of [
+    ["ordinary", "api_key"],
+    ["pat", "codex_pat"],
+    ["account", "chatgptAuthTokens"],
+  ]) {
+    const child = codexLaunchEntrypoint({
+      providerOwned: true,
+      protected: false,
+      openShellProgram,
+      seedWorkspace: true,
+      withNode: true,
+      directCredentialShellEnv: true,
+    });
+    const launch = managed(child, loginMode);
+    const staged = managed(stagedHarnessSupervisor(launch, undefined, "codex"), "api_key");
+    const bytes = Buffer.byteLength(JSON.stringify(staged));
+    assert.ok(bytes <= 65_536, `${openShellProgram} managed Sandbox command is ${bytes} bytes`);
+  }
+});
 
 test("staged Codex account launch fits the native command limit with a workspace Node", () => {
   const child = codexLaunchEntrypoint({

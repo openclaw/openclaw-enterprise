@@ -10,7 +10,11 @@ import {
   unverifiableStateLockLine,
 } from "../embedded-gateway-owner.ts";
 import { OPENCLAW_CONFIG_ISSUE_HELPER } from "../openclaw-config-issues.ts";
-import { compactNodeChildArguments, nodeProgramArguments } from "../node-program.ts";
+import {
+  compactNodeChildArguments,
+  nodeProgramArguments,
+  withoutLineComments,
+} from "../node-program.ts";
 import {
   HARNESS_EGRESS_ENROLLMENT_HELPER,
   HARNESS_NATIVE_GIT_ENROLLMENT_HELPER,
@@ -6091,10 +6095,13 @@ const explicitProxyLaunches = new Map<string, string>();
 const compactWorkspaceChildren = new Map<string, string[]>();
 
 function compactWorkspaceNodeLaunch(child: string, seedWorkspace = false): string {
-  let args = compactWorkspaceChildren.get(child);
+  // The staged OpenShell supervisor embeds the managed bootstrap twice. Only
+  // compact new launches further, since existing Sandboxes retain the old bytes.
+  const program = seedWorkspace ? withoutLineComments(child, true) : child;
+  let args = compactWorkspaceChildren.get(program);
   if (!args) {
-    args = compactNodeChildArguments(child);
-    compactWorkspaceChildren.set(child, args);
+    args = compactNodeChildArguments(program);
+    compactWorkspaceChildren.set(program, args);
   }
   return agentWithNodeEntrypoint(args, false, "combined", seedWorkspace);
 }
