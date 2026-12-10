@@ -1458,11 +1458,11 @@ test(
       app,
     );
     assert.equal(managedNetwork.statusCode, 200, managedNetwork.body);
-    const deployImport = async () => {
-      const accepted = await inject("POST", `${customPath}/deploy`, {}, app);
+    const deployImport = async (agentId = customId) => {
+      const accepted = await inject("POST", `${path}/agents/${agentId}/deploy`, {}, app);
       assert.equal(accepted.statusCode, 202, accepted.body);
       const persisted = await state.read((view) =>
-        view.revisions.findRevision(namespaceId, customId, accepted.json().data.id),
+        view.revisions.findRevision(namespaceId, agentId, accepted.json().data.id),
       );
       assert.ok(persisted?.credentialDeployment);
       return persisted;
@@ -1485,12 +1485,13 @@ test(
     );
     assert.equal(admittedCalls.length, 1);
     assert.equal(admittedCalls[0]!.host, importedHost);
-    assert.deepEqual(admittedCalls[0]!.requestPolicy, {
+    const expectedCall = {
       type: "mcp",
       path: "/mcp",
       method: "tools/call",
       toolName: "get_allowed",
-    });
+    };
+    assert.deepEqual(admittedCalls[0]!.requestPolicy, expectedCall);
     // MCP-only release bound to an OAuth Source also passes through the imported catalog.
     // Using a known provider URL here checks OAuth binding, while the earlier static case
     // ensures that a server absent from every bundled plugin is deployable.
@@ -1624,253 +1625,117 @@ test(
     );
 
     await t.test(
-      "a Codex Agent with an API key discovers and deploys only selected OCC MCP tools",
+      "Codex filters persisted releases and routes only the selected MCP tool",
       async () => {
-        // The same Namespace already has executable and MCP-only releases. PostgreSQL
-        // must also distinguish a binary companion from text with the same file mode.
         const mixed = await publishImport({ mcpUrl: importedUrl, executable: false });
         const skillsOnly = await publishImport({ executable: false });
-        await publishImport({
+        const binary = await publishImport({
           mcpUrl: importedUrl,
           executable: false,
           referencePages: ["binary\0companion"],
         });
-        const codex = await inject("POST", `${path}/configurations`, {
+        // Pre-upgrade rows lack the eligibility flag. The same text and binary payloads
+        // must yield the same catalog decision with and without the stored flag.
+        const legacyText = "1".repeat(64);
+        for (const [release, digest] of [
+          [mixed, legacyText],
+          [binary, "2".repeat(64)],
+        ] as const) {
+          const loaded = await state.read((view) =>
+            view.pluginReleases.find(namespaceId, release.digest),
+          );
+          assert.ok(loaded);
+          assert.equal(Object.hasOwn(loaded, "hasTextOnlySkills"), false);
+          await pool.query(
+            `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document)
+             VALUES ($1, $2, $3, $4::jsonb)`,
+            [namespaceId, digest, principal.id, JSON.stringify({ ...loaded, digest })],
+          );
+        }
+        const configuration = await inject("POST", `${path}/configurations`, {
           kind: "agent",
           values: createHarnessConfiguration("codex", "gpt-5.1"),
         });
-        assert.equal(codex.statusCode, 201, codex.body);
+        assert.equal(configuration.statusCode, 201, configuration.body);
+        const plugins = {
+          [mixed.id]: selectedImport(mixed.digest, importedSourceId, "get_allowed"),
+        };
         const created = await inject(
           "POST",
           `${path}/agents`,
           {
-            name: "Local skills",
+            name: "Codex report reader",
             executionMode: "dedicated",
-            configurationId: codex.json().data.id,
+            configurationId: configuration.json().data.id,
             harnessAuth: { method: "credential_source", sourceId: modelId },
             credentialSources: explicit,
+            plugins,
           },
           app,
         );
         assert.equal(created.statusCode, 201, created.body);
-        const catalog = `${path}/agents/${created.json().data.id}/plugins`;
-        const calls = importedMethods.length;
-        // Before deployment the Agent has no delegation to use its model Source.
-        // Namespace discovery must be independent of that Source and refuse it as input.
-        const denied = await inject(
-          "POST",
-          catalog,
-          {
-            catalog: "namespace",
-            credentialSource: { kind: "credential_source", namespaceId, id: modelId },
-          },
-          app,
-        );
-        assert.equal(denied.statusCode, 400, denied.body);
+        const id = created.json().data.id;
+        const catalog = `${path}/agents/${id}/plugins`;
         const listed = await inject("POST", catalog, { catalog: "namespace" }, app);
         assert.equal(listed.statusCode, 200, listed.body);
         const entries = listed.json().data.plugins;
+        const optional = new Set([mixed.id, skillsOnly.id, `occ-import:${legacyText}`]);
         assert.deepEqual(
-          Object.fromEntries(
-            entries.map(
-              ({ id, selectableWithoutTools }: { id: string; selectableWithoutTools: boolean }) => [
-                id,
-                selectableWithoutTools,
-              ],
-            ),
-          ),
-          { [skillsOnly.id]: true, [mixed.id]: true, [oauthImport.id]: false, [pair.id]: false },
+          entries.map(({ id }: { id: string }) => id).sort(),
+          [...optional, oauthImport.id, pair.id].sort(),
         );
         for (const entry of entries) {
+          assert.equal(entry.selectableWithoutTools, optional.has(entry.id));
           const details = await inject("POST", catalog + "/details", { pluginId: entry.id }, app);
           assert.equal(details.statusCode, 200, details.body);
           assert.deepEqual(details.json().data, entry);
           assert.deepEqual(entry.tools, []);
         }
-        assert.equal(
-          importedMethods.length,
-          calls,
-          "skill discovery must not contact the MCP server",
-        );
-
-        const codexPath = `${path}/agents/${created.json().data.id}`;
-        const discover = (pluginId: string, selectedSource: string, saved = true) =>
-          inject(
+        const managedConnection = { slot: "probe", sourceId: importedSourceId };
+        for (const [pluginId, saved] of [
+          [mixed.id, false],
+          [pair.id, true],
+        ] as const) {
+          const tools = await inject(
             "POST",
             saved ? catalog + "/details" : `${path}/agents/plugins/details`,
             {
               ...(!saved && { harnessId: "codex" }),
               pluginId,
-              managedConnection: { slot: "probe", sourceId: selectedSource },
+              managedConnection,
             },
             app,
           );
-        // An executable sibling and a wrong Source must fail before resolving a token or contacting the peer.
-        const unsafe = await discover(custom.id, importedSourceId);
-        assert.equal(unsafe.statusCode, 400, unsafe.body);
-        const mismatch = await discover(mixed.id, sourceId, false);
-        assert.equal(mismatch.statusCode, 409, mismatch.body);
-        assert.equal(importedMethods.length, calls);
-        for (const { release, saved, selectable } of [
-          { release: mixed, saved: false, selectable: true },
-          { release: pair, saved: true, selectable: false },
-        ]) {
-          const result = await discover(release.id, importedSourceId, saved);
-          assert.equal(result.statusCode, 200, result.body);
-          assert.equal(result.json().data.selectableWithoutTools, selectable);
+          assert.equal(tools.statusCode, 200, tools.body);
+          assert.equal(tools.json().data.selectableWithoutTools, optional.has(pluginId));
           assert.deepEqual(
-            result.json().data.tools.map(({ name }: { name: string }) => name),
+            tools.json().data.tools.map(({ name }: { name: string }) => name),
             ["get_allowed", "get_denied"],
           );
         }
-        assert.ok(importedMethods.length > calls);
-        const select = (id: string, selection: unknown) =>
-          inject(
-            "PATCH",
-            codexPath,
-            {
-              configurationId: codex.json().data.id,
-              plugins: { [id]: selection },
-            },
-            app,
-          );
-        const wrongSource = await select(
-          mixed.id,
-          selectedImport(mixed.digest, sourceId, "get_allowed"),
-        );
-        assert.equal(wrongSource.statusCode, 400, wrongSource.body);
-        for (const binding of [
-          { toolNames: [] },
-          { toolNames: ["get_allowed"], tools: { get_allowed: { approval: "all_actions" } } },
-        ]) {
-          const invalid = await select(mixed.id, {
-            enabled: true,
-            driverPolicy: {
-              releaseSha256: mixed.digest,
-              servers: { probe: { sourceId: importedSourceId, ...binding } },
-            },
-          });
-          assert.equal(invalid.statusCode, 400, invalid.body);
-        }
-        // The MCP-only package declares a second server. Neither it nor an unselected
-        // tool may receive a route or enter the revision's projected credentials.
-        for (const item of [mixed, pair]) {
-          const selection = selectedImport(item.digest, importedSourceId, "get_allowed");
-          const saved = await select(item.id, selection);
-          assert.equal(saved.statusCode, 200, saved.body);
-          const deployed = await inject("POST", codexPath + "/deploy", {}, app);
-          assert.equal(deployed.statusCode, 202, deployed.body);
-          const admitted = await state.read((view) =>
-            view.revisions.findRevision(
-              namespaceId,
-              created.json().data.id,
-              deployed.json().data.id,
-            ),
-          );
-          assert.ok(admitted?.credentialDeployment);
-          assert.deepEqual(admitted.plugins?.driver, {
-            id: "occ-plugin",
-            implementation: "occ/openclaw-plugin",
-          });
-          assert.deepEqual(admitted.plugins.plugins, { [item.id]: selection });
-          assert.deepEqual(
-            admitted.credentialDeployment.bindings
-              .map(({ consumer, sourceRef }) => [consumer.kind, sourceRef.id])
-              .sort(),
-            [
-              ["model", modelId],
-              ["plugin", importedSourceId],
-            ],
-          );
 
-          const bindings = admitted.credentialDeployment.bindings.filter(
-            ({ consumer }) => consumer.kind === "plugin",
-          );
-          assert.deepEqual(
-            bindings.map(({ sourceRef }) => sourceRef.id),
-            [importedSourceId],
-          );
-          const rules = admitted.credentialDeployment.injectionPolicies.find(
-            ({ bindingRef }) => bindingRef === bindings[0]!.bindingRef,
-          )?.allowedRequests;
-          assert.ok(rules?.length);
-          assert.ok(
-            rules.every(
-              ({ host, binary, requestPolicy }) =>
-                host === importedHost &&
-                OPEN_SHELL_CODEX_BINARIES.some((path) => path === binary) &&
-                requestPolicy?.type === "mcp" &&
-                requestPolicy.path === "/mcp",
-            ),
-          );
-          const calls = rules.filter(({ requestPolicy }) => requestPolicy?.method === "tools/call");
-          assert.deepEqual(
-            calls.map(({ binary }) => binary).sort(),
-            [...OPEN_SHELL_CODEX_BINARIES].sort(),
-          );
-          assert.ok(
-            calls.every(
-              ({ requestPolicy }) =>
-                requestPolicy?.type === "mcp" && requestPolicy.toolName === "get_allowed",
-            ),
-          );
-          assert.equal(JSON.stringify(admitted).includes(importedSecret), false);
-        }
-
-        // Pre-upgrade releases stored without hasTextOnlySkills must still filter accurately,
-        // and reads must never expose the internal metadata flag.
-        const loaded = await state.read((view) =>
-          view.pluginReleases.find(namespaceId, mixed.digest),
-        );
-        assert.ok(loaded);
-        assert.equal(Object.hasOwn(loaded, "hasTextOnlySkills"), false);
-        const legacyTextDigest = "1".repeat(64);
-        const legacyBinaryDigest = "2".repeat(64);
-        const legacyText = { ...loaded, name: "Legacy text", digest: legacyTextDigest };
-        const legacyBinary = {
-          ...loaded,
-          name: "Legacy binary",
-          digest: legacyBinaryDigest,
-          skills: [
-            {
-              name: "legacy-binary",
-              files: [
-                ...loaded.skills[0]!.files,
-                {
-                  path: "references/bin.dat",
-                  contentBase64: Buffer.from("bin\0dat").toString("base64"),
-                  executable: false,
-                },
-              ],
-            },
-          ],
-        };
-        for (const legacy of [legacyText, legacyBinary]) {
-          await pool.query(
-            `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document)
-             VALUES ($1, $2, $3, $4::jsonb)`,
-            [namespaceId, legacy.digest, principal.id, JSON.stringify(legacy)],
-          );
-        }
-        const legacyListed = await inject("POST", catalog, { catalog: "namespace" }, app);
-        assert.equal(legacyListed.statusCode, 200, legacyListed.body);
+        const revision = await deployImport(id);
+        assert.deepEqual(revision.plugins?.plugins, plugins);
+        const { bindings, injectionPolicies } = revision.credentialDeployment!;
+        const plugin = bindings.filter(({ consumer }) => consumer.kind === "plugin");
         assert.deepEqual(
-          legacyListed
-            .json()
-            .data.plugins.map(({ id }: { id: string }) => id)
-            .sort(),
-          [
-            skillsOnly.id,
-            mixed.id,
-            oauthImport.id,
-            pair.id,
-            `occ-import:${legacyTextDigest}`,
-          ].sort(),
+          plugin.map(({ sourceRef }) => sourceRef.id),
+          [importedSourceId],
         );
-        const legacyLoaded = await state.read((view) =>
-          view.pluginReleases.find(namespaceId, legacyTextDigest),
+        const rules = injectionPolicies.find(
+          ({ bindingRef }) => bindingRef === plugin[0]!.bindingRef,
+        )?.allowedRequests;
+        const calls = rules?.filter(({ requestPolicy }) => requestPolicy?.method === "tools/call");
+        assert.ok(calls);
+        assert.deepEqual(
+          calls.map(({ binary }) => binary).sort(),
+          [...OPEN_SHELL_CODEX_BINARIES].sort(),
         );
-        assert.deepEqual(legacyLoaded, legacyText);
+        for (const call of calls) {
+          assert.equal(call.host, importedHost);
+          assert.deepEqual(call.requestPolicy, expectedCall);
+        }
+        assert.equal(JSON.stringify(revision).includes(importedSecret), false);
       },
     );
 

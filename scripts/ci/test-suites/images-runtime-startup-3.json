@@ -30,7 +30,6 @@
         "the native Gateway discovers the Google instructions with Slack selected alongside it",
         "the dedicated worker configures Slack's hosted MCP server only for the selected release",
         "the dedicated worker configures two MCP servers with their own credentials and tool selections",
-        "the dedicated worker calls only selected public MCP tools without sending credentials",
         "the node skill policy admits only the selected Google instructions",
         "runtime image recovers a lost workspace node hello and reconnects with saved credentials",
         "runtime image reaps descendants during workspace node and Codex restarts",

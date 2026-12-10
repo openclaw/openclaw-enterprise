@@ -138,6 +138,21 @@ function importedCatalogEntry(
   };
 }
 
+function importedCatalogEntries(
+  releases: readonly PluginReleaseSummary[],
+  q?: string,
+  codex = false,
+) {
+  const query = q?.toLowerCase() ?? "";
+  return releases
+    .map((release) => importedCatalogEntry(release, !codex || release.hasSkills))
+    .filter((entry) =>
+      [entry.id, entry.name, entry.description ?? ""].some((value) =>
+        value.toLowerCase().includes(query),
+      ),
+    );
+}
+
 /**
  * Discovery's refusal for a plugin ID the selected Driver does not offer. It names the IDs only
  * in the selection-key shape, and the offered ID only as the versioned form of the rejected one.
@@ -236,14 +251,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     const releases = await state.pluginReleases.list(namespaceId, {
       codexCompatibleOnly: harness.id === "codex",
     });
-    const query = q?.toLowerCase() ?? "";
-    const plugins = releases
-      .map((release) => importedCatalogEntry(release, harness.id !== "codex" || release.hasSkills))
-      .filter((entry) =>
-        [entry.id, entry.name, entry.description ?? ""].some((value) =>
-          value.toLowerCase().includes(query),
-        ),
-      );
+    const plugins = importedCatalogEntries(releases, q, harness.id === "codex");
     if (plugins.length) {
       dependencies.validatePluginPlacement(
         driver,
@@ -306,19 +314,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       return page;
     }
     const releases = await read((state) => state.pluginReleases.list(namespaceId));
-    const query = input.q?.toLowerCase() ?? "";
     return {
       ...page,
-      plugins: [
-        ...page.plugins,
-        ...releases
-          .map((release) => importedCatalogEntry(release, true))
-          .filter((entry) =>
-            [entry.id, entry.name, entry.description ?? ""].some((value) =>
-              value.toLowerCase().includes(query),
-            ),
-          ),
-      ],
+      plugins: [...page.plugins, ...importedCatalogEntries(releases, input.q)],
     };
   }
 

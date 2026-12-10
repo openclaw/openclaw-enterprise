@@ -18,7 +18,7 @@ import {
 
 export const IMPORTED_CODEX_MARKETPLACE = "oce-imports";
 
-export function importedCodexPluginName(digest: string): string {
+function importedCodexPluginName(digest: string): string {
   if (!/^[a-f0-9]{64}$/u.test(digest)) {
     throw new ConfigurationHarnessError("Invalid imported Codex plugin digest.");
   }
