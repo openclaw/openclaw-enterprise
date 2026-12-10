@@ -374,29 +374,32 @@ export function strandsBoxResources(
   const publicGitReads = hasStrandsBoxPublicGitReads(context.revision.sandboxPolicy?.defaults);
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
   const hasGit = hasRepository || publicGitReads;
-  const managedGitRepositories = hasRepository
-    ? [
-        ...new Set(
-          (
-            context.revision.credentialDeployment?.injectionPolicies.find(
-              ({ bindingRef }) =>
-                bindingRef ===
-                context.revision.credentialDeployment?.bindings.find(
-                  ({ consumer }) => consumer.kind === "repository",
-                )?.bindingRef,
-            )?.allowedRequests ?? []
-          ).flatMap((match) => {
-            if (match.host !== "github.com" || match.requestPolicy?.type !== "http") {
-              return [];
-            }
-            const parsed = /^\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\.git\//u.exec(
-              match.requestPolicy.path,
-            );
-            return parsed ? [parsed[1]!] : [];
-          }),
-        ),
-      ].sort()
-    : [];
+  // Only revisions with public reads narrow the header scope, so a revision saved
+  // without the default renders the same workload.json as before.
+  const managedGitRepositories =
+    hasRepository && publicGitReads
+      ? [
+          ...new Set(
+            (
+              context.revision.credentialDeployment?.injectionPolicies.find(
+                ({ bindingRef }) =>
+                  bindingRef ===
+                  context.revision.credentialDeployment?.bindings.find(
+                    ({ consumer }) => consumer.kind === "repository",
+                  )?.bindingRef,
+              )?.allowedRequests ?? []
+            ).flatMap((match) => {
+              if (match.host !== "github.com" || match.requestPolicy?.type !== "http") {
+                return [];
+              }
+              const parsed = /^\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\.git\//u.exec(
+                match.requestPolicy.path,
+              );
+              return parsed ? [parsed[1]!] : [];
+            }),
+          ),
+        ].sort()
+      : [];
   const hasDirectApi =
     context.revision.credentialDeployment?.bindings.some(
       ({ consumer }) => consumer.kind === "credential_source",

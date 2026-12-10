@@ -4012,6 +4012,18 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     ),
   );
   assert.deepEqual(mixed.workload.managedGitRepositories, ["acme/app"]);
+  // A repository revision saved without the default keeps the base workload.json.
+  const savedWithoutDefault = render(
+    {
+      ...mixedContext,
+      revision: {
+        ...mixedContext.revision,
+        sandboxPolicy: { ...mixedContext.revision.sandboxPolicy!, defaults: {} },
+      },
+    },
+    githubOptions,
+  );
+  assert.equal(Object.hasOwn(savedWithoutDefault.workload, "managedGitRepositories"), false);
 
   // Verify real git URL-match scoping for the [http "https://github.com/<repo>.git"] gitconfig entry.
   const tempDir = await mkdtemp(join(tmpdir(), "box-pubgit-"));
