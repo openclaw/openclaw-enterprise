@@ -1917,6 +1917,63 @@
         "type": "array",
         "uniqueItems": true
       },
+      "def-25": {
+        "additionalProperties": false,
+        "properties": {
+          "consecutiveFailures": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+          "lastFailureAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                "type": "string"
+              },
+              { "type": "null" }
+            ]
+          },
+          "lastSuccessAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                "type": "string"
+              },
+              { "type": "null" }
+            ]
+          },
+          "removedRows": {
+            "anyOf": [
+              { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+              { "type": "null" }
+            ]
+          },
+          "state": { "enum": ["unknown", "idle", "progressing", "waiting", "failed"] }
+        },
+        "required": [
+          "state",
+          "lastSuccessAt",
+          "lastFailureAt",
+          "consecutiveFailures",
+          "removedRows"
+        ],
+        "title": "AuditCleanupBatchHealth",
+        "type": "object"
+      },
+      "def-26": {
+        "additionalProperties": false,
+        "properties": {
+          "remainingBytes": {
+            "anyOf": [
+              { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+              { "type": "null" }
+            ]
+          },
+          "state": { "enum": ["available", "approaching", "reached", "unknown"] }
+        },
+        "required": ["state", "remainingBytes"],
+        "title": "AuditWriterThreshold",
+        "type": "object"
+      },
       "def-3": {
         "additionalProperties": false,
         "minProperties": 1,
@@ -18492,108 +18549,8 @@
                         "cleanup": {
                           "additionalProperties": false,
                           "properties": {
-                            "expiry": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "consecutiveFailures": {
-                                  "maximum": 9007199254740991,
-                                  "minimum": 0,
-                                  "type": "integer"
-                                },
-                                "lastFailureAt": {
-                                  "anyOf": [
-                                    {
-                                      "format": "date-time",
-                                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                      "type": "string"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "lastSuccessAt": {
-                                  "anyOf": [
-                                    {
-                                      "format": "date-time",
-                                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                      "type": "string"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "removedRows": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "state": {
-                                  "enum": ["unknown", "idle", "progressing", "waiting", "failed"]
-                                }
-                              },
-                              "required": [
-                                "state",
-                                "lastSuccessAt",
-                                "lastFailureAt",
-                                "consecutiveFailures",
-                                "removedRows"
-                              ],
-                              "type": "object"
-                            },
-                            "purge": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "consecutiveFailures": {
-                                  "maximum": 9007199254740991,
-                                  "minimum": 0,
-                                  "type": "integer"
-                                },
-                                "lastFailureAt": {
-                                  "anyOf": [
-                                    {
-                                      "format": "date-time",
-                                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                      "type": "string"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "lastSuccessAt": {
-                                  "anyOf": [
-                                    {
-                                      "format": "date-time",
-                                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
-                                      "type": "string"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "removedRows": {
-                                  "anyOf": [
-                                    {
-                                      "maximum": 9007199254740991,
-                                      "minimum": 0,
-                                      "type": "integer"
-                                    },
-                                    { "type": "null" }
-                                  ]
-                                },
-                                "state": {
-                                  "enum": ["unknown", "idle", "progressing", "waiting", "failed"]
-                                }
-                              },
-                              "required": [
-                                "state",
-                                "lastSuccessAt",
-                                "lastFailureAt",
-                                "consecutiveFailures",
-                                "removedRows"
-                              ],
-                              "type": "object"
-                            }
+                            "expiry": { "$ref": "#/components/schemas/def-25" },
+                            "purge": { "$ref": "#/components/schemas/def-25" }
                           },
                           "required": ["expiry", "purge"],
                           "type": "object"
@@ -19246,106 +19203,11 @@
                             "writerThresholdStatus": {
                               "additionalProperties": false,
                               "properties": {
-                                "allEvents": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "remainingBytes": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
-                                    "state": {
-                                      "enum": ["available", "approaching", "reached", "unknown"]
-                                    }
-                                  },
-                                  "required": ["state", "remainingBytes"],
-                                  "type": "object"
-                                },
-                                "descriptors": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "remainingBytes": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
-                                    "state": {
-                                      "enum": ["available", "approaching", "reached", "unknown"]
-                                    }
-                                  },
-                                  "required": ["state", "remainingBytes"],
-                                  "type": "object"
-                                },
-                                "gatewayRuntime": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "remainingBytes": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
-                                    "state": {
-                                      "enum": ["available", "approaching", "reached", "unknown"]
-                                    }
-                                  },
-                                  "required": ["state", "remainingBytes"],
-                                  "type": "object"
-                                },
-                                "openShell": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "remainingBytes": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
-                                    "state": {
-                                      "enum": ["available", "approaching", "reached", "unknown"]
-                                    }
-                                  },
-                                  "required": ["state", "remainingBytes"],
-                                  "type": "object"
-                                },
-                                "ordinaryEvents": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "remainingBytes": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
-                                    "state": {
-                                      "enum": ["available", "approaching", "reached", "unknown"]
-                                    }
-                                  },
-                                  "required": ["state", "remainingBytes"],
-                                  "type": "object"
-                                }
+                                "allEvents": { "$ref": "#/components/schemas/def-26" },
+                                "descriptors": { "$ref": "#/components/schemas/def-26" },
+                                "gatewayRuntime": { "$ref": "#/components/schemas/def-26" },
+                                "openShell": { "$ref": "#/components/schemas/def-26" },
+                                "ordinaryEvents": { "$ref": "#/components/schemas/def-26" }
                               },
                               "required": [
                                 "openShell",

@@ -4716,13 +4716,13 @@ Get this controller process's audit writer health
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.cleanup` | `object` | Yes | — |
-| `data.cleanup.expiry` | `object` | Yes | — |
+| `data.cleanup.expiry` | `AuditCleanupBatchHealth` | Yes | — |
 | `data.cleanup.expiry.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
 | `data.cleanup.expiry.lastFailureAt` | `string (date-time) or null` | Yes | — |
 | `data.cleanup.expiry.lastSuccessAt` | `string (date-time) or null` | Yes | — |
 | `data.cleanup.expiry.removedRows` | `integer or null` | Yes | — |
 | `data.cleanup.expiry.state` | `"unknown" or "idle" or "progressing" or "waiting" or "failed"` | Yes | — |
-| `data.cleanup.purge` | `object` | Yes | — |
+| `data.cleanup.purge` | `AuditCleanupBatchHealth` | Yes | — |
 | `data.cleanup.purge.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
 | `data.cleanup.purge.lastFailureAt` | `string (date-time) or null` | Yes | — |
 | `data.cleanup.purge.lastSuccessAt` | `string (date-time) or null` | Yes | — |
@@ -4980,19 +4980,19 @@ Get current audit storage usage and effective writer thresholds
 | `data.metadata.writerThresholdPercent.openShell` | `75` | Yes | — |
 | `data.metadata.writerThresholdPercent.ordinaryEvents` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus` | `object` | Yes | — |
-| `data.metadata.writerThresholdStatus.allEvents` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.allEvents` | `AuditWriterThreshold` | Yes | — |
 | `data.metadata.writerThresholdStatus.allEvents.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.allEvents.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
-| `data.metadata.writerThresholdStatus.descriptors` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.descriptors` | `AuditWriterThreshold` | Yes | — |
 | `data.metadata.writerThresholdStatus.descriptors.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.descriptors.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
-| `data.metadata.writerThresholdStatus.gatewayRuntime` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.gatewayRuntime` | `AuditWriterThreshold` | Yes | — |
 | `data.metadata.writerThresholdStatus.gatewayRuntime.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.gatewayRuntime.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
-| `data.metadata.writerThresholdStatus.openShell` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.openShell` | `AuditWriterThreshold` | Yes | — |
 | `data.metadata.writerThresholdStatus.openShell.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.openShell.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
-| `data.metadata.writerThresholdStatus.ordinaryEvents` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.ordinaryEvents` | `AuditWriterThreshold` | Yes | — |
 | `data.metadata.writerThresholdStatus.ordinaryEvents.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.ordinaryEvents.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
 | `data.protectedContent` | `object` | Yes | — |
@@ -16513,6 +16513,8 @@ Reusable schema names are referenced by operation request and response tables.
 | `Model offered by this provider` | `object` |
 | `Model Provider` | `object` |
 | `PluginApprovers` | `array<object>` |
+| `AuditCleanupBatchHealth` | `object` |
+| `AuditWriterThreshold` | `object` |
 | `PluginToolPolicy` | `object` |
 | `PluginToolDefaults` | `object` |
 | `PluginDesiredSelection` | `object` |

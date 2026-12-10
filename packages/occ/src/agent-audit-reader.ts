@@ -42,6 +42,13 @@ export interface AgentAuditMessageDisclosure {
   readonly record: (decision: AuthorizationSnapshot) => AuditEvent;
 }
 
+export type RetentionChangeReceipt = (
+  decision: AuthorizationSnapshot,
+  target: ResourceRef,
+  previous: AuditMetadataRetention,
+  saved: AuditMetadataRetention,
+) => AuditEvent;
+
 interface AgentAuditReaderDependencies {
   readonly installationId: string;
   readonly platformState: PlatformStateStore;
@@ -212,12 +219,7 @@ export function createAgentAuditReader({
     principalId: string,
     holdSession: AuthorityFence,
     update: UpdateAuditMetadataRetention,
-    receipt: (
-      decision: AuthorizationSnapshot,
-      target: ResourceRef,
-      previous: AuditMetadataRetention,
-      saved: AuditMetadataRetention,
-    ) => AuditEvent,
+    receipt: RetentionChangeReceipt,
   ) {
     const result = await withPolicyAuthority(
       principalId,

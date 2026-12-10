@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import pg from "pg";
 import { Check } from "typebox/value";
 
@@ -733,45 +733,46 @@ test(
   },
 );
 
-test(
-  "Metadata retention requires authority, a current version and a committed receipt",
-  {
-    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 90_000,
-  },
-  async (t) => {
-    const verifiedMigrationUrl = disposableMigrationUrl(
-      migrationUrl,
-      /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
-    );
-    const fixture = await createPostgresAgentApp(t, {
+const retentionPath = "/installation/audit-retention-policy";
+const retentionTest = {
+  skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+  timeout: 60_000,
+};
+
+function retentionFixture(t: TestContext, { requestAudit = false } = {}) {
+  const ownerUrl = disposableMigrationUrl(
+    migrationUrl,
+    /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
+  );
+  const connect = (cap?: number) =>
+    createPostgresAgentApp(t, {
       label: "agent-audit",
       authSecret,
-      requestAudit: true,
+      requestAudit,
       appOptions: { agentAuditCursorSecret: authSecret },
+      poolOptions:
+        cap === undefined ? {} : { options: `-c occ.control_plane_audit_max_bytes=${cap}` },
     });
+  return { connect, ownerUrl };
+}
+
+test(
+  "Metadata retention requires authority, a current version and a committed receipt",
+  { ...retentionTest, timeout: 90_000 },
+  async (t) => {
+    const { connect, ownerUrl } = retentionFixture(t, { requestAudit: true });
+    const fixture = await connect();
     const target = await fixture.deployAgent("Metadata retention");
-    await checkAuditMetadataRetention(fixture, target, verifiedMigrationUrl);
+    await checkAuditMetadataRetention(fixture, target, ownerUrl);
   },
 );
 
 test(
   "A restarted controller resumes expiry and warns before the OpenShell writer reaches its tier",
-  {
-    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 60_000,
-  },
+  retentionTest,
   async (t) => {
-    const verifiedMigrationUrl = disposableMigrationUrl(
-      migrationUrl,
-      /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
-    );
-    const retentionPath = "/installation/audit-retention-policy";
-    const fixture = await createPostgresAgentApp(t, {
-      label: "agent-audit",
-      authSecret,
-      appOptions: { agentAuditCursorSecret: authSecret },
-    });
+    const { connect, ownerUrl } = retentionFixture(t);
+    const fixture = await connect();
     const before = await fixture.inject("GET", retentionPath);
     const policy = await fixture.inject("PUT", retentionPath, {
       expectedVersion: before.json().data.metadata.version,
@@ -791,17 +792,12 @@ test(
     );
     // Include vacuum-created maps in the initial physical allocation before
     // configuring the warning tier. The restarted controller may write an access event.
-    await withPool(verifiedMigrationUrl, (owner) =>
+    await withPool(ownerUrl, (owner) =>
       owner.query("VACUUM (TRUNCATE FALSE) occ.audit_events, occ.audit_content_descriptors"),
     );
     const measured = await fixture.pool.query("SELECT occ.audit_metadata_used_bytes() AS bytes");
     const cap = Math.ceil(Number(measured.rows[0].bytes) / 0.7);
-    const limited = await createPostgresAgentApp(t, {
-      label: "agent-audit",
-      authSecret,
-      appOptions: { agentAuditCursorSecret: authSecret },
-      poolOptions: { options: `-c occ.control_plane_audit_max_bytes=${cap}` },
-    });
+    const limited = await connect(cap);
     const saved = await limited.inject("GET", retentionPath);
     assert.equal(saved.statusCode, 200, saved.body);
     assert.deepEqual(saved.json().data.metadata, policy.json().data.metadata);
@@ -824,22 +820,12 @@ test(
 
 test(
   "Only a committed retention change can use the reserved audit budget",
-  {
-    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 60_000,
-  },
+  retentionTest,
   async (t) => {
-    const path = "/installation/audit-retention-policy";
-    const connect = (cap?: number) =>
-      createPostgresAgentApp(t, {
-        label: "agent-audit",
-        authSecret,
-        appOptions: { agentAuditCursorSecret: authSecret },
-        poolOptions: cap ? { options: `-c occ.control_plane_audit_max_bytes=${cap}` } : {},
-      });
+    const { connect } = retentionFixture(t);
     const normal = await connect();
-    const current = (await normal.inject("GET", path)).json().data.metadata;
-    const configured = await normal.inject("PUT", path, {
+    const current = (await normal.inject("GET", retentionPath)).json().data.metadata;
+    const configured = await normal.inject("PUT", retentionPath, {
       expectedVersion: current.version,
       retentionDays: 30,
       confirmHistoryExpiry: true,
@@ -881,13 +867,13 @@ test(
       ),
     );
     const shorten = { expectedVersion: version, retentionDays: 1, confirmHistoryExpiry: true };
-    const shortened = await limited.inject("PUT", path, shorten);
+    const shortened = await limited.inject("PUT", retentionPath, shorten);
     assert.equal(shortened.statusCode, 200, shortened.body);
     const restore = {
       expectedVersion: shortened.json().data.metadata.version,
       retentionDays: null,
     };
-    const restored = await limited.inject("PUT", path, restore);
+    const restored = await limited.inject("PUT", retentionPath, restore);
     assert.equal(restored.statusCode, 200, restored.body);
     const saved = restored.json().data.metadata;
     assert.equal(saved.retentionDays, null);
@@ -906,12 +892,12 @@ test(
     assert.equal(small.json().data.metadata.writerThresholdPercent.ordinaryEvents, 90);
     assert.equal(small.json().data.metadata.writerThresholdStatus.allEvents.state, "reached");
     const retry = { ...shorten, expectedVersion: saved.version };
-    const denied = await exhausted.inject("PUT", path, retry);
+    const denied = await exhausted.inject("PUT", retentionPath, retry);
     assert.equal(denied.statusCode, 503, denied.body);
     assert.equal(denied.json().error.code, "AUDIT_CAPACITY_EXCEEDED");
-    assert.deepEqual((await exhausted.inject("GET", path)).json().data.metadata, saved);
+    assert.deepEqual((await exhausted.inject("GET", retentionPath)).json().data.metadata, saved);
     // A connection with a larger verified budget can retry the unchanged version.
-    const recovered = await normal.inject("PUT", path, retry);
+    const recovered = await normal.inject("PUT", retentionPath, retry);
     assert.equal(recovered.statusCode, 200, recovered.body);
   },
 );

@@ -625,6 +625,15 @@ export const requestExamples = {
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
 
+const idleCleanup = {
+  state: "idle",
+  lastSuccessAt: time,
+  lastFailureAt: null,
+  consecutiveFailures: 0,
+  removedRows: 0,
+};
+const available = (remainingBytes: number) => ({ state: "available", remainingBytes });
+
 // Values below are data members. The generator adds the common meta envelope.
 export const responseExamples = {
   createAgentAutomation: {
@@ -702,22 +711,7 @@ export const responseExamples = {
       lostContentItems: 0,
       unconfirmedContentItems: 0,
     },
-    cleanup: {
-      expiry: {
-        state: "idle",
-        lastSuccessAt: time,
-        lastFailureAt: null,
-        consecutiveFailures: 0,
-        removedRows: 0,
-      },
-      purge: {
-        state: "idle",
-        lastSuccessAt: time,
-        lastFailureAt: null,
-        consecutiveFailures: 0,
-        removedRows: 0,
-      },
-    },
+    cleanup: { expiry: idleCleanup, purge: idleCleanup },
   },
   getInstallationAuditStorageStatus: {
     scope: "installation_database",
@@ -736,26 +730,11 @@ export const responseExamples = {
         allEvents: 100,
       },
       writerThresholdStatus: {
-        openShell: {
-          state: "available",
-          remainingBytes: 804194304,
-        },
-        gatewayRuntime: {
-          state: "available",
-          remainingBytes: 965255987,
-        },
-        descriptors: {
-          state: "available",
-          remainingBytes: 965255987,
-        },
-        ordinaryEvents: {
-          state: "available",
-          remainingBytes: 1061890293,
-        },
-        allEvents: {
-          state: "available",
-          remainingBytes: 1072627712,
-        },
+        openShell: available(804194304),
+        gatewayRuntime: available(965255987),
+        descriptors: available(965255987),
+        ordinaryEvents: available(1061890293),
+        allEvents: available(1072627712),
       },
     },
     protectedContent: {

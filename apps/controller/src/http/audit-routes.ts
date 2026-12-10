@@ -201,17 +201,15 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
     }
     const write = operation.method === "PUT";
+    const kind = write ? "mutation" : "access";
     const namespace = operation.resourceKind === "namespace" ? params.namespaceId : undefined;
+    const policyEvent = (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      details: Readonly<Record<string, unknown>>,
+    ) => options.createPolicyEvent(operation, request, context, target, kind, details, decision);
     const observe = (decision: DeployAgentAuthorization, target: ResourceRef, saved: unknown) =>
-      options.createPolicyEvent(
-        operation,
-        request,
-        context,
-        target,
-        write ? "mutation" : "access",
-        capturePolicyAuditDetails(namespace, saved),
-        decision,
-      );
+      policyEvent(decision, target, capturePolicyAuditDetails(namespace, saved));
 
     try {
       const data = await auth.withSessionAuthority(admitted.session, async (): Promise<unknown> => {
@@ -225,18 +223,10 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
             context.actorId,
             fence,
             (decision, target, saved) =>
-              options.createPolicyEvent(
-                operation,
-                request,
-                context,
-                target,
-                "access",
-                {
-                  healthScope: "controller_process",
-                  writerState: (saved as { writer: { state: string } }).writer.state,
-                },
-                decision,
-              ),
+              policyEvent(decision, target, {
+                healthScope: "controller_process",
+                writerState: (saved as { writer: { state: string } }).writer.state,
+              }),
           );
         }
         if (operation.operationId === "updateInstallationAuditRetentionPolicy") {
@@ -245,20 +235,12 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
             fence,
             body as UpdateAuditMetadataRetention,
             (decision, target, previous, saved) =>
-              options.createPolicyEvent(
-                operation,
-                request,
-                context,
-                target,
-                "mutation",
-                {
-                  previousMetadataRetentionDays: previous.retentionDays,
-                  previousMetadataRetentionVersion: previous.version,
-                  metadataRetentionDays: saved.retentionDays,
-                  metadataRetentionVersion: saved.version,
-                },
-                decision,
-              ),
+              policyEvent(decision, target, {
+                previousMetadataRetentionDays: previous.retentionDays,
+                previousMetadataRetentionVersion: previous.version,
+                metadataRetentionDays: saved.retentionDays,
+                metadataRetentionVersion: saved.version,
+              }),
           );
         }
         if (operation.operationId === "getInstallationAuditRetentionPolicy") {
@@ -266,18 +248,10 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
             context.actorId,
             fence,
             (decision, target, saved) =>
-              options.createPolicyEvent(
-                operation,
-                request,
-                context,
-                target,
-                "access",
-                {
-                  metadataRetentionDays: (saved as { metadata: { retentionDays: number | null } })
-                    .metadata.retentionDays,
-                },
-                decision,
-              ),
+              policyEvent(decision, target, {
+                metadataRetentionDays: (saved as { metadata: { retentionDays: number | null } })
+                  .metadata.retentionDays,
+              }),
           );
         }
         return namespace === undefined

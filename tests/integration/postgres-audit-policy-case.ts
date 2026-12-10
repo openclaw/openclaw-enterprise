@@ -449,11 +449,9 @@ export async function checkAuditMetadataRetention(
     receipt.rows[0].details.metadataRetentionDays,
     configuredRetention.metadata.retentionDays,
   );
-  assert.equal(
-    (await inject("PUT", retentionPath, { retentionDays: 1, expectedVersion: retentionVersion }))
-      .statusCode,
-    409,
-  );
+  const shorter = { retentionDays: 1, expectedVersion: retentionVersion };
+  assert.equal((await inject("PUT", retentionPath, shorter)).statusCode, 409);
+  const confirmed = { ...shorter, confirmHistoryExpiry: true };
   const noChange = await inject("PUT", retentionPath, {
     retentionDays: configuredRetention.metadata.retentionDays,
     expectedVersion: retentionVersion,
@@ -476,11 +474,7 @@ export async function checkAuditMetadataRetention(
     await holder.query("BEGIN");
     // A policy that can delete evidence requires its receipt even when normal audit observations are delayed.
     await holder.query("LOCK TABLE occ.audit_events IN SHARE MODE");
-    const unavailable = await inject("PUT", retentionPath, {
-      retentionDays: 1,
-      expectedVersion: retentionVersion,
-      confirmHistoryExpiry: true,
-    });
+    const unavailable = await inject("PUT", retentionPath, confirmed);
     assert.equal(unavailable.statusCode, 503, unavailable.body);
     assert.deepEqual((await inject("GET", retentionPath)).json().data, configuredRetention);
     assert.equal(
@@ -493,11 +487,7 @@ export async function checkAuditMetadataRetention(
     await holder.query("BEGIN");
     await holder.query("SELECT id FROM occ.audit_events WHERE id=$1 FOR UPDATE", [expiredEvent]);
     const before = (await inject("GET", healthPath)).json().data.cleanup.expiry;
-    const shortened = await inject("PUT", retentionPath, {
-      retentionDays: 1,
-      expectedVersion: retentionVersion,
-      confirmHistoryExpiry: true,
-    });
+    const shortened = await inject("PUT", retentionPath, confirmed);
     assert.equal(shortened.statusCode, 200, shortened.body);
     shortenedVersion = shortened.json().data.metadata.version;
     await waitUntil(

@@ -34,6 +34,12 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 export type AuditQuery = PostgresQueryClient["query"];
 
+interface BatchResult {
+  removedRows: number | null;
+  waiting?: boolean;
+  moreWork?: boolean;
+}
+
 const initialBatchHealth: AuditCleanupBatchHealth = {
   state: "unknown",
   lastSuccessAt: null,
@@ -87,13 +93,10 @@ export class PostgresAuditLifecycle {
     return { ...this.batches };
   }
 
-  private recordBatch(
-    kind: keyof AuditCleanupHealth,
-    result?: { readonly removedRows: number; readonly waiting: boolean },
-  ): void {
+  private recordBatch(kind: keyof AuditCleanupHealth, result?: BatchResult): void {
     const previous = this.batches[kind];
     const now = new Date().toISOString();
-    if (!result) {
+    if (result?.removedRows == null) {
       this.batches[kind] = {
         ...previous,
         state: "failed",
@@ -126,15 +129,18 @@ export class PostgresAuditLifecycle {
     this.active = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
     let more = false;
-    let expiryRecorded = false;
-    let purgeRecorded = false;
+    const unfinished = new Set<keyof AuditCleanupHealth>(["expiry", "purge"]);
     try {
       await withAuditClient(
         this.auditPool,
         signal,
         async (lease) => {
           const { client } = lease;
-          const transaction = async <T>(run: () => Promise<T>): Promise<T | undefined> => {
+          const transaction = async (
+            kind: keyof AuditCleanupHealth,
+            run: () => Promise<BatchResult>,
+          ) => {
+            let committed: BatchResult | undefined;
             try {
               await client.query("BEGIN");
               await capLocalTimeoutsMs(
@@ -146,7 +152,7 @@ export class PostgresAuditLifecycle {
               );
               const result = await run();
               await client.query("COMMIT");
-              return result;
+              committed = result;
             } catch (error) {
               if (!lease.isReleased() && !lease.isBroken()) {
                 try {
@@ -159,20 +165,21 @@ export class PostgresAuditLifecycle {
                 throw error;
               }
             }
+            if (!controller.signal.aborted) {
+              this.recordBatch(kind, committed);
+              unfinished.delete(kind);
+            }
+            more ||= committed?.moreWork === true;
           };
           // Expiry must commit independently of a blocked purge, and vice versa.
-          const expiry = await transaction(async () => {
+          await transaction("expiry", async () => {
             const expired = await client.query(
               "SELECT occ.expire_audit_content(100) AS content, occ.expire_audit_metadata(100) AS metadata",
             );
             const row = expired.rows[0] as { content: number; metadata: number };
             const removedRows = row.content + row.metadata;
             if (removedRows > 0) {
-              return {
-                removedRows,
-                waiting: false,
-                moreWork: row.content >= 100 || row.metadata >= 100,
-              };
+              return { removedRows, moreWork: row.content >= 100 || row.metadata >= 100 };
             }
             // SKIP LOCKED and unexpired protected content can both defer old rows.
             const due = await client.query(
@@ -185,18 +192,9 @@ export class PostgresAuditLifecycle {
                    statement_timestamp() - make_interval(days => retention_days)
                ) AS waiting`,
             );
-            return {
-              removedRows,
-              waiting: (due.rows[0] as { waiting: boolean }).waiting,
-              moreWork: false,
-            };
+            return { removedRows, waiting: (due.rows[0] as { waiting: boolean }).waiting };
           });
-          if (!controller.signal.aborted) {
-            this.recordBatch("expiry", expiry);
-            expiryRecorded = true;
-          }
-          more ||= expiry?.moreWork === true;
-          const purge = await transaction(async () => {
+          await transaction("purge", async () => {
             const result = await client.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
             const removed = (result.rows[0] as { removed: number }).removed;
             const pending = await client.query(
@@ -204,27 +202,18 @@ export class PostgresAuditLifecycle {
             );
             const moreWork = (pending.rows[0] as { pending: boolean }).pending;
             return {
-              removedRows: Math.max(0, removed),
+              removedRows: removed === -2 ? null : Math.max(0, removed),
               waiting: removed === -1 || (removed === 0 && moreWork),
               moreWork,
-              failed: removed === -2,
             };
           });
-          if (!controller.signal.aborted) {
-            this.recordBatch("purge", purge?.failed ? undefined : purge);
-            purgeRecorded = true;
-          }
-          more ||= purge?.moreWork === true;
         },
         { abortedMessage: "Audit lifecycle stopped" },
       );
     } catch {
       if (!controller.signal.aborted) {
-        if (!expiryRecorded) {
-          this.recordBatch("expiry");
-        }
-        if (!purgeRecorded) {
-          this.recordBatch("purge");
+        for (const kind of unfinished) {
+          this.recordBatch(kind);
         }
       }
     } finally {

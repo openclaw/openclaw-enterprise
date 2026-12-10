@@ -1,4 +1,4 @@
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TProperties } from "typebox";
 import {
   InstallationAuditCapturePolicySchema,
   NamespaceAuditCapturePolicySchema,
@@ -50,19 +50,22 @@ export const NamespaceAuditPolicyResponse = Type.Object(
   closed,
 );
 
+// Inline the first use so each response validates on its own. Swagger lifts it into components.
+function sharedObject<Fields extends TProperties>($id: string, fields: Fields) {
+  const schema = Type.Object(fields, { ...closed, $id });
+  return { schema, ref: Type.Unsafe<Static<typeof schema>>(Type.Ref($id)) };
+}
+
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const nullableCount = Type.Union([count, Type.Null()]);
 const nullableTimestamp = Type.Union([Timestamp, Type.Null()]);
-const cleanupBatchHealth = Type.Object(
-  {
-    state: Type.Enum(["unknown", "idle", "progressing", "waiting", "failed"]),
-    lastSuccessAt: nullableTimestamp,
-    lastFailureAt: nullableTimestamp,
-    consecutiveFailures: count,
-    removedRows: nullableCount,
-  },
-  closed,
-);
+const batch = sharedObject("AuditCleanupBatchHealth", {
+  state: Type.Enum(["unknown", "idle", "progressing", "waiting", "failed"]),
+  lastSuccessAt: nullableTimestamp,
+  lastFailureAt: nullableTimestamp,
+  consecutiveFailures: count,
+  removedRows: nullableCount,
+});
 
 export const InstallationAuditDeliveryHealthResponse = Type.Object(
   {
@@ -86,7 +89,7 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
           },
           closed,
         ),
-        cleanup: Type.Object({ expiry: cleanupBatchHealth, purge: cleanupBatchHealth }, closed),
+        cleanup: Type.Object({ expiry: batch.schema, purge: batch.ref }, closed),
       },
       closed,
     ),
@@ -133,13 +136,10 @@ export const InstallationAuditRetentionPolicyResponse = Type.Object(
   closed,
 );
 
-const writerThreshold = Type.Object(
-  {
-    state: Type.Enum(["available", "approaching", "reached", "unknown"]),
-    remainingBytes: nullableCount,
-  },
-  closed,
-);
+const threshold = sharedObject("AuditWriterThreshold", {
+  state: Type.Enum(["available", "approaching", "reached", "unknown"]),
+  remainingBytes: nullableCount,
+});
 
 export const InstallationAuditStorageStatusResponse = Type.Object(
   {
@@ -169,11 +169,11 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
             ),
             writerThresholdStatus: Type.Object(
               {
-                openShell: writerThreshold,
-                gatewayRuntime: writerThreshold,
-                descriptors: writerThreshold,
-                ordinaryEvents: writerThreshold,
-                allEvents: writerThreshold,
+                openShell: threshold.schema,
+                gatewayRuntime: threshold.ref,
+                descriptors: threshold.ref,
+                ordinaryEvents: threshold.ref,
+                allEvents: threshold.ref,
               },
               closed,
             ),
