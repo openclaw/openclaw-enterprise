@@ -57,6 +57,7 @@ type ProviderOptions = {
   directory: string;
   cluster: string;
   environment: NodeJS.ProcessEnv;
+  echoPattern?: string;
   signal?: AbortSignal;
   run?: RunCommand;
 };
@@ -76,6 +77,7 @@ type LauncherOptions = {
   root: string;
   cluster: string;
   environment: NodeJS.ProcessEnv;
+  echoPattern?: string;
   run?: RunCommand;
 };
 
@@ -163,6 +165,7 @@ export function createDevUpModelProvider({
   directory,
   cluster,
   environment,
+  echoPattern,
   signal,
   run = execute,
 }: ProviderOptions) {
@@ -571,6 +574,7 @@ export function createDevUpModelProvider({
       "PROBE_ENDPOINT_MODE=answer",
       "--env",
       "PROBE_ENDPOINT_HOST=0.0.0.0",
+      ...(echoPattern === undefined ? [] : ["--env", `PROBE_ENDPOINT_ECHO_PATTERN=${echoPattern}`]),
       "--entrypoint",
       "node",
       runtimeImage,
@@ -753,7 +757,7 @@ export function createDevUpModelProvider({
 // on timeout while the async test body is still producing effects.
 export async function runDevUpModelProviderCase<T>(
   t: LauncherScope,
-  { root, cluster, environment, run = execute }: LauncherOptions,
+  { root, cluster, environment, echoPattern, run = execute }: LauncherOptions,
   body: (scope: LauncherCase) => T | PromiseLike<T>,
 ): Promise<T> {
   const closing = new AbortController();
@@ -763,6 +767,7 @@ export async function runDevUpModelProviderCase<T>(
     directory: join(root, "provider"),
     cluster,
     environment,
+    ...(echoPattern === undefined ? {} : { echoPattern }),
     signal,
     run,
   });

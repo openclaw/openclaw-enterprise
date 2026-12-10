@@ -10,6 +10,7 @@
     "sourceBuildFiles": [
       "tests/integration/dev-up-k3d-refusals-real.test.ts",
       "tests/integration/dev-up-k3d-real.test.mjs",
+      "tests/integration/dev-up-k3d-browser-domain-real.test.ts",
       "tests/integration/dev-up-k3d-keycloak-real.test.ts",
       "tests/integration/dev-up-k3d-standalone-real.test.ts"
     ]
@@ -27,6 +28,12 @@
       "expectedTests": [
         "dev-up installs the selected Kubernetes control plane and cleans up its owned cluster",
         "dev-up prepares the real Codex sandbox with a Compose control plane"
+      ]
+    },
+    {
+      "path": "tests/integration/dev-up-k3d-browser-domain-real.test.ts",
+      "expectedTests": [
+        "dev-up propagates OCC_DEVELOPMENT_BROWSER_DOMAIN through HTTPS sign-in, first-agent, native admin hosts and cleanup"
       ]
     },
     {

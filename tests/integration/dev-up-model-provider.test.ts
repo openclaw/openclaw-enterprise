@@ -54,6 +54,11 @@ test("provider prepares a scoped immutable image pair and requires a completed t
   assert.match(images.OCC_KUBERNETES_RUNTIME_IMAGE, /\/runtime@sha256:[a-f0-9]{64}$/);
   const provider = calls.find(({ args }) => args.includes("PROBE_ENDPOINT_MODE=answer"));
   assert.ok(provider, "expected a launch of the model endpoint");
+  assert.equal(
+    provider.args.some((arg) => arg.startsWith("PROBE_ENDPOINT_ECHO_PATTERN=")),
+    false,
+    "echo pattern must stay unset unless requested",
+  );
   assert.equal(provider.args.at(-2), images.OCC_KUBERNETES_RUNTIME_IMAGE);
   assert.ok(calls.some(({ args }) => args[0] === "network" && args.includes("--internal")));
   assert.ok(calls.some(({ args }) => args.includes(`OCC_BUILD_REVISION=${revision}`)));
@@ -105,6 +110,19 @@ test("provider builds checkout images with the selected installer builder", asyn
   const trust = builds[2];
   assert.ok(trust, "expected a runtime trust build");
   assert.equal(trust.args[trust.args.indexOf("--builder") + 1], "default");
+  await fixture.cleanup();
+});
+
+test("provider forwards an optional nonce echo pattern to the model endpoint", async (t) => {
+  const echoPattern = "FIRST_AGENT_[A-Za-z0-9-]+";
+  const { fixture, calls } = await providerScenario(t, { echoPattern });
+  await fixture.prepare();
+  const provider = calls.find(({ args }) => args.includes("PROBE_ENDPOINT_MODE=answer"));
+  assert.ok(provider, "expected a launch of the model endpoint");
+  assert.ok(
+    provider.args.includes(`PROBE_ENDPOINT_ECHO_PATTERN=${echoPattern}`),
+    "expected requested echo pattern in model endpoint container env",
+  );
   await fixture.cleanup();
 });
 
