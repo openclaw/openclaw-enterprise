@@ -566,15 +566,18 @@ export type GitHubRequestSubject =
   | { readonly binary: string; readonly subject?: never }
   | { readonly subject: "agent"; readonly binary?: never };
 
+/** A rule for every executable in the workload, or for the Agent subject. */
+export type GitHubWholeWorkloadCaller =
+  | { readonly binary: "/**"; readonly subject?: never }
+  | { readonly subject: "agent"; readonly binary?: never };
+
 /** Request subjects and route availability supplied by the selected Sandbox. */
 export interface GitHubRepositoryRequestScope {
   readonly git: GitHubRequestSubject;
   readonly api:
     | {
         readonly publication: GitHubRequestSubject;
-        readonly read:
-          | { readonly binary: "/**"; readonly subject?: never }
-          | { readonly subject: "agent"; readonly binary?: never };
+        readonly read: GitHubWholeWorkloadCaller;
         readonly metadata: GitHubRequestSubject;
       }
     | undefined;
@@ -707,9 +710,7 @@ export type GitHubCheckStatusReadScope = {
 export function githubCheckStatusReadRequests(
   kind: "repos" | "repositories",
   target: string,
-  caller:
-    | { readonly binary: "/**"; readonly subject?: never }
-    | { readonly subject: "agent"; readonly binary?: never },
+  caller: GitHubWholeWorkloadCaller,
   scope: GitHubCheckStatusReadScope,
 ): readonly DeploymentRequestMatch[] {
   if (!scope.checks && !scope.statuses) {
@@ -808,10 +809,7 @@ export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): 
 }
 
 /** Bind the verified repository slug on both runtimes. Only their Agent subject differs. */
-export function githubIssueCreationRequest(
-  repository: string,
-  caller: { binary: "/**"; subject?: never } | { subject: "agent"; binary?: never },
-) {
+export function githubIssueCreationRequest(repository: string, caller: GitHubWholeWorkloadCaller) {
   const normalized = canonicalRepositorySlug(repository);
   return {
     ...caller,
@@ -841,10 +839,6 @@ export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): b
     )
   );
 }
-
-type GitHubWholeWorkloadCaller =
-  | { readonly binary: "/**"; readonly subject?: never }
-  | { readonly subject: "agent"; readonly binary?: never };
 
 const GITHUB_WRITE_METHODS = ["POST", "PATCH", "PUT", "DELETE"] as const;
 
