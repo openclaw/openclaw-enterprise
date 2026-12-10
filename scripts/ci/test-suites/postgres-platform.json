@@ -398,7 +398,10 @@
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
         "Agent audit reads require exact grants and honor the Installation disclosure policy",
-        "A deploy request identifies its admitted revision after a lost COMMIT reply"
+        "A deploy request identifies its admitted revision after a lost COMMIT reply",
+        "Metadata retention requires authority, a current version and a committed receipt",
+        "A restarted controller resumes expiry and warns before the OpenShell writer reaches its tier",
+        "Only a committed retention change can use the reserved audit budget"
       ]
     },
     {

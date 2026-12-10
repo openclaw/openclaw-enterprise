@@ -1986,6 +1986,7 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
 export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
 export {
   ScimConfigurationStatusSchema,

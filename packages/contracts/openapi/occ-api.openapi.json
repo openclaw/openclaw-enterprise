@@ -20252,7 +20252,7 @@
           }
         },
         "security": [{ "sessionCookie": [] }],
-        "summary": "Get this controller process's audit writer health",
+        "summary": "Get this controller process's audit writer and cleanup health",
         "tags": ["Installation"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -20292,7 +20292,10 @@
                           "additionalProperties": false,
                           "properties": {
                             "retentionDays": {
-                              "anyOf": [{ "minimum": 1, "type": "integer" }, { "type": "null" }]
+                              "anyOf": [
+                                { "maximum": 36500, "minimum": 1, "type": "integer" },
+                                { "type": "null" }
+                              ]
                             },
                             "updatedAt": {
                               "format": "date-time",
@@ -20449,7 +20452,7 @@
                   },
                   "retentionDays": {
                     "anyOf": [
-                      { "maximum": 3652424, "minimum": 1, "type": "integer" },
+                      { "maximum": 36500, "minimum": 1, "type": "integer" },
                       { "type": "null" }
                     ]
                   }
@@ -20495,7 +20498,10 @@
                           "additionalProperties": false,
                           "properties": {
                             "retentionDays": {
-                              "anyOf": [{ "minimum": 1, "type": "integer" }, { "type": "null" }]
+                              "anyOf": [
+                                { "maximum": 36500, "minimum": 1, "type": "integer" },
+                                { "type": "null" }
+                              ]
                             },
                             "updatedAt": {
                               "format": "date-time",
@@ -20683,9 +20689,9 @@
                           },
                           "writerThresholdStatus": {
                             "allEvents": { "remainingBytes": 1072627712, "state": "available" },
-                            "descriptors": { "remainingBytes": 965255987, "state": "available" },
-                            "gatewayRuntime": { "remainingBytes": 965255987, "state": "available" },
-                            "openShell": { "remainingBytes": 804194304, "state": "available" },
+                            "descriptors": { "remainingBytes": 965253529, "state": "available" },
+                            "gatewayRuntime": { "remainingBytes": 965253529, "state": "available" },
+                            "openShell": { "remainingBytes": 804192256, "state": "available" },
                             "ordinaryEvents": { "remainingBytes": 1061890293, "state": "available" }
                           }
                         },

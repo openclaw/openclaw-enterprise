@@ -14,11 +14,35 @@ import { withAuditClient, type PostgresPool } from "./postgres-audit-client.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
+const DEFAULT_AUDIT_MAX_BYTES = 1073741824;
 const stamp = (row: Row) => ({
   version: String(row.version),
   updatedBy: String(row.updated_by),
   updatedAt: (row.updated_at as Date).toISOString(),
 });
+
+function parseByteCount(value: unknown): number | null {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) {
+    return null;
+  }
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : null;
+}
+
+function parseAuditBudget(raw: unknown): {
+  readonly maxBytes: number | null;
+  readonly maxBytesSource: "default" | "configured" | "unknown";
+} {
+  if (raw == null) {
+    return { maxBytes: DEFAULT_AUDIT_MAX_BYTES, maxBytesSource: "default" };
+  }
+  const configured =
+    typeof raw === "string" && /^[1-9][0-9]{0,15}$/.test(raw) ? parseByteCount(raw) : null;
+  if (configured !== null && configured > 0) {
+    return { maxBytes: configured, maxBytesSource: "configured" };
+  }
+  return { maxBytes: null, maxBytesSource: "unknown" };
+}
 
 function installationPolicyFromRow(row: Row): InstallationAuditCapturePolicy {
   const controls = {
@@ -123,7 +147,16 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       ).rowCount === 1
     );
   }
-  async function metadataRetention(installationId: string): Promise<AuditMetadataRetention> {
+  async function metadataRetention(
+    installationId: string,
+    options?: { readonly lock?: boolean },
+  ): Promise<AuditMetadataRetention> {
+    if (options?.lock) {
+      // Serialize even the first policy write, when there is no row to lock.
+      await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+        `occ-audit-metadata-retention:${installationId}`,
+      ]);
+    }
     const result = await query(
       "SELECT version,retention_days,updated_by,updated_at FROM occ.audit_metadata_retention_policy WHERE installation_id=$1",
       [installationId],
@@ -135,12 +168,6 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
           ...stamp(row),
         }
       : { retentionDays: null, version: null };
-  }
-  async function lockMetadataRetention(installationId: string): Promise<void> {
-    // Serialize even the first policy write, when there is no row to lock.
-    await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-      `occ-audit-metadata-retention:${installationId}`,
-    ]);
   }
   async function saveMetadataRetention(
     installationId: string,
@@ -163,13 +190,11 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       if (
         error instanceof Error &&
         "constraint" in error &&
-        (error.constraint === "audit_metadata_retention_time" ||
-          error.constraint === "audit_metadata_retention_policy_retention_days_check")
+        error.constraint === "audit_metadata_retention_policy_retention_days_check"
       ) {
-        throw new RangeError(
-          "Audit metadata retention must be a positive number of days ending before year 10000.",
-          { cause: error },
-        );
+        throw new RangeError("Audit metadata retention must be between 1 and 36500 days.", {
+          cause: error,
+        });
       }
       throw error;
     }
@@ -184,21 +209,8 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       [installationId],
     );
     const row = result.rows[0] as Row;
-    const byteCount = (value: unknown): number | null => {
-      if (typeof value !== "string" || !/^[0-9]+$/.test(value)) {
-        return null;
-      }
-      const number = Number(value);
-      return Number.isSafeInteger(number) && number >= 0 ? number : null;
-    };
-    const events = byteCount(row.events_bytes);
-    const descriptors = byteCount(row.descriptor_bytes);
-    const configured = row.configured_cap;
-    const cap = configured == null ? 1073741824 : byteCount(configured);
-    const validCap =
-      cap !== null &&
-      cap > 0 &&
-      (configured == null || /^[1-9][0-9]{0,15}$/.test(String(configured)));
+    const events = parseByteCount(row.events_bytes);
+    const descriptors = parseByteCount(row.descriptor_bytes);
     return {
       measuredAt: (row.measured_at as Date).toISOString(),
       auditEventsRelationBytes: events,
@@ -207,14 +219,8 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
         events !== null && descriptors !== null && Number.isSafeInteger(events + descriptors)
           ? events + descriptors
           : null,
-      maxBytes: validCap ? cap : null,
-      maxBytesSource:
-        configured == null
-          ? ("default" as const)
-          : validCap
-            ? ("configured" as const)
-            : ("unknown" as const),
-      encryptedUsedBytes: byteCount(row.encrypted_bytes),
+      ...parseAuditBudget(row.configured_cap),
+      encryptedUsedBytes: parseByteCount(row.encrypted_bytes),
     };
   }
   return {
@@ -224,7 +230,6 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
     saveNamespace,
     holdNamespace,
     metadataRetention,
-    lockMetadataRetention,
     saveMetadataRetention,
     storageUsage,
   };

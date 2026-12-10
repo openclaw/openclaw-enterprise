@@ -740,9 +740,9 @@ export const responseExamples = {
         allEvents: 100,
       },
       writerThresholdStatus: {
-        openShell: available(804194304),
-        gatewayRuntime: available(965255987),
-        descriptors: available(965255987),
+        openShell: available(804192256),
+        gatewayRuntime: available(965253529),
+        descriptors: available(965253529),
         ordinaryEvents: available(1061890293),
         allEvents: available(1072627712),
       },

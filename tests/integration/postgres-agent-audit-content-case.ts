@@ -7,6 +7,7 @@ import { auditMessageRoute } from "../../apps/controller/src/gateway/audit-messa
 import { runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { withPool } from "../helpers/postgres-database.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import type { CheckDisclosure } from "./postgres-agent-audit-disclosure-case.ts";
@@ -22,6 +23,7 @@ export async function checkClassifierReads(
   >,
   agentPath: string,
   gatewayKey: string,
+  migrationUrl: string,
   checkDisclosure: CheckDisclosure,
   revokeContent: () => Promise<number>,
 ) {
@@ -715,9 +717,11 @@ export async function checkClassifierReads(
                 0,
               );
             } finally {
-              await pool.query(
-                "DELETE FROM occ.audit_metadata_retention_policy WHERE version = $1",
-                [version],
+              await withPool(migrationUrl, (migrator) =>
+                migrator.query(
+                  "DELETE FROM occ.audit_metadata_retention_policy WHERE version = $1",
+                  [version],
+                ),
               );
             }
             replacement = await saveMessage();

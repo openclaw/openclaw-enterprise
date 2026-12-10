@@ -104,8 +104,11 @@ export interface AgentAuditState<Unit> {
   recordDisclosure(unit: Unit, event: AuditEvent): Promise<void>;
   deliveryHealth(): AuditDeliveryHealth;
   cleanupHealth(): AuditCleanupHealth;
-  metadataRetention(unit: Unit, installationId: string): Promise<AuditMetadataRetention>;
-  lockMetadataRetention(unit: Unit, installationId: string): Promise<void>;
+  metadataRetention(
+    unit: Unit,
+    installationId: string,
+    options?: { readonly lock?: boolean },
+  ): Promise<AuditMetadataRetention>;
   saveMetadataRetention(
     unit: Unit,
     installationId: string,

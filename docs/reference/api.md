@@ -4667,7 +4667,7 @@ Browser consent completion page
 | [`GET /installation`](#get-installation) | Get the singleton Installation |
 | [`GET /installation/audit-capture-policy`](#get-installationauditcapturepolicy) | Get the Installation audit capture policy |
 | [`PUT /installation/audit-capture-policy`](#put-installationauditcapturepolicy) | Set explicit Installation audit capture bounds |
-| [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer health |
+| [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer and cleanup health |
 | [`GET /installation/audit-retention-policy`](#get-installationauditretentionpolicy) | Get configured audit retention without changing evidence |
 | [`PUT /installation/audit-retention-policy`](#put-installationauditretentionpolicy) | Set version-checked audit metadata retention |
 | [`GET /installation/audit-storage-status`](#get-installationauditstoragestatus) | Get current audit storage usage and effective writer thresholds |
@@ -4930,7 +4930,7 @@ Example response
 
 <span id="get-installationauditdeliveryhealth"></span>
 
-Get this controller process's audit writer health
+Get this controller process's audit writer and cleanup health
 
 **Operation ID:** `getInstallationAuditDeliveryHealth`
 
@@ -5272,15 +5272,15 @@ Example response
           "state": "available"
         },
         "descriptors": {
-          "remainingBytes": 965255987,
+          "remainingBytes": 965253529,
           "state": "available"
         },
         "gatewayRuntime": {
-          "remainingBytes": 965255987,
+          "remainingBytes": 965253529,
           "state": "available"
         },
         "openShell": {
-          "remainingBytes": 804194304,
+          "remainingBytes": 804192256,
           "state": "available"
         },
         "ordinaryEvents": {

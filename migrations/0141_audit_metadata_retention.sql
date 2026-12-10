@@ -113,20 +113,26 @@ BEGIN
   ordinary_percent := greatest(90, 100 - ceil(32768.0 * 100 / budget)::integer);
   ordinary_limit := budget * ordinary_percent / 100;
   used := occ.audit_metadata_used_bytes();
-  doomed_runtime := NEW.kind = 'runtime_activity' AND (
-    (NEW.details->>'runtimeSource' = 'openshell' AND used >= budget * 75 / 100)
-    OR ((NEW.details->>'runtimeSource' IN ('openclaw', 'codex')
-         OR NEW.details->'__occAuditMetadata'->>'source' IN ('openclaw', 'codex'))
-        AND used >= budget * 90 / 100)
+  doomed_runtime := coalesce(
+    NEW.kind = 'runtime_activity' AND (
+      (coalesce(NEW.details->>'runtimeSource', '') = 'openshell' AND used >= budget * 75 / 100)
+      OR ((coalesce(NEW.details->>'runtimeSource', '') IN ('openclaw', 'codex')
+           OR coalesce(NEW.details->'__occAuditMetadata'->>'source', '') IN ('openclaw', 'codex'))
+          AND used >= budget * 90 / 100)
+    ),
+    false
   );
   IF used < ordinary_limit AND doomed_runtime THEN
     RETURN NEW;
   END IF;
-  is_retention_receipt := NEW.kind = 'mutation'
+  is_retention_receipt := coalesce(
+    NEW.kind = 'mutation'
     AND NEW.action = 'audit.retention_policy.updated'
     AND NEW.outcome = 'success'
     AND NEW.resource_kind = 'installation'
-    AND NEW.namespace_id IS NULL;
+    AND NEW.namespace_id IS NULL,
+    false
+  );
   -- Small budgets can lose the entire reserve to concurrent page allocations.
   -- Otherwise serialize only within 128 KiB of the ordinary cutoff or for a
   -- retention receipt spending the reserve.

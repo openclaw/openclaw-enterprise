@@ -19,9 +19,11 @@ free disk space separately.
 The default budget reserves 1% for retention receipts. On small budgets,
 PostgreSQL targets at least 32 KiB, rounded up to a whole percent and
 capped at 10%. Check `writerThresholdPercent.ordinaryEvents` for the exact
-cutoff for other events. At 90% usage or higher, PostgreSQL serializes event
-admission. Below a 3,276,800-byte budget, events and descriptors share an
-admission lock from the first write.
+cutoff for other events. `occ.control_plane_audit_capacity_available()` is
+lock-free; PostgreSQL serializes event admission only within 128 KiB of the
+ordinary cutoff, for retention receipts using the reserve, or below a
+3,276,800-byte budget (where events and descriptors share an admission lock
+from the first write).
 
 At `approaching`, review retention and plan capacity. At `reached`, check
 [delivery health](../../reference/api.md#get-installationauditdeliveryhealth)
@@ -50,7 +52,8 @@ preserves the previous failure count.
    `metadata.version` and confirm your Installation's evidence requirements
    before shortening the period.
 2. [Update the policy](../../reference/api.md#put-installationauditretentionpolicy)
-   with `retentionDays` and `expectedVersion`. Use the version you read,
+   with `retentionDays` (an integer from `1` to `36500`, or `null` for
+   indefinite retention) and `expectedVersion`. Use the version you read,
    including `null` for a policy that has never been set. Use
    `confirmHistoryExpiry: true` when setting the first finite period or
    shortening a finite period. History already older than the new period
@@ -73,8 +76,8 @@ permission and lifecycle.
 
 PostgreSQL can reuse space below the write threshold after ordinary vacuum.
 Physical allocation can stay at the threshold even after every eligible row is
-deleted. A database administrator can check the effective budget and allocation.
-Use autocommit so the check releases any admission lock immediately.
+deleted. A database administrator can check the effective budget and allocation
+without blocking audit writers:
 
 ```sql
 SELECT occ.audit_metadata_used_bytes() AS used_bytes,
@@ -89,10 +92,11 @@ in bytes. Restart the API and worker to refresh their connections, then check
 the affected threshold again.
 For persistent allocated space, plan database compaction with the database
 administrator. A table rewrite such as `VACUUM FULL` needs an exclusive lock
-and temporary disk space. Check that current evidence stays readable and that
-new writes succeed after maintenance. A full ledger can block bootstrap and
-operations that require an audit receipt. Background delivery can recover held
-events within its queue and retry limits.
+and temporary disk space. Check that current evidence stays readable and that new writes succeed after
+maintenance. Ordinary writes, including bootstrap and required disclosure
+receipts, stop at the `ordinaryEvents` 90–99% cutoff, while retention policy
+changes stop at 100%. Background delivery can recover held events within its
+queue and retry limits.
 
 An older database backup can contain evidence that a later expiry or purge
 removed. Audit recovery from an older snapshot is unverified. Keep a restored
