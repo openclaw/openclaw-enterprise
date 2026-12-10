@@ -325,22 +325,30 @@ test("Storybook named-OIDC SCIM fixtures conform to ScimConfigurationStatusSchem
     reason: "named_oidc_unsupported",
   });
 
-  const rotateReply = enabledRespond("/api/auth/scim/token/rotate", "POST", {
+  const expected = {
+    expectedSourceId: enabledStatus.sourceId,
     expectedVersion: enabledStatus.version,
-  });
+  };
+  const rotateReply = enabledRespond("/api/auth/scim/token/rotate", "POST", expected);
   assert.ok(rotateReply);
   assert.equal(rotateReply.status, 409);
   assert.equal(Check(ErrorResponse, await rotateReply.json()), true);
 
-  const disableReply = enabledRespond("/api/auth/scim/disable", "POST", {
-    expectedVersion: enabledStatus.version,
-  });
+  const disableReply = enabledRespond("/api/auth/scim/disable", "POST", expected);
   assert.ok(disableReply);
   assert.equal(disableReply.status, 200);
   const disabledResult = responseData(await disableReply.json());
   assert.ok(isScimMutationResult(disabledResult));
+  assert.equal(disabledResult.status.sourceId, enabledStatus.sourceId);
   assert.equal(disabledResult.status.enabled, false);
   assert.equal(disabledResult.status.lastOperation, "disable");
+
+  const reloaded = enabledRespond("/api/auth/scim", "GET", {});
+  assert.ok(reloaded);
+  assert.equal(reloaded.status, 200);
+  const latest = responseData(await reloaded.json());
+  assert.ok(isScimStatus(latest));
+  assert.deepEqual(latest, status);
 });
 
 test("directory preview uses Credential Sources and rejects malformed lookups", async () => {

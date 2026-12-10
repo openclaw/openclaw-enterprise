@@ -106,7 +106,7 @@ export const settingsScenarios = {
     path: "/console/settings",
     scimState: "named_oidc_enabled",
     description:
-      "SCIM was left enabled before switching to named OIDC providers. Token rotation is disabled, while Disable SCIM and Revoke bearer token stay available so an administrator can clear the active source. API responses are simulated.",
+      "Check the directory source and confirm that token rotation is unavailable. Choose Disable SCIM and confirm. The directory shows Disabled. Choose Reload status to see Not configured because no source is selected. API responses are simulated.",
   },
   scimMissingRecovery: {
     group: "Pages/Settings",

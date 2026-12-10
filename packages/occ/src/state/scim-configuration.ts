@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
   ScimConfigurationAvailability,
+  ScimConfigurationMutation,
   ScimConfigurationMutationResult,
   ScimConfigurationStatus,
   ScimTokenResult,
@@ -226,22 +227,22 @@ export class PostgresScimConfiguration {
 
   async change(
     operation: Exclude<Operation, "issue" | "rotate">,
-    expectedVersion: number,
+    expected: ScimConfigurationMutation,
     actor: ScimAdministrationActor,
   ): Promise<ScimConfigurationMutationResult>;
   async change(
     operation: "issue" | "rotate",
-    expectedVersion: number,
+    expected: ScimConfigurationMutation,
     actor: ScimAdministrationActor,
   ): Promise<ScimTokenResult>;
   async change(
     operation: Operation,
-    expectedVersion: number,
+    expected: ScimConfigurationMutation,
     actor: ScimAdministrationActor,
   ): Promise<ScimConfigurationMutationResult | ScimTokenResult>;
   async change(
     operation: Operation,
-    expectedVersion: number,
+    { expectedSourceId, expectedVersion }: ScimConfigurationMutation,
     actor: ScimAdministrationActor,
   ): Promise<ScimConfigurationMutationResult | ScimTokenResult> {
     return this.state.transactReadCommitted(async (unit) => {
@@ -257,13 +258,15 @@ export class PostgresScimConfiguration {
         await this.holdConfiguration(unit, true, previous.source_id);
       }
       const principalId = await this.authorize(unit, actor);
+      // Recovery follows the enabled source, and each source has its own version.
       if (
+        (previous?.source_id ?? null) !== expectedSourceId ||
         !Number.isSafeInteger(expectedVersion) ||
         expectedVersion < 0 ||
         (previous?.version ?? 0) !== expectedVersion
       ) {
         throw new ResourceStateConflictError(
-          "The SCIM configuration version changed. Read its current state before a new action.",
+          "The SCIM source or version changed. Read its current state before a new action.",
         );
       }
       if (["enable", "issue", "rotate", "groups.enable"].includes(operation)) {

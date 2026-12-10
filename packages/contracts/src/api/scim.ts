@@ -61,7 +61,10 @@ export const ScimConfigurationStatusSchema = Type.Object(
 );
 
 export const ScimConfigurationMutationSchema = Type.Object(
-  { expectedVersion: Type.Integer({ minimum: 0, maximum: 2147483647 }) },
+  {
+    expectedSourceId: Type.Union([Type.String(), Type.Null()]),
+    expectedVersion: Type.Integer({ minimum: 0, maximum: 2147483647 }),
+  },
   strict,
 );
 

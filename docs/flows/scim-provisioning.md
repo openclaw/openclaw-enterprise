@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-10 04:10"
-last_updated_session: "scim-named-oidc-20261210"
+updated: "2026-12-10 19:29"
+last_updated_session: "authoring-run/e8e3d44e-9ddc-4b2f-add0-fe682580ab19"
 ---
 
 # SCIM provisioning flow
@@ -27,7 +27,7 @@ This flow stops at the SCIM response or the proof handed to the
 
 ```mermaid
 graph TD
-  A["Administrator selects action"] --> B["Check authority and version"]
+  A["Administrator selects action"] --> B["Check authority, source and version"]
   B --> C["Commit settings and audit"]
   C --> D["Return status and any new token"]
   P["Directory write"] --> T{"Current token?"}
@@ -61,7 +61,13 @@ Installation ID suffices for either caller.
 
 `packages/occ/src/state/scim-configuration.ts:PostgresScimConfiguration.change`
 holds the recovery and source locks, checks native authority and compares
-`expectedVersion`. Enabling SCIM or Groups and issuing or rotating a token
+`expectedSourceId` and `expectedVersion` with the current configuration.
+Callers copy `sourceId` and `version` from the status they read, initially
+`null` and `0`. Versions belong to individual sources. If the source or
+version changed, OCC returns 409 and the administrator must review the new
+status before trying again.
+
+Enabling SCIM or Groups and issuing or rotating a token
 also require a matching provider and a working recovery account. When named
 OIDC providers are configured, status reports `named_oidc_unsupported` because
 SCIM binds flat single-provider OIDC settings. If an earlier SCIM source is
@@ -196,6 +202,7 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
+- 2026-12-10 19:29: Check the source and version together before changing SCIM settings. (authoring-run/e8e3d44e-9ddc-4b2f-add0-fe682580ab19 - c03b14e38df226967ef94b4369f650bc80a612d3)
 - 2026-12-10 04:10: Document `named_oidc_unsupported` status and active-source disablement when `OCC_SCIM_SOURCE` is unselected. (scim-named-oidc-20261210 - 2e5de86aee3)
 - 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
 - 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)

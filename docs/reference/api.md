@@ -1529,7 +1529,7 @@ Disable SCIM and resume the configured OIDC sign-in enrollment rules
 
 **Operation ID:** `disableScim`
 
-**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1543,11 +1543,13 @@ Disable SCIM and resume the configured OIDC sign-in enrollment rules
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedSourceId` | `string or null` | Yes | — |
 | `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
 
 Example request
 ```json
 {
+  "expectedSourceId": "directory",
   "expectedVersion": 3
 }
 ```
@@ -1637,7 +1639,7 @@ Enable SCIM provisioning
 
 **Operation ID:** `enableScim`
 
-**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1651,11 +1653,13 @@ Enable SCIM provisioning
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedSourceId` | `string or null` | Yes | — |
 | `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
 
 Example request
 ```json
 {
+  "expectedSourceId": null,
   "expectedVersion": 0
 }
 ```
@@ -1745,7 +1749,7 @@ Pause group synchronization and retain memberships
 
 **Operation ID:** `disableScimGroups`
 
-**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1759,11 +1763,13 @@ Pause group synchronization and retain memberships
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedSourceId` | `string or null` | Yes | — |
 | `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
 
 Example request
 ```json
 {
+  "expectedSourceId": "directory",
   "expectedVersion": 3
 }
 ```
@@ -1853,7 +1859,7 @@ Enable directory group synchronization
 
 **Operation ID:** `enableScimGroups`
 
-**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1867,11 +1873,13 @@ Enable directory group synchronization
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedSourceId` | `string or null` | Yes | — |
 | `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
 
 Example request
 ```json
 {
+  "expectedSourceId": "directory",
   "expectedVersion": 2
 }
 ```
@@ -1961,7 +1969,7 @@ Issue the first SCIM bearer token
 
 **Operation ID:** `issueScimToken`
 
-**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1975,11 +1983,13 @@ Issue the first SCIM bearer token
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedSourceId` | `string or null` | Yes | — |
 | `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
 
 Example request
 ```json
 {
+  "expectedSourceId": "directory",
   "expectedVersion": 1
 }
 ```
@@ -2071,7 +2081,7 @@ Revoke the SCIM bearer token
 
 **Operation ID:** `revokeScimToken`
 
-**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -2085,11 +2095,13 @@ Revoke the SCIM bearer token
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedSourceId` | `string or null` | Yes | — |
 | `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
 
 Example request
 ```json
 {
+  "expectedSourceId": "directory",
   "expectedVersion": 2
 }
 ```
@@ -2179,7 +2191,7 @@ Rotate the SCIM bearer token
 
 **Operation ID:** `rotateScimToken`
 
-**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation. Send sourceId and version from the current status as expectedSourceId and expectedVersion (null and 0 before setup). A change to either returns 409. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -2193,11 +2205,13 @@ Rotate the SCIM bearer token
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedSourceId` | `string or null` | Yes | — |
 | `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
 
 Example request
 ```json
 {
+  "expectedSourceId": "directory",
   "expectedVersion": 2
 }
 ```

@@ -33,11 +33,35 @@ const disabledUnselectedStatus: ScimConfigurationStatus = {
   oidc: null,
 };
 
-test("reconcile confirms disable when an unselected active SCIM source disappears after an interrupted response", () => {
-  assert.deepEqual(
-    reconcile(disabledUnselectedStatus, activeNamedOidcStatus, "disable", undefined),
-    { tone: "success", text: "SCIM is disabled." },
-  );
+test("an interrupted disable cannot be confirmed from a missing directory", () => {
+  const notice = reconcile(disabledUnselectedStatus, activeNamedOidcStatus, "disable", undefined);
+  assert.equal(notice.tone, "warning");
+  assert.match(notice.text, /could not confirm/i);
+});
+
+test("a stale action shows the replacement directory even when its version matches", () => {
+  const replacement = { ...activeNamedOidcStatus, sourceId: "other-directory" };
+  const notice = reconcile(replacement, activeNamedOidcStatus, "disable", 409);
+  assert.equal(notice.tone, "warning");
+  assert.match(notice.text, /configuration changed/i);
+});
+
+test("a newly selected directory can have no configuration yet", () => {
+  const fresh = { ...disabledUnselectedStatus, availability: { available: true } } as const;
+  assert.equal(reconcile(fresh, activeNamedOidcStatus, "disable", 409).tone, "warning");
+});
+
+test("a rejected disable cannot claim another administrator’s successful change", () => {
+  const disabled = {
+    ...activeNamedOidcStatus,
+    version: 3,
+    lastOperation: "disable",
+    enabled: false,
+    capabilities: { users: true, groups: false },
+    token: { active: false, generation: 2 },
+  } as const;
+  assert.equal(reconcile(disabled, activeNamedOidcStatus, "disable", 403).tone, "warning");
+  assert.equal(reconcile(disabled, activeNamedOidcStatus, "disable", undefined).tone, "success");
 });
 
 test("reconcile recovers with a conflict warning when another admin disables an unselected SCIM source first", () => {

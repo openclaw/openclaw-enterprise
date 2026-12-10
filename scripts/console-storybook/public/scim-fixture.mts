@@ -19,8 +19,7 @@ export interface ScimFixtureScenario {
   scimState?: keyof typeof initialOperations;
 }
 
-export function createScimFixture(scenario: ScimFixtureScenario) {
-  const selected = scenario.scimState ?? "unconfigured";
+function initialStatus(selected: keyof typeof initialOperations): ScimConfigurationStatus {
   const lastOperation = initialOperations[selected];
   const configured = lastOperation !== null;
   const unavailableReason =
@@ -35,7 +34,7 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
         : null;
   const enabled = configured && selected !== "disabled";
   const active = enabled && selected !== "revoked";
-  const status: ScimConfigurationStatus = {
+  return {
     configured,
     enabled,
     lastOperation,
@@ -64,7 +63,10 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
         ? { available: false, reason: unavailableReason }
         : { available: true },
   };
+}
 
+export function createScimFixture(scenario: ScimFixtureScenario) {
+  let status = initialStatus(scenario.scimState ?? "unconfigured");
   return (path: string, method: string, body: unknown): Response | null => {
     if (!path.startsWith("/api/auth/scim")) {
       return null;
@@ -78,13 +80,15 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
     if (
       body === null ||
       typeof body !== "object" ||
-      Object.keys(body).length !== 1 ||
+      Object.keys(body).length !== 2 ||
+      !("expectedSourceId" in body) ||
+      !(body.expectedSourceId === null || typeof body.expectedSourceId === "string") ||
       !("expectedVersion" in body) ||
       !Number.isSafeInteger(body.expectedVersion)
     ) {
       return fixtureError(400, "INVALID_REQUEST");
     }
-    if (body.expectedVersion !== status.version) {
+    if (body.expectedSourceId !== status.sourceId || body.expectedVersion !== status.version) {
       return fixtureError(409, "RESOURCE_CONFLICT");
     }
     let bearer: string | undefined;
@@ -142,6 +146,14 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
       return fixtureError(409, "RESOURCE_CONFLICT");
     }
     status.version += 1;
-    return fixtureResponse({ status: structuredClone(status), ...(bearer ? { bearer } : {}) });
+    const result = fixtureResponse({
+      status: structuredClone(status),
+      ...(bearer ? { bearer } : {}),
+    });
+    // The mutation returns the disabled directory. Subsequent reads have no selected source.
+    if (scenario.scimState === "named_oidc_enabled" && !status.enabled) {
+      status = initialStatus("named_oidc_unsupported");
+    }
+    return result;
   };
 }
