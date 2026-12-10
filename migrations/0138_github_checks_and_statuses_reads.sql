@@ -175,10 +175,15 @@ BEGIN
                       '/repositories/' || (b #>> '{grant,repositoryId}') || '/issues/**',
                       '/repositories/' || (b #>> '{grant,repositoryId}') || '/pulls/**'))
                   OR (COALESCE(value #>> '{apiLimits,default}', 'read') <> 'none'
-                    AND requested #>> '{requestPolicy,path}' IN (
+                    AND (requested #>> '{requestPolicy,path}' IN (
                       '/repos/' || (value->>'repository') || '/commits/**',
                       '/repos/' || (value->>'repository') || '/check-runs/**',
-                      '/repos/' || (value->>'repository') || '/check-suites/**'))))
+                      '/repos/' || (value->>'repository') || '/check-suites/**')
+                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(spec #> '{repository_credentials,bindings}') b
+                        WHERE requested #>> '{requestPolicy,path}' IN (
+                          '/repositories/' || (b #>> '{grant,repositoryId}') || '/commits/**',
+                          '/repositories/' || (b #>> '{grant,repositoryId}') || '/check-runs/**',
+                          '/repositories/' || (b #>> '{grant,repositoryId}') || '/check-suites/**'))))))
               OR (requested #>> '{requestPolicy,method}' = 'GET'
                 AND ((policy #>> '{driver,implementation}' = 'openshell'
                     AND requested->>'binary' = '/usr/local/bin/gh')
@@ -288,6 +293,9 @@ DECLARE
   has_checks boolean := jsonb_array_length(check_run_paths) > 0;
   has_commits boolean := jsonb_array_length(commit_paths) > 0;
   has_check_statuses boolean := has_checks OR has_commits;
+  grant_checks boolean;
+  grant_commits boolean;
+  covered jsonb := '[]';
   actions_grant jsonb;
   actions_repository jsonb;
   matched integer;
@@ -399,16 +407,29 @@ BEGIN
     END IF;
     FOR actions_grant IN SELECT value
       FROM jsonb_array_elements(NEW.admitted_spec#>'{sandbox_policy,repositoryNetworkPolicy,grants}') LOOP
-      IF NOT (check_run_paths ?| ARRAY[
-          '/repos/' || (actions_grant->>'repository') || '/check-runs/**',
-          '/repos/' || (actions_grant->>'repository') || '/check-suites/**']
-        OR commit_paths ? ('/repos/' || (actions_grant->>'repository') || '/commits/**')) THEN CONTINUE; END IF;
       SELECT count(*), (jsonb_agg(value))->0 INTO matched, actions_repository
         FROM jsonb_array_elements(scope->'repositories')
         WHERE lower((value->>'repository') COLLATE "C")=actions_grant->>'repository';
-      IF matched<>1 THEN
+      -- GitHub's pagination links name the repository by its numeric ID.
+      grant_checks := check_run_paths ?| ARRAY[
+        '/repos/' || (actions_grant->>'repository') || '/check-runs/**',
+        '/repos/' || (actions_grant->>'repository') || '/check-suites/**',
+        '/repositories/' || (actions_repository->>'repositoryId') || '/check-runs/**',
+        '/repositories/' || (actions_repository->>'repositoryId') || '/check-suites/**'];
+      grant_commits := commit_paths ?| ARRAY[
+        '/repos/' || (actions_grant->>'repository') || '/commits/**',
+        '/repositories/' || (actions_repository->>'repositoryId') || '/commits/**'];
+      IF NOT (grant_checks OR grant_commits) THEN CONTINUE; END IF;
+      IF matched<>1 OR COALESCE(actions_grant#>>'{apiLimits,default}', 'read')='none' THEN
         RAISE EXCEPTION 'GitHub checks and statuses reads require the verified Source repository' USING ERRCODE='23514';
       END IF;
+      covered := covered || jsonb_build_array(
+        '/repos/' || (actions_grant->>'repository') || '/check-runs/**',
+        '/repos/' || (actions_grant->>'repository') || '/check-suites/**',
+        '/repos/' || (actions_grant->>'repository') || '/commits/**',
+        '/repositories/' || (actions_repository->>'repositoryId') || '/check-runs/**',
+        '/repositories/' || (actions_repository->>'repositoryId') || '/check-suites/**',
+        '/repositories/' || (actions_repository->>'repositoryId') || '/commits/**');
       IF desired ? 'githubInstallationId' THEN
         PERFORM 1 FROM occ.github_repository_assignments a
           JOIN occ.github_installations i USING (client_id,installation_id)
@@ -422,11 +443,8 @@ BEGIN
             AND a.repository_id=actions_repository->>'repositoryId'
             AND lower(a.repository COLLATE "C")=actions_grant->>'repository'
             AND (saved->>'access'='read' OR a.access='write')
-            AND (NOT (check_run_paths ?| ARRAY[
-                '/repos/' || (actions_grant->>'repository') || '/check-runs/**',
-                '/repos/' || (actions_grant->>'repository') || '/check-suites/**'])
-              OR i.approval#>>'{permissions,checks}' IN ('read','write'))
-            AND (NOT (commit_paths ? ('/repos/' || (actions_grant->>'repository') || '/commits/**'))
+            AND (NOT grant_checks OR i.approval#>>'{permissions,checks}' IN ('read','write'))
+            AND (NOT grant_commits
               OR (COALESCE(scope#>>'{permissions,checks}', '') IN ('read','write')
                   AND i.approval#>>'{permissions,checks}' IN ('read','write'))
               OR (COALESCE(scope#>>'{permissions,statuses}', '') IN ('read','write')
@@ -447,6 +465,9 @@ BEGIN
         END IF;
       END IF;
     END LOOP;
+    IF NOT ((check_run_paths || commit_paths) <@ covered) THEN
+      RAISE EXCEPTION 'GitHub checks and statuses reads require the verified Source repository' USING ERRCODE='23514';
+    END IF;
   END IF;
 
   -- A create can attach to a parent in any repository on the token. The identity check
