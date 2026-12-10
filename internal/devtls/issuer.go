@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Leaf describes one server certificate signed by a shared development CA.
@@ -93,11 +94,13 @@ func generateWithCAKey(caPrefix, subject string, leaves []Leaf) (map[string][]by
 			return nil, nil, fmt.Errorf("development TLS leaf %q requires at least one hostname", leaf.Prefix)
 		}
 		for _, host := range leaf.Hostnames {
-			trimmed := strings.TrimSpace(host)
-			if trimmed == "" {
+			if host == "" {
 				return nil, nil, fmt.Errorf("development TLS leaf %q contains an empty hostname", leaf.Prefix)
 			}
-			if strings.HasPrefix(trimmed, "*.") && strings.TrimSpace(strings.TrimPrefix(trimmed, "*.")) == "" {
+			if strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+				return nil, nil, fmt.Errorf("development TLS leaf %q contains a hostname with whitespace or control characters %q", leaf.Prefix, host)
+			}
+			if host == "*." {
 				return nil, nil, fmt.Errorf("development TLS leaf %q contains an invalid wildcard hostname %q", leaf.Prefix, host)
 			}
 		}

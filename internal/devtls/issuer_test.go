@@ -142,6 +142,10 @@ func TestGenerateBundleRejectsInvalidInputs(t *testing.T) {
 		{"empty hostnames", "gateway", []Leaf{{Prefix: "gateway", Hostnames: nil}}},
 		{"empty hostname entry", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{""}}}},
 		{"whitespace hostname entry", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"   "}}}},
+		{"leading whitespace hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{" *.example.test"}}}},
+		{"trailing whitespace hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"example.test "}}}},
+		{"interior whitespace wildcard", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"*. example.test"}}}},
+		{"control character hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"example.test\n"}}}},
 		{"degenerate wildcard hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"*."}}}},
 		{"degenerate wildcard with whitespace", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"*. "}}}},
 	}
