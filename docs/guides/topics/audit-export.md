@@ -82,16 +82,19 @@ automatic backfill.
 The worker reports permanent rejection, partial rejection, and unconfirmed
 responses separately. A warning with zero rejections counts as acceptance.
 The worker tries each record up to eight times. Waiting for the Collector,
-lock contention, peer disconnect before write, or authorization uses no
-additional attempts. Generic API request records stay in the ledger. Disabled
+lock contention, disconnect during final authorization, or authorization itself uses no
+additional attempts. Connection and token read failures can cost an attempt.
+If a worker cannot clear a committed send intent, lease recovery counts
+the batch as unconfirmed. Generic API request records stay in the ledger. Disabled
 or SCIM-deprovisioned human principals and deleted Agents with
 `legacy_incomplete` audit history coverage cannot export metadata. The worker
 exports allowlisted identifiers, scope, action, kind, outcome, and timestamp
-from new Agent and Agent revision events. The Collector receives no ledger
+from new Agent and Agent revision events. Actor, session, tool name and
+content are omitted. The Collector receives no ledger
 credentials. Full Collector acceptance only acknowledges the receiver. A
 downstream system must verify persistence and can deduplicate retries by
-`audit.event.id`. A request already in flight can reach the approved receiver
-while authority or retention changes. Revocation, expiry, and accepted purge
-apply to pending sends.
+`audit.event.id`. The final database transaction authorizes a batch before the
+HTTP write. Revocation, expiry and accepted purge apply to pending work.
+A batch authorized before the change can still reach the Collector.
 
 See the [audit export flow](../../flows/audit-otlp-export.md) for lease and delivery outcomes.

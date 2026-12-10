@@ -283,6 +283,12 @@ test("audit-otlp-collector classifies HTTP responses, Retry-After overflows, and
   });
   assert.deepEqual(await sendBatch(), { status: "retry", ambiguous: true, ids });
 
+  // An unsolicited protocol switch leaves the batch unconfirmed. Do not replay it.
+  fixture.setHandler((_req, res) => {
+    res.writeHead(101, { connection: "Upgrade", upgrade: "unexpected" }).end();
+  });
+  assert.deepEqual(await sendBatch(), { status: "rejected", count: 0, reason: "unconfirmed", ids });
+
   // Permanent 4xx and 500 responses.
   for (const status of [400, 401, 403, 500]) {
     fixture.setHandler((_req, res) => {

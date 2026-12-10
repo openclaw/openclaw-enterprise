@@ -1234,7 +1234,22 @@ test(
     try {
       await adminA.query("BEGIN");
       await adminA.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lockKey]);
-      const workerA = await app.startWorker(collector);
+      let revoking = false;
+      const workerA = await app.startWorker({
+        destinationId: collector.destinationId,
+        send: (prepare, signal) =>
+          collector.send(async () => {
+            const payload = await prepare();
+            assert.equal(payload.status, "ready");
+            // Revoke after send intent commits, then roll back while release is waiting.
+            await adminA.query("BEGIN");
+            await adminA.query("DELETE FROM occ.audit_otlp_approvals WHERE agent_id=$1", [
+              app.agent.id,
+            ]);
+            revoking = true;
+            return payload;
+          }, signal),
+      });
       await waitUntil("worker prepare() holding at retention lock before shutdown", async () => {
         const result = await adminA.query(
           `SELECT 1 FROM pg_locks
@@ -1245,6 +1260,14 @@ test(
       // Abort worker during prepare(), then let prepare() finish committing sending = true.
       // collector.send must detect signal.aborted before outgoing.end() and defer cleanly.
       const stopping = workerA.stop();
+      await adminA.query("ROLLBACK");
+      await waitUntil("revocation holds the prepared event", () => revoking);
+      await waitUntil("unsent release waits for revocation", async () => {
+        const result = await adminA.query(
+          "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+        );
+        return result.rows.length > 0;
+      });
       await adminA.query("ROLLBACK");
       await stopping;
     } finally {
@@ -1269,7 +1292,7 @@ test(
     const restarted = await app.startWorker(collector);
     await waitForDrain(pool, "preserved event delivered after worker restart");
     await restarted.stop();
-    assert.ok(receivedIds(receipts).includes(shutdownEvent.id));
+    assert.deepEqual(receivedIds(receipts), [shutdownEvent.id]);
 
     // Part B: peer TLS disconnect during prepare() at attempts = 7 preserves retry budget and delivers next poll.
     const disconnectEvent = app.event();

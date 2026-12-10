@@ -153,7 +153,12 @@ async function deliver(
 
   if (result.status === "deferred") {
     const releaseIds = result.ids ? [...result.ids, ...(result.skippedIds ?? [])] : pendingIds;
-    await outbox.release(claim, releaseIds);
+    // A skipped send intent would look like an interrupted POST on lease expiry.
+    // Wait within release's lock timeout for these rows only.
+    if (result.ids) {
+      await outbox.release(claim, result.ids, true);
+    }
+    await outbox.release(claim, result.ids ? (result.skippedIds ?? []) : pendingIds);
     // Exclude deferred rows explicitly and skip locked rows when settling any leftover
     // interrupted/ineligible rows from the same claim, so an open operator revocation
     // that kept a pending row locked during release() can never cause settle() to delete it.

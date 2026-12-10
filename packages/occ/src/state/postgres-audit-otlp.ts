@@ -205,7 +205,7 @@ export function createPostgresAuditOtlp(
       };
     },
 
-    async release(claim: AuditOtlpClaim, ids: readonly string[]): Promise<void> {
+    async release(claim: AuditOtlpClaim, ids: readonly string[], prepared = false): Promise<void> {
       if (ids.length === 0) {
         return;
       }
@@ -216,7 +216,7 @@ export function createPostgresAuditOtlp(
            SELECT slot FROM occ.audit_otlp_outbox
            WHERE lease_id = $1 AND event_id = ANY($2::text[])
            ORDER BY slot
-           FOR UPDATE SKIP LOCKED
+           FOR UPDATE ${prepared ? "" : "SKIP LOCKED"}
          )
          UPDATE occ.audit_otlp_outbox q
          SET lease_id = NULL, sending = false, available_at = clock_timestamp()

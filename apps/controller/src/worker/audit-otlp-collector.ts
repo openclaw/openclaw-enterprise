@@ -453,11 +453,11 @@ export async function loadAuditOtlpCollector(
 
         // Validate and load the current bearer token BEFORE prepare() marks sending = true.
         const currentToken = await readCurrentToken();
-        if (currentToken === undefined) {
-          return { status: "retry", ambiguous: false };
-        }
         if (socketUnavailable()) {
           return { status: "deferred" };
+        }
+        if (currentToken === undefined) {
+          return { status: "retry", ambiguous: false };
         }
 
         const prepared = await prepare();
@@ -498,6 +498,16 @@ export async function loadAuditOtlpCollector(
             phase = "done";
             resolve(outcome);
           };
+          outgoing.once("upgrade", (_response, socket) => {
+            settleSend?.({
+              status: "rejected",
+              count: 0,
+              reason: "unconfirmed",
+              ids: prepared.ids,
+              ...skipped,
+            });
+            socket.destroy();
+          });
           outgoing.once("response", (response) =>
             settleSend?.(
               responseResult(response, prepared.count, prepared.ids, preparedSkippedIds),

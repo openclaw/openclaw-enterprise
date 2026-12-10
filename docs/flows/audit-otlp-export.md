@@ -95,7 +95,7 @@ headers.
 3. Exact `read_audit` IAM and `legacy_incomplete` history coverage are verified.
 4. `pg_advisory_xact_lock_shared('occ-audit-metadata-retention:<installationId>')`
    serializes with concurrent retention policy updates (matching the retention
-   writer's lock order so no deadlock is possible) before reading
+   writer's lock order) before reading
    `occ.audit_metadata_retention_policy` or updating the outbox.
 5. `prepareAuditOtlp` checks destination pauses and `occ.hold_audit_otlp_approval`.
    If paused or locked by a pending operator revocation, it releases still-owned
@@ -107,7 +107,9 @@ If shutdown or peer disconnect occurs after `prepare` commits `sending = true`
 and before writing request bytes, `collector.send` returns `deferred` with the
 prepared IDs. The worker calls `outbox.release` (`lease_id = NULL`,
 `sending = false`, preserving `attempts` and health counters) and settles any
-remaining interrupted or ineligible rows from the same claim.
+remaining interrupted or ineligible rows from the same claim. Release waits
+up to two seconds for a lock on a prepared row. Skipping it during a revocation
+that later rolls back would leave the unsent batch marked as in flight.
 
 ### 3. The worker settles the Collector outcome
 
@@ -115,7 +117,7 @@ remaining interrupted or ineligible rows from the same claim.
 acceptance and immediately checks for more work. A warning with zero rejections
 or `partialSuccess: null` counts as acceptance. A completed HTTP 200 with
 malformed or oversized JSON settles as `unconfirmed` without replay; a partial
-rejection settles without replay. Transient TLS errors (including handshake
+rejection or unexpected protocol upgrade also settles without replay. Transient TLS errors (including handshake
 timeout), retryable HTTP statuses, and post-write stream failures retry with
 the same event ID, capped backoff, and shared `Retry-After` pauses. Workers
 mark expired `sending = true` leases as unconfirmed because the receiver may
