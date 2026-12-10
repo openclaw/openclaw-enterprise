@@ -95,6 +95,8 @@ admission still apply. A refusal leaves the editable Configuration unchanged.
 See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
 
 `create.mts:MODEL_CHOICES` supplies unauthenticated static lists and manual entry.
+The MiniMax selection uses Embedded OpenClaw. Its template references the
+Compute driver's `OCE_MODEL_API_KEY` binding in `models.providers.minimax.apiKey`.
 `renderAgentForm` toggles `manualModel`, updates Configuration and controls, and moves
 focus. Manual mode preserves `model.value` and clears the dropdown. `resetModelChoices`
 restores the provider list after JSON changes, retaining listed models or clearing both

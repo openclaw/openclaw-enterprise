@@ -308,6 +308,7 @@ export const CreateNoDefaultPreset = {
   ...story("createNoDefaultPreset"),
   name: "Other Presets, no default",
 };
+export const CreateMiniMax = story("createMiniMax");
 export const CreateAnthropic = {
   ...story("createAnthropic"),
   name: "Anthropic with OpenClaw harness",

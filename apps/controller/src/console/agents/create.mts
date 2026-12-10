@@ -319,6 +319,7 @@ function onRefocus(recheck: () => void) {
 // TODO: This starter list is intentionally hardcoded for the initial Console release.
 // Revisit catalog refresh and credential-aware discovery after the basic creation flow ships.
 const MODEL_CHOICES = {
+  minimax: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
   openai: [
     "gpt-6.1-sol",
     "gpt-6-astra",
@@ -357,6 +358,21 @@ function field(label: string, input: HTMLElement, hint?: string, error?: HTMLEle
   return node;
 }
 
+function isNativeProvider(value: string | undefined): value is keyof typeof MODEL_CHOICES {
+  return value !== undefined && Object.hasOwn(MODEL_CHOICES, value);
+}
+
+function nativeProviderFromModel(ref: string | undefined) {
+  const [provider, model] = ref?.split("/", 2) ?? [];
+  if (model === undefined) {
+    return undefined;
+  }
+  if (provider === "codex") {
+    return "openai";
+  }
+  return isNativeProvider(provider) ? provider : undefined;
+}
+
 function configurationTemplate(harnessId: string, nativeProvider: string, providerModel: string) {
   const providerId = harnessId === "codex" ? "codex" : nativeProvider;
   const modelReference = `${providerId}/${providerModel}`;
@@ -367,8 +383,16 @@ function configurationTemplate(harnessId: string, nativeProvider: string, provid
   }
   const provider = {
     [providerId]: {
-      baseUrl,
-      api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
+      ...(nativeProvider === "minimax"
+        ? {
+            baseUrl: "https://api.minimax.io/v1",
+            api: "openai-completions",
+            apiKey: { source: "env", provider: "default", id: "OCE_MODEL_API_KEY" },
+          }
+        : {
+            baseUrl,
+            api: nativeProvider === "anthropic" ? "anthropic-messages" : "openai-responses",
+          }),
       models: [
         {
           id: providerModel,
@@ -1132,10 +1156,12 @@ function renderAgentForm(
     { id: "model-provider" },
     element("option", { value: "openai" }, "OpenAI"),
     element("option", { value: "anthropic" }, "Anthropic"),
+    element("option", { value: "minimax" }, "MiniMax"),
   );
-  nativeProvider.value = initialModel?.startsWith("anthropic/") ? "anthropic" : "openai";
+  nativeProvider.value = nativeProviderFromModel(initialModel) ?? "openai";
+  const providerLabel = () => nativeProvider.selectedOptions[0]?.textContent ?? "";
   const modelChoices = (provider = nativeProvider.value) =>
-    provider === "anthropic" ? MODEL_CHOICES.anthropic : MODEL_CHOICES.openai;
+    MODEL_CHOICES[isNativeProvider(provider) ? provider : "openai"];
   const useModelChoices = !binding && typeof initialModel !== "string";
   const model = element("input", {
     id: useModelChoices ? "agent-model-manual" : "agent-model",
@@ -1391,7 +1417,7 @@ function renderAgentForm(
     nativeProvider.value = "openai";
     harness.value = "codex";
     mode.value = "dedicated";
-  } else if (nativeProvider.value === "anthropic" || binding?.method === "runtime") {
+  } else if (nativeProvider.value !== "openai" || binding?.method === "runtime") {
     harness.value = "openclaw";
     mode.value = "embedded";
   }
@@ -1652,6 +1678,7 @@ function renderAgentForm(
     if (resetTransport) {
       delete providers.openai;
       delete providers.anthropic;
+      delete providers.minimax;
       delete providers.codex;
       Object.assign(providers, next.models?.providers);
     } else if (selectedModel) {
@@ -1740,7 +1767,7 @@ function renderAgentForm(
   nativeProvider.addEventListener("change", () => {
     // Operator-managed Presets retain the embedded harness required by their fixed binding.
     const targetHarness =
-      nativeProvider.value === "anthropic" || binding?.method === "runtime" ? "openclaw" : "codex";
+      nativeProvider.value !== "openai" || binding?.method === "runtime" ? "openclaw" : "codex";
     const values = readModelConfiguration(targetHarness);
     if (values === "invalid-allow") {
       // The native select changed before preflight; retain the last applied provider.
@@ -1838,9 +1865,9 @@ function renderAgentForm(
         mode.value = "dedicated";
       }
     }
-    if (typeof ref === "string" && /^(openai|anthropic|codex)\//.test(ref)) {
+    const selectedProvider = nativeProviderFromModel(ref);
+    if (typeof ref === "string" && selectedProvider) {
       if (!savedCredentialSource && !hasBoundModelCredential) {
-        const selectedProvider = ref.startsWith("anthropic/") ? "anthropic" : "openai";
         if (
           !binding &&
           (selectedProvider !== nativeProvider.value ||
@@ -1851,7 +1878,7 @@ function renderAgentForm(
         }
         nativeProvider.value = selectedProvider;
         appliedProvider = selectedProvider;
-        if (selectedProvider === "anthropic") {
+        if (selectedProvider !== "openai") {
           harness.value = "openclaw";
           mode.value = "embedded";
         }
@@ -2173,9 +2200,8 @@ function renderAgentForm(
     capabilityDiscoveryDone && !openclawModeUsable("embedded") && openclawModeUsable("dedicated")
       ? "dedicated"
       : "embedded";
-  // Anthropic and operator-managed Preset credentials fix OpenClaw to Embedded.
-  const embeddedRequired = () =>
-    nativeProvider.value === "anthropic" || binding?.method === "runtime";
+  // Some providers and operator-managed Preset credentials require Embedded OpenClaw.
+  const embeddedRequired = () => nativeProvider.value !== "openai" || binding?.method === "runtime";
   let provisioningRequestId = createClientRequestId();
   // The API admitted (or may have admitted) a job under provisioningRequestId. Create Agent
   // must then resend the same plan: the API answers an edited one with 409 "different plan".
@@ -3386,10 +3412,10 @@ function renderAgentForm(
     }
     oauthLogin.setActive(usesOAuth && modelSourcePicker.creating);
     oauthLogin.setDisabled(planLocked || saved || oauthDeliveryUnavailable());
-    // Anthropic and a runtime binding fix the mode too; with a pending or saved form they keep it
+    // Embedded-only providers and a runtime binding fix the mode too; with a pending or saved form they keep it
     // natively disabled. The Codex harness lock is applied below, once its hint is set.
     const modeNativelyDisabled =
-      mode.disabled || nativeProvider.value === "anthropic" || binding?.method === "runtime";
+      mode.disabled || nativeProvider.value !== "openai" || binding?.method === "runtime";
     // Why the harness choice is locked, without the request in flight: the hint must not change
     // while Create is pending, or it shifts the refusal the form just scrolled into view.
     const harnessChoiceLocked =
@@ -3418,9 +3444,9 @@ function renderAgentForm(
     // A setting refusal names the setting to change, not another Sandbox Driver (finding 2373).
     // Its last sentence advises "Select Codex, or ask an operator to …"; quote only the
     // requirement when this form cannot select Codex: a Preset's binding locks the harness, or
-    // Anthropic hides it (finding 2392). A saved or bound model credential also locks the
+    // the provider hides it (finding 2392). A saved or bound model credential also locks the
     // provider, so switching to OpenAI is not offered then either.
-    const codexSelectable = !harnessChoiceLocked && nativeProvider.value !== "anthropic";
+    const codexSelectable = !harnessChoiceLocked && nativeProvider.value === "openai";
     const providerLocked = Boolean(savedCredentialSource) || hasBoundModelCredential;
     const dedicatedRefusalReason = dedicatedSettingRefusal
       ? `its settings refuse Dedicated OpenClaw. ${codexSelectable ? dedicatedSettingRefusal : settingRequirement(dedicatedSettingRefusal)}`
@@ -3431,7 +3457,7 @@ function renderAgentForm(
       noOpenClawAdvice =
         " Choose OpenAI with the Codex harness, or ask an Installation administrator to select a Sandbox Driver that can provision dedicated OpenClaw, with a runtime that has native worker support.";
     } else if (!codexSelectable) {
-      // Anthropic hides Codex: name the provider switch the Driver's advice leaves out, when the
+      // For an Embedded-only provider, name the provider switch the Driver's advice leaves out, when the
       // form still allows it.
       noOpenClawAdvice =
         harnessChoiceLocked || providerLocked
@@ -3447,8 +3473,8 @@ function renderAgentForm(
         : openclawEmbeddedRefused && mode.value === "embedded"
           ? binding?.method === "runtime"
             ? "This Preset's operator-managed credentials require Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Ask an Installation administrator, or start without a Preset."
-            : nativeProvider.value === "anthropic"
-              ? "Anthropic uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution."
+            : nativeProvider.value !== "openai"
+              ? `${providerLabel()} uses Embedded OpenClaw, which this installation refuses because it selects a Sandbox Driver. Choose OpenAI to use Dedicated execution.`
               : "Embedded OpenClaw is unavailable: this installation selects a Sandbox Driver, which requires Dedicated execution. Select Dedicated under Runtime details."
           : (runtimeBindingRefused ?? "");
     if (openclawModeUnavailable.textContent !== modeRefusal) {
@@ -3534,17 +3560,19 @@ function renderAgentForm(
     // The harness hint states what this Agent will run; Runtime details keep the installation's
     // conditions (finding 1904).
     const harnessOutcome = () => {
-      const anthropic = nativeProvider.value === "anthropic";
+      const embeddedOnly = nativeProvider.value !== "openai";
       if (harness.value === "codex") {
         // "Will run" only once the Installation's capabilities are known.
-        return anthropic
+        return embeddedOnly
           ? "This Agent cannot run Codex: Codex requires OpenAI."
           : capabilityDiscoveryDone
             ? "This Agent will run Codex with Dedicated execution."
             : "Codex requires OpenAI and Dedicated execution.";
       }
       if (!capabilityDiscoveryDone) {
-        return "OpenClaw is available for both providers. With OpenAI its execution mode depends on the installation's Sandbox Driver; Anthropic uses Embedded OpenClaw.";
+        return embeddedOnly
+          ? `${providerLabel()} uses Embedded OpenClaw.`
+          : "The OpenClaw execution mode depends on the installation's Sandbox Driver.";
       }
       if (noOpenClawMode) {
         return dedicatedSettingRefusal
@@ -3552,16 +3580,16 @@ function renderAgentForm(
           : "OpenClaw is unavailable on this installation: its selected Sandbox Driver refuses Embedded execution, and it cannot run Dedicated OpenClaw.";
       }
       const runtime = `${mode.value === "dedicated" ? "Dedicated" : "Embedded"} execution`;
-      if (anthropic && mode.value !== "embedded") {
-        return `This Agent cannot run OpenClaw with ${runtime}: Anthropic requires Embedded OpenClaw.`;
+      if (embeddedOnly && mode.value !== "embedded") {
+        return `This Agent cannot run OpenClaw with ${runtime}: ${providerLabel()} requires Embedded OpenClaw.`;
       }
       if (modeUnavailable) {
         return `This Agent cannot run OpenClaw with ${runtime} on this installation.`;
       }
       // Name Codex only when the reader can still choose it. Why Dedicated OpenClaw is refused
       // stays under Runtime details, so it is said once (finding 2404).
-      const reason = anthropic
-        ? " Anthropic requires Embedded OpenClaw."
+      const reason = embeddedOnly
+        ? ` ${providerLabel()} requires Embedded OpenClaw.`
         : nativeRefused && !harnessChoiceLocked
           ? " Choose Codex for Dedicated execution."
           : "";
@@ -3569,8 +3597,8 @@ function renderAgentForm(
     };
     nativeHarnessWarning.hidden =
       harness.value !== "openclaw" || mode.value !== "dedicated" || nativeRefused;
-    codexOption.hidden = nativeProvider.value === "anthropic";
-    codexOption.disabled = nativeProvider.value === "anthropic";
+    codexOption.hidden = nativeProvider.value !== "openai";
+    codexOption.disabled = nativeProvider.value !== "openai";
     harnessHint.textContent =
       harnessChoiceLocked && usesPat
         ? "This saved service account token requires Codex. Create a new draft without a Preset to use OpenClaw with an API key."
@@ -3605,8 +3633,7 @@ function renderAgentForm(
     }
     nativeProvider.disabled ||= providerLocked;
     authMethod.disabled ||= Boolean(savedCredentialSource);
-    apiKeyOption.textContent =
-      nativeProvider.value === "anthropic" ? "Anthropic API key" : "OpenAI API key";
+    apiKeyOption.textContent = `${providerLabel()} API key`;
     patOption.hidden = harness.value !== "codex";
     patOption.disabled = harness.value !== "codex" || dedicatedModelDelivery() === "interceptor";
     oauthOption.hidden = harness.value !== "codex";
@@ -3687,6 +3714,9 @@ function renderAgentForm(
         ),
         ".",
       );
+    } else if (nativeProvider.value === "minimax") {
+      apiKey.placeholder = "";
+      credentialHelp.textContent = "Use a MiniMax API key for embedded OpenClaw.";
     } else {
       apiKey.placeholder = "sk-ant-…";
       credentialHelp.textContent = "Use an Anthropic API key for embedded OpenClaw.";
@@ -4463,9 +4493,8 @@ function renderAgentForm(
         "Service account tokens and ChatGPT OAuth (Experimental) require OpenAI with the Codex harness and Dedicated execution. Update the Configuration JSON or reset the template before saving.";
       return;
     }
-    if (nativeProvider.value === "anthropic" && mode.value !== "embedded") {
-      feedback.textContent =
-        "Anthropic requires Embedded execution. Update the execution mode or choose OpenAI.";
+    if (nativeProvider.value !== "openai" && mode.value !== "embedded") {
+      feedback.textContent = `${providerLabel()} requires Embedded execution. Update the execution mode or choose OpenAI.`;
       return;
     }
     if (mode.value === "embedded" && hasEnabledChannel(values)) {

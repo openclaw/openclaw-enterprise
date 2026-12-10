@@ -1757,6 +1757,41 @@ test("Agent creation rejects non-object native Configuration JSON before Configu
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
 });
 
+test("Agent creation saves a MiniMax model with its embedded credential binding", async (t) => {
+  const fixture = await createConsoleAppFixture(t, { secretDriver: createTestSecretDriver() });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("MiniMax authoring", { ready: true });
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await useDefaultPreset(page);
+  await page.getByLabel("Provider", { exact: true }).selectOption("minimax");
+
+  const choices = page.getByLabel("Model", { exact: true });
+  assert.deepEqual(
+    (await optionValues(choices)).map(({ value }) => value),
+    ["", "MiniMax-M3.1-Flash", "MiniMax-M3"],
+  );
+  await choices.selectOption("MiniMax-M3.1-Flash");
+  await page.getByLabel("Agent name").fill("MiniMax Agent");
+  await enterModelCredential(page, "fixture-model-credential");
+  const agent: AgentWire = await createAgentThroughForm(page, fixture, namespace.id);
+  assert.equal(agent.executionMode, "embedded");
+  assert.equal(agent.harnessAuth?.method, "credential_source");
+
+  const configuration = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  const values = configuration.data.values;
+  assert.equal(values.agents.defaults.model, "minimax/MiniMax-M3.1-Flash");
+  assert.deepEqual(values.models.providers.minimax, {
+    baseUrl: "https://api.minimax.io/v1",
+    api: "openai-completions",
+    apiKey: { source: "env", provider: "default", id: "OCE_MODEL_API_KEY" },
+    models: [{ id: "MiniMax-M3.1-Flash", name: "MiniMax-M3.1-Flash" }],
+  });
+});
+
 test("Agent creation offers mainline Anthropic models before credentials and saves an explicit selection", async (t) => {
   const audit = new InMemoryAuditSink();
   const state = new InMemoryPlatformState({ auditSink: audit });

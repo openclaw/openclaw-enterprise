@@ -2871,6 +2871,17 @@ export const createAgentProvisioningScenarios = {
     description:
       "The simulated Preset fixes a static model Source. The form still explains that Embedded is a testing mode, the Gateway and its tools can use the key directly, and Source updates require a managed redeploy.",
   },
+  createMiniMax: {
+    group: "Pages/Create Agent",
+    name: "MiniMax model selection",
+    path: create,
+    actions: [...form, { selector: "#model-provider", value: "minimax" }],
+    description: "Choose a MiniMax model for an Embedded Agent before entering a credential.",
+    steps: [
+      "Open Model and choose MiniMax-M3.1-Flash or MiniMax-M3.",
+      "Open Configuration JSON and check the selected model and its provider endpoint.",
+    ],
+  },
   createAnthropic: {
     group: "Pages/Create Agent",
     name: "Anthropic with OpenClaw harness",

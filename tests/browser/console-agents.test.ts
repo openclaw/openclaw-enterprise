@@ -125,6 +125,7 @@ test("Agent creation enrolls one model Source, preserves workspace files and sav
   assert.deepEqual(await optionValues(page.getByLabel("Provider", { exact: true })), [
     { value: "openai", text: "OpenAI" },
     { value: "anthropic", text: "Anthropic" },
+    { value: "minimax", text: "MiniMax" },
   ]);
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
