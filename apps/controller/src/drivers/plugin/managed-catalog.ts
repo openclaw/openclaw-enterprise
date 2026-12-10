@@ -327,6 +327,7 @@ export function importedMcpInstall(
     kind: "mcp",
     server: alias,
     slotId: server.name,
+    publicAccess: server.bearerEnv === undefined,
     url: url.href,
     endpoint: { host: url.hostname, port: Number(url.port || 443), path: url.pathname },
     credentialEnvironment: environment,
@@ -490,7 +491,7 @@ export function resolveImportedMcpSelections(
         throw new ConfigurationHarnessError("The same imported MCP server was selected twice.");
       }
       if ("public" in binding) {
-        if (server.bearerEnv !== undefined) {
+        if (!install.publicAccess) {
           throw new ConfigurationHarnessError(
             "An MCP server that declares a bearer credential requires a Source.",
           );
@@ -827,21 +828,21 @@ export function managedPluginCredentials(
     mcpToolDiscovery(
       pluginId: string,
       slotId: string,
-      source: CredentialSource,
+      source: CredentialSource | null,
       template,
       release,
     ) {
       const install = importedPluginDigest(pluginId)
         ? importedSlot(pluginId, slotId, release)
         : managedMcpInstalls.find(({ id }) => id === pluginId);
-      if (
-        !install ||
-        slotId !== install.slotId ||
-        !managedMcpSlotAcceptsSource(install, source, template)
-      ) {
+      if (!install || slotId !== install.slotId) {
         return undefined;
       }
-      return { endpoint: install.url };
+      const allowed =
+        source === null
+          ? "publicAccess" in install && install.publicAccess && template === undefined
+          : managedMcpSlotAcceptsSource(install, source, template);
+      return allowed ? { endpoint: install.url } : undefined;
     },
     choices(sources: readonly CredentialSource[], templates, releases = []) {
       const bundled = managedInstalls.flatMap((install) =>

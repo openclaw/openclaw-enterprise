@@ -540,7 +540,7 @@ const mcpDiscoveryConnection = Type.Union([
     { slot: mcpSlot, public: Type.Literal(true) },
     {
       additionalProperties: false,
-      description: "List tools without credentials for a public slot on a dedicated Codex import.",
+      description: "List tools without credentials for a public MCP slot on a published release.",
     },
   ),
 ]);
@@ -1290,6 +1290,7 @@ export type IAMAccessBindingId = Type.Static<typeof IAMAccessBindingId>;
 export type IAMServicePrincipalId = Type.Static<typeof IAMServicePrincipalId>;
 export type ConfigurationGeneration = Type.Static<typeof ConfigurationGeneration>;
 export type AgentId = Type.Static<typeof AgentId>;
+export type McpDiscoveryConnection = Readonly<Type.Static<typeof mcpDiscoveryConnection>>;
 export type DiscoverAgentPluginDetailsBody = Type.Static<typeof DiscoverAgentPluginDetailsBody>;
 export type DiscoverSavedAgentPluginDetailsBody = Type.Static<
   typeof DiscoverSavedAgentPluginDetailsBody

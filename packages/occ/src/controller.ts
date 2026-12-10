@@ -5,6 +5,7 @@ import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
   GitHubAppInstallation,
+  McpDiscoveryConnection,
   RepositoryNetworkGrant,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -76,11 +77,7 @@ import {
   type RuntimeLogReadAdmission,
   type RuntimeLogReadRequest,
 } from "./agent-runtime-observations.ts";
-import {
-  type ManagedMcpConnection,
-  type ManagedMcpToolReader,
-  type PluginDiscoveryCredential,
-} from "./plugin-discovery.ts";
+import { type McpToolReader, type PluginDiscoveryCredential } from "./plugin-discovery.ts";
 import { type DeviceAuthorizationAudit } from "./device-authorization-flow.ts";
 import type {
   Agent,
@@ -1694,10 +1691,10 @@ export class OpenClawController {
     input: PluginDiscoveryCredential & {
       readonly harnessId: string;
       readonly pluginId: string;
-      readonly managedConnection?: ManagedMcpConnection;
+      readonly managedConnection?: McpDiscoveryConnection;
     },
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
     return this.composition.pluginDiscovery.discoverAgentPluginDetails(
       principalId,
@@ -1748,10 +1745,10 @@ export class OpenClawController {
     input: {
       readonly pluginId: string;
       readonly credentialSource?: CredentialSourceReference;
-      readonly managedConnection?: ManagedMcpConnection;
+      readonly managedConnection?: McpDiscoveryConnection;
     },
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
     return this.composition.pluginDiscovery.discoverSavedAgentPluginDetails(
       principalId,

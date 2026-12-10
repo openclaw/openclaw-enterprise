@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listManagedMcpToolNames } from "../../apps/controller/src/connections/mcp-tool-discovery.ts";
+import { listMcpToolNames } from "../../apps/controller/src/connections/mcp-tool-discovery.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 
 const url = "https://tools.example/api/mcp/v1";
@@ -10,7 +10,7 @@ async function checkDiscovery(accessToken: string | null, postOnly = false) {
   const calls: string[] = [];
   let guardedRequests = 0;
   let resolutions = 0;
-  const result = await listManagedMcpToolNames(url, accessToken, undefined, {
+  const result = await listMcpToolNames(url, accessToken, undefined, {
     ...(postOnly && { allowedMethods: ["POST"] }),
     async beforeRequest() {
       guardedRequests++;
@@ -115,7 +115,7 @@ test("public MCP discovery refuses authentication challenges without retrying or
   for (const status of [401, 403]) {
     const targets: string[] = [];
     await assert.rejects(
-      listManagedMcpToolNames(url, null, undefined, {
+      listMcpToolNames(url, null, undefined, {
         resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
         async fetch(target, request) {
           targets.push(String(target));
@@ -139,7 +139,7 @@ test("MCP discovery refuses unsafe or missing bearer values before DNS", async (
   for (const invalid of ["fixture\r\ntoken", "", undefined]) {
     await assert.rejects(
       // @ts-expect-error An untyped caller must explicitly choose null to omit authentication.
-      listManagedMcpToolNames(url, invalid, undefined, {
+      listMcpToolNames(url, invalid, undefined, {
         async resolveHost() {
           attempted = true;
           return [];
@@ -154,7 +154,7 @@ test("MCP discovery refuses unsafe or missing bearer values before DNS", async (
 async function checkEndpointGuards(accessToken: string | null) {
   let attempted = false;
   await assert.rejects(
-    listManagedMcpToolNames(url, accessToken, undefined, {
+    listMcpToolNames(url, accessToken, undefined, {
       resolveHost: async () => [
         { address: "8.8.8.8", family: 4 },
         { address: "127.0.0.1", family: 4 },
@@ -169,7 +169,7 @@ async function checkEndpointGuards(accessToken: string | null) {
   assert.equal(attempted, false);
   const targets: string[] = [];
   await assert.rejects(
-    listManagedMcpToolNames(url, accessToken, undefined, {
+    listMcpToolNames(url, accessToken, undefined, {
       resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
       async fetch(target) {
         assert(target instanceof URL);

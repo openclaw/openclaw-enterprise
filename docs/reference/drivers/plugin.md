@@ -117,8 +117,9 @@ The optional `credentials` object has three required operations. OCC passes only
   by requirement and connection before OCC checks access.
 - `validate` checks bindings against metadata after OCC authorizes the Sources.
 
-Optional `mcpToolDiscovery` identifies the MCP endpoint
-for tool discovery through a slot.
+Optional `mcpToolDiscovery` identifies the reviewed endpoint for a slot.
+OCC supplies a Source and Template for authenticated discovery or a null Source for
+anonymous discovery. Both paths check the release and use the same MCP client.
 
 OCC checks [staged connections](../../../packages/occ/src/plugin-credential-bindings.ts)
 against the Source Template and checks consent for credential delivery.
@@ -139,9 +140,10 @@ state before dispatch and audits authorization denials.
   checks the Agent grant on its bound account. TokenService owns refresh. OCC
   passes the token and account metadata to the Driver in server memory. Omit
   `credentialSource` for credential-free catalogs.
-- For a dedicated Codex import with `publicAccess: true`, send `managedConnection`
+- For anonymous discovery on an imported MCP server, send `managedConnection`
   with `slot` and `public: true`. OCC calls `tools/list` without credentials at
-  the published server URL. It checks public DNS and rejects redirects. If the
+  the published server URL. The Driver rejects slots that declare bearer credentials.
+  OCC checks public DNS and rejects redirects. If the
   server requires authentication, choose an account and load tools again.
 - For managed MCP details, send `managedConnection` with `slot` and `sourceId`.
   Use a ready TokenService Source with a visible ASCII bearer (no spaces). OCC
