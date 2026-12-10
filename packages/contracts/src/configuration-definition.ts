@@ -409,6 +409,46 @@ function isJsonInput(value: unknown, ancestors = new Set<object>()): boolean {
   return valid;
 }
 
+type CompiledValidator = ReturnType<ReturnType<typeof Build>["Evaluate"]>;
+
+interface CachedValidator {
+  readonly text: string;
+  readonly validator: CompiledValidator;
+}
+
+// Memoize compiled TypeBox validators per schema object, keyed alongside the full JSON text
+// so any in-place schema mutation recompiles instead of running a stale validator.
+const compiledValidators = new WeakMap<object, CachedValidator>();
+
+function compiledValidator(schema: JSONSchema): CompiledValidator | undefined {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
+    return undefined;
+  }
+  let text: unknown;
+  try {
+    text = JSON.stringify(schema);
+  } catch {
+    return undefined;
+  }
+  if (typeof text !== "string") {
+    return undefined;
+  }
+  const cached = compiledValidators.get(schema);
+  if (cached !== undefined && cached.text === text) {
+    return cached.validator;
+  }
+  try {
+    const validator = Build(schema).Evaluate();
+    if (!validator.IsAccelerated()) {
+      return undefined;
+    }
+    compiledValidators.set(schema, { text, validator });
+    return validator;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Structural errors precede semantic checks; validation never transforms the input. */
 export function validateConfiguration<T>(
   schema: JSONSchema,
@@ -430,7 +470,8 @@ export function validateConfiguration<T>(
     };
   }
   const details: ErrorDetail[] = [];
-  const errors = Errors(schema, input);
+  const validator = compiledValidator(schema);
+  const errors = validator?.Check(input) ? [] : Errors(schema, input);
   const extraFieldFailures = new Set(
     errors
       .filter((error) => error.keyword === "additionalProperties")

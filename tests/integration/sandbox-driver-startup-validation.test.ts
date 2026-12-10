@@ -406,6 +406,15 @@ test("OpenShell freezes default public Git reads and respects explicit Installat
     });
   refusesGrant(() => enabled.admitNetworkPolicy([other, grant], 2), 1, "git");
   refusesGrant(
+    () =>
+      enabled.admitNetworkPolicy(
+        [other, grant, { ...grant, id: "second-overlap", host: "*.com" }],
+        2,
+      ),
+    1,
+    "git",
+  );
+  refusesGrant(
     () => enabled.admitNetworkPolicy([{ ...grant, id: "any-com", host: "*.com" }], 2),
     0,
     "any-com",
