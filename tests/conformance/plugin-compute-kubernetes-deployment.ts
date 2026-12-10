@@ -18,6 +18,7 @@ import {
   type InspectedPluginPackage,
 } from "../../packages/contracts/src/index.ts";
 import { IMPORTED_PLUGIN_DIRECTORY } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-skills.ts";
+import { inspectPluginPackage } from "../../apps/controller/src/drivers/plugin/import-package.ts";
 import { runRuntime } from "./plugin-compute-runtime-helper.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
@@ -210,6 +211,103 @@ export function registerKubernetesDeployment(): void {
     assert.notEqual(corrupt.status, 0);
     assert.match(corrupt.stderr, /failed digest verification/);
     assert.deepEqual(readdirSync(output), []);
+  });
+  test("a dedicated Gateway discovers materialized skills from an inspected Codex plugin release", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "oce-codex-skill-release-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const source = join(directory, "pkg");
+    const input = join(directory, "input");
+    const output = join(directory, "output");
+    mkdirSync(join(source, ".codex-plugin"), { recursive: true });
+    mkdirSync(join(source, "skills/draft/references"), { recursive: true });
+    mkdirSync(input);
+    mkdirSync(output);
+    const skillInstructions =
+      "---\nname: draft\ndescription: Draft notes using the style guide.\n---\nRead references/guide.txt.\n";
+    writeFileSync(join(source, ".codex-plugin/plugin.json"), JSON.stringify({ name: "notes" }));
+    writeFileSync(join(source, "skills/draft/SKILL.md"), skillInstructions);
+    writeFileSync(join(source, "skills/draft/references/guide.txt"), "Use concise prose.\n");
+    const packed = spawnSync("tar", ["-czf", "-", "-C", source, ".codex-plugin", "skills"]);
+    assert.equal(packed.status, 0, packed.stderr.toString("utf8"));
+    const release = await inspectPluginPackage(packed.stdout);
+    assert.equal(release.format, "codex");
+    assert.deepEqual(
+      release.skills.map(({ name }) => name),
+      ["draft"],
+    );
+    const id = `occ-import:${release.digest}`;
+    const driver = dedicatedPluginDriver(nativeModel);
+    const candidate = revision({
+      harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
+      plugins: {
+        driver: openClawPluginState().driver,
+        plugins: { [id]: { enabled: true } },
+        importedReleases: {
+          [id]: { name: release.name, digest: release.digest, mcpServers: release.mcpServers },
+        },
+      },
+    });
+    admitRevisionHarness(driver, candidate);
+    const snapshot = required(driver.pluginRuntimeSnapshot(candidate));
+    const prepared = required(
+      await driver.withImportedPluginMaterial(snapshot, {
+        loadImportedPluginReleases: async () => ({ [id]: release }),
+      }),
+    );
+    const material = required(prepared.importedMaterial);
+    for (const [index, chunk] of material.chunks.entries()) {
+      writeFileSync(join(input, `chunk-${index}`), chunk.content);
+    }
+    const target = {
+      name: kubernetesNamespaceName(candidate.namespaceId),
+      plane: "control" as const,
+    };
+    const deployment = driver.deployment({
+      name: "gateway-codex-imported-skills",
+      ownership: {
+        namespaceId: candidate.namespaceId,
+        agentId: candidate.agentId,
+        revisionId: candidate.id,
+      },
+      namespace: target,
+      images: { runtime: "gateway:local", workspaceSetup: "gateway:local" },
+      serviceAccountName: "gateway-plugin-compute",
+      role: "gateway",
+      environment: {},
+      loggingLevel: "info",
+      configuration: driver.gatewayConfiguration(candidate, undefined, target),
+      pluginRuntime: prepared,
+    });
+    const spec = record(property(deployment, "spec", "template", "spec"));
+    const init = required(
+      items(spec.initContainers)
+        .map(record)
+        .find((value) => value.name === "prepare-imported-plugins"),
+    );
+    const materialized = spawnSync(
+      process.execPath,
+      [...items(init.command).map(text).slice(1), input, output, text(items(init.args)[2])],
+      { encoding: "utf8" },
+    );
+    assert.equal(materialized.status, 0, materialized.stderr);
+    const skillDir = join(output, "skills/draft");
+    assert.equal(readFileSync(join(skillDir, "SKILL.md"), "utf8"), skillInstructions);
+    assert.equal(
+      readFileSync(join(skillDir, "references/guide.txt"), "utf8"),
+      "Use concise prose.\n",
+    );
+    assert.equal(statSync(join(skillDir, "references/guide.txt")).mode & 0o111, 0);
+    const releaseMetadata = readFileSync(join(output, "release.json"), "utf8");
+    const started = await runRuntime({ manifest: prepared.runtime }, [], {
+      env: { OPENCLAW_PLUGIN_RUNTIME_JSON: JSON.stringify({ manifest: prepared.runtime }) },
+      workspaceNodeBindingPath: true,
+      baseConfig: { gateway: { port: 8080 } },
+      files: [[IMPORTED_PLUGIN_DIRECTORY + "/release.json", releaseMetadata]],
+    });
+    const config = parseJson(started.files.get("/home/node/.openclaw/openclaw.json"));
+    assert.deepEqual(property(config, "skills", "load", "extraDirs"), [
+      IMPORTED_PLUGIN_DIRECTORY + "/skills",
+    ]);
   });
   test("Kubernetes dedicated Codex agent mounts plugin-free runtime without plugin status auth", async () => {
     const driver = pluginComputeDriver();

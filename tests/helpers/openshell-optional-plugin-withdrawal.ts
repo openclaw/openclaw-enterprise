@@ -147,7 +147,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     authSecret: "native-optional-plugin-postgres-session-secret",
     appOptions: { nativeAdminGatewayApiKey: async () => gateway.apiKey },
   });
-  const google = managedCliInstalls.find(({ id }) => id === "occ-plugin:google@1.0.0");
+  const google = managedCliInstalls.find(
+    ({ packageName }) => packageName === "oce-google-workspace",
+  );
   const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
   assert.ok(google && slack);
   const ports = [{ from: 443, to: 443 }];

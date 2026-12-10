@@ -6,11 +6,15 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -232,6 +236,16 @@ func developmentImageGCArgs() []string {
 const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache."
 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
+	if r.opts.Repository == "" {
+		images, err := r.resolveDevelopmentImages()
+		if err != nil {
+			return "", err
+		}
+		if err := r.ensureStandaloneDevelopmentImage(ctx, "runtime", images.runtime); err != nil {
+			return "", err
+		}
+		return r.importDevelopmentImage(ctx, s, images.runtime)
+	}
 	image := r.setting("OCC_KUBERNETES_RUNTIME_IMAGE", "openclaw-enterprise-runtime:kubernetes-quickstart")
 	if r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != "" {
 		r.progress("runtime-selected")
@@ -275,12 +289,41 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 			fmt.Fprintln(r.opts.Out, runtimeFirstBuildNote)
 		}
 		r.progress("runtime-build")
-		if err := r.run(ctx, r.engine, args...); err != nil {
+		if err := r.buildRuntimeFromSource(ctx, args); err != nil {
 			return "", err
 		}
 	}
 	r.progress("runtime-import")
 	return r.importDevelopmentImage(ctx, s, image)
+}
+
+func (r *runner) buildRuntimeFromSource(ctx context.Context, args []string) error {
+	if r.engine != "podman" {
+		return r.run(ctx, r.engine, args...)
+	}
+
+	// Buildah can lose a layer between listing cached images and inspecting
+	// one of them (podman-container-tools/buildah#6688). Keep only enough
+	// stderr to match the final line, including its boundary and CRLF.
+	const missingLayer = "Error: checking if cached image exists from a previous build: getting top layer info: layer not known"
+	tail := &tailBuffer{limit: len(missingLayer) + 3}
+	first := *r
+	// Tee stderr without letting the two pipes race on a shared log writer.
+	var mu sync.Mutex
+	first.opts.Out = lockedOutput(r.opts.Out, &mu)
+	first.opts.Err = io.MultiWriter(lockedOutput(r.opts.Err, &mu), tail)
+	err := first.run(ctx, r.engine, args...)
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 125 {
+		return err
+	}
+	last := strings.TrimSuffix(strings.TrimSuffix(string(tail.Bytes()), "\n"), "\r")
+	if last != missingLayer && !strings.HasSuffix(last, "\n"+missingLayer) {
+		return err
+	}
+
+	fmt.Fprintln(r.opts.Out, "Podman lost a cached layer. Retrying the runtime build once.")
+	return r.run(ctx, r.engine, args...)
 }
 
 func (r *runner) appendBuildCAArgs(args []string) ([]string, error) {
@@ -499,14 +542,26 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		if s.DeploymentMode == "k3d" {
 			gatewayNamespace = s.PlatformNamespace
 		}
+		// The compute driver requires an in-cluster providerHarness route for
+		// SandboxDriver harness endpoints: the gateway Service ClusterIP for the
+		// owned profiles, or a selectorless bridge Service for an external gateway.
+		harnessPort := 8080
+		harnessLabels := map[string]string{
+			"app.kubernetes.io/name":     "openshell",
+			"app.kubernetes.io/instance": openShellGatewayService,
+		}
+		if s.openShellExternal != nil {
+			harnessPort = s.openShellExternal.port
+			harnessLabels = map[string]string{
+				"app.kubernetes.io/name":     "openshell",
+				"app.kubernetes.io/instance": "openshell-external-bridge",
+			}
+		}
 		compute["network"].(map[string]any)["providerHarness"] = map[string]any{
 			"namespace": gatewayNamespace,
-			"podLabels": map[string]string{
-				"app.kubernetes.io/name":     "openshell",
-				"app.kubernetes.io/instance": openShellGatewayService,
-			},
-			"address": openShellGatewayAddress,
-			"port":    8080,
+			"podLabels": harnessLabels,
+			"address":   openShellGatewayAddress,
+			"port":      harnessPort,
 		}
 		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, harnessResources)
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
@@ -534,6 +589,28 @@ func openShellCodexBinaries() []string {
 
 // openShellBackendConfiguration owns the OpenShell management connection.
 func openShellBackendConfiguration(s *developmentState) map[string]any {
+	// An operator's external gateway replaces the in-cluster one entirely, including
+	// its authenticated Service connection, so it is selected before that branch.
+	if s.openShellExternal != nil {
+		// The optional CA bundle trusts the gateway's TLS for gRPC; the same mounted
+		// bundle is exported through NODE_EXTRA_CA_CERTS so the client-credentials
+		// token request to the issuer verifies too.
+		configuration := map[string]any{
+			"endpoint":         s.openShellExternal.endpoint,
+			"auth":             openShellOidcAuthConfiguration(s.openShellExternal),
+			"requestTimeoutMs": 30000,
+		}
+		if s.openShellExternal.caPath != "" {
+			// The chart mounts the CA Secret as its own directory.
+			configuration["rootCertificatePath"] = openShellExternalCAKubernetesPath
+		}
+		return map[string]any{
+			"id":            "openshell",
+			"type":          "openshell",
+			"configuration": configuration,
+			"drivers":       map[string]string{"sandbox": openShellSandboxID},
+		}
+	}
 	if s.authenticatedOpenShell() {
 		drivers := map[string]string{"sandbox": openShellSandboxID}
 		return map[string]any{
@@ -561,6 +638,18 @@ func openShellBackendConfiguration(s *developmentState) map[string]any {
 			"requestTimeoutMs":  30000,
 		},
 		"drivers": map[string]string{"sandbox": openShellSandboxID},
+	}
+}
+
+func openShellOidcAuthConfiguration(external *externalOpenShell) map[string]any {
+	return map[string]any{
+		"mode":             "oidcClientCredentials",
+		"tokenUrl":         external.oidcTokenURL,
+		"clientId":         external.oidcClientID,
+		"clientSecretPath": openShellClientSecretContainerPath,
+		// Keycloak and similar issuers reject client_secret_post for confidential
+		// clients; basic is the interoperable default for the client-credentials grant.
+		"tokenAuth": "client_secret_basic",
 	}
 }
 

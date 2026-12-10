@@ -96,6 +96,78 @@
 true
 {{- end -}}
 {{- end -}}
+{{- /* Normalizes auth.oidc into a JSON map keyed by "" (single-provider) or <key> (multi-provider), or {} when disabled. */ -}}
+{{- define "openclaw.oidc.providers" -}}
+{{- $oidc := default dict .Values.auth.oidc -}}
+{{- $enabled := and (kindIs "bool" $oidc.enabled) $oidc.enabled -}}
+{{- if and (hasKey $oidc "legacyCallback") (not (kindIs "invalid" $oidc.legacyCallback)) -}}
+{{- fail "auth.oidc.legacyCallback is only supported on named providers under auth.oidc.providers.<key>.legacyCallback" -}}
+{{- end -}}
+{{- $hasProviders := false -}}
+{{- if and (hasKey $oidc "providers") (not (kindIs "invalid" $oidc.providers)) -}}
+{{- if not (kindIs "map" $oidc.providers) -}}
+{{- fail "auth.oidc.providers must be a map of provider key to configuration" -}}
+{{- end -}}
+{{- if gt (len $oidc.providers) 0 -}}
+{{- $hasProviders = true -}}
+{{- end -}}
+{{- end -}}
+{{- $result := dict -}}
+{{- if $hasProviders -}}
+{{- if not $enabled -}}
+{{- fail "auth.oidc.providers requires auth.oidc.enabled: true" -}}
+{{- end -}}
+{{- if gt (len $oidc.providers) 8 -}}
+{{- fail "auth.oidc.providers supports at most 8 providers" -}}
+{{- end -}}
+{{- $topDefaults := dict "scopes" "" "issuer" "" "authorizationUrl" "" "tokenUrl" "" "jwksUrl" "" "secretName" "occ-oidc-login" "clientIdKey" "client-id" "clientSecretKey" "client-secret" "tokenAuth" "client_secret_post" "displayName" "" -}}
+{{- range $field := sortAlpha (keys $topDefaults) -}}
+{{- if hasKey $oidc $field -}}
+{{- $val := index $oidc $field -}}
+{{- $def := index $topDefaults $field -}}
+{{- if and (not (kindIs "invalid" $val)) (or (not (kindIs "string" $val)) (ne $val $def)) -}}
+{{- fail (printf "auth.oidc.%s cannot be combined with auth.oidc.providers; configure each provider under auth.oidc.providers.<key>" $field) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasKey $oidc "enrollment") (not (kindIs "invalid" $oidc.enrollment)) -}}
+{{- fail "auth.oidc.enrollment cannot be combined with auth.oidc.providers; configure enrollment per provider under auth.oidc.providers.<key>.enrollment" -}}
+{{- end -}}
+{{- $allowedFields := list "issuer" "authorizationUrl" "tokenUrl" "jwksUrl" "secretName" "clientIdKey" "clientSecretKey" "tokenAuth" "displayName" "enrollment" "legacyCallback" -}}
+{{- $legacyCallbackKey := "" -}}
+{{- range $key := sortAlpha (keys $oidc.providers) -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,31}$" $key) -}}
+{{- fail (printf "auth.oidc.providers.%s key must match ^[a-z][a-z0-9-]{0,31}$" $key) -}}
+{{- end -}}
+{{- $raw := index $oidc.providers $key -}}
+{{- if not (kindIs "map" $raw) -}}
+{{- fail (printf "auth.oidc.providers.%s must be an object" $key) -}}
+{{- end -}}
+{{- $entry := dict "clientIdKey" "client-id" "clientSecretKey" "client-secret" -}}
+{{- range $field, $value := $raw -}}
+{{- if not (has $field $allowedFields) -}}
+{{- fail (printf "auth.oidc.providers.%s.%s is not a supported OIDC provider setting" $key $field) -}}
+{{- end -}}
+{{- $_ := set $entry $field $value -}}
+{{- end -}}
+{{- if hasKey $raw "legacyCallback" -}}
+{{- if not (kindIs "bool" $raw.legacyCallback) -}}
+{{- fail (printf "auth.oidc.providers.%s.legacyCallback must be a boolean" $key) -}}
+{{- end -}}
+{{- if $raw.legacyCallback -}}
+{{- if $legacyCallbackKey -}}
+{{- fail (printf "at most one provider in auth.oidc.providers may set legacyCallback: true (set on both %s and %s)" $legacyCallbackKey $key) -}}
+{{- end -}}
+{{- $legacyCallbackKey = $key -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $result $key $entry -}}
+{{- end -}}
+{{- else if $enabled -}}
+{{- $_ := set $result "" $oidc -}}
+{{- end -}}
+{{- toJson $result -}}
+{{- end -}}
 {{- /* Argo renders every revision as an install. Only the first sync may bootstrap. */ -}}
 {{- define "openclaw.initializationMode" -}}
 {{- if not (hasKey .Values.installation "argoCD") -}}
@@ -133,12 +205,19 @@ true
 {{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
 {{- /* A misspelled restriction would give the API the operator key. */ -}}
-{{- if omit .Values.backend.openshell "clientSecretName" "operatorSecretName" "operatorWorkerOnly" -}}
-{{- fail "Unknown backend.openshell setting. Use clientSecretName, operatorSecretName and operatorWorkerOnly." -}}
+{{- if omit .Values.backend.openshell "clientSecretName" "oidcSecretName" "oidcSecretKey" "oidcFilePath" "caSecretName" "caSecretKey" "caFilePath" "operatorSecretName" "operatorWorkerOnly" -}}
+{{- fail "Unknown backend.openshell setting. Use clientSecretName, oidcSecretName, oidcSecretKey, oidcFilePath, caSecretName, caSecretKey, caFilePath, operatorSecretName and operatorWorkerOnly." -}}
 {{- end -}}
 {{- if not (kindIs "bool" .Values.backend.openshell.operatorWorkerOnly) -}}{{- fail "backend.openshell.operatorWorkerOnly must be a boolean" -}}{{- end -}}
 {{- if and .Values.backend.openshell.operatorWorkerOnly (not .Values.backend.openshell.operatorSecretName) -}}{{- fail "backend.openshell.operatorWorkerOnly requires backend.openshell.operatorSecretName" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- if and (hasKey .Values.controlPlaneAudit "tlsMode") (not (kindIs "invalid" .Values.controlPlaneAudit.tlsMode)) -}}
+{{- include "openclaw.requireString" (dict "label" "controlPlaneAudit.tlsMode" "value" .Values.controlPlaneAudit.tlsMode) -}}
+{{- end -}}
+{{- $auditTlsMode := default "cert-manager" .Values.controlPlaneAudit.tlsMode -}}
+{{- if not (has $auditTlsMode (list "cert-manager" "existingSecret")) -}}
+{{- fail "controlPlaneAudit.tlsMode must be cert-manager or existingSecret" -}}
+{{- end -}}
 {{- if and (hasKey .Values.controlPlaneAudit "requireDisclosureReceipt") (not (kindIs "bool" .Values.controlPlaneAudit.requireDisclosureReceipt)) -}}{{- fail "controlPlaneAudit.requireDisclosureReceipt must be a boolean" -}}{{- end -}}
 {{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
 {{- if not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}{{- fail "controlPlaneAudit.contentEncryptionSecretName must be a string" -}}{{- end -}}
@@ -204,13 +283,15 @@ true
 {{- if hasKey .Values.auth "github" -}}{{- fail "auth.github was removed; use auth.oidc.enrollment. See docs/guides/deploy/oidc-upgrade.md" -}}{{- end -}}
 {{- $recoveryUserId := toString (default "" .Values.auth.recoveryUserId) -}}
 {{- if and $recoveryUserId (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" $recoveryUserId)) -}}{{- fail "auth.recoveryUserId must be the existing local password administrator's user ID" -}}{{- end -}}
-{{- $google := .Values.auth.google -}}
-{{- $oidc := .Values.auth.oidc -}}
-{{- $external := or (and $google $google.enabled) (and $oidc $oidc.enabled) -}}
+{{- $google := default dict .Values.auth.google -}}
+{{- $oidc := default dict .Values.auth.oidc -}}
+{{- $oidcEnabled := and (kindIs "bool" $oidc.enabled) $oidc.enabled -}}
+{{- $external := or (and $google $google.enabled) $oidc.enabled -}}
 {{- if and $recoveryUserId (not $external) -}}{{- fail "auth.recoveryUserId requires auth.google.enabled or auth.oidc.enabled" -}}{{- end -}}
 {{- $passwordSignIn := toString (default "all" .Values.auth.passwordSignIn) -}}
 {{- $scim := default dict .Values.auth.scim -}}
 {{- if $scim.enabled -}}
+{{- if $oidc.providers -}}{{- fail "auth.scim requires flat OIDC settings and cannot select a named provider" -}}{{- end -}}
 {{- if or (not $scim.source) (not $oidc.enabled) (not $recoveryUserId) (ne $passwordSignIn "recovery-only") -}}{{- fail "auth.scim requires a named source, guarded OIDC and recovery-only password sign-in" -}}{{- end -}}
 {{- if and (eq $scim.anchor "oid") (or (not (regexMatch "^https://login[.]microsoftonline[.]com/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/v2[.]0$" $oidc.issuer)) (contains "/00000000-0000-0000-0000-000000000000/" $oidc.issuer)) -}}{{- fail "auth.scim oid requires a tenant-specific Entra v2 issuer" -}}{{- end -}}
 {{- end -}}
@@ -239,12 +320,12 @@ true
 {{- if and $scim.enabled (eq $scim.anchor "oid") $oidcScopes (not (has "profile" $oidcScopes)) -}}{{- fail "auth.scim oid requires the profile scope" -}}{{- end -}}
 {{- /* Allowlists are checked whether or not their provider is enabled, as the API does, and
 an allowlist without its provider is refused: the API treats it as a startup error. */ -}}
-{{- $googleLists := default dict $google -}}
+{{- $googleLists := $google -}}
 {{- with $binding := .Values.preprovisionedNamespace -}}
 {{- if or (ne (len $binding) 2) (not (regexMatch "^ns_[a-zA-Z0-9_-]{1,60}$" (toString $binding.namespaceId))) (not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString $binding.uid))) -}}
 {{- fail "preprovisionedNamespace requires exactly namespaceId and Kubernetes uid" -}}
 {{- end -}}
-{{- if or $.Values.executionCluster.enabled (not $.Values.gatewayRouting.enabled) (ne $.Values.gatewayRouting.serviceType "ClusterIP") $.Values.auth.google.enabled $.Values.auth.oidc.enabled (ne $.Values.auth.passwordSignIn "all") $.Values.agentNativeAdmin.enabled -}}
+{{- if or $.Values.executionCluster.enabled (not $.Values.gatewayRouting.enabled) (ne $.Values.gatewayRouting.serviceType "ClusterIP") $google.enabled $oidc.enabled (ne $.Values.auth.passwordSignIn "all") $.Values.agentNativeAdmin.enabled -}}
 {{- fail "preprovisionedNamespace requires the closed single-cluster OpenShell canary: private gateway routing, disposable password operator and no external login or native admin" -}}
 {{- end -}}
 {{- end -}}
@@ -265,52 +346,86 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if ne $baseUrl.scheme "https" -}}{{- fail "auth.google requires an HTTPS auth.baseUrl" -}}{{- end -}}
 {{- if .Values.agentNativeAdmin.enabled -}}{{- fail "auth.google requires agentNativeAdmin.enabled: false; Google native browser access is not supported" -}}{{- end -}}
 {{- end -}}
-{{- $oidcCa := default dict $oidc -}}
-{{- if and (hasKey $oidcCa "enrollment") (not $oidcCa.enabled) -}}{{- fail "auth.oidc.enrollment requires auth.oidc.enabled: true" -}}{{- end -}}
-{{- if hasKey $oidcCa "enrollment" -}}
-{{- if not (kindIs "map" $oidcCa.enrollment) -}}{{- fail "auth.oidc.enrollment must be an object" -}}{{- end -}}
-{{- if hasKey $oidcCa.enrollment "createAccount" -}}
-{{- $create := $oidcCa.enrollment.createAccount -}}
-{{- if not (kindIs "map" $create) -}}{{- fail "auth.oidc.enrollment.createAccount must be an object" -}}{{- end -}}
-{{- if and (hasKey $create "requireVerifiedEmail") (not (kindIs "bool" $create.requireVerifiedEmail)) -}}{{- fail "auth.oidc.enrollment.createAccount.requireVerifiedEmail must be a boolean" -}}{{- end -}}
-{{- end -}}
-{{- end -}}
+{{- $oidcCa := $oidc -}}
+{{- if and (hasKey $oidcCa "enrollment") (not (kindIs "invalid" $oidcCa.enrollment)) (not $oidcEnabled) -}}{{- fail "auth.oidc.enrollment requires auth.oidc.enabled: true" -}}{{- end -}}
 {{- range $key := list "caSecretName" "caSecretKey" -}}
 {{- if hasKey $oidcCa $key -}}{{- include "openclaw.requireString" (dict "label" (printf "auth.oidc.%s" $key) "value" (index $oidcCa $key)) -}}{{- end -}}
 {{- end -}}
 {{- if or $oidcCa.caSecretName $oidcCa.caSecretKey -}}
-{{- if or (not (kindIs "bool" $oidcCa.enabled)) (not $oidcCa.enabled) -}}{{- fail "auth.oidc CA configuration requires auth.oidc.enabled: true" -}}{{- end -}}
+{{- if not $oidcEnabled -}}{{- fail "auth.oidc CA configuration requires auth.oidc.enabled: true" -}}{{- end -}}
 {{- if or (not $oidcCa.caSecretName) (not $oidcCa.caSecretKey) -}}{{- fail "auth.oidc.caSecretName and auth.oidc.caSecretKey must be set together" -}}{{- end -}}
+{{- if not (and (kindIs "map" $oidcCa.providers) (gt (len $oidcCa.providers) 0)) -}}
 {{- /* eq refuses to compare a string with a number or boolean, so check the type first for the documented message. */ -}}
 {{- if not (kindIs "invalid" $oidcCa.secretName) -}}{{- include "openclaw.requireString" (dict "label" "auth.oidc.secretName" "value" $oidcCa.secretName) -}}{{- end -}}
 {{- if eq $oidcCa.caSecretName $oidcCa.secretName -}}{{- fail "auth.oidc.caSecretName must differ from the OIDC client credential Secret" -}}{{- end -}}
+{{- end -}}
 {{- if or (gt (len $oidcCa.caSecretName) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" $oidcCa.caSecretName)) -}}{{- fail "auth.oidc.caSecretName must be a Kubernetes Secret name" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "auth.oidc.caSecretKey" "value" $oidcCa.caSecretKey) -}}
 {{- if not .Values.database.caSecretName -}}{{- fail "auth.oidc CA configuration requires database.caSecretName and an explicit sslrootcert in the application database URL" -}}{{- end -}}
 {{- include "openclaw.requireString" (dict "label" "database.caSecretName" "value" .Values.database.caSecretName) -}}
 {{- if eq $oidcCa.caSecretName .Values.database.caSecretName -}}{{- fail "auth.oidc.caSecretName must differ from the database CA Secret" -}}{{- end -}}
 {{- end -}}
-{{- if and $oidc $oidc.enabled -}}
+{{- if and (hasKey $oidcCa "enabled") (not (kindIs "invalid" $oidcCa.enabled)) (not (kindIs "bool" $oidcCa.enabled)) -}}{{- fail "auth.oidc.enabled must be a boolean" -}}{{- end -}}
+{{- $oidcProviders := include "openclaw.oidc.providers" . | fromJson -}}
+{{- if gt (len $oidcProviders) 0 -}}
 {{- if not $recoveryUserId -}}{{- fail "auth.oidc.enabled requires auth.recoveryUserId: install without OIDC first, then upgrade with the administrator's user ID" -}}{{- end -}}
-{{- if or (not $oidc.secretName) (not $oidc.clientIdKey) (not $oidc.clientSecretKey) -}}{{- fail "auth.oidc requires a dedicated operator-created Secret name, client ID key, and client secret key" -}}{{- end -}}
-{{- include "openclaw.validateSecretKey" (dict "label" "auth.oidc.clientIdKey" "value" $oidc.clientIdKey) -}}
-{{- include "openclaw.validateSecretKey" (dict "label" "auth.oidc.clientSecretKey" "value" $oidc.clientSecretKey) -}}
-{{- if eq $oidc.clientIdKey $oidc.clientSecretKey -}}{{- fail "auth.oidc client ID and client secret must use different Secret keys" -}}{{- end -}}
 {{- if ne $baseUrl.scheme "https" -}}{{- fail "auth.oidc requires an HTTPS auth.baseUrl" -}}{{- end -}}
 {{- /* The API's startup checks, mirrored for each configured URL: https on 443, a DNS host, no userinfo, query or fragment. */ -}}
-{{- $endpoint := "^[Hh][Tt][Tt][Pp][Ss]://(([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(:443)?(/[^?#]*)?$" -}}
-{{- $issuer := regexReplaceAll $jsTrim (toString (default "" $oidc.issuer)) "" -}}
-{{- $issuerHost := regexReplaceAll $endpoint $issuer "${1}" -}}
-{{- if or (not (regexMatch $endpoint $issuer)) (regexMatch "^[Hh][Tt][Tt][Pp][Ss]://[^/]*:" $issuer) (gt (len $issuerHost) 253) -}}{{- fail "auth.oidc.issuer must be an https URL on port 443 with a DNS host name and no query or fragment, written without a port" -}}{{- end -}}
-{{- range $key := list "authorizationUrl" "tokenUrl" "jwksUrl" -}}
-{{- $url := regexReplaceAll $jsTrim (toString (default "" (index $oidc $key))) "" -}}
-{{- $host := regexReplaceAll $endpoint $url "${1}" -}}
-{{- if or (not (regexMatch $endpoint $url)) (gt (len $host) 253) -}}{{- fail (printf "auth.oidc.%s must be an https URL on port 443 with a DNS host name and no query or fragment" $key) -}}{{- end -}}
+{{- /* Leave unassigned code points (Cn) to the profile preflight and API. Helm's Unicode tables may predate printable characters in an existing issuer. */ -}}
+{{- $endpoint := "^[Hh][Tt][Tt][Pp][Ss]://(([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(:443)?(/[^?#\\p{Cc}\\p{Cf}\\p{Co}\\p{Cs}]*)?$" -}}
+{{- $seenLabels := list -}}
+{{- if and $google $google.enabled -}}{{- $seenLabels = append $seenLabels "Google" -}}{{- end -}}
+{{- range $key := sortAlpha (keys $oidcProviders) -}}
+{{- $provider := index $oidcProviders $key -}}
+{{- $label := ternary (printf "auth.oidc.providers.%s" $key) "auth.oidc" (ne $key "") -}}
+{{- if hasKey $provider "enrollment" -}}
+{{- if not (kindIs "map" $provider.enrollment) -}}{{- fail (printf "%s.enrollment must be an object" $label) -}}{{- end -}}
+{{- if hasKey $provider.enrollment "createAccount" -}}
+{{- $create := $provider.enrollment.createAccount -}}
+{{- if not (kindIs "map" $create) -}}{{- fail (printf "%s.enrollment.createAccount must be an object" $label) -}}{{- end -}}
+{{- if and (hasKey $create "requireVerifiedEmail") (not (kindIs "bool" $create.requireVerifiedEmail)) -}}{{- fail (printf "%s.enrollment.createAccount.requireVerifiedEmail must be a boolean" $label) -}}{{- end -}}
 {{- end -}}
-{{- if not (has (toString (default "client_secret_post" $oidc.tokenAuth)) (list "client_secret_post" "client_secret_basic")) -}}{{- fail "auth.oidc.tokenAuth must be client_secret_post or client_secret_basic" -}}{{- end -}}
-{{- /* The API trims the display name and uses its default when nothing is left. RE2's \p{C} has no unassigned code points, which the API refuses at startup; a positive class would instead refuse characters newer than Helm's Unicode tables that the API accepts, such as new emoji. */ -}}
-{{- $displayName := regexReplaceAll $jsTrim (toString (default "" $oidc.displayName)) "" -}}
+{{- end -}}
+{{- if or (not $provider.secretName) (not $provider.clientIdKey) (not $provider.clientSecretKey) -}}{{- fail (printf "%s requires a dedicated operator-created Secret name, client ID key, and client secret key" $label) -}}{{- end -}}
+{{- include "openclaw.validateSecretKey" (dict "label" (printf "%s.clientIdKey" $label) "value" $provider.clientIdKey) -}}
+{{- include "openclaw.validateSecretKey" (dict "label" (printf "%s.clientSecretKey" $label) "value" $provider.clientSecretKey) -}}
+{{- if eq $provider.clientIdKey $provider.clientSecretKey -}}{{- fail (printf "%s client ID and client secret must use different Secret keys" $label) -}}{{- end -}}
+{{- $issuer := regexReplaceAll $jsTrim (toString (default "" $provider.issuer)) "" -}}
+{{- $issuerHost := regexReplaceAll $endpoint $issuer "${1}" -}}
+{{- if or (not (regexMatch $endpoint $issuer)) (regexMatch "^[Hh][Tt][Tt][Pp][Ss]://[^/]*:" $issuer) (gt (len $issuerHost) 253) -}}{{- fail (printf "%s.issuer must be an https URL on port 443 with a DNS host name and no query or fragment, written without a port" $label) -}}{{- end -}}
+{{- range $urlKey := list "authorizationUrl" "tokenUrl" "jwksUrl" -}}
+{{- $url := regexReplaceAll $jsTrim (toString (default "" (index $provider $urlKey))) "" -}}
+{{- $host := regexReplaceAll $endpoint $url "${1}" -}}
+{{- if or (not (regexMatch $endpoint $url)) (gt (len $host) 253) -}}{{- fail (printf "%s.%s must be an https URL on port 443 with a DNS host name and no query or fragment" $label $urlKey) -}}{{- end -}}
+{{- end -}}
+{{- if eq $key "" -}}
+{{- if not (has (toString (default "client_secret_post" $provider.tokenAuth)) (list "client_secret_post" "client_secret_basic")) -}}{{- fail "auth.oidc.tokenAuth must be client_secret_post or client_secret_basic" -}}{{- end -}}
+{{- else if hasKey $provider "tokenAuth" -}}
+{{- if or (not (kindIs "string" $provider.tokenAuth)) (not (has $provider.tokenAuth (list "client_secret_post" "client_secret_basic"))) -}}{{- fail (printf "%s.tokenAuth must be client_secret_post or client_secret_basic" $label) -}}{{- end -}}
+{{- end -}}
+{{- /* The API trims the display name; single-provider uses its default when nothing is left, while named providers reject blank or non-string values. RE2's \p{C} has no unassigned code points, which the API refuses at startup; a positive class would instead refuse characters newer than Helm's Unicode tables that the API accepts, such as new emoji. */ -}}
+{{- $buttonLabel := "" -}}
+{{- if eq $key "" -}}
+{{- $displayName := regexReplaceAll $jsTrim (toString (default "" $provider.displayName)) "" -}}
 {{- if and $displayName (not (regexMatch "^[^\\p{C}\\p{Zl}\\p{Zp}]{1,40}$" $displayName)) -}}{{- fail "auth.oidc.displayName must be 1 to 40 printable characters" -}}{{- end -}}
+{{- $buttonLabel = ternary $displayName "single sign-on" (ne $displayName "") -}}
+{{- else if hasKey $provider "displayName" -}}
+{{- if not (kindIs "string" $provider.displayName) -}}{{- fail (printf "%s.displayName must be 1 to 40 printable characters" $label) -}}{{- end -}}
+{{- $displayName := regexReplaceAll $jsTrim $provider.displayName "" -}}
+{{- if or (eq $displayName "") (not (regexMatch "^[^\\p{C}\\p{Zl}\\p{Zp}]{1,40}$" $displayName)) -}}{{- fail (printf "%s.displayName must be 1 to 40 printable characters" $label) -}}{{- end -}}
+{{- $buttonLabel = $displayName -}}
+{{- else -}}
+{{- $buttonLabel = $key -}}
+{{- end -}}
+{{- /* The Console collapses runs of ASCII spaces in button text. */ -}}
+{{- $buttonLabel = regexReplaceAll " +" $buttonLabel " " -}}
+{{- range $existing := $seenLabels -}}
+{{- if regexMatch (printf "^(?i:%s)$" (regexQuoteMeta $buttonLabel)) $existing -}}
+{{- fail (printf "%s display label %q conflicts with another configured sign-in provider label %q" $label $buttonLabel $existing) -}}
+{{- end -}}
+{{- end -}}
+{{- $seenLabels = append $seenLabels $buttonLabel -}}
+{{- end -}}
 {{- end -}}
 {{- $proxy := default dict .Values.api.trustedProxy -}}
 {{- $preset := toString (default "" $proxy.preset) -}}
@@ -359,7 +474,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $cookieDomain := include "openclaw.sharedCookieDomain" . -}}
 {{- if lt (len (splitList "." $cookieDomain)) 2 -}}{{- fail "auth.baseUrl and agentNativeAdmin.domain must share a non-public DNS suffix" -}}{{- end -}}
 {{- if eq $nativeSessionMode "host-only-exchange" -}}
-{{- if or (not .Values.auth.oidc.enabled) .Values.auth.google.enabled -}}{{- fail "agentNativeAdmin host-only-exchange requires guarded OIDC sign-in without Google" -}}{{- end -}}
+{{- if or (not $oidcEnabled) $google.enabled -}}{{- fail "agentNativeAdmin host-only-exchange requires guarded OIDC sign-in without Google" -}}{{- end -}}
 {{- /* API startup validates the registrable site with the public suffix list. */ -}}
 {{- end -}}
 {{- if and .Values.agentNativeAdmin.enabled (not .Values.gatewayRouting.enabled) -}}{{- fail "agentNativeAdmin.enabled requires gatewayRouting.enabled so the API can reach private Agent gateways" -}}{{- end -}}
@@ -505,7 +620,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if .Values.gatewayRouting.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-api-key" -}}
-{{- if or (not .Values.gatewayRouting.private.issuerRef.name) .Values.gatewayRouting.private.caSecretName -}}
+{{- $gatewayPrivate := default dict .Values.gatewayRouting.private -}}
+{{- $gatewayTlsMode := toString (default "cert-manager" $gatewayPrivate.tlsMode) -}}
+{{- $chartManagedCA := and (eq $gatewayTlsMode "cert-manager") (not (default dict $gatewayPrivate.issuerRef).name) -}}
+{{- if or $chartManagedCA $gatewayPrivate.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-ca" -}}
 {{- end -}}
 {{- end -}}
@@ -518,7 +636,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.backend.chatgpt.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/chatgpt" -}}
 {{- end -}}
-{{- if and .Values.auth.oidc .Values.auth.oidc.enabled .Values.auth.oidc.caSecretName -}}
+{{- if .Values.backend.openshell.caSecretName -}}
+{{- $reservedCaMounts = append $reservedCaMounts (dir .Values.backend.openshell.caFilePath) -}}
+{{- end -}}
+{{- if and $oidcEnabled $oidc.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/api-extra-ca" -}}
 {{- end -}}
 {{- /* Linux kubelet makes relative mounts absolute; the runtime resolves dot segments, trailing slashes and image symlinks. Compare destinations without changing the emitted operator path. */ -}}
@@ -681,7 +802,11 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $roles = append $roles (list "controlPlaneAudit.openShellExporterSecret" .Values.controlPlaneAudit.openShellExporterSecret) -}}
 {{- end -}}
 {{- end -}}
-{{- if and $routing.enabled (not $routing.private.issuerRef.name) -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
+{{- if $routing.enabled -}}
+{{- $gatewayTlsMode := default "cert-manager" $routing.private.tlsMode -}}
+{{- $chartManagedCA := and (eq $gatewayTlsMode "cert-manager") (not $routing.private.issuerRef.name) -}}
+{{- if $chartManagedCA -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
+{{- end -}}
 {{- $roles = concat $roles (list (list "installation.secretName" .Values.installation.secretName) (list "database.secretName" .Values.database.secretName) (list "auth.secretName" .Values.auth.secretName)) -}}
 {{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
 {{- $roles = append $roles (list "controlPlaneAudit.contentEncryptionSecretName" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}
@@ -699,11 +824,13 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if (default dict $routing.public).domains -}}{{- $roles = append $roles (list "gatewayRouting.public.tlsSecretName" $routing.public.tlsSecretName) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "gatewayRouting.private.apiKeySecretName" $routing.private.apiKeySecretName) (list "gatewayRouting.private.caSecretName" $routing.private.caSecretName "ca")) -}}
 {{- end -}}
-{{- range $provider := list "google" "oidc" -}}
-{{- $signIn := index $.Values.auth $provider -}}
-{{- if and $signIn $signIn.enabled -}}{{- $roles = append $roles (list (printf "auth.%s.secretName" $provider) $signIn.secretName) -}}{{- end -}}
+{{- if and $google $google.enabled -}}{{- $roles = append $roles (list "auth.google.secretName" $google.secretName) -}}{{- end -}}
+{{- range $key := sortAlpha (keys $oidcProviders) -}}
+{{- $provider := index $oidcProviders $key -}}
+{{- $label := ternary (printf "auth.oidc.providers.%s.secretName" $key) "auth.oidc.secretName" (ne $key "") -}}
+{{- $roles = append $roles (list $label $provider.secretName) -}}
 {{- end -}}
-{{- if and .Values.auth.oidc .Values.auth.oidc.enabled -}}{{- $roles = append $roles (list "auth.oidc.caSecretName" .Values.auth.oidc.caSecretName "ca") -}}{{- end -}}
+{{- if $oidcEnabled -}}{{- $roles = append $roles (list "auth.oidc.caSecretName" $oidc.caSecretName "ca") -}}{{- end -}}
 {{- if .Values.executionCluster.enabled -}}
 {{- range $key := list "apiKubeconfigSecretName" "workerKubeconfigSecretName" -}}{{- $roles = append $roles (list (printf "executionCluster.%s" $key) (index $.Values.executionCluster $key)) -}}{{- end -}}
 {{- end -}}

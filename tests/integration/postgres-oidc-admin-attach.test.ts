@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assertApiError } from "../helpers/api-error.ts";
+import { providerInstanceId } from "../helpers/human-login-transport.ts";
 import {
   assertConsoleSignIn,
   clientAddresses,
   consoleOrigin as origin,
   currentSession,
+  defaultInstallSettings,
   oidcUpgradeSettings,
 } from "../helpers/production-sign-in.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import {
+  namedOidcProviders,
   readAccount,
   type SignInApp,
   accountPrincipalId,
@@ -24,10 +28,12 @@ import {
   recordData,
   record,
   integer,
+  text,
   type SessionHeaders,
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 
 const password = "attach-member-password";
+const flatClientId = "attach-client-id";
 const adminSubject = "9100001";
 const secondSubject = "9100002";
 
@@ -47,7 +53,7 @@ test(
         password,
         secrets: {
           "occ-auth/secret": "attach-admin-auth-test-secret-at-least-32-bytes",
-          "occ-oidc-login/client-id": "attach-client-id",
+          "occ-oidc-login/client-id": flatClientId,
           "occ-oidc-login/client-secret": "attach-client-secret",
         },
       },
@@ -68,7 +74,8 @@ test(
       },
     });
     let adminHeaders: SessionHeaders;
-    const app = await composeApp(oidcUpgradeSettings(admin.id));
+    const flat = oidcUpgradeSettings(admin.id);
+    const app = await composeApp(flat);
     apps.push(app);
     const attach = (
       headers: Record<string, string>,
@@ -472,6 +479,158 @@ test(
           [[await accountPrincipalId(pool, admin.id), member.id]],
         );
         await assertOIDCSignIn(racedSubject, member.id);
+      },
+    );
+
+    await t.test(
+      "named OIDC attachment requires the key and current issuer and client after a callback moves",
+      async () => {
+        const hdrs = await signedInHeaders(app, origin, admin, address());
+        const user = await createAccount(app, hdrs, {
+          email: "attach-named-oidc@example.test",
+          password,
+          roleId: roles.reader.id,
+        });
+        const reader = await signedInHeaders(app, origin, user, address());
+        const initial = await readAccount(app, hdrs, user.id);
+        const id = { subject: "shared-sub", expectedVersion: initial.version };
+        const stale = {
+          ...id,
+          expectedIssuer: flat.OCC_AUTH_OIDC_ISSUER,
+          expectedClientId: flatClientId,
+        };
+        await app.close();
+        apps.pop();
+
+        const { corp, partner } = namedOidcProviders(t, {
+          corp: {
+            issuer: provider.issuer,
+            clientId: "attach-corp-client",
+            clientSecret: "attach-corp-secret",
+          },
+          partner: {
+            issuer: "https://partner-attach.idp.example.test/",
+            clientId: flatClientId,
+            clientSecret: "attach-partner-secret",
+          },
+        });
+        const corpId = providerInstanceId("oidc", corp.identity);
+        const partnerId = providerInstanceId("oidc", partner.identity);
+        const multiSecrets = {
+          "occ-auth/secret": "attach-admin-auth-test-secret-at-least-32-bytes",
+          ...corp.secrets,
+          ...partner.secrets,
+        };
+        const multiApp = await composeApp(
+          {
+            ...defaultInstallSettings,
+            OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+            OCC_AUTH_RECOVERY_USER_ID: admin.id,
+            OCC_AUTH_OIDC_PROVIDERS: "corp,partner",
+            ...corp.settings,
+            OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK: "true",
+            ...partner.settings,
+          },
+          { secrets: multiSecrets },
+        );
+        apps.push(multiApp);
+
+        const acct = () => readAccount(multiApp, hdrs, user.id);
+        const post = (r: string, body: Record<string, unknown>, headers = hdrs, uid = user.id) =>
+          injectLocalhost(multiApp, "POST", `/api/auth/accounts/${uid}/providers/${r}`, {
+            headers,
+            body,
+          });
+        const ok = async (r: string, body: Record<string, unknown>) => {
+          const res = await post(r, body);
+          assert.equal(res.statusCode, 200, res.body);
+          return res;
+        };
+        const conflict = async (r: string, body: Record<string, unknown>, uid = user.id) =>
+          assertApiError(await post(r, body, hdrs, uid), 409, "RESOURCE_CONFLICT");
+        const detach = async (mid: string, v: number) => {
+          const res = await changeAccount(multiApp, hdrs, user.id, `methods/${mid}/detach`, v);
+          assert.equal(res.statusCode, 200, res.body);
+        };
+        const audits = async () =>
+          (await state.transact((u) => u.audit.list()))
+            .filter(
+              (e) => e.action === "authentication.method.attach" && e.details?.userId === user.id,
+            )
+            .map((e) => e.details?.methodId);
+
+        const cur = { ...id, ...partner.expected };
+        // Permission check precedes unkeyed/mismatch conflicts.
+        for (const [r, b] of [
+          ["oidc", id],
+          ["oidc/partner", stale],
+          ["oidc/partner", cur],
+        ] as const) {
+          assertApiError(await post(r, b, reader), 403, "FORBIDDEN");
+        }
+        const unkeyed = await post("oidc", id);
+        assertApiError(unkeyed, 409, "RESOURCE_CONFLICT");
+        assert.match(
+          text(record(record(unkeyed.json()).error).message),
+          /providerKey.*expectedIssuer.*expectedClientId/,
+        );
+        for (const [r, b] of [
+          ["oidc/partner", stale],
+          ["oidc/corp", stale],
+          ["oidc/unknown", { ...id, ...corp.expected }],
+        ] as const) {
+          await conflict(r, b);
+        }
+        for (const inc of [
+          { ...id, expectedIssuer: cur.expectedIssuer },
+          { ...id, expectedClientId: cur.expectedClientId },
+        ]) {
+          assert.equal((await post("oidc/partner", inc)).statusCode, 400);
+        }
+        assert.deepEqual(await acct(), initial);
+        assert.ok(await currentSession(multiApp, reader.cookie));
+        assert.deepEqual(await audits(), []);
+
+        // Attach partner, check version/session/audit, reject stale version, attach corp, reject duplicate.
+        const pRes = await ok("oidc/partner", cur);
+        assert.equal(recordData(pRes.json()).userId, user.id);
+        const afterP = await acct();
+        assert.equal(afterP.version, initial.version + 1);
+        assert.equal(await currentSession(multiApp, reader.cookie), null);
+        const pMethod = afterP.methods.find(
+          (m) => m.providerId === partnerId && m.subject === id.subject,
+        );
+        assert.ok(pMethod);
+        await waitUntil("named partner attach audit", async () =>
+          (await audits()).includes(pMethod.methodId),
+        );
+        assert.deepEqual(await audits(), [pMethod.methodId]);
+
+        const corpBody = { ...id, ...corp.expected };
+        await conflict("oidc/corp", corpBody);
+        await ok("oidc/corp", { ...corpBody, expectedVersion: afterP.version });
+        const afterC = await acct();
+        const cMethod = afterC.methods.find(
+          (m) => m.providerId === corpId && m.subject === id.subject,
+        );
+        assert.ok(cMethod);
+        const mAcct = await readAccount(multiApp, hdrs, member.id);
+        await conflict("oidc/corp", { ...corpBody, expectedVersion: mAcct.version }, member.id);
+
+        // Detach one keeps the other; reattach corp and detach partner leaves only the new corp method.
+        const pairs = async () =>
+          (await acct()).methods
+            .filter((m) => m.providerId.startsWith("oidc:"))
+            .map((m) => [m.providerId, m.subject]);
+        await detach(cMethod.methodId, afterC.version);
+        assert.deepEqual(await pairs(), [[partnerId, id.subject]]);
+        await ok("oidc/corp", {
+          ...corp.expected,
+          subject: "corp-sub-2",
+          expectedVersion: (await acct()).version,
+        });
+        await detach(pMethod.methodId, (await acct()).version);
+        assert.deepEqual(await pairs(), [[corpId, "corp-sub-2"]]);
       },
     );
   },
