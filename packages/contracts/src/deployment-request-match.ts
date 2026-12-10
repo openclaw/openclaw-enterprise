@@ -9,11 +9,7 @@ import type {
   DeploymentRequestPolicy,
 } from "./credential-deployment.ts";
 import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
-import {
-  parseNumberPathTemplate,
-  POSITIVE_DECIMAL_SEGMENT,
-  validRequestPath,
-} from "./request-path.ts";
+import { validRequestPath } from "./request-path.ts";
 
 /**
  * The executable path of a credentialed HTTP route that every process in the Sandbox may use.
@@ -94,7 +90,7 @@ export function portsCovered(ports: PortRanges, allowed: PortRanges): boolean {
   });
 }
 
-/** A terminal subtree includes its base and descendants; {number} covers a positive decimal segment. */
+/** A terminal subtree includes its base and descendants separated by a slash. */
 export function pathCovered(path: string, allowedPath: string): boolean {
   if (!validRequestPath(path, true) || !validRequestPath(allowedPath, true)) {
     return false;
@@ -102,68 +98,11 @@ export function pathCovered(path: string, allowedPath: string): boolean {
   if (path === allowedPath) {
     return true;
   }
-  if (allowedPath.endsWith("/**")) {
-    const base = allowedPath.slice(0, -3);
-    return path === base || path.startsWith(base + "/");
-  }
-  const template = parseNumberPathTemplate(allowedPath);
-  if (!template || path.endsWith("/**") || path.includes("{number}")) {
+  if (!allowedPath.endsWith("/**")) {
     return false;
   }
-  const prefix = `${template.before}/`;
-  if (!path.startsWith(prefix) || !path.endsWith(template.after)) {
-    return false;
-  }
-  const start = prefix.length;
-  const end = path.length - template.after.length;
-  return end > start && POSITIVE_DECIMAL_SEGMENT.test(path.slice(start, end));
-}
-
-function segmentsMayMatch(left: string, right: string): boolean {
-  return (
-    left === right ||
-    (left === "{number}" && POSITIVE_DECIMAL_SEGMENT.test(right)) ||
-    (right === "{number}" && POSITIVE_DECIMAL_SEGMENT.test(left))
-  );
-}
-
-/** Whether two canonical request path selectors can match any common concrete wire path. */
-export function requestPathsOverlap(left: string, right: string): boolean {
-  if (!validRequestPath(left, true) || !validRequestPath(right, true)) {
-    return false;
-  }
-  if (pathCovered(left, right) || pathCovered(right, left)) {
-    return true;
-  }
-  const leftTemplate = parseNumberPathTemplate(left);
-  const rightTemplate = parseNumberPathTemplate(right);
-  if (leftTemplate && rightTemplate) {
-    const leftSegments = left.split("/");
-    const rightSegments = right.split("/");
-    return (
-      leftSegments.length === rightSegments.length &&
-      leftSegments.every((segment, index) => segmentsMayMatch(segment, rightSegments[index]!))
-    );
-  }
-  const [templatePath, subtreePath] =
-    leftTemplate && right.endsWith("/**")
-      ? [left, right]
-      : rightTemplate && left.endsWith("/**")
-        ? [right, left]
-        : [undefined, undefined];
-  if (templatePath && subtreePath) {
-    const base = subtreePath.slice(0, -3);
-    if (base === "") {
-      return true;
-    }
-    const templateSegments = templatePath.split("/");
-    const baseSegments = base.split("/");
-    return (
-      templateSegments.length >= baseSegments.length &&
-      baseSegments.every((segment, index) => segmentsMayMatch(templateSegments[index]!, segment))
-    );
-  }
-  return false;
+  const base = allowedPath.slice(0, -3);
+  return path === base || path.startsWith(base + "/");
 }
 
 function sameRequest(a?: DeploymentRequestPolicy, b?: DeploymentRequestPolicy): boolean {
@@ -265,7 +204,7 @@ export function disjointRequests(
   if (!a || !b) {
     return false;
   }
-  if (!requestPathsOverlap(a.path, b.path)) {
+  if (!pathCovered(a.path, b.path) && !pathCovered(b.path, a.path)) {
     return true;
   }
   // The contract distinguishes HTTP from MCP operations. Different selectors on the
