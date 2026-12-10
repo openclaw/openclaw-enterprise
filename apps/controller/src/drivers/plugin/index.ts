@@ -511,7 +511,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     managedCliCredentialBindings(selections);
     if (imported.length) {
-      managedSelectionsForImportedReleases(selections, releases ?? {});
+      managedSelectionsForImportedReleases(selections, releases ?? {}, harnessId);
     } else {
       managedMcpCredentialBindings(selections);
     }
@@ -555,6 +555,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
 
   async getCatalogPlugin(input: {
     readonly pluginId: string;
+    readonly harnessId?: string;
     readonly discoveredMcpToolNames?: readonly string[];
     readonly release?: PluginConnectionRelease;
     readonly slotId?: string;
@@ -564,7 +565,11 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       if (!install || !input.release) {
         throw new PluginPolicyValidationError("unknownPlugin", this.id, input.pluginId);
       }
-      const names = deployableManagedMcpToolNames(install, input.discoveredMcpToolNames ?? []);
+      const names = deployableManagedMcpToolNames(
+        install,
+        input.discoveredMcpToolNames ?? [],
+        input.harnessId,
+      );
       return {
         id: input.pluginId,
         name: input.release.name,

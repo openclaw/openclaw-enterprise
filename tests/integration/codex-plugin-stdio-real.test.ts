@@ -395,7 +395,10 @@ test(
           releaseSha256: release.digest,
           servers: {
             secondary: { sourceId: "cs_fixture", toolNames: ["read_note"] },
-            probe: { public: true, toolNames: ["list_titles"] },
+            probe: {
+              public: true,
+              toolNames: ["catalog.list_published_titles_with_author_and_release_information"],
+            },
           },
         },
       },
@@ -495,7 +498,7 @@ const peer = require("node:https").createServer(${JSON.stringify({ key, cert })}
   if (method === "initialize") result = {
     protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: isPublic ? "catalog" : "notes", version: "1" },
   };
-  if (method === "tools/list") result = { tools: ["read_note", "list_titles", "delete_note"].map(name => ({ name, inputSchema: { type: "object" } })) };
+  if (method === "tools/list") result = { tools: ["read_note", "catalog.list_published_titles_with_author_and_release_information", "delete_note"].map(name => ({ name, inputSchema: { type: "object" } })) };
   if (method === "tools/call") {
     calls.push([req.headers.host, params.name]);
     result = { content: [{ type: "text", text: params.name + ":" + params.arguments.marker }] };
@@ -564,8 +567,8 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
     const { thread } = await request("thread/start", { cwd, ephemeral: true, approvalPolicy: "never" });
     const status = await request("mcpServerStatus/list", { threadId: thread.id });
     for (const [server, allowed, other, auth] of [
-      ["secondary", "read_note", "list_titles", "bearerToken"],
-      ["probe", "list_titles", "read_note", "unsupported"],
+      ["secondary", "read_note", "catalog.list_published_titles_with_author_and_release_information", "bearerToken"],
+      ["probe", "catalog.list_published_titles_with_author_and_release_information", "read_note", "unsupported"],
     ]) {
       const entry = status.data.find(item => item.pluginId === pluginId && item.name === server);
       assert.equal(entry.authStatus, auth);
@@ -576,7 +579,7 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
       await assert.rejects(call("delete_note"), error => error.preparation?.rpcCode === -32603);
     }
   });
-  assert.deepEqual(calls, [["notes.fixture.test:9443", "read_note"], ["catalog.fixture.test:9443", "list_titles"]]);
+  assert.deepEqual(calls, [["notes.fixture.test:9443", "read_note"], ["catalog.fixture.test:9443", "catalog.list_published_titles_with_author_and_release_information"]]);
   console.log("verified");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => peer.close());
 `,

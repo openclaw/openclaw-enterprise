@@ -118,7 +118,7 @@ different accounts and tool lists. OCC checks each Source and tool selection at
 deployment.
 
 On dedicated OpenClaw and Codex Agents, choose access independently for
-each server. Use distinct server names. A model API key grants no MCP access.
+each server. Use distinct server names. Codex keeps exact MCP names, including periods and case. OpenClaw needs distinct case-insensitive Gateway aliases within 64 characters. A model API key grants no MCP access.
 
 - **Public.** When the catalog slot has `publicAccess: true`, use
   `{"public": true, "toolNames": ["search_docs"]}` as the server entry.

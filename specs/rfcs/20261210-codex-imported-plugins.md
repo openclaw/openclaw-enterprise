@@ -22,6 +22,8 @@ OCC checks access to the pinned release in the Agent's Namespace. When the relea
 
 Use one discovery operation for imported MCP servers across Harnesses. Keep the existing `managedConnection` request field. A caller supplies a slot and either `public: true` or a Source ID. OCC asks the Plugin Driver's `mcpToolDiscovery` method for the reviewed endpoint, passing an explicit null Source for anonymous discovery. The Driver checks the pinned server and its credential requirements in both cases. OCC rechecks access before each request and uses the same SDK session and network safeguards. Only the credentialed path resolves a token.
 
+Pass the Harness to catalog details. Preserve literal wire names when Codex generates its own callable aliases. Validate Gateway aliases for OpenClaw.
+
 Discovery grants no deployment rights. Dedicated OpenClaw and Codex Agents can select public and managed servers in the same release. OpenClaw keeps its Gateway approval policies for either type of server. Codex supports explicit tool enablement only.
 
 Reject ambiguous selections, empty tool lists and unsupported per-tool approval overrides. Recheck the pinned server declaration during deployment. A failed public request must never trigger use of an account. The Agent's existing network policy still governs access.

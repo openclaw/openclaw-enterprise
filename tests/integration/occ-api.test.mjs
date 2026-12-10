@@ -1146,6 +1146,7 @@ test("Codex and OpenClaw discover and save public MCP tools without a plugin Sou
   computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
   const lookups = [];
   const url = "https://books.example.org/mcp";
+  const nativeNames = ["search_books", "books.read", "Books.read", "search_" + "a".repeat(64)];
   const controller = await configuredController({
     computeDriver,
     // Exercise the controller's MCP client, substituting only the external peer.
@@ -1175,7 +1176,7 @@ test("Codex and OpenClaw discover and save public MCP tools without a plugin Sou
                 capabilities: { tools: {} },
                 serverInfo: { name: "Library", version: "1" },
               }
-            : { tools: [{ name: "search_books", inputSchema: { type: "object" } }] };
+            : { tools: nativeNames.map((name) => ({ name, inputSchema: { type: "object" } })) };
         return Response.json({ jsonrpc: "2.0", id, result });
       },
     },
@@ -1230,9 +1231,14 @@ test("Codex and OpenClaw discover and save public MCP tools without a plugin Sou
       await reject(approval);
       await reject({ toolNames: publicTool.toolNames });
     } else {
-      await reject({ public: true, toolNames: ["*"] });
+      await reject({ public: true, toolNames: ["books.read"] });
     }
-    const plugins = importedMcp(digest, "probe", harnessId === "codex" ? publicTool : approval);
+    await reject({ public: true, toolNames: ["*"] });
+    const plugins = importedMcp(
+      digest,
+      "probe",
+      harnessId === "codex" ? { public: true, toolNames: nativeNames } : approval,
+    );
     const configuration = await createConfiguration(controller, namespace.id, values);
     const created = await post(agents, {
       name: harnessId + " library",
@@ -1275,7 +1281,7 @@ test("Codex and OpenClaw discover and save public MCP tools without a plugin Sou
     ]) {
       assert.deepEqual(
         result.data.tools.map(({ name }) => name),
-        ["search_books"],
+        harnessId === "codex" ? nativeNames : ["search_books"],
       );
     }
     assert.equal(resolve.mock.callCount(), 0);

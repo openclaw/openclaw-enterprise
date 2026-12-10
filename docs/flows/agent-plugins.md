@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/2f1036b4-7541-492f-b738-e62e19ee8e28
+last_updated_session: authoring-run/bf9d3428-fb63-4dbd-abef-67b7edce5e0e
 ---
 
 # Agent Plugin Deployment Flow
@@ -90,7 +90,7 @@ Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` r
 
 `plugin-discovery.ts:withPluginDiscoveryCredential` verifies caller and saved-Agent access before TokenService resolution and PluginDriver dispatch. Cancellation discards late credentials.
 
-For MCP, [discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` at the published endpoint. Public requests omit credentials. `getCatalogPlugin` filters tools. OCC checks IDs and ownership. Changing access clears selections. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
+For MCP, [discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` at the published endpoint. Public requests omit credentials. `getCatalogPlugin` checks OpenClaw aliases or preserves literal Codex MCP names. OCC checks IDs and ownership. Changing access clears selections. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
 A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns a Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or checks Agent and slot before PATCH. GET confirms the binding across tabs without saving unrelated edits. Retry, account changes and Save cancel pending attachment before dispatch. Verify uncertain writes by GET.
 
@@ -309,6 +309,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 16:49: Scope tool aliases to OpenClaw. (authoring-run/bf9d3428-fb63-4dbd-abef-67b7edce5e0e - 41df72004e66ba1821d61e46881b57c9281ab931)
 
 - 2026-12-09 16:45: Apply skill naming and transfer limits at the consuming Harness. (authoring-run/2f1036b4-7541-492f-b738-e62e19ee8e28 - cb20e623d7155381c3fbb3cc637bf507106587d4)
 

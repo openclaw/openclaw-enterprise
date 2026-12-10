@@ -117,6 +117,8 @@ export interface PluginDriver extends Driver {
   getCatalogPlugin?(
     input: PluginDiscoveryAuthentication & {
       readonly pluginId: string;
+      /** Target of the discovered tools for Drivers serving multiple Harnesses. */
+      readonly harnessId?: string;
       /** Raw names from OCC's qualified, authenticated MCP transport. */
       readonly discoveredMcpToolNames?: readonly string[];
       /** Namespace-owned release and declared server resolved by OCC for this request. */

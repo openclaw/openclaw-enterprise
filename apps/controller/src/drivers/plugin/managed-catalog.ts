@@ -448,6 +448,7 @@ type McpToolSelection = ReturnType<typeof mcpToolSelection>;
 export function resolveImportedMcpSelections(
   selections: PluginDesiredState,
   releases: Releases,
+  harnessId?: string,
 ): { managed: PluginDesiredState; publicTools: ReadonlyMap<string, McpToolSelection> } {
   const effective: Record<string, PluginDesiredSelection> = { ...selections };
   const publicTools = new Map<string, McpToolSelection>();
@@ -505,6 +506,7 @@ export function resolveImportedMcpSelections(
     effective,
     managedMcpInstallsForReleases(releases),
     publicTools,
+    harnessId === "openclaw",
   )) {
     const endpoint = install.endpoint.host + ":" + install.endpoint.port;
     if (endpoints.has(endpoint) || publicEndpoints.has(endpoint)) {
@@ -520,11 +522,17 @@ export function resolveImportedMcpSelections(
 export function managedSelectionsForImportedReleases(
   selections: PluginDesiredState,
   releases: Releases,
+  harnessId?: string,
 ): PluginDesiredState {
-  return resolveImportedMcpSelections(selections, releases).managed;
+  return resolveImportedMcpSelections(selections, releases, harnessId).managed;
 }
 
-function managedMcpToolNameFits(install: ManagedMcpInstall, name: unknown): name is string {
+// Both clients pass raw names to MCP. Keep request-policy selectors literal.
+function literalMcpToolName(name: unknown): name is string {
+  return typeof name === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(name);
+}
+
+function openClawToolNameFits(install: ManagedMcpInstall, name: unknown): name is string {
   return (
     typeof name === "string" &&
     /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
@@ -536,8 +544,10 @@ function managedMcpToolNameFits(install: ManagedMcpInstall, name: unknown): name
 export function deployableManagedMcpToolNames(
   install: ManagedMcpInstall,
   names: readonly string[],
+  harnessId = "openclaw",
 ) {
-  const candidates = [...new Set(names)].filter((name) => managedMcpToolNameFits(install, name));
+  if (harnessId === "codex") return new Set(names.filter(literalMcpToolName));
+  const candidates = [...new Set(names)].filter((name) => openClawToolNameFits(install, name));
   const counts = new Map<string, number>();
   for (const name of candidates) {
     const folded = name.toLowerCase();
@@ -646,17 +656,16 @@ function mcpToolSelection(
   selected: unknown = [],
   tools?: Readonly<Record<string, PluginToolPolicy>>,
 ) {
-  // Literal names keep the OpenClaw alias stable and the OpenShell glob exact.
   if (
     !Array.isArray(selected) ||
-    !selected.every((name) => managedMcpToolNameFits(install, name)) ||
-    new Set(selected.map((name) => name.toLowerCase())).size !== selected.length
+    !selected.every(literalMcpToolName) ||
+    new Set(selected).size !== selected.length
   ) {
     throw new ConfigurationHarnessError(
-      `Select distinct literal ${install.entry.name} tool names whose OpenClaw aliases fit within 64 characters.`,
+      `Select distinct literal ${install.entry.name} tool names.`,
     );
   }
-  const selectedNames = selected as string[];
+  const selectedNames = selected;
   const approvalToolNames: string[] = [];
   for (const [name, tool] of Object.entries(tools ?? {})) {
     if (
@@ -679,6 +688,7 @@ export function managedMcpCredentialBindings(
   selections: PluginDesiredState | undefined,
   installs: readonly ManagedMcpInstall[] = managedMcpInstalls,
   publicTools?: ReadonlyMap<string, McpToolSelection>,
+  gatewayAliases = true,
 ) {
   const servers = new Set<string>();
   const tools = new Set<string>();
@@ -694,7 +704,16 @@ export function managedMcpCredentialBindings(
       servers.add(install.server);
     }
     const binding = managedMcpCredentialBinding(selections, install);
-    for (const name of binding?.toolNames ?? anonymous?.toolNames ?? []) {
+    // Raw credential projections have no Gateway namespace. Check aliases when
+    // admitting OpenClaw policy and again when rendering the worker.
+    const names = binding?.toolNames ?? anonymous?.toolNames ?? [];
+    const gatewayNames = gatewayAliases || !install.importedPluginId ? names : [];
+    if (deployableManagedMcpToolNames(install, gatewayNames).size !== gatewayNames.length) {
+      throw new ConfigurationHarnessError(
+        `Select distinct literal ${install.entry.name} tool names whose OpenClaw aliases fit within 64 characters.`,
+      );
+    }
+    for (const name of gatewayNames) {
       const alias = `oce_mcp_${install.server}_${name}`.toLowerCase();
       if (tools.has(alias)) {
         throw new ConfigurationHarnessError(

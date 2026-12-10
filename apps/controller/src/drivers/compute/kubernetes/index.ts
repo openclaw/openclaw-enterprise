@@ -807,6 +807,7 @@ function managedRuntimePackages(
   const { managed: selections, publicTools } = resolveImportedMcpSelections(
     runtime.selections,
     releases,
+    "openclaw",
   );
   const gateway = role === "gateway";
   const packages = [];
