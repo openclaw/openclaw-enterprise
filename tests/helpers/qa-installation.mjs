@@ -735,11 +735,15 @@ export async function cleanupQaScenario(f, owner, step) {
   owner.closed = true;
   for (const agent of f?.agents ?? []) {
     if (agent.qaOwner === owner && !agent.stopped) {
-      await step("ordinary Agent cleanup", async () => {
-        const stopped = await stopQaAgentForCleanup(f, agent);
-        assert.ok(stopped, "QA Agent cleanup requires recovery");
-        return true;
-      });
+      await step(
+        "ordinary Agent cleanup",
+        async () => {
+          const stopped = await stopQaAgentForCleanup(f, agent);
+          assert.ok(stopped, "QA Agent cleanup requires recovery");
+          return true;
+        },
+        () => [agent.id],
+      );
     }
   }
 }

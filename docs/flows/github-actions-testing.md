@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-09 22:08"
-last_updated_session: "authoring-run/a6a234d7-dee5-493f-9e0c-93c030d1729a"
+updated: "2026-12-10 08:47"
+last_updated_session: "authoring-run/d7f06226-04ab-4283-897a-78c42740e6b3"
 ---
 
 # GitHub Actions testing flow
@@ -56,16 +56,11 @@ graph TD
 
 ### 1. Select one source commit and coverage group
 
-`.github/workflows/ci.yml:jobs`, `.github/workflows/full-integration.yml:jobs`,
-`.github/workflows/full-integration-execution.yml:jobs`,
-`scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`, and
-`scripts/ci/test-suites.ts:loadTestSuites`
-
-`loadTestSuites` reads ordered test, input, and preparation definitions.
+`scripts/ci/test-suites.ts:loadTestSuites` reads ordered tests, inputs and preparation steps.
 `scripts/ci/run-tests.ts:main` rejects noncanonical manifests before [complete attempts](../testing/ci/run-lanes.md#run-a-complete-local-attempt).
 `runner-inputs.ts:parseArgs` rejects unknown options and duplicate
 `--test-name`. `selectLane` validates paths and names.
-`runFile` uses an anchored, escaped pattern for one required standalone case.
+`runFile` anchors and escapes the required standalone case name.
 `runner-aggregate.ts:validateLaneEvidence` rejects focused results.
 
 `CI Impact` selects coverage. `Suite Audit and Static Checks` verifies checkout identity.
@@ -94,10 +89,12 @@ exposing mode, fixed reason and accepted lanes. Selector errors fail.
 `affected-packages` verifies full-mode PR checkouts and reports dependents without
 selecting tests or gating CI. Base-loaded policy cannot prevent PR workflow changes.
 
-`.github/workflows/qa-advisory.yml:eligibility` keeps file and PR label scopes.
-Focused PRs verify SHA and ordered parents. `scripts/ci/qa-advisory.mjs:planAdvisory`
-groups [paths](../testing/ci.md#select-qa-advisory-by-feature) by existing invocation
-and configuration before jobs prepare selected credentials.
+`.github/workflows/qa-advisory.yml:eligibility` preserves file and label scope.
+Focused PRs verify SHA and parent order. `scripts/ci/qa-advisory.mjs:planAdvisory`
+groups [paths](../testing/ci.md#select-qa-advisory-by-feature) by invocation and configuration before credential setup.
+
+`.github/workflows/full-integration-execution.yml:jobs`,
+`scripts/ci/full-integration-preflight.ts:validateFullIntegrationPreflight`
 
 [Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
 `github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
@@ -196,10 +193,14 @@ image pulls and again when creating the
 
 ### 3. Execute and account for actual cases
 
-`scripts/ci/run-tests.ts:runFile` starts Node via `runner-process.ts:runNode`.
-`runner-reporter-output.ts:readFileEvidence` accounts for
-`reporter.ts:jsonLinesReporter` JSON Lines. `runner-lifecycle.ts:runCompleteLifecycle`
-forks per phase using checkout-supplied manifests, tests, preparation and cleanup.
+`scripts/ci/run-tests.ts:runFile` calls `runner-process.ts:runNode`.
+`runner-reporter-output.ts:readFileEvidence` reads `reporter.ts:jsonLinesReporter` output.
+`runner-lifecycle.ts:runCompleteLifecycle` forks each phase from the checkout.
+
+`tests/integration/qa-matrix-real.test.mjs:runScenario` shares installation and
+catalogs across workers. `tests/helpers/qa-http-chat.ts:verifyQaHttpChat` checks
+recall and isolation. In `finally`, `tests/helpers/qa-installation.mjs:cleanupQaScenario`
+drains both chat Agents.
 
 `runner-inputs.ts:normalizeFile` validates `file.env`. `runFile` merges filtered inherited/declared values, `lane.env`, preparation defaults, `file.env`, then generated values. `validateLaneInputsBeforeSideEffects` reads manifests before OpenShell
 preparation. `file.env` wins for model selectors. Unfocused
@@ -213,20 +214,20 @@ HTTP diagnostics keep numeric actual/expected statuses, allowlisted OCC codes an
 `skipper-release.ts:runSkipperOperation` projects captured errors. `skipper-failure-receipt.ts` publishes failed installed-proof wrapper
 [checkpoints](../testing/ci/full-integration.md#results-and-limits).
 
-`openshell-progress.ts:emitOpenShellProgress` emits fixed lifecycle categories.
-`runFile` adds lane/file labels. [Receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof)
-retain installation ordinals and millisecond offsets outside live logs. Parent
-byte limits precede partial-record bounds. Failure tails omit markers/separators.
+`runFile` labels `openshell-progress.ts:emitOpenShellProgress` categories by lane/file.
+[Receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof) retain installation ordinals and millisecond offsets outside live logs.
+Parent byte limits precede partial-record limits. Failure tails omit markers/separators.
 
-Skips/TODOs fail required-case checks. Coverage requires actual cases and
-final reporter output, never diagnostics. Results retain failure, timeout, and cleanup outcomes.
+Coverage requires final reporter results. Skipped or TODO cases fail required
+checks. Results retain failures, timeouts and cleanup.
 
 <a id="4-clean-up-and-publish-the-bounded-result" class="anchor-alias"></a>
 
 ### 4. Clean up and report results
 
-After `scripts/ci/cleanup.ts:main`, `scripts/ci/qa-advisory-results.ts:checkLane`
-checks selected cases, matrix stages and cleanup before crediting path results.
+After `scripts/ci/cleanup.ts:main`, `scripts/ci/qa-advisory-results.ts:checkLane` verifies selected
+cases, stages and cleanup. `checkMatrix` matches [`agent/chat` results](../testing/ci.md#select-qa-advisory-by-feature)
+by cell and Agent IDs.
 
 `.github/actions/run-ci-lane/action.yml` replaces the retried lane’s sanitized result.
 `attempt-<run attempt>-<artifact-prefix>-<lane>` keeps failed `--failed` attempts outside aggregation.
@@ -286,9 +287,9 @@ awaits an approved resource ledger.
 
 - `node scripts/ci/run-tests.ts audit` verifies suite membership.
 - `node --test tests/integration/ci-runner.test.ts 'tests/integration/ci-runner-*.test.ts'` checks preparation, outcomes, cleanup, redaction and OpenShell reporting.
-- Serialize unstable Kubernetes lanes locally. Preserve hosted concurrency.
-- Supply required resources. Never skip required tests or substitute fixtures.
-- Retain sanitized results seven days. Exclude private state and credentials. Recover cleanup on the original host from the run's state path.
+- Serialize unstable Kubernetes lanes only locally. Never skip required tests or substitute fixtures.
+- Keep sanitized results seven days without private state or credentials.
+  Recover via the original host's state path.
 
 ## Related docs
 
@@ -302,6 +303,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-10 08:47: Link chat and cleanup. (authoring-run/d7f06226-04ab-4283-897a-78c42740e6b3 - 7b4c5caf1c9f9e1a6bd97eebe8356c48207882dc)
 
 - 2026-12-09 22:08: Trace Advisory paths and cleanup checks. (authoring-run/a6a234d7-dee5-493f-9e0c-93c030d1729a - 327d6c6160a1b1032247c1faef04a1da46f55b7a)
 
