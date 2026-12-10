@@ -3455,6 +3455,20 @@ function readAvailableGatewayHistory(topology, sessionKey, limit) {
   return gatewayRpc(topology).readAvailableHistory(sessionKey, limit);
 }
 
+function recoveryIsIdle(session) {
+  return (
+    session?.hasActiveRun === false &&
+    (session.activeRunIds === undefined ||
+      (Array.isArray(session.activeRunIds) && session.activeRunIds.length === 0))
+  );
+}
+
+function onlyMessageIndex(history, matches, reason) {
+  const first = history.messages.findIndex(matches);
+  assert.ok(first >= 0 && first === history.messages.findLastIndex(matches), reason);
+  return first;
+}
+
 async function waitForGatewayHistory(topology, sessionKey, description, select) {
   return waitFor(description, async () => {
     const history = await readAvailableGatewayHistory(topology, sessionKey);
@@ -4024,6 +4038,14 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
         1,
         "the stop control must contain an accepted durable follow-up",
       );
+      assert.equal(
+        queued.messages.some(
+          (message) =>
+            message.role === "assistant" && messageText(message).trim() === interrupted.nonce,
+        ),
+        false,
+        "the interrupted turn must still be unfinished before Stop",
+      );
     }
     const previousUid = topology.gatewayPod.metadata.uid;
     if (replacement === "gateway-process") {
@@ -4247,11 +4269,11 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
           );
           const queued = queuedNonce === undefined ? "none" : hasAnswer(queuedNonce);
           const active =
-            typeof session.hasActiveRun === "boolean" ? session.hasActiveRun : "unknown";
+            typeof session?.hasActiveRun === "boolean" ? session.hasActiveRun : "unknown";
           const sameSession = history.sessionId === interrupted.sessionId;
           return `active=${active} sameSession=${sameSession} restart=${restarted} answer=${answered} queuedAnswer=${queued}`;
         };
-        return !session.hasActiveRun && hasAnswer(interrupted.nonce) ? history : undefined;
+        return recoveryIsIdle(session) && hasAnswer(interrupted.nonce) ? history : undefined;
       },
     );
     async function assertRecoveredTurn(history) {
@@ -4259,21 +4281,26 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
         history.sessionId === interrupted.sessionId,
         "recovery must retain session identity",
       );
-      assert.equal(
-        countMessages(history, "user", interrupted.prompt),
-        1,
+      const input = onlyMessageIndex(
+        history,
+        (message) => message.role === "user" && messageText(message).trim() === interrupted.prompt,
         "recovery must not resubmit the original user input",
       );
-      assert.equal(
-        history.messages.filter((message) => message.__openclaw?.continuation?.source === "restart")
-          .length,
-        1,
+      const restart = onlyMessageIndex(
+        history,
+        (message) => message.__openclaw?.continuation?.source === "restart",
         "native startup must admit one restart continuation",
       );
-      assert.equal(
-        countMessages(history, "assistant", interrupted.nonce),
-        1,
+      const answer = onlyMessageIndex(
+        history,
+        (message) =>
+          message.role === "assistant" && messageText(message).trim() === interrupted.nonce,
         "the interrupted task must deliver one final result",
+      );
+      // The visible history can carry the restart marker on the answer itself.
+      assert.ok(
+        input < restart && restart <= answer,
+        "the restart must follow the input and precede or mark the answer",
       );
       const ledgerContents = await readFileInPod(
         topology.placement,
@@ -4300,7 +4327,7 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
           const { session } = await gatewayCall(topology, "sessions.describe", {
             key: interrupted.sessionKey,
           });
-          return session.hasActiveRun === false ? history : undefined;
+          return recoveryIsIdle(session) ? history : undefined;
         },
       );
       const finalHistory = await gatewayCall(topology, "chat.history", {
@@ -4309,18 +4336,17 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
       });
       // A replay during follow-up processing can invalidate the earlier recovery check.
       await assertRecoveredTurn(finalHistory);
-      assert.equal(
-        finalHistory.messages.filter(
-          (message) => message.role === "user" && messageText(message).includes(queuedNonce),
-        ).length,
-        1,
+      const input = onlyMessageIndex(
+        finalHistory,
+        (message) => message.role === "user" && messageText(message).includes(queuedNonce),
         "the recovered session must contain one queued user input",
       );
-      assert.equal(
-        countMessages(finalHistory, "assistant", queuedNonce),
-        1,
+      const answer = onlyMessageIndex(
+        finalHistory,
+        (message) => message.role === "assistant" && messageText(message).trim() === queuedNonce,
         "the queued turn must deliver one exact result",
       );
+      assert.ok(input < answer, "the queued input must precede its answer");
       finished.push([interrupted.sessionKey, finalHistory]);
     } else {
       finished.push([interrupted.sessionKey, recovered]);
