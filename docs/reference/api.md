@@ -2621,14 +2621,14 @@ Example response
 | [`GET /connection-templates/{connectionTemplateId}`](#get-connectiontemplatesconnectiontemplateid) | Get one connection template |
 | [`PATCH /connection-templates/{connectionTemplateId}`](#patch-connectiontemplatesconnectiontemplateid) | Rename a connection template or create a version with updated settings |
 | [`GET /credential-clients`](#get-credentialclients) | List registered credential clients |
-| [`POST /credential-clients`](#post-credentialclients) | Register an OAuth or GitHub App credential client |
+| [`POST /credential-clients`](#post-credentialclients) | Register an OAuth, GitHub App or inference-only Entra Client |
 | [`POST /credential-clients/github-app/preview`](#post-credentialclientsgithubapppreview) | Verify a GitHub App and list installations before storing its key |
 | [`DELETE /credential-clients/{credentialClientId}`](#delete-credentialclientscredentialclientid) | Delete an unused credential client |
 | [`GET /credential-clients/{credentialClientId}/github-app/installations`](#get-credentialclientscredentialclientidgithubappinstallations) | Review GitHub installations for a registered App |
 | [`PUT /credential-clients/{credentialClientId}/github-app/installations`](#put-credentialclientscredentialclientidgithubappinstallations) | Replace approved installations for a GitHub App Client |
 | [`GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Review available repositories and saved access for a GitHub installation |
 | [`PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Edit Namespace grants for a Client or separately restrict repositories across Clients |
-| [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate credential client private material |
+| [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate a Client secret or signing key. Inference-only Entra Clients require replacement (409) |
 | [`GET /namespaces/{namespaceId}/connection-templates`](#get-namespacesnamespaceidconnectiontemplates) | List connection templates available in this Namespace |
 | [`POST /namespaces/{namespaceId}/connections`](#post-namespacesnamespaceidconnections) | Start consent for a reusable account in this Namespace |
 | [`GET /namespaces/{namespaceId}/connections/oauth-clients`](#get-namespacesnamespaceidconnectionsoauthclients) | List OAuth clients eligible for a connection template in this Namespace |
@@ -3499,7 +3499,7 @@ Example response
 
 <span id="post-credentialclients"></span>
 
-Register an OAuth or GitHub App credential client
+Register an OAuth, GitHub App or inference-only Entra Client
 
 **Operation ID:** `createCredentialClient`
 
@@ -4192,7 +4192,7 @@ Example response
 
 <span id="post-credentialclientscredentialclientidrotate"></span>
 
-Rotate credential client private material
+Rotate a Client secret or signing key. Inference-only Entra Clients require replacement (409)
 
 **Operation ID:** `rotateCredentialClient`
 
