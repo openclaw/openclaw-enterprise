@@ -44,7 +44,6 @@ func TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning(t *testing.T)
 		"duplicate rule":           {input: pythonNetworkPolicy + strings.TrimPrefix(pythonNetworkPolicy, "networkPolicies:\n"), path: "/policy/networkPolicies/1/name", code: "INVALID_VALUE"},
 		"multiple documents":       {input: pythonNetworkPolicy + "---\n" + pythonNetworkPolicy, message: "requires one document"},
 		"missing lists":            {input: "{}\n", message: "requires one document"},
-		"retired boolean":          {input: "allowPublicGitReads: false\n" + pythonNetworkPolicy, yamlError: true},
 		"null rules":               {input: pinnedPublicGit + "networkPolicies: null\n", message: "networkPolicies must be a list"},
 		"null defaults":            {input: "sandboxNetworkPolicyDefaults: null\n" + pythonNetworkPolicy, message: "sandboxNetworkPolicyDefaults must be a list"},
 		"scalar defaults":          {input: "sandboxNetworkPolicyDefaults: github-public-git\n", message: "sandboxNetworkPolicyDefaults must be a list"},
@@ -203,22 +202,19 @@ func TestSandboxNetworkPolicyRejectsAmbiguousSavedDefaults(t *testing.T) {
 	if _, err := readState(state.directory); err != nil {
 		t.Fatal(err)
 	}
-	// Neither a retired opt-out nor null may silently become omission.
+	// An explicit null may not silently become omission.
 	path := filepath.Join(state.directory, "state.json")
 	record := readJSONFile(t, path)
-	for key, value := range map[string]any{"allowPublicGitReads": false, "sandboxNetworkPolicyDefaults": nil} {
-		record[key] = value
-		data, err := json.Marshal(record)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readState(state.directory); err == nil || !strings.Contains(err.Error(), key) {
-			t.Fatalf("expected state to reject %s, got %v", key, err)
-		}
-		delete(record, key)
+	record["sandboxNetworkPolicyDefaults"] = nil
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readState(state.directory); err == nil || !strings.Contains(err.Error(), "sandboxNetworkPolicyDefaults") {
+		t.Fatalf("expected state to reject sandboxNetworkPolicyDefaults, got %v", err)
 	}
 }
 

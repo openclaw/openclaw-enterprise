@@ -223,18 +223,11 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
-- 2026-12-09 01:27: Reconcile local Git defaults with managed OpenShell Gateway setup and destination trust. (authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b - c91470cd78f8dc536a0c58b39b88d65455a58b6c)
+- 2026-12-09 01:27: Trace local built-in network policy defaults and authenticated OpenShell managed GitHub setup. (authoring-run/d049cef7-9bfc-4a3e-9f7c-ec0ed20ef67b - c91470cd78f8dc536a0c58b39b88d65455a58b6c)
 
 - 2026-12-07 22:54: Trace development Gateway CA delivery to OpenShell supervisors with the accompanying setup fix. (authoring-run/ee959bb2-a3d1-4b9a-851a-338c8a4a642d - 6e4e92a45ef58bb2311154916d43089dc30d14ac)
 
-- 2026-12-07 17:37: Trace the local selection of built-in network rules. (authoring-run/b7cbe5ed-d719-481f-a23b-c982789705b6 - 68076d0d0)
-
-- 2026-12-07 08:18: Gate managed GitHub setup on Gateway authentication. (authoring-run/ab266f13-2550-49df-a5cf-7f739ffc9d81 - 3a72aa1ae)
-
-- 2026-12-06 03:01: Trace local GitHub setup and public Git reads at admission. (authoring-run/badd0f9e-3798-45cf-ab70-2a1d4c42d9e0 - 410ca7c18)
-
 - 2026-12-03 11:02: Trace managed Workspace setup with the OpenShell 0.1.11 Gateway listener. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
-
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)
 
 - 2026-12-03 16:36: Link Git withdrawal to the native Credential Proxy implementation. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)

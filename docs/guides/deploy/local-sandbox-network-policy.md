@@ -43,8 +43,7 @@ file leaves a running stack unchanged.
 
 **Recreate only a disposable stack.** [Local cleanup](local-cleanup.md) deletes
 the cluster and its database, including saved grants. Previously issued GitHub
-tokens can remain valid until expiry. If you used the earlier draft with
-`allowPublicGitReads`, keep its checkout for cleanup.
+tokens can remain valid until expiry.
 
 Inspect current decisions using the Agent's existing Sandbox Logs view or
 `occ agent logs ID --source sandbox --revision REVISION_ID`. See

@@ -201,16 +201,32 @@ test("quickstart refuses an earlier Installation without rewriting its Git polic
       endpoints: [{ host: "github.com", ports: [443], tls: "skip" }],
     },
   ];
-  const original = dumpYaml({
-    ...input,
-    backend: input.backend.slice(0, 1),
-    repository: undefined,
-  });
-  await writeFile(file, original, { mode: 0o600 });
-  const result = edit(directory);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /fresh OpenShell Installation/);
-  assert.equal(await readFile(file, "utf8"), original);
+  for (const [name, mutated] of [
+    [
+      "without GitHub Backend",
+      { ...input, backend: input.backend.slice(0, 1), repository: undefined },
+    ],
+    [
+      "without GitHub drivers",
+      {
+        ...input,
+        backend: [
+          ...input.backend.slice(0, 1),
+          { id: "github-primary", type: "github", configuration: {} },
+        ],
+      },
+    ],
+    ["without repository Driver", { ...input, repository: undefined }],
+  ] as const) {
+    await t.test(name, async () => {
+      const original = dumpYaml(mutated);
+      await writeFile(file, original, { mode: 0o600 });
+      const result = edit(directory);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /fresh OpenShell Installation/);
+      assert.equal(await readFile(file, "utf8"), original);
+    });
+  }
 });
 
 test("quickstart configuration script refuses a missing or ambiguous supplied artifact rule without changing the Installation", async (t) => {

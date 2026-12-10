@@ -12,9 +12,13 @@ const requireController: (id: "@kubernetes/client-node") => YamlCodec = createRe
 const yaml = requireController("@kubernetes/client-node");
 const dumpYaml: (value: Record<string, unknown>) => string = yaml.dumpYaml;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function record(value: unknown): Record<string, unknown> {
-  assert.ok(typeof value === "object" && value !== null && !Array.isArray(value));
-  return value as Record<string, unknown>;
+  assert.ok(isRecord(value));
+  return value;
 }
 
 function records(value: unknown): Record<string, unknown>[] {
@@ -47,9 +51,10 @@ assert.deepEqual(
 assert.equal(record(drivers.token_service).id, "occ", "Use OCC TokenService for this quickstart.");
 // The launcher owns repository setup. Never convert an older Installation here.
 const github = records(config.backend).filter((entry) => entry.type === "github");
-const repo = github.length === 1 ? record(github[0]!.drivers).repo : undefined;
+const githubDrivers = github.length === 1 ? github[0]!.drivers : undefined;
+const repo = isRecord(githubDrivers) ? githubDrivers.repo : undefined;
 assert.ok(
-  typeof repo === "string" && repo === record(config.repository).id,
+  typeof repo === "string" && isRecord(config.repository) && repo === config.repository.id,
   "Use a fresh OpenShell Installation from the matching checkout.",
 );
 const plugin = records(drivers.plugin).find((entry) => entry.id === "codex-plugin");
