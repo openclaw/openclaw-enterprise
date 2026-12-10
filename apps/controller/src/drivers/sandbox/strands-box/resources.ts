@@ -703,26 +703,19 @@ export function strandsBoxResources(
           publicGitReads,
         ).routes
       : [responsesRoute()];
-  const extraExec = hasRepository
-    ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
-    : [
-        ...(publicGitReads ? ["/usr/bin/git", "/usr/lib/git-core"] : []),
-        ...(hasDirectApi ? ["/usr/bin/curl"] : []),
-      ];
-  const agentEnv: Record<string, string> | undefined = hasRepository
+  const extraExec = [
+    ...(hasGit ? ["/usr/bin/git", "/usr/lib/git-core"] : []),
+    ...(hasRepository ? ["/usr/local/bin/gh"] : []),
+    ...(hasRepository || hasDirectApi ? ["/usr/bin/curl"] : []),
+  ];
+  const agentEnv: Record<string, string> | undefined = hasGit
     ? {
         TMPDIR: "/home/node/tmp",
-        GH_CONFIG_DIR: "/home/node/tmp/gh",
+        ...(hasRepository && { GH_CONFIG_DIR: "/home/node/tmp/gh" }),
         GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
         GIT_TERMINAL_PROMPT: "0",
       }
-    : publicGitReads
-      ? {
-          TMPDIR: "/home/node/tmp",
-          GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
-          GIT_TERMINAL_PROMPT: "0",
-        }
-      : undefined;
+    : undefined;
   // File subPath projections avoid the atomic symlink generation directory that
   // the Box config protection masks. Secret references remain private files.
   Object.assign(

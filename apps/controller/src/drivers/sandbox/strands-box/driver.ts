@@ -130,23 +130,17 @@ export function validateStrandsBoxSandboxNetworkPolicyDefaults(
   if (index === -1) {
     return;
   }
-  if (!options.kubernetes.stockLauncher || !managed) {
+  if (
+    !options.kubernetes.stockLauncher ||
+    !managed ||
+    !hasGitHubGitEndpoint(options.policy.network.endpoints)
+  ) {
     throw new ConfigurationValidationError([
       {
         path: `/sandboxNetworkPolicyDefaults/${index}`,
         code: "INVALID_VALUE",
         message:
           "github-public-git on Strands Box requires the managed stock launcher with the Strands Box Credential Proxy and github.com:443 in policy.network.endpoints.",
-      },
-    ]);
-  }
-  if (!hasGitHubGitEndpoint(options.policy.network.endpoints)) {
-    throw new ConfigurationValidationError([
-      {
-        path: `/sandboxNetworkPolicyDefaults/${index}`,
-        code: "INVALID_VALUE",
-        message:
-          "github-public-git on Strands Box requires github.com:443 in policy.network.endpoints.",
       },
     ]);
   }

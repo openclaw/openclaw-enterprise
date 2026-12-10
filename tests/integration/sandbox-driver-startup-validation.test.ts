@@ -478,7 +478,7 @@ test("Strands Box validates sandboxNetworkPolicyDefaults and freezes oce-public-
     { ...openAiOnly, sandboxNetworkPolicyDefaults: ["github-public-git"] },
     invalidValue(
       path,
-      "github-public-git on Strands Box requires github.com:443 in policy.network.endpoints.",
+      "github-public-git on Strands Box requires the managed stock launcher with the Strands Box Credential Proxy and github.com:443 in policy.network.endpoints.",
     ),
   );
 
