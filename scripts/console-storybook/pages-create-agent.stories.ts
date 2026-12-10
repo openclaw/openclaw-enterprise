@@ -48,6 +48,10 @@ export const CodexMcp = {
   ...story("createCodexMcp"),
   name: "Remote MCP with an API key",
 };
+export const CodexPublicMcp = {
+  ...story("createCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
 export const PluginsConfigured = {
   ...story("createPluginsConfigured"),
   name: "Edit existing plugin policies",

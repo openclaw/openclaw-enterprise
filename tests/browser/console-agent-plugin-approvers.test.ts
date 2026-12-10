@@ -1105,15 +1105,75 @@ async function discoveryResponse(
   return response;
 }
 
-test("A saved OpenAI API-key Source can select imported skills without browsing hosted Apps", async (t) => {
-  const { fixture, namespace, agent, path, page, catalogUrl } = await savedCodexPluginFixture(
-    t,
-    "openai",
-  );
-  const native = controller(fixture);
+async function savedCodexImportFixture(t: TestContext) {
+  const setup = await savedCodexPluginFixture(t, "openai");
+  const native = controller(setup.fixture);
   const compute = createTestKubernetesComputeDriver("compute-codex-import");
   native.registerDriver(compute);
   native.selectDriver("compute", compute.id);
+  return setup;
+}
+
+test("A saved Codex Agent connects public MCP tools explicitly without discovery or credentials", async (t) => {
+  const { fixture, namespace, agent, path, page } = await savedCodexImportFixture(t);
+  const archive = await importedPluginPackage(t, "readable marker", {
+    executable: false,
+    mcpUrl: "https://docs.example.com/mcp",
+    publicMcp: true,
+    secondMcpUrl: "https://secondary.example.com/mcp",
+  });
+  const digest = await publishImport(fixture, namespace.id, archive);
+  const title = `import-probe 1.0.0 (${digest.slice(0, 12)})`;
+  const id = "occ-import:" + digest;
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const plugin = dialog.getByRole("button", { name: title, exact: true });
+  const server = dialog.getByRole("combobox", { name: "MCP server", exact: true });
+  const mode = dialog.getByRole("combobox", { name: "probe", exact: true });
+  const names = dialog.getByRole("textbox", { name: "Public tool names", exact: true });
+  await configure.click();
+  await plugin.click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  assert.equal(await mode.inputValue(), "");
+  assert.equal(await names.count(), 0);
+  await mode.selectOption({ label: "Public (no credentials)" });
+  await names.fill("search_docs\n\nread_page\nsearch_docs");
+  assert.equal(await dialog.getByRole("button", { name: /Load tools|Connect account/ }).count(), 0);
+  await server.selectOption("secondary");
+  assert.equal(await names.count(), 0);
+  assert.equal(await dialog.locator('option[value="public"]').count(), 0);
+  await server.selectOption("probe");
+  assert.equal(await names.inputValue(), "search_docs\nread_page");
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [id]: {
+      enabled: true,
+      driverPolicy: {
+        releaseSha256: digest,
+        servers: { probe: { public: true, toolNames: ["search_docs", "read_page"] } },
+      },
+    },
+  });
+  await page.reload();
+  await configure.click();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await plugin.click();
+  assert.equal(await mode.inputValue(), "public");
+  assert.equal(await names.inputValue(), "search_docs\nread_page");
+  await mode.selectOption({ label: "Leave server disconnected" });
+  assert.equal(await names.count(), 0);
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [id]: { enabled: true },
+  });
+  assert.deepEqual(pathRequests(requests, "POST", `${path}/plugins/details`), []);
+});
+
+test("A saved OpenAI API-key Source can select imported skills without browsing hosted Apps", async (t) => {
+  const { fixture, namespace, agent, path, page, catalogUrl } = await savedCodexImportFixture(t);
 
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));

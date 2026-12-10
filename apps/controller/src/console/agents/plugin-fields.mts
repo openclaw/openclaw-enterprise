@@ -353,6 +353,7 @@ export function createPluginFields({
   createApproverField,
 }: PluginFieldsOptions) {
   let disabled = false;
+  let editingPublicTools = false;
   let configuredOnly = false;
   const activeServer = new Map<string, string>();
   let capabilitiesUnread = false;
@@ -630,6 +631,45 @@ export function createPluginFields({
     return entry.id.startsWith("occ-import:")
       ? Boolean(capabilities?.tools.approval.length)
       : capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
+  }
+
+  function publicToolNames(slot: AgentPluginCredentialSlot, server: Record<string, unknown>) {
+    const names = element("textarea", {
+      id: `${input.id}-public-tools`,
+      rows: "3",
+      spellcheck: "false",
+      "aria-describedby": `${input.id}-public-tools-hint`,
+    });
+    names.value = Array.isArray(server.toolNames) ? server.toolNames.join("\n") : "";
+    names.addEventListener("input", () => {
+      // Keep the editor and caret in place while updating the draft and its save controls.
+      editingPublicTools = true;
+      try {
+        updateSelection(slot.pluginId, (selection) => {
+          if (importedServer(selection, slot)?.public !== true) {
+            return;
+          }
+          const toolNames = names.value
+            .split("\n")
+            .map((name) => name.trim())
+            .filter(Boolean);
+          setImportedServer(selection, slot, { public: true, toolNames: [...new Set(toolNames)] });
+        });
+      } finally {
+        editingPublicTools = false;
+      }
+    });
+    return element(
+      "div",
+      { className: "form-field" },
+      element("label", { for: names.id }, "Public tool names"),
+      names,
+      element(
+        "p",
+        { className: "hint", id: `${names.id}-hint` },
+        "Enter at least one tool name, one per line. The Agent calls this server without credentials.",
+      ),
+    );
   }
 
   function managedToolPicker(
@@ -1006,8 +1046,8 @@ export function createPluginFields({
 
   function updateDetailDisabled(invalidSelection: boolean, retainedApprovers?: HTMLElement) {
     for (const node of detail.querySelectorAll<
-      HTMLInputElement | HTMLSelectElement | HTMLButtonElement
-    >("input, select, button")) {
+      HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLTextAreaElement
+    >("input, select, button, textarea")) {
       // The live directory owns its paging buttons, including while a lookup is pending.
       if (retainedApprovers?.contains(node)) {
         continue;
@@ -1361,6 +1401,9 @@ export function createPluginFields({
   }
 
   function render(focusRefusal = false, previousCatalog?: PluginFieldCatalog | null) {
+    if (editingPublicTools) {
+      return;
+    }
     rememberExpandedTools();
     const active = document.activeElement;
     const hadDialogFocus = focusRefusal && dialog.open && dialog.contains(active);
@@ -1585,15 +1628,20 @@ export function createPluginFields({
       const hasManagedTools = credentialSlots.some((slot) => slot.toolDiscovery);
       const codexMcp =
         catalog?.namespacePlugins && entry.id.startsWith("occ-import:") && hasManagedTools;
+      const allowsPublic = codexMcp && credentialSlots.some((slot) => slot.publicAccess);
       if (codexMcp && entry.selectableWithoutTools !== undefined) {
         details.append(
           element("h4", {}, entry.selectableWithoutTools ? "Skills and remote MCP" : "Remote MCP"),
           element(
             "p",
             { className: "hint" },
-            entry.selectableWithoutTools
-              ? "Skills work without a connection. To use a server, choose an account and at least one tool."
-              : "Connect at least one server. Choose an account and at least one tool for each connected server.",
+            allowsPublic
+              ? entry.selectableWithoutTools
+                ? "Skills work without a connection. Select at least one tool for each server you connect."
+                : "Connect at least one server and select at least one tool for each connected server."
+              : entry.selectableWithoutTools
+                ? "Skills work without a connection. To use a server, choose an account and at least one tool."
+                : "Connect at least one server. Choose an account and at least one tool for each connected server.",
           ),
         );
       }
@@ -1628,8 +1676,11 @@ export function createPluginFields({
             );
           }
           const current = boundAccount(selected, slot);
+          const publicChoice = codexMcp && slot.publicAccess === true;
+          const server = publicChoice ? importedServer(selected, slot) : undefined;
+          const isPublic = server?.public === true;
           const stale =
-            typeof current === "string" &&
+            (isPublic || typeof current === "string") &&
             selected.driverPolicy?.releaseSha256 !== slot.releaseSha256;
           const accountsAvailable = !catalog?.access && catalog?.accountsAvailable !== false;
           const sources = accountsAvailable ? slot.sources : [];
@@ -1641,7 +1692,15 @@ export function createPluginFields({
             current === slot.boundSourceId &&
             !sources.some(({ id }) => id === current);
           const options: Choice[] = [
-            ["", codexMcp ? "No account selected" : "Install without an account"],
+            [
+              "",
+              publicChoice
+                ? "Leave server disconnected"
+                : codexMcp
+                  ? "No account selected"
+                  : "Install without an account",
+            ],
+            ...(publicChoice ? [["public", "Public (no credentials)"] as const] : []),
             ...sources.map(({ id, name }) => [id, name] as const),
           ];
           if (boundOnly) {
@@ -1657,6 +1716,7 @@ export function createPluginFields({
             return (
               active?.enabled === true &&
               boundAccount(active, slot) === current &&
+              (!publicChoice || (importedServer(active, slot)?.public === true) === isPublic) &&
               (active.driverPolicy?.releaseSha256 === undefined ||
                 active.driverPolicy.releaseSha256 === slot.releaseSha256)
             );
@@ -1671,14 +1731,28 @@ export function createPluginFields({
           details.append(
             select(
               slot.label,
-              stale ? "stale" : typeof current === "string" ? current : "",
+              stale ? "stale" : isPublic ? "public" : typeof current === "string" ? current : "",
               options,
-              setAccount,
+              (value) => {
+                if (publicChoice && value === "public") {
+                  if (canStage() && !isPublic) {
+                    updateSelection(entry.id, (selection) =>
+                      setImportedServer(selection, slot, { public: true, toolNames: [] }),
+                    );
+                  }
+                  return;
+                }
+                setAccount(value);
+              },
               accountsAvailable,
               undefined,
               savedAgent ? undefined : "No account selected",
             ),
           );
+          if (isPublic && !stale) {
+            details.append(publicToolNames(slot, server));
+            continue;
+          }
           if (accountsAvailable && !stale && renderAccountConnection) {
             const connection = renderAccountConnection(slot, setAccount, canStage);
             if (connection) {
@@ -1691,6 +1765,14 @@ export function createPluginFields({
                 "p",
                 { className: "hint" },
                 `This Agent retains access to its bound account.${slot.toolDiscovery ? " It can use that grant to load tools." : ""} You need credential access to select this account for another binding.`,
+              ),
+            );
+          } else if (publicChoice && accountsAvailable && !current) {
+            details.append(
+              element(
+                "p",
+                { className: "hint" },
+                "Choose Public (no credentials) to enter tool names without connecting an account.",
               ),
             );
           } else if (accountsAvailable && !sources.length) {
@@ -1725,7 +1807,7 @@ export function createPluginFields({
               details.append(action);
             }
           }
-          if (slot.toolDiscovery && !current && sources.length > 0) {
+          if (!publicChoice && slot.toolDiscovery && !current && sources.length > 0) {
             details.append(element("p", { className: "hint" }, "Select an account to load tools."));
           }
           if (slot.toolDiscovery && typeof current === "string") {

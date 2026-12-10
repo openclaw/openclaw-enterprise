@@ -13,6 +13,10 @@ export const CodexMcp = {
   ...story("detailCodexMcp"),
   name: "Remote MCP with an API key",
 };
+export const CodexPublicMcp = {
+  ...story("detailCodexPublicMcp"),
+  name: "Public MCP without server credentials",
+};
 
 export default { title: "Pages/Agent detail" };
 

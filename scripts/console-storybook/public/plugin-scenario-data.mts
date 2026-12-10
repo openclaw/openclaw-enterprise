@@ -217,7 +217,7 @@ function codexMcpRelease(
   description: string,
   withSkills: boolean,
   server: string,
-  source: { id: string; name: string },
+  access: { id: string; name: string } | "public",
   tools: string[],
 ) {
   const id = "occ-import:" + digest;
@@ -237,7 +237,9 @@ function codexMcpRelease(
       label: server,
       serverUrl: "https://" + server + ".example.com/mcp",
       toolDiscovery: true as const,
-      sources: [source],
+      ...(access === "public"
+        ? { publicAccess: true as const, sources: [] }
+        : { sources: [access] }),
     },
     detail: { ...entry, tools: tools.map((tool) => ({ id: tool, name: tool, ownerId: id })) },
   };
@@ -262,16 +264,58 @@ const issues = codexMcpRelease(
   ["search_issues", "update_issue"],
 );
 
-export function codexNamespacePicker(page: "create" | "detail", kind: "mixed" | "mcp") {
-  const releases = [reports, issues];
+const docs = codexMcpRelease(
+  "docs-search",
+  "a0b31ba2c188563f".repeat(4),
+  "Search the public documentation and read a page without signing in.",
+  false,
+  "docs",
+  "public",
+  [],
+);
+
+const codexPickerCases = {
+  mixed: {
+    selected: reports,
+    name: "Skills and remote MCP with an API key",
+    description:
+      "Use the reporting skill on its own or connect the reports server to read team reports.",
+    setup:
+      "Add reporting-kit. Leave the account empty to use the skill alone, then choose Team reports and load the tools.",
+    grant: "Select only read_report.",
+  },
+  mcp: {
+    selected: issues,
+    name: "Remote MCP with an API key",
+    description: "Connect the issue tracker and select which tools the Codex Agent can call.",
+    setup:
+      "Add issue-tracker. Check the connection requirement, choose Team tracker and load the tools.",
+    grant: "Select only search_issues.",
+  },
+  public: {
+    selected: docs,
+    name: "Public MCP without server credentials",
+    description:
+      "Grant a Codex Agent access to two public documentation tools without connecting an account.",
+    setup:
+      "Add docs-search. Choose Public (no credentials) for docs. Check that no account or tool discovery is required.",
+    grant: "Enter search_docs and read_page on separate lines in Public tool names.",
+  },
+};
+
+export function codexNamespacePicker(
+  page: "create" | "detail",
+  kind: keyof typeof codexPickerCases,
+) {
+  const releases = kind === "public" ? [reports, issues, docs] : [reports, issues];
   const credentialSlots = releases.map(({ slot }) => slot);
-  const selected = kind === "mixed" ? reports : issues;
+  const { selected, name, description, setup, grant } = codexPickerCases[kind];
   const save =
     page === "create"
       ? "Choose Done and inspect Plugin selections JSON."
       : "Choose Done and save the plugin selections in the draft.";
   return {
-    name: kind === "mixed" ? "Skills and remote MCP with an API key" : "Remote MCP with an API key",
+    name,
     pluginCapabilities:
       page === "create"
         ? importedSkillCapabilities
@@ -295,16 +339,8 @@ export function codexNamespacePicker(page: "create" | "detail", kind: "mixed" | 
       { click: "Configure plugins" },
       { selector: 'button[aria-label="' + selected.entry.name + '"]', click: true },
     ] satisfies StoryAction[],
-    description:
-      kind === "mixed"
-        ? "Use the reporting skill on its own or connect the reports server to read team reports."
-        : "Connect the issue tracker and select which tools the Codex Agent can call.",
-    steps: [
-      kind === "mixed"
-        ? "Add reporting-kit. Leave the account empty to use the skill alone, then choose Team reports and load the tools."
-        : "Add issue-tracker. Check the connection requirement, choose Team tracker and load the tools.",
-      "Select only " + selected.detail.tools[0]!.name + ". " + save,
-    ],
+    description,
+    steps: [setup, grant + " " + save],
     gap: "The Namespace, accounts, tools and draft are simulated. No credentials are exchanged and no Agent is deployed.",
   };
 }

@@ -1177,6 +1177,7 @@ for (const [kind, fixedPreset] of [
     const archive = await importedPluginPackage(t, "reports marker", {
       mcpUrl: "https://reports.example.com/mcp",
       skillName: fixedPreset ? "reports" : null,
+      publicMcp: !fixedPreset,
       executable: false,
     });
     const digest = await publishCodexPlugin(fixture, namespace.id, archive);
@@ -1240,7 +1241,8 @@ for (const [kind, fixedPreset] of [
     await dialog.getByRole("button", { name: title, exact: true }).click();
     await dialog.getByRole("heading", { name: kind, exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
-    await dialog.getByRole("combobox", { name: "probe", exact: true }).selectOption(source.id);
+    const account = dialog.getByRole("combobox", { name: "probe", exact: true });
+    await account.selectOption(source.id);
     await dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click();
     const tool = dialog.getByRole("checkbox", {
       name: "list_reports enabled override",
@@ -1251,6 +1253,34 @@ for (const [kind, fixedPreset] of [
     const row = dialog.locator('details.plugin-tool-row[data-tool="list_reports"]');
     await row.locator("summary").click();
     assert.equal(await row.getByRole("combobox", { name: /approval/i }).isDisabled(), true);
+    if (fixedPreset) {
+      assert.equal(await account.locator('option[value="public"]').count(), 0);
+    } else {
+      const draftServer = async () =>
+        JSON.parse(await page.locator("#agent-plugins").inputValue())[pluginId].driverPolicy.servers
+          .probe;
+      await account.selectOption({ label: "Public (no credentials)" });
+      const names = dialog.getByRole("textbox", { name: "Public tool names", exact: true });
+      assert.equal(await names.inputValue(), "");
+      assert.equal(
+        await dialog.getByRole("button", { name: /Load tools|Connect account/ }).count(),
+        0,
+      );
+      // Exercise keystrokes because replacing the editor on each change loses focus.
+      await names.pressSequentially("get_status");
+      await names.press("Enter");
+      await names.pressSequentially("read_report");
+      assert.equal(await names.inputValue(), "get_status\nread_report");
+      assert.deepEqual(await draftServer(), {
+        public: true,
+        toolNames: ["get_status", "read_report"],
+      });
+      await account.selectOption(source.id);
+      assert.deepEqual(await draftServer(), { sourceId: source.id, toolNames: [] });
+      assert.equal(await names.count(), 0);
+      assert.equal(await tool.isChecked(), false);
+      await tool.check();
+    }
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
     assert.deepEqual(
       pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
