@@ -1,5 +1,5 @@
 ---
-title: "Proposed team inference with Microsoft Entra"
+title: "Proposed OAuth 2.0 client credentials for inference"
 config:
   theme: base
   htmlLabels: true
@@ -34,20 +34,20 @@ config:
 sequenceDiagram
   participant O as OCC
   participant M as OpenShell<br/>minter
-  participant I as Microsoft Entra<br/>tenant
+  participant I as Approved<br/>issuer
   participant H as Dedicated<br/>Codex
   participant P as Credential<br/>Proxy
-  participant R as Databricks<br/>workspace
-  Note over O,I: Use one service principal per team.<br/>Start with a managed client secret.<br/>Future workload identity federation would<br/>replace the secret with a signed assertion.
+  participant R as Inference<br/>target
+  Note over O,I: Approve the issuer, Client authentication<br/>and token scope for one Namespace.
   O->>M: Configure via<br/>TokenService
-  M->>I: client_secret_post<br/>over verified TLS
-  I-->>M: Access token for<br/>Azure Databricks
-  Note over M: Update<br/>Provider
-  O->>P: Approve the workspace Responses route<br/>for this Agent revision
+  M->>I: Authenticate over<br/>verified TLS
+  I-->>M: Bearer token<br/>and lifetime
+  Note over M: Update bound<br/>Provider
+  O->>P: Bind that Provider to the approved request<br/>for this Agent revision
   H->>P: POST with<br/>placeholder
-  Note over H,R: Check the token and the exact route.<br/>Require Sandbox TLS. Verify upstream TLS.<br/>Match HTTP authority to the workspace.
+  Note over H,R: Check the binding, expiry and exact route.<br/>Require Sandbox TLS. Verify upstream TLS<br/>and match the HTTP authority.
   alt Checks pass
-    P->>R: Replace placeholder<br/>with Bearer token
+    P->>R: POST with<br/>Bearer token
     R-->>P: Model reply
     P-->>H: Model reply
   else Check fails
