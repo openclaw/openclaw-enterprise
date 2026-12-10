@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-10
-last_updated_session: authoring-run/2af17701-9c3b-4834-8ea6-2938a39715b0
+last_updated_session: authoring-run/3513ae71-cfd7-4f5a-9515-e37d0c00033e
 ---
 
 # Agent Plugin Deployment Flow
@@ -85,13 +85,13 @@ Selection requires Namespace `read`.
 
 [Create discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create`; catalog `credentialSlots` expose eligible readable Sources. Managed MCP details use `managedConnection` and require caller Source `operate`. Saved discovery requires Agent `read`/`update`; delegation requires a Driver-validated saved release, slot, Source and Template plus Agent Source `operate`.
 
-`plugin-discovery.ts:withPluginDiscoveryCredential` checks caller and saved-Agent Source access. OCC resolves the bearer through TokenService and passes it and consent account metadata to PluginDriver. OCC rechecks authority before dispatch; cancellation discards late credentials.
+`plugin-discovery.ts:withPluginDiscoveryCredential` checks caller and saved-Agent Source access. OCC passes the TokenService bearer and consent account metadata to PluginDriver after rechecking authority. Cancellation discards late credentials.
 
 For managed MCP, `getCatalogPlugin` filters tool aliases. OCC checks unique IDs and ownership. Account changes clear selected tools. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
-For manual OAuth, [OCC](../../packages/occ/src/oauth-template.ts) requires a complete [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) endpoint match and one permitted request.
+[OCC](../../packages/occ/src/oauth-template.ts) offers manual OAuth Templates permitting at least one [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) request. Templates define OAuth endpoints.
 
-The [popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source by nonce. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or rechecks Agent and slot before PATCH. GET confirms cross-tab attachment without saving unrelated edits. Retry, account changes or Save cancel pending attachment. Verify uncertain PATCH results.
+The [popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source by nonce. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or rechecks Agent and slot before PATCH. GET verifies cross-tab attachment or uncertain PATCH results without saving other edits. Retry, account changes or Save cancel pending attachment.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
@@ -315,6 +315,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-10 06:29: Trace destination matching. (authoring-run/3513ae71-cfd7-4f5a-9515-e37d0c00033e - aedc79c1188fcd5db8f9f59f33ccf2132ccb6d1a)
 - 2026-12-10 06:20: Trace Template filtering before consent. (authoring-run/2af17701-9c3b-4834-8ea6-2938a39715b0 - 4abb0c8719d574becd4fe50d1762eaaf2479b8e9)
 - 2026-12-09 21:51: Trace Graph methods. (authoring-run/8b6d0837-a237-4be9-ad37-e1b3dab849bc - 569d757e194d6b2e8c40e0f67d6e90d2b63c731a)
 - 2026-12-09 21:23: Trace Graph route selection. (authoring-run/a9753e16-e10c-43ef-8b4f-516e7f94859a - 39bd510b19bd16f393f2d31fa231df38ab581410)

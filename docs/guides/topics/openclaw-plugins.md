@@ -51,7 +51,8 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
 
 1. Create a [manual OAuth Template](../../reference/connection-templates.md#create-a-template).
    For a personal Microsoft account, use these URLs. For work or school accounts,
-   replace `consumers` with `organizations` in all three URLs. Use `common`
+   replace `consumers` in all three URLs with `organizations` or, for a
+   single-tenant app, the Directory (tenant) ID. Use `common`
    in all three if your Microsoft Entra app accepts both account types.
 
    | Setting           | Personal Microsoft account                                          |
@@ -121,15 +122,15 @@ The worker advertises the selected names. With a compatible Credential Proxy and
 
 ## Update a Plugin after a package refresh
 
-OCE publishes changed release bytes under a new package version, such as
-`occ-plugin:google@1.1.1`. A saved Agent selection keeps the versioned ID it
-was saved with, so it no longer resolves after a package refresh.
+Saved Agent selections keep their versioned IDs. When a package changes,
+replace superseded selections with the current versions, such as
+`occ-plugin:google@1.1.2` and `occ-plugin:microsoft-graph@1.0.1`.
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**.
-2. Under **Configured plugins**, open the superseded entry, named by its versioned ID (such as `occ-plugin:google@1.0.0`), and choose **More actions** → **Remove**. The superseded selection must be removed: save rejects every selection the current catalog does not offer, and disabling the plugin is not enough.
-3. Add the current Google Workspace package. The picker offers only the current version.
+2. Under **Configured plugins**, open the superseded entry, such as `occ-plugin:google@1.1.1` or `occ-plugin:microsoft-graph@1.0.0`, and choose **More actions** → **Remove**. Save rejects superseded selections even when disabled.
+3. Add the current Google Workspace or Microsoft Graph package.
 4. Select the eligible Source in the account slot again. The saved release digest does not carry over to the new package version.
-5. Save the selection and deploy the draft. The Source, its grants, and the Connection Template stay valid; only the selection moves.
+5. Save the selection and deploy the draft. The Source, its grants and the Connection Template stay valid.
 
 ## Deploy and verify
 

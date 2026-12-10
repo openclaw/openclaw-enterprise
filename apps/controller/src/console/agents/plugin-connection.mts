@@ -25,7 +25,7 @@ function compatibleTemplate(
 ): template is OAuthTemplate {
   const version = template.current;
   if (slot.recipient?.mode === "manual") {
-    // OCC matches the current Template against the slot’s trusted endpoints and requests.
+    // OCC matches the current Template against the slot’s credentialed requests.
     return version.mode === "manual";
   }
   if (slot.pluginId.startsWith("occ-import:") && slot.serverUrl) {
@@ -95,7 +95,11 @@ export function pluginConnectionControl(
   stage: (sourceId: string) => boolean,
   canStage: () => boolean = () => true,
 ) {
-  if (!slot.issuers?.length && !(slot.pluginId.startsWith("occ-import:") && slot.serverUrl)) {
+  if (
+    slot.recipient?.mode !== "manual" &&
+    !slot.issuers?.length &&
+    !(slot.pluginId.startsWith("occ-import:") && slot.serverUrl)
+  ) {
     return null;
   }
   const feedback = connections.feedback?.(slot);
@@ -213,8 +217,6 @@ export function pluginConnectionControl(
                 settings.searchParams.set("mcpServerUrl", slot.serverUrl);
               } else if (slot.recipient?.mode === "mcp_discovery") {
                 settings.searchParams.set("mcpServerUrl", slot.recipient.serverUrl);
-              } else if (slot.recipient?.mode === "manual" && "tokenUrl" in slot.recipient) {
-                settings.searchParams.set("tokenUrl", slot.recipient.tokenUrl);
               }
               content.append(
                 element(

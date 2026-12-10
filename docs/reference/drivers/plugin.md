@@ -106,18 +106,16 @@ to discover tools. Missing `writes` or
 
 OCC passes only authorized Source metadata to slot operations that need it. These operations receive no credential values. OpenClaw rejects the model Source for a managed plugin slot.
 
-Optional `manualOAuthRequirements(pluginId, slotId)` declares the trusted endpoint sets
-and credentialed requests for a manual OAuth slot. Return `undefined` for other slots.
-OCC offers a Template when it matches one complete endpoint set and permits at least
-one declared request. The same check applies to existing Sources.
+Optional `credentials.credentialRequests(pluginId, slotId)` declares the API requests for
+a manual OAuth slot. Return `undefined` for other slots. OCC offers a manual
+Template when its destinations permit at least one declared request. The same
+check applies to existing Sources. The Template defines the issuer, authorization
+URL and token URL.
 
 The optional `credentials` object has three required operations.
 
 - `choices` filters readable, ready Sources for `credentialSlots`. A saved
   `boundSourceId` can identify a verified binding outside those choices.
-  For a manual OAuth slot, match the Template to an allowed issuer and the
-  specified `recipient.tokenUrl`. If the slot supplies `recipient.endpoints`
-  instead, match the issuer, authorization URL and token URL to the same entry.
 - `selectedBindings` reads the plugin ID and selection. It reports Source IDs
   by requirement and connection before OCC checks access.
 - `validate` checks bindings against metadata after OCC authorizes the Sources.

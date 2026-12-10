@@ -26,15 +26,6 @@ export interface PluginDriverContext {
   readonly signal: AbortSignal;
 }
 
-export interface PluginManualOAuthRequirements {
-  readonly endpoints: readonly {
-    readonly issuer: string;
-    readonly authorizationUrl?: string;
-    readonly tokenUrl: string;
-  }[];
-  readonly requests: readonly DeploymentRequestMatch[];
-}
-
 export interface PluginDiscoveryAuthentication {
   readonly accessToken?: string;
   readonly accountId?: string;
@@ -60,11 +51,11 @@ export interface PluginDriver extends Driver {
    * credential values.
    */
   readonly credentials?: {
-    /** Reviewed routes and trusted endpoint sets for a manual OAuth slot before sign-in. */
-    manualOAuthRequirements?(
+    /** Requests eligible for credentials on a manual OAuth slot before sign-in. */
+    credentialRequests?(
       pluginId: string,
       slotId: string,
-    ): PluginManualOAuthRequirements | undefined;
+    ): readonly DeploymentRequestMatch[] | undefined;
     choices(
       sources: readonly StoredCredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,

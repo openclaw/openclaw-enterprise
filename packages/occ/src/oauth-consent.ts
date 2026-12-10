@@ -186,10 +186,8 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       }
       const requirements = deps
         .pluginDrivers()
-        .flatMap(
-          (driver) =>
-            driver.credentials?.manualOAuthRequirements?.(slot.pluginId, slot.slotId) ?? [],
-        );
+        .map((driver) => driver.credentials?.credentialRequests?.(slot.pluginId, slot.slotId))
+        .filter((requests) => requests !== undefined);
       const [match] = requirements;
       if (!match || requirements.length !== 1) {
         return [];

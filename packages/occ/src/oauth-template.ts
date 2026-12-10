@@ -4,7 +4,7 @@ import {
   type ConnectionTemplateValues,
   type ConnectionTemplateVersion,
   type OAuthClient,
-  type PluginManualOAuthRequirements,
+  type DeploymentRequestMatch,
 } from "@openclaw-enterprise/contracts";
 
 export const CONNECTION_CALLBACK_PATH = "/oauth/callback";
@@ -20,18 +20,12 @@ export function connectionCallbackPath(version: ConnectionTemplateValues): strin
 }
 
 export function matchesPluginTemplate(
-  requirements: PluginManualOAuthRequirements,
+  requests: readonly DeploymentRequestMatch[],
   template: ConnectionTemplateVersion,
 ): boolean {
   return (
     template.mode === "manual" &&
-    requirements.endpoints.some(
-      ({ issuer, authorizationUrl, tokenUrl }) =>
-        issuer === template.issuer &&
-        tokenUrl === template.tokenUrl &&
-        (authorizationUrl === undefined || authorizationUrl === template.authorizationUrl),
-    ) &&
-    requirements.requests.some(
+    requests.some(
       (request) => intersectCredentialRequests([request], template.destinations).length > 0,
     )
   );

@@ -224,7 +224,7 @@ Connect through the API in three steps.
 
 1. In a signed-in browser, call `GET /namespaces/{namespaceId}/connection-templates`
    with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
-   supply both `pluginId` and `slotId` to filter by trusted endpoints and permitted requests.
+   supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
    Unknown or ambiguous slots return no matches. A single parameter returns `400`.
    Unfiltered results can include Static Templates. For OAuth, choose a configured
    `manual` or `mcp_discovery` Template with `current.redirectUri`.

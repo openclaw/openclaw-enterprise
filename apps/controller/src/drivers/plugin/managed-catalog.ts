@@ -7,7 +7,6 @@ import {
   requestCovered,
   type DeploymentCredentialBinding,
   type DeploymentRequestMatch,
-  type PluginManualOAuthRequirements,
   isAllowedDirectCredentialEnvironment,
   validRequestPath,
   type PluginDeploymentNetworkRequirement,
@@ -33,12 +32,9 @@ import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-p
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 
-const httpsEndpoint = Type.String({ pattern: "^https://[a-z0-9.-]+/[a-zA-Z0-9/._~-]+$" });
 const credentialSlot = Type.Object(
   {
     label: Type.String({ minLength: 1 }),
-    issuer: Type.Union([Type.String({ pattern: "^https://[a-z0-9.-]+$" }), httpsEndpoint]),
-    tokenEndpoint: httpsEndpoint,
     delivery: Type.Object(
       {
         role: Type.Literal("harness"),
@@ -51,28 +47,7 @@ const credentialSlot = Type.Object(
   { additionalProperties: false },
 );
 
-const endpointSetSlot = Type.Object(
-  {
-    label: credentialSlot.properties.label,
-    endpoints: Type.Array(
-      Type.Object(
-        {
-          issuer: credentialSlot.properties.issuer,
-          authorizationUrl: httpsEndpoint,
-          tokenUrl: httpsEndpoint,
-        },
-        { additionalProperties: false },
-      ),
-      { minItems: 1, uniqueItems: true },
-    ),
-    delivery: credentialSlot.properties.delivery,
-  },
-  { additionalProperties: false },
-);
-
-function singleSlot<T extends typeof credentialSlot | typeof endpointSetSlot | typeof mcpSlot>(
-  slot: T,
-) {
+function singleSlot<T extends typeof credentialSlot | typeof mcpSlot>(slot: T) {
   return Type.Record(Type.String({ pattern: "^[a-z][a-z0-9-]*$" }), slot, {
     minProperties: 1,
     maxProperties: 1,
@@ -232,7 +207,7 @@ const httpRequests = Type.Array(
 function loadRequests(install: ReturnType<typeof loadManagedSkill>) {
   const requests = install.release?.requests;
   const credentials = install.release?.credentials;
-  if (!Check(singleSlot(endpointSetSlot), credentials)) {
+  if (!Check(singleSlot(credentialSlot), credentials)) {
     throw new Error(`Invalid managed HTTP skill account: ${install.packageName}.`);
   }
   const slot = Object.values(credentials)[0]!;
@@ -849,28 +824,17 @@ function acceptsManagedSource(
   ) {
     return false;
   }
-  const requirements = manualOAuthRequirements(install, requirement);
-  return !!requirements && matchesPluginTemplate(requirements, template);
+  const requests = manualSlotRequests(install, requirement);
+  return !!requests && matchesPluginTemplate(requests, template);
 }
 
-function manualOAuthRequirements(
-  install: ManagedSkillInstall,
-  slotId: string,
-): PluginManualOAuthRequirements | undefined {
-  if (!Object.hasOwn(install.credentials, slotId)) {
-    return undefined;
-  }
-  const slot = install.credentials[slotId]!;
-  return {
-    endpoints:
-      "endpoints" in slot
-        ? slot.endpoints
-        : [{ issuer: slot.issuer, tokenUrl: slot.tokenEndpoint }],
-    requests: install.networks.credential.map(({ match }) => match),
-  };
+function manualSlotRequests(install: ManagedSkillInstall, slotId: string) {
+  return Object.hasOwn(install.credentials, slotId)
+    ? install.networks.credential.map(({ match }) => match)
+    : undefined;
 }
 
-function trustedRecipients(install: (typeof managedInstalls)[number], id: string) {
+function slotRecipient(install: (typeof managedInstalls)[number], id: string) {
   if ("server" in install) {
     const { issuer, mcp } = install.credentials[id]!;
     return {
@@ -878,25 +842,16 @@ function trustedRecipients(install: (typeof managedInstalls)[number], id: string
       recipient: { mode: "mcp_discovery" as const, serverUrl: install.url, resource: mcp.resource },
     };
   }
-  const slot = install.credentials[id]!;
-  if ("endpoints" in slot) {
-    const { endpoints } = slot;
-    return {
-      issuers: endpoints.map(({ issuer }) => issuer),
-      recipient: { mode: "manual" as const, endpoints },
-    };
-  }
-  const { issuer, tokenEndpoint } = slot;
-  return { issuers: [issuer], recipient: { mode: "manual" as const, tokenUrl: tokenEndpoint } };
+  return { recipient: { mode: "manual" as const } };
 }
 
 export function managedPluginCredentials(
   driver: PluginDeploymentContract,
 ): NonNullable<PluginDriver["credentials"]> {
   return {
-    manualOAuthRequirements(pluginId, slotId) {
+    credentialRequests(pluginId, slotId) {
       const install = managedInstalls.find(({ id }) => id === pluginId);
-      return install && "skill" in install ? manualOAuthRequirements(install, slotId) : undefined;
+      return install && "skill" in install ? manualSlotRequests(install, slotId) : undefined;
     },
     selectedBindings({ pluginId, selection }) {
       if (importedPluginDigest(pluginId)) {
@@ -953,7 +908,7 @@ export function managedPluginCredentials(
           id,
           label: slot.label,
           ...("server" in install && { toolDiscovery: true as const }),
-          ...trustedRecipients(install, id),
+          ...slotRecipient(install, id),
           sources: sources
             .filter((source) =>
               acceptsManagedSource(install, id, source, templates?.get(source.id)),
