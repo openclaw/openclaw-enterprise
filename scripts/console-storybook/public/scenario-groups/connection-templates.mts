@@ -350,16 +350,21 @@ export const connectionTemplateScenarios = {
     description:
       "An administrator without a current Namespace must choose availability before saving a template or registering its OAuth client.",
   },
-  credentialsAllowedScopeLimit: {
+  credentialsRequestedScopes: {
     group: "Pages/Credentials",
-    name: "Limit to allowed scopes",
+    name: "Manual OAuth requested scopes",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
     actions: [
       ...openTemplate,
       { selector: "#connection-template-scope-limit", value: "restricted" },
     ],
-    description: "Select Limit to allowed scopes to enter the OAuth scopes callers may request.",
+    description: "The manual Template requests every fixed scope for each new connection.",
+    steps: [
+      "Enter two requested scopes. Switch to Choose when connecting and check that the field disappears.",
+      "Switch back to Use fixed scopes. Check that both entries remain.",
+      "Switch to MCP discovery and check that the same list now limits the scopes the account owner can choose.",
+    ],
   },
   credentialsMcpDiscovery: {
     group: "Pages/Credentials",

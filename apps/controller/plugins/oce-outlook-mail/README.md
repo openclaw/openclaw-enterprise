@@ -22,8 +22,8 @@ three if the app accepts both account types.
 | Authorization URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` |
 | Token URL         | `https://login.microsoftonline.com/consumers/oauth2/v2.0/token`     |
 
-1. Set **OAuth scope limit** to **Limit to allowed scopes**. Paste this line
-   into **Allowed OAuth scopes**. OCE requests both scopes for each new connection.
+1. Under **Scope selection**, choose **Use fixed scopes**. Paste this line
+   into **Requested scopes**. OCE requests both scopes for each new connection.
 
    ```text
    https://graph.microsoft.com/Mail.Read offline_access
@@ -38,7 +38,7 @@ three if the app accepts both account types.
    every Sandbox process to list and read inbox messages, including attachments.
 3. Leave **Use shared callback URL** off and choose **Create template**.
 
-If you keep **No template limit**, enter both scopes in **Additional scopes**
+If you select **Choose when connecting**, enter both scopes in **Additional scopes**
 each time you connect an account. Leaving the field blank uses provider defaults.
 
 ## Register the client and connect

@@ -56,10 +56,10 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
    | Authorization URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` |
    | Token URL         | `https://login.microsoftonline.com/consumers/oauth2/v2.0/token`     |
 
-2. Set **OAuth scope limit** to **Limit to allowed scopes**. In **Allowed OAuth scopes**,
+2. Under **Scope selection**, choose **Use fixed scopes**. In **Requested scopes**,
    enter `https://graph.microsoft.com/Mail.Read offline_access`. The manual Template
-   requests both scopes whenever someone connects an account. If you keep
-   **No template limit**, enter both in **Additional scopes** when you connect.
+   requests both scopes whenever someone connects an account. If you select
+   **Choose when connecting**, enter both in **Additional scopes** when you connect.
 3. Under **API destinations**, allow only `GET` to `graph.microsoft.com` on port
    `443` at `/v1.0/me/mailFolders/inbox/messages/**`. The suffix allows reads
    by ID and access to descendants, including attachments. For the collection

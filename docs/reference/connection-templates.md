@@ -90,15 +90,16 @@ connections request offline access for refresh after consent.
 
 In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Select allowed methods for direct API attachment, or leave all unchecked for Plugin-only templates; direct access needs methods on every destination. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
 
-For manual OAuth, choose an **OAuth scope limit**.
+For manual OAuth, **Scope selection** controls each new connection.
 
-- **Limit to allowed scopes** makes OCC request every entry in **Allowed OAuth
-  scopes**. The account owner cannot change the list at sign-in.
-- **No template limit** (default, `scopes: []`) lets the account owner enter
+- **Use fixed scopes** requests every entry in **Requested scopes**.
+  The account owner cannot change the list at sign-in.
+- **Choose when connecting** (default, `scopes: []`) lets the account owner enter
   **Additional scopes**. A blank field omits `scope` and uses provider defaults.
 
-For MCP, the account owner can choose a subset of the allowed list.
-Every request must include the scopes the server requires, even without a limit.
+For MCP, **OAuth scope limit** lets you restrict the account owner's choices
+to **Allowed OAuth scopes**. Every request must include the scopes the server
+requires, even with **No template limit**.
 
 There is no scope-count limit. The issuer can grant additional scopes.
 The Source records the actual grant. Refresh cannot add scopes.
