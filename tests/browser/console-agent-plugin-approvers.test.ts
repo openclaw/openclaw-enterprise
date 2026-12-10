@@ -6302,7 +6302,7 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
   );
   await editor.getByLabel("Template name").fill("Office mail");
   await editor.getByRole("button", { name: "Create template", exact: true }).click();
-  await connect.getByText(/No eligible OAuth client/).waitFor();
+  await connect.getByText(/No eligible OAuth client.*Office mail/).waitFor();
   assert.equal(await picker.locator("option:checked").textContent(), "Office mail");
   assert.deepEqual(await availableTemplates(), ["Office mail", "Personal"]);
 });
