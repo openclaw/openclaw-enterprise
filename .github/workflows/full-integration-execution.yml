@@ -40,6 +40,7 @@ jobs:
       run_all: ${{ steps.select.outputs.run_all }}
       selected_lane: ${{ steps.select.outputs.selected_lane }}
       tested_sha: ${{ steps.source.outputs.sha }}
+      has_keycloak_oidc_k3d: ${{ steps.source-lanes.outputs.has_keycloak_oidc_k3d }}
       matrix: ${{ steps.fresh-plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -90,6 +91,19 @@ jobs:
           const fs = require("fs");
           const matrix = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/selected-lanes.json`, "utf8"));
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\n`);
+          NODE
+      - name: Inspect selected full-suite manifest
+        id: source-lanes
+        if: steps.select.outputs.run_all == 'true'
+        env:
+          TEST_SOURCE: ${{ steps.source.outputs.sha }}
+        run: |
+          git show "$TEST_SOURCE:scripts/ci/test-suites.json" > "$RUNNER_TEMP/selected-test-suites.json"
+          node <<'NODE'
+          const fs = require("fs");
+          const suites = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/selected-test-suites.json`, "utf8"));
+          const hasLane = Array.isArray(suites.groups?.full) && suites.groups.full.includes("keycloak-oidc-k3d");
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_keycloak_oidc_k3d=${hasLane ? "true" : "false"}\n`);
           NODE
       - name: Prepare full admission marker
         id: prepare-admission-marker
@@ -641,6 +655,30 @@ jobs:
           artifact-prefix: full-results
           job-timeout-minutes: 65
 
+  keycloak-oidc-k3d:
+    name: Keycloak Multi-OIDC Helm on k3d
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    needs: preflight
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && ((needs.preflight.outputs.selected_lane == 'all' && needs.preflight.outputs.has_keycloak_oidc_k3d == 'true') || needs.preflight.outputs.selected_lane == 'keycloak-oidc-k3d') }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select the approved release checkout
+        if: inputs.source_sha != ''
+        uses: ./.github/actions/select-integration-source
+        with:
+          source-sha: ${{ needs.preflight.outputs.tested_sha }}
+      - uses: ./.github/actions/run-ci-lane
+        with:
+          lane: keycloak-oidc-k3d
+          profile: k3d
+          node-version: ${{ env.NODE_VERSION }}
+          artifact-prefix: full-results
+          job-timeout-minutes: 35
+
   helper-timeout:
     name: Helper Timeout
     runs-on: ubuntu-24.04
@@ -880,6 +918,7 @@ jobs:
       - slack
       - openshell
       - k3d-otel
+      - keycloak-oidc-k3d
       - helper-timeout
       - logging-collector
       - qa-matrix
@@ -951,7 +990,10 @@ jobs:
           } else if (lane === "logging-collector") {
             out["logging-collector"] = needs["logging-collector"] ?? { result: "missing" };
           }
-          for (const name of ["qa-matrix", "dev-up-k3d", "skipper-prepared-git-installed", "docker-model", "k3d-model", "gateway-routing", "production-tui", "slack", "openshell", "helper-timeout", "k3d-otel"]) {
+          for (const name of ["qa-matrix", "dev-up-k3d", "skipper-prepared-git-installed", "docker-model", "k3d-model", "gateway-routing", "production-tui", "slack", "openshell", "helper-timeout", "k3d-otel", "keycloak-oidc-k3d"]) {
+            if (name === "keycloak-oidc-k3d" && lane === "all" && needs.preflight?.outputs?.has_keycloak_oidc_k3d === "false") {
+              continue;
+            }
             if (lane === "all" || lane === name) {
               out[name] = needs[name] ?? { result: "missing" };
             }

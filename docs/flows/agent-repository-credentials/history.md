@@ -12,6 +12,8 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 - 2026-12-07 10:50: Record the managed Box skill default. (authoring-run/d800ee49-55bc-4316-9ac5-c056808cb602 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
 
+- 2026-12-07 10:46: Explain Git defaults and conflicts. (authoring-run/e3b358e2-f318-4587-a90f-7332928da4c9 - a8e6cf3eb5ea2a8f2768bdfeadf567059e1b54ea)
+
 - 2026-12-07 10:43: Retain Box skill setup and retirement instructions. (authoring-run/f8f3ad87-cbf8-4843-a4c0-8429370d9af4 - 5c2d2c0775f95ae40cae5c82307446bcb4324062)
 
 - 2026-12-07 09:57: Move earlier entries to the linked history. (authoring-run/5aa6d391-1a79-4599-bac8-6d83cc720830 - 3c388ae33ffa58cb96713e585fa1cf11940f44c0)
@@ -29,6 +31,8 @@ This record preserves the dated changes to the Agent repository credential flow.
 - 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
 
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
+
+- 2026-12-06 02:35: Document initial Git access and retained Read choices. (authoring-run/bb14e3cf-c6a3-46a3-8163-be76c59f1d08 - e4784800653d86cc1ae6fb2956154beac084d49f)
 
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 

@@ -1815,27 +1815,42 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   });
   assert.equal(expanded.status, 200);
   await memberPage.goto(draft);
-  // Reselect the site because the original review covered Read only.
-  await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
-  await repositoryCheckbox(memberPage, "acme/site").check();
-  await repositoryCheckbox(memberPage, "acme/payroll").check();
+  const siteChoice = repositoryCheckbox(memberPage, "acme/site");
+  const payrollChoice = repositoryCheckbox(memberPage, "acme/payroll");
   const siteAccess = memberPage.getByLabel("GitHub access for acme/site");
   const payrollAccess = memberPage.getByLabel("GitHub access for acme/payroll");
   const save = memberPage.getByRole("button", { name: "Save repository access" });
+  const undo = memberPage.getByRole("button", { name: "Undo", exact: true });
+
+  // Undo restores the old review. Explicitly choosing the site again accepts
+  // the new review without widening its saved Read grant.
+  const stale = memberPage.getByText(/GitHub policy is unavailable or the repository changed/);
+  await stale.waitFor();
+  await siteChoice.uncheck();
+  await undo.click();
+  await stale.waitFor();
+  await siteChoice.uncheck();
+  await siteChoice.check();
+  assert.equal(await siteAccess.inputValue(), "read");
+
+  // Only the new choice starts at its reviewed limit. Neither mixed Git
+  // levels nor matching Write levels with different API permissions can save.
+  await payrollChoice.check();
+  assert.equal(await payrollAccess.inputValue(), "write");
+  await memberPage.getByText(/Choose the same Git access for every repository/).waitFor();
+
   // The same App approval allows issues on both repositories. Only payroll
   // has pull request approval. Show the distinction before the editor chooses.
-  assert.match(
+  assert.equal(
     await accessibleDescription(siteAccess),
-    /last check, Write allowed issue creation.*Pull request creation was off/,
+    "Write lets the Agent push code and create issues.",
   );
-  assert.match(await accessibleDescription(siteAccess), /any process in the Agent’s Sandbox/);
-  assert.match(
+  assert.equal(
     await accessibleDescription(payrollAccess),
-    /Write allowed issue creation.*approved pull request creation/,
+    "Write lets the Agent push code, create issues, and open PRs.",
   );
-  await siteAccess.selectOption("write");
   assert.equal(await save.isDisabled(), true);
-  await payrollAccess.selectOption("write");
+  await siteAccess.selectOption("write");
   await memberPage
     .getByRole("alert")
     .filter({ hasText: /opening pull requests/ })
@@ -1843,6 +1858,17 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(await save.isDisabled(), true);
   await siteAccess.selectOption("read");
   await payrollAccess.selectOption("read");
+  await memberPage.getByRole("button", { name: "Remove acme/payroll" }).click();
+  await undo.click();
+  assert.equal(await payrollAccess.inputValue(), "read");
+
+  // Rechecking keeps both choices, even after the second removal replaces Undo.
+  await payrollChoice.uncheck();
+  await siteChoice.uncheck();
+  await siteChoice.check();
+  await payrollChoice.check();
+  assert.equal(await siteAccess.inputValue(), "read");
+  assert.equal(await payrollAccess.inputValue(), "read");
   const both = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
   await save.click();
   const read = await both;
@@ -1853,6 +1879,53 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.ok(site && payroll);
   assert.equal(site.access, "read");
   assert.equal(payroll.access, "read");
+  assert.notEqual(site.review, selected.review);
+  assert.deepEqual(record(record(read.request().postDataJSON()).repositoryAccess).repositories, [
+    { repositoryRef: "73", repository: "acme/site", review: site.review, access: "read" },
+    { repositoryRef: "74", repository: "acme/payroll", review: payroll.review, access: "read" },
+  ]);
+  await memberPage.getByText("Repository access saved.").waitFor();
+  assert.equal(await payrollAccess.inputValue(), "read");
+
+  await t.test("Create Agent keeps Read on recheck after Refresh", async (child) => {
+    const { page: createPage } = await openRepositoryCreate(child, setup);
+    await createPage.getByLabel("GitHub account and Client").selectOption("0");
+    const kept = repositoryCheckbox(createPage, "acme/site");
+    const removed = repositoryCheckbox(createPage, "acme/payroll");
+    const grant = createPage.getByLabel("GitHub access for acme/payroll");
+    await kept.check();
+    await removed.check();
+    assert.equal(await grant.inputValue(), "write");
+    await grant.selectOption("read");
+    await removed.uncheck();
+
+    // Keep the account through the site selection. Refresh rebuilds the form from the draft.
+    const original = await createPage.locator("#create-agent-form").elementHandle();
+    assert.ok(original);
+    await createPage.getByRole("button", { name: "Refresh", exact: true }).click();
+    await createPage.waitForFunction((node) => !node.isConnected, original);
+    await openCreateTab(createPage, "repositories");
+    assert.equal(await kept.isChecked(), true);
+    assert.equal(await removed.isChecked(), false);
+    await removed.check();
+    assert.equal(await grant.inputValue(), "read");
+    await removed.uncheck();
+
+    // Reenter the key after Refresh. Only the checked site belongs in the saved draft.
+    await openCreateTab(createPage, "basics");
+    await createPage.getByLabel("Agent name", { exact: true }).fill("Site only");
+    await createPage.getByLabel("API key", { exact: true }).fill("synthetic-console-model");
+    const post = responseTo(createPage, "POST", fixture.origin + agents);
+    await createPage.getByRole("button", { name: "Save Agent draft" }).click();
+    const response = await post;
+    assert.equal(response.status(), 201, await response.text());
+    const sent = record(record(response.request().postDataJSON()).repositoryAccess);
+    assert.deepEqual(sent.repositories, [
+      { repositoryRef: "73", repository: "acme/site", review: site.review, access: "write" },
+    ]);
+    const savedAgent = record(record(await response.json()).data);
+    assert.deepEqual(record(savedAgent.repositoryAccess).repositories, sent.repositories);
+  });
 
   await t.test(
     "a stale repository edit cannot overwrite another member's saved selection",
@@ -1952,11 +2025,12 @@ test("Console approves a discovered GitHub account and saves only assigned repos
       // Reload keeps the member’s Read choice even though Write is still available.
       assert.equal(await payrollAccess.inputValue(), "read");
       assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").isChecked(), true);
-      assert.match(
+      assert.equal(
         await accessibleDescription(payrollAccess),
-        /Write allowed issue creation.*approved pull request creation/,
+        "Write lets the Agent push code, create issues, and open PRs.",
       );
-      await repositoryCheckbox(memberPage, "acme/site").check();
+      await siteChoice.check();
+      await siteAccess.selectOption("read");
       const retry = responseTo(memberPage, "PATCH", agentUrl);
       await save.click();
       const retried = await retry;
@@ -2275,7 +2349,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(await pulls.isChecked(), false);
   assert.match(await accessibleDescription(operationsAccess), /create issues/);
   await save.click();
-  await access.getByRole("button", { name: /acme\/site.*2 Namespaces.*issue creation/ }).click();
+  await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
   await pulls.check();
   await engineering.selectOption("none");
   await save.click();
@@ -2325,18 +2399,17 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await save.click();
   assert.equal((await refused).status(), 409);
   await access.getByText(/Reopen the list/).waitFor();
-  assert.match(
+  assert.equal(
     await accessibleDescription(operationsAccess),
-    /When this list loaded.*included Issues write/,
+    "Write lets the Agent push code and create issues.",
   );
   await access.getByRole("button", { name: "Close" }).click();
 
   // A broader GitHub permission does not restore this Client's narrower approval.
   github.installations[0]!.permissions.issues = "write";
   await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
-  assert.doesNotMatch(await savedSite.innerText(), /may allow issue creation/);
   await savedSite.click();
-  assert.match(await accessibleDescription(operationsAccess), /excluded Issues write/);
+  assert.equal(await accessibleDescription(operationsAccess), "Write lets the Agent push code.");
   const pair = new URLSearchParams({
     githubAppClientId: sharedId,
     githubInstallationId: fixtureInstallationId,

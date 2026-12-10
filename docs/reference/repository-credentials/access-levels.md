@@ -17,8 +17,7 @@ can include pull request creation if the administrator explicitly allows it.
 Changing a grant here leaves other Clients alone.
 
 <a id="issue-creation" class="anchor-alias"></a>
-The Namespace editor shows the Client's saved approval. The Agent picker
-shows the permissions at the last check, including runtime support.
+The Namespace editor and Agent picker show what **Write** includes.
 With OCC TokenService on OpenShell or Box, any process in the Agent's Sandbox
 can request issue creation (`POST /repos/{owner}/{repo}/issues`) if the approval
 includes Issues write and every selection has **Read/write Git**.

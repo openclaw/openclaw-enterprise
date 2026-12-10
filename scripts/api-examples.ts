@@ -425,6 +425,7 @@ export const parameterExamples = {
   bindingId: binding.id,
   servicePrincipalId: principal.id,
   userId,
+  providerKey: "okta",
   methodId: "method-password",
   keyId: "key-docs-automation",
   workId: provisioning.workId,
@@ -604,6 +605,12 @@ export const requestExamples = {
   detachAuthMethod: { expectedVersion: 1 },
   attachGoogleIdentity: { expectedVersion: 1, subject: "123456789012345678901" },
   attachOidcIdentity: { expectedVersion: 1, subject: "provider-subject-docs-admin" },
+  attachNamedOidcIdentity: {
+    expectedVersion: 1,
+    subject: "provider-subject-docs-admin",
+    expectedIssuer: "https://idp.example.test/",
+    expectedClientId: "console",
+  },
   revokeAuthAccountSessions: { expectedVersion: 1 },
   replaceAuthRecovery: {
     expectedCurrentUserId: userId,
@@ -618,6 +625,7 @@ export const requestExamples = {
   },
   confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+  confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
 
 // Values below are data members. The generator adds the common meta envelope.
@@ -1138,13 +1146,22 @@ export const responseExamples = {
   detachAuthMethod: { userId },
   attachGoogleIdentity: { userId },
   attachOidcIdentity: { userId },
+  attachNamedOidcIdentity: { userId },
   revokeAuthAccountSessions: { userId },
   enrolAuthAccount: { userId, principalId: authAccount.principalId, version: 1, created: true },
   getAuthProviders: {
     google: false,
     oidc: false,
-    password: true,
-    sessionBinding: false,
+    oidcProviders: [
+      {
+        key: "okta",
+        route: "oidc/okta",
+        label: "Company SSO",
+        authorizationUrl: "https://idp.example.test/authorize",
+      },
+    ],
+    password: false,
+    sessionBinding: true,
   },
   getAuthSession: null,
   signInEmail: { authenticated: true },
@@ -1173,8 +1190,13 @@ export const responseExamples = {
     attemptId: "example".padEnd(43, "0"),
     url: "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state",
   },
+  startNamedOidcSignIn: {
+    attemptId: "example".padEnd(43, "0"),
+    url: "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state",
+  },
   confirmGoogleSignIn: { sessionKey },
   confirmOidcSignIn: { sessionKey },
+  confirmNamedOidcSignIn: { sessionKey },
   resolveAgentNativeAdminReturn: { agentId, namespaceId },
 };
 

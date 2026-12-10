@@ -18,8 +18,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    choose **Read** and save. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
    Client. Keep Engineering at **Read**. Give Operations **Write** and leave
-   pull request creation off. Check the issue warning before you save and in
-   the summary for both Namespaces. Check the limits on `handbook` and `payroll`.
+   pull request creation off. Verify that **Write** still includes creating issues.
+   Check the limits on `handbook` and `payroll`.
    Use **All installations → Review installations** to approve `example`. It starts
    without assignments. Check that its approval excludes issue creation.
 4. Try **No GitHub installations**, **GitHub preview failed** and **Verifying a
@@ -30,13 +30,12 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    the Console explains the limit of 16 installations and the fixed token URLs.
    **Register a configured GitHub App with OpenShell** also limits GitHub Clients
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
-5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
-   **Website** label and Read-only selection. Remove and reselect the repository.
-   Check that the selected path remains `acme/site`. Compare both choices.
-   Write can allow issue creation on either repository. Only `acme/docs` has
-   pull request approval. Add `acme/docs` and choose
-   **Read/write Git** for both. Check the warning about different pull request
-   permissions. Choose **Read-only Git** for both and check that the warning clears.
+5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
+   **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
+   Both allow creating issues. Only `acme/docs` allows opening pull requests.
+   Check the warning about different pull request permissions. Choose **Read-only Git** for both and check that
+   the warning clears. Remove `acme/site` and select **Undo**. Uncheck and
+   recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
 

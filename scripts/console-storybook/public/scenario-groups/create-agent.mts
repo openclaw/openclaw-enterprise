@@ -988,7 +988,7 @@ export const createAgentFormScenarios = {
       pages: {
         initial: {
           plugins: [
-            { id: "occ-plugin:google@1.0.0", name: "Google Workspace", tools: [] },
+            { id: "occ-plugin:google@1.1.0", name: "Google Workspace", tools: [] },
             { id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] },
           ],
           nextCursor: null,
@@ -1970,7 +1970,7 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
-      "Write can allow issue creation on either repository. Only acme/docs has pull request approval. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
+      "Write includes creating issues on both repositories. Only acme/docs allows opening pull requests.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",

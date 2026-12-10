@@ -201,7 +201,7 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "On this shared Client, give Operations Write on acme/site and keep Engineering at Read. Leave pull request creation off and check the issue warning. Installation policy limits grants to Read on handbook and blocks grants on payroll. Check the note about public Git reads. Review installations and approve example to compare an account without Issues write.",
+      "Give Operations Write on acme/site. Leave pull requests off and verify that Write still includes creating issues. Compare with the example account, which lacks Issues write.",
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",

@@ -105,27 +105,16 @@ function optionDescription(entry: RepositoryOption) {
   if (selection?.access !== "write") {
     return entry.description;
   }
-  let issues = "Issue creation with Write is unknown. Check before deploying.";
-  if (selection.issueCreation === true) {
-    issues = "At the last check, Write allowed issue creation.";
-  } else if (selection.issueCreation === false) {
-    issues = "At the last check, Write excluded issue creation.";
+  const pulls = selection.apiLimits?.pull_requests === "write";
+  if (selection.issueCreation) {
+    return pulls
+      ? "Write lets the Agent push code, create issues, and open PRs."
+      : "Write lets the Agent push code and create issues.";
   }
-  const pulls =
-    selection.apiLimits?.pull_requests === "write"
-      ? "The Namespace approved pull request creation with Write where supported."
-      : "Pull request creation was off.";
-  return issues + " " + pulls;
-}
-
-function grantIdentity(name: string, description?: string) {
-  return element(
-    "span",
-    { className: "repository-identity" },
-    resourceActionIcon("repository"),
-    element("strong", {}, name),
-    repositoryDescription(description),
-  );
+  const write = pulls
+    ? "Write lets the Agent push code and open PRs."
+    : "Write lets the Agent push code.";
+  return selection.issueCreation === false ? write : write + " Issue creation unknown.";
 }
 
 // Search casing that does not follow the browser locale (#2317): en-US lower case, where the
@@ -292,11 +281,6 @@ export function createRepositoryFields(
     role: "alert",
     hidden: true,
   });
-  const issueHelp = element(
-    "p",
-    { className: "hint", id: "repository-issue-help", hidden: true },
-    "Use matching permissions for every selection. Where Read/write Git allows issue creation, any process in the Agent’s Sandbox can request it. Read-only Git never allows this.",
-  );
   const choices = element("div", {
     className: "repository-options",
     "aria-busy": held ? "false" : "true",
@@ -566,7 +550,7 @@ export function createRepositoryFields(
   mode.addEventListener("change", () => {
     if (scoped()) {
       for (const ref of state.selected.keys()) {
-        selectDefault(ref);
+        selectConfiguredDefault(ref);
       }
     }
     changed();
@@ -591,7 +575,6 @@ export function createRepositoryFields(
     keepPairField,
     modeField,
     access,
-    issueHelp,
     choices,
     cards,
     clientField,
@@ -643,17 +626,13 @@ export function createRepositoryFields(
       : undefined;
   }
   const githubName = (ref: string) => githubLimit(option(ref))?.repository;
-  // Never derive a grant from a refreshed ceiling. Default only when the
-  // creator selects a repository or opts into policy for selected repositories.
-  function selectDefault(ref: string) {
+  function selectConfiguredDefault(ref: string) {
+    if (installations || grants.has(ref)) {
+      return;
+    }
     const limit = githubLimit(option(ref));
-    if (limit && !grants.has(ref)) {
-      grants.set(
-        ref,
-        limit.review
-          ? { repository: limit.repository, review: limit.review, access: "read" }
-          : limit,
-      );
+    if (limit) {
+      grants.set(ref, limit);
     }
   }
   const effective = (ref: string) =>
@@ -934,11 +913,23 @@ export function createRepositoryFields(
       }
       state.selected.set(ref, null);
     }
-    if (scoped()) {
-      if (installations || grants.get(ref)?.repository !== githubName(ref)) {
+    if (installations) {
+      // Only choosing a live result accepts its current review. Undo and refresh
+      // keep the original review. Rechecking must respect an earlier Read choice.
+      const limit = githubLimit(option(ref));
+      const previous = grants.get(ref);
+      if (limit?.review) {
+        grants.set(ref, {
+          repository: limit.repository,
+          review: limit.review,
+          access: previous?.access === "read" ? "read" : limit.access,
+        });
+      }
+    } else if (scoped()) {
+      if (grants.get(ref)?.repository !== githubName(ref)) {
         grants.delete(ref);
       }
-      selectDefault(ref);
+      selectConfiguredDefault(ref);
     }
     state.undo = undefined;
     announcements.textContent = `${option(ref)?.displayName ?? ref} added.`;
@@ -962,7 +953,7 @@ export function createRepositoryFields(
     entries.splice(undo.index, 0, [undo.ref, undo.override]);
     state.selected = new Map(entries);
     if (scoped()) {
-      selectDefault(undo.ref);
+      selectConfiguredDefault(undo.ref);
     }
   }
   search.addEventListener("focus", () => {
@@ -1073,6 +1064,7 @@ export function createRepositoryFields(
       const readOnly =
         entry.githubSelection?.access === "read" ||
         entry.allowedProfiles.every((profile) => profile === "git-read");
+      const canWrite = scopedName && entry.githubSelection?.access === "write";
       const checkbox = element("input", {
         type: "checkbox",
         "data-repository-ref": entry.repositoryRef,
@@ -1104,8 +1096,8 @@ export function createRepositoryFields(
           scoped() && !scopedName
             ? element("span", { className: "hint" }, "Requires profile access")
             : null,
-          repositoryDescription(optionDescription(entry)),
-          showReference || readOnly
+          repositoryDescription(entry.description),
+          showReference || readOnly || canWrite
             ? element(
                 "span",
                 { className: "repository-result-meta" },
@@ -1113,6 +1105,7 @@ export function createRepositoryFields(
                 readOnly
                   ? element("span", { className: "repository-approval" }, "Read-only approved")
                   : null,
+                canWrite ? element("span", {}, "Read/write Git available") : null,
               )
             : null,
         ),
@@ -1250,21 +1243,18 @@ export function createRepositoryFields(
         const available =
           limit && grant?.repository === limit.repository && grant?.review === limit.review;
         const description =
-          available && entry && state.discovery === "ready" ? optionDescription(entry) : undefined;
-        const help =
-          entry?.githubSelection && description
-            ? element("p", { className: "hint", id: `repository-grant-help-${index}` }, description)
+          available && entry && state.discovery === "ready"
+            ? repositoryDescription(optionDescription(entry))
             : null;
+        if (description && entry?.githubSelection?.access === "write") {
+          description.classList.add("repository-write-summary");
+          description.id = `repository-grant-help-${index}`;
+        }
         const level = element(
           "select",
           {
             "aria-label": `GitHub access for ${label}`,
-            ...(help && {
-              "aria-describedby":
-                entry?.githubSelection?.issueCreation === true
-                  ? help.id + " " + issueHelp.id
-                  : help.id,
-            }),
+            ...(description?.id && { "aria-describedby": description.id }),
             disabled: !editable() || !available,
           },
           element("option", { value: "read" }, "Read-only Git"),
@@ -1295,7 +1285,13 @@ export function createRepositoryFields(
           element(
             "div",
             { className: "repository-grant" },
-            grantIdentity(label, help ? undefined : description),
+            element(
+              "span",
+              { className: "repository-identity" },
+              resourceActionIcon("repository"),
+              element("strong", {}, label),
+              description,
+            ),
             !available
               ? element(
                   "p",
@@ -1306,7 +1302,6 @@ export function createRepositoryFields(
                 )
               : element("div", { className: "field" }, level),
             remove,
-            help,
             available && invalid(ref)
               ? element(
                   "p",
@@ -1477,9 +1472,6 @@ export function createRepositoryFields(
     if (state.discovery === "ready") {
       showReadyStatus();
     }
-    issueHelp.hidden =
-      state.discovery !== "ready" ||
-      !state.options.some((entry) => entry.githubSelection?.issueCreation === true);
     const needsSearch = state.options.length > 5;
     if (!results.isConnected || needsSearch !== search.isConnected) {
       discovery.replaceChildren(...(needsSearch ? [searchField] : []), results);
@@ -1840,7 +1832,7 @@ export function createRepositoryFields(
     if (permissions.size > 1) {
       return permissions.has("read")
         ? "Choose the same Git access for every repository. You can select Read-only Git for all."
-        : "The Namespace approves opening pull requests on only some selected repositories. Choose Read-only Git for all, or keep only repositories with matching permissions.";
+        : "Only some repositories allow opening pull requests. Choose Read-only Git or select repositories with matching permissions.";
     }
   }
 
@@ -1858,7 +1850,7 @@ export function createRepositoryFields(
     if (!state.options.length) {
       return "No repositories are available for this account in this Namespace.";
     }
-    return "Select repositories for this Agent. Each starts with Read-only Git. Deployment checks access again.";
+    return "New selections use Read/write Git when available.";
   }
 
   function showReadyStatus() {
@@ -1944,8 +1936,16 @@ export function createRepositoryFields(
         const name = githubName(ref);
         return name ? [name] : [];
       }),
+    // A rebuilt Create form can recheck an earlier Read choice on the retained
+    // account. Only accessIntent supplies the selected repositories for a write.
     scopedGrants: () =>
-      scoped() ? [...grants].filter(([ref]) => state.selected.has(ref)) : undefined,
+      scoped()
+        ? [...grants].filter(
+            ([ref, grant]) =>
+              state.selected.has(ref) ||
+              (selectedInstallationId && hasPolicy() && grant.access === "read"),
+          )
+        : undefined,
     bindings,
     access: accessIntent,
     recordSuccessfulSave,

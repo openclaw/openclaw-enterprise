@@ -5222,6 +5222,9 @@ html:has(#create-agent-form) {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.repository-grant .repository-write-summary {
+  white-space: normal;
+}
 .repository-grant > .field {
   min-width: 0;
   width: 12rem;

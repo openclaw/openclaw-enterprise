@@ -8,16 +8,22 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/openclaw/openclaw-enterprise/internal/devtls"
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 )
 
@@ -71,11 +77,29 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if _, err := r.channelEgressEnabled(); err != nil {
 		return err
 	}
+	verificationMode, err := resolveCodexVerificationMode(r.env, sandboxDriver)
+	if err != nil {
+		return err
+	}
 	databaseName, err := r.selectedDevelopmentDatabase("kubernetes")
 	if err != nil {
 		return err
 	}
-	if err := r.validateDevelopmentImageSelection(); err != nil {
+	signIn, err := developmentSignIn(r.env)
+	if err != nil {
+		return err
+	}
+	if opts.Repository == "" && signIn == developmentSignInKeycloak {
+		return fmt.Errorf("OCC_DEVELOPMENT_SIGN_IN=keycloak requires an OpenClaw Enterprise source checkout; standalone mode supports only default local-password sign-in")
+	}
+	if opts.Repository == "" && r.env["OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY"] != "" {
+		return fmt.Errorf("OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY requires an OpenClaw Enterprise source checkout")
+	}
+	images, err := r.resolveDevelopmentImages()
+	if err != nil {
+		return err
+	}
+	if _, err := r.resolveDevelopmentChart(); err != nil {
 		return err
 	}
 	openShellImages, err := r.selectOpenShellImages(sandboxDriver)
@@ -99,10 +123,6 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	if err := checkAPIKubernetesPorts(apiPort, kubernetesPort); err != nil {
-		return err
-	}
-	signIn, err := developmentSignIn(r.env)
-	if err != nil {
 		return err
 	}
 	browserPort, err := positiveSetting(r, "OCC_DEVELOPMENT_BROWSER_PORT", 8443, 65535)
@@ -157,6 +177,13 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 			return err
 		}
 	}
+	if sandboxDriver == "openshell" {
+		external, err := selectExternalOpenShell(r.env, state.ProtectedEgress)
+		if err != nil {
+			return err
+		}
+		state.openShellExternal = external
+	}
 	if !namespaceName.MatchString(state.PlatformNamespace) || len(state.PlatformNamespace) > 63 {
 		return fmt.Errorf("invalid OCC_DEVELOPMENT_KUBERNETES_NAMESPACE %q: the name must match %s and be at most 63 characters", state.PlatformNamespace, namespaceName)
 	}
@@ -165,7 +192,11 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	} else if err := validateKeyOutput(state.KeyPath); err != nil {
 		return err
 	}
-	required := []string{"k3d", "kubectl", "helm", "git"}
+	verifyCodexSandbox := sandboxDriver == "none" && verificationMode != "danger-full-access"
+	required := []string{"k3d", "kubectl", "helm"}
+	if r.opts.Repository != "" {
+		required = append(required, "git")
+	}
 	for _, name := range required {
 		if _, err := exec.LookPath(name); err != nil {
 			return fmt.Errorf("%s is required on PATH", name)
@@ -194,8 +225,14 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if err := r.selectDevelopmentImageRegistry(ctx); err != nil {
 		return err
 	}
-	if err := r.validateDevelopmentImageRevisions(ctx); err != nil {
-		return err
+	if r.opts.Repository == "" {
+		if err := r.validateStandaloneDevelopmentImages(ctx, images); err != nil {
+			return err
+		}
+	} else {
+		if err := r.validateDevelopmentImageRevisions(ctx); err != nil {
+			return err
+		}
 	}
 	if err := r.validateDevelopmentRepositoryImage(ctx); err != nil {
 		return err
@@ -210,6 +247,15 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return fmt.Errorf("k3d cluster already exists: %s", state.Cluster)
 	}
 
+	if r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"] == "" && opts.Repository == "" {
+		if err := ensureStandaloneStateParent(filepath.Dir(directory)); err != nil {
+			return err
+		}
+	} else if opts.Repository == "" {
+		if err := checkExistingStateAncestors(filepath.Dir(directory)); err != nil {
+			return err
+		}
+	}
 	if err := os.Mkdir(directory, 0700); err != nil {
 		return err
 	}
@@ -263,6 +309,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if err := exclusiveWrite(filepath.Join(directory, "state.json"), stateData, 0600); err != nil {
 		return err
 	}
+	if _, err := r.prepareDevelopmentChart(ctx, state); err != nil {
+		return err
+	}
 	fmt.Fprintf(r.opts.Out, "Creating Kubernetes-only k3d cluster %s...\n", state.Cluster)
 	clusterArgs := kubernetesOnlyClusterArgs(state, timeoutSeconds, kubernetesPort, threshold)
 	resolverArgs, err := r.prepareDevelopmentResolver(state)
@@ -301,8 +350,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	}()
 
 	var runtimeImage string
-	selectedRuntime := r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != ""
-	verifyCodexSandbox := sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access"
+	selectedRuntime := images.runtime != ""
 	if verifyCodexSandbox && !selectedRuntime {
 		runtimeImage, err = r.importRuntime(ctx, state)
 		if err != nil {
@@ -413,7 +461,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		if _, err := r.waitDevelopmentRouting(ctx, state.PlatformNamespace, routingPodCIDR, timeout); err != nil {
 			return err
 		}
-		if assets != nil {
+		if openShellDestinationTrustRequired(state, assets, routingPodCIDR) {
 			if err := r.configureOpenShellDestinationTrust(ctx, state, assets, timeout); err != nil {
 				return startupError("openshell-destination-trust", err)
 			}
@@ -483,7 +531,15 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if routingPodCIDR == "" {
 		fmt.Fprintln(r.opts.Out, "Note: this profile installs no private gateway routing, so dedicated Agent deployments fail with DEPENDENCY_UNAVAILABLE. See docs/guides/deploy/openshell-credential-sources.md.")
 	}
-	fmt.Fprintf(r.opts.Out, "OpenClaw Enterprise development stack is ready.\nContainer engine: %s\nCompute Driver: Kubernetes\nSandbox Driver: %s\nDeployment: Kubernetes only\nControl plane Kubernetes namespace: %s\nAPI URL: %s\nInstallation ID: %s\nService key file: %s\nAdministrator: admin@development.openclaw.invalid\nAdministrator password file: %s\nKubeconfig: %s\nKubernetes context: k3d-%s\n\nCleanup:\n  env OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_SANDBOX_DRIVER=%s OCC_DEVELOPMENT_STATE_DIRECTORY=%s %s dev down\n", r.engine, sandboxDriver, state.PlatformNamespace, apiURL, installation, state.KeyPath, filepath.Join(directory, "initial-admin-password"), filepath.Join(directory, "kubeconfig"), state.Cluster, sandboxDriver, shellQuote(directory), shellQuote(filepath.Join(opts.Repository, "bin", "occ")))
+	fmt.Fprintf(r.opts.Out, "OpenClaw Enterprise development stack is ready.\nContainer engine: %s\nCompute Driver: Kubernetes\nSandbox Driver: %s\nDeployment: Kubernetes only\nControl plane Kubernetes namespace: %s\nAPI URL: %s\nInstallation ID: %s\nService key file: %s\nAdministrator: admin@development.openclaw.invalid\nAdministrator password file: %s\nKubeconfig: %s\nKubernetes context: k3d-%s\n\nCleanup:\n  env OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_SANDBOX_DRIVER=%s OCC_DEVELOPMENT_STATE_DIRECTORY=%s %s dev down\n", r.engine, sandboxDriver, state.PlatformNamespace, apiURL, installation, state.KeyPath, filepath.Join(directory, "initial-admin-password"), filepath.Join(directory, "kubeconfig"), state.Cluster, sandboxDriver, shellQuote(directory), shellQuote(developmentOCCCommand(opts.Repository)))
+	consoleURL := apiURL + "/console/"
+	if state.BrowserPort != 0 {
+		consoleURL = state.BrowserOrigin + "/console/"
+	}
+	fmt.Fprintf(r.opts.Out, "\nNext steps:\n  %s\n", developmentNextStepsLine(consoleURL, directory, state.BrowserPort != 0, signIn))
+	if r.opts.OpenBrowser {
+		openBrowserURL(ctx, runtime.GOOS, r.env, consoleURL, r.opts.Out, r.opts.Err)
+	}
 	return nil
 }
 
@@ -495,6 +551,55 @@ type developmentPlatformInputs struct {
 	codexSeccompProfile, routingPodCIDR          string
 }
 
+// installExternalOpenShellBridge creates a selectorless Service whose Endpoints
+// forward to the external gateway's resolved addresses, giving the compute
+// driver's providerHarness an in-cluster route to the external harness
+// endpoints. Returns the Service's ClusterIP.
+func (r *runner) installExternalOpenShellBridge(ctx context.Context, state *developmentState) (string, error) {
+	bridge := "openshell-external-bridge"
+	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
+	addresses := make([]any, 0, len(state.openShellExternal.addresses))
+	for _, cidr := range state.openShellExternal.addresses {
+		addresses = append(addresses, map[string]any{"ip": strings.Split(cidr, "/")[0]})
+	}
+	service := map[string]any{
+		"apiVersion": "v1", "kind": "Service",
+		"metadata": kubernetesMetadata(bridge, state.PlatformNamespace, labels),
+		"spec": map[string]any{
+			"type": "ClusterIP",
+			"ports": []any{map[string]any{
+				"port":       state.openShellExternal.port,
+				"targetPort": state.openShellExternal.port,
+				"protocol":   "TCP",
+			}},
+		},
+	}
+	if err := r.writeAndApply(ctx, state, "openshell-external-bridge-service", service); err != nil {
+		return "", err
+	}
+	endpoints := map[string]any{
+		"apiVersion": "v1", "kind": "Endpoints",
+		"metadata": kubernetesMetadata(bridge, state.PlatformNamespace, labels),
+		"subsets": []any{map[string]any{
+			"addresses": addresses,
+			"ports":     []any{map[string]any{"port": state.openShellExternal.port, "protocol": "TCP"}},
+		}},
+	}
+	if err := r.writeAndApply(ctx, state, "openshell-external-bridge-endpoints", endpoints); err != nil {
+		return "", err
+	}
+	data, err := r.output(ctx, "kubectl", "get", "service", bridge, "--namespace", state.PlatformNamespace, "-o", "jsonpath={.spec.clusterIP}")
+	if err != nil {
+		return "", err
+	}
+	address := strings.TrimSpace(string(data))
+	if address == "" {
+		return "", fmt.Errorf("the external OpenShell bridge Service has no ClusterIP")
+	}
+	fmt.Fprintf(r.opts.Out, "External OpenShell bridge Service at %s...\n", address)
+	return address, nil
+}
+
 func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developmentState, inputs developmentPlatformInputs, timeout time.Duration) error {
 	if state.SandboxDriver == "openshell" && inputs.routingPodCIDR == "" {
 		return fmt.Errorf("managed OpenShell requires private Envoy routing")
@@ -502,7 +607,10 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 	if err := r.ensureKubernetesNamespace(ctx, state.PlatformNamespace); err != nil {
 		return startupError("platform-namespace", err)
 	}
-	if state.SandboxDriver == "openshell" {
+	// An external gateway brings its own deployment; installing the profile's
+	// in-cluster gateway beside it would fail on absent images and gate on a
+	// Service nothing uses.
+	if state.SandboxDriver == "openshell" && state.openShellExternal == nil {
 		fmt.Fprintf(r.opts.Out, "Installing OpenShell Gateway and OCE in Namespace %s...\n", state.PlatformNamespace)
 		if err := r.installOpenShellGateway(ctx, state, inputs.openShell, state.PlatformNamespace, timeout); err != nil {
 			return err
@@ -515,8 +623,17 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 		return err
 	}
 	openShellGatewayAddress := ""
-	if state.SandboxDriver == "openshell" {
+	if state.SandboxDriver == "openshell" && state.openShellExternal == nil {
 		openShellGatewayAddress, err = r.openShellGatewayAddress(ctx, state.PlatformNamespace)
+		if err != nil {
+			return err
+		}
+	}
+	if state.SandboxDriver == "openshell" && state.openShellExternal != nil {
+		// The compute driver requires an in-cluster providerHarness route for
+		// SandboxDriver harness endpoints; a selectorless bridge Service gives
+		// the external gateway one.
+		openShellGatewayAddress, err = r.installExternalOpenShellBridge(ctx, state)
 		if err != nil {
 			return err
 		}
@@ -557,25 +674,360 @@ func kubernetesOnlyClusterArgs(state *developmentState, timeoutSeconds, kubernet
 	return args
 }
 
+const localDevelopmentChartRef = "deploy/helm/openclaw-enterprise"
+
+var (
+	developmentChartSemver = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	developmentOCIHost     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$`)
+	developmentOCISegment  = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
+	allDigitsOrDots        = regexp.MustCompile(`^[0-9.]+$`)
+	readBuildInfo          = debug.ReadBuildInfo
+)
+
+func developmentNextStepsLine(consoleURL, directory string, hasBrowserTLS bool, signIn string) string {
+	target := consoleURL
+	if hasBrowserTLS {
+		target = fmt.Sprintf("%s (trust %s first)", consoleURL, filepath.Join(directory, "browser-ca.crt"))
+	}
+	if signIn == developmentSignInKeycloak {
+		return fmt.Sprintf("Open %s, then sign in with Keycloak using the details above.", target)
+	}
+	return fmt.Sprintf("Open %s, then sign in as %s using %s.", target, developmentAdministratorEmail, filepath.Join(directory, "initial-admin-password"))
+}
+
+type developmentImageSelection struct {
+	controller       string
+	runtime          string
+	explicitOverride bool
+	releaseDefaults  bool
+}
+
+type developmentChartSelection struct {
+	ref     string
+	version string
+	remote  bool
+}
+
+func resolveCodexVerificationMode(env map[string]string, sandboxDriver string) (string, error) {
+	mode := env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"]
+	if mode == "" {
+		mode = "workspace-write"
+	}
+	if mode != "workspace-write" && mode != "danger-full-access" {
+		return "", fmt.Errorf("invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE")
+	}
+	if mode == "danger-full-access" && sandboxDriver != "none" {
+		return "", fmt.Errorf("container-only Codex verification requires Sandbox Driver none")
+	}
+	return mode, nil
+}
+
+func validPinnedDevelopmentImage(image string) bool {
+	name, digest, found := strings.Cut(image, "@")
+	if !found || name == "" || strings.HasPrefix(name, "-") || strings.ContainsRune(name, '@') {
+		return false
+	}
+	if strings.IndexFunc(name, func(ch rune) bool { return unicode.IsSpace(ch) || unicode.IsControl(ch) }) >= 0 {
+		return false
+	}
+	return imageDigest.MatchString(digest)
+}
+
+func embeddedBuildRevision() (string, bool) {
+	info, ok := readBuildInfo()
+	if !ok || info == nil {
+		return "", false
+	}
+	var revision string
+	var modified bool
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			modified = setting.Value == "true"
+		}
+	}
+	if modified || len(revision) != 40 || strings.Trim(revision, "0123456789abcdef") != "" {
+		return "", false
+	}
+	return revision, true
+}
+
 // Selected release images must agree with each other and the Installation
 // configuration generated by this checkout. Labels establish consistency, not
 // publication provenance; operators must verify that separately.
-func (r *runner) validateDevelopmentImageSelection() error {
+func (r *runner) resolveDevelopmentImages() (developmentImageSelection, error) {
 	controller := r.env["OCC_DEVELOPMENT_CONTROLLER_IMAGE"]
-	runtime := r.env["OCC_KUBERNETES_RUNTIME_IMAGE"]
-	if controller == "" && runtime == "" {
+	runtimeImage := r.env["OCC_KUBERNETES_RUNTIME_IMAGE"]
+	if controller != "" || runtimeImage != "" {
+		if controller == "" || runtimeImage == "" {
+			return developmentImageSelection{}, fmt.Errorf("OCC_DEVELOPMENT_CONTROLLER_IMAGE and OCC_KUBERNETES_RUNTIME_IMAGE must be selected together")
+		}
+		for _, image := range []string{controller, runtimeImage} {
+			if !validPinnedDevelopmentImage(image) {
+				return developmentImageSelection{}, fmt.Errorf("selected controller and runtime images must use immutable sha256 digest references")
+			}
+		}
+		return developmentImageSelection{controller: controller, runtime: runtimeImage, explicitOverride: true}, nil
+	}
+	if r.opts.Repository == "" {
+		relController, relRuntime, ok := ReleaseImages()
+		if !ok {
+			return developmentImageSelection{}, fmt.Errorf("standalone occ dev up requires pinned release images; run a released occ binary, run from an OpenClaw Enterprise source checkout, or set both OCC_DEVELOPMENT_CONTROLLER_IMAGE and OCC_KUBERNETES_RUNTIME_IMAGE to immutable @sha256:... image references")
+		}
+		return developmentImageSelection{controller: relController, runtime: relRuntime, releaseDefaults: true}, nil
+	}
+	return developmentImageSelection{}, nil
+}
+
+func (r *runner) ensureStandaloneDevelopmentImage(ctx context.Context, role, image string) error {
+	if _, _, ok := r.imageRegistry.source(image); ok {
+		if _, err := r.readRegistryImage(ctx, image); err != nil {
+			return fmt.Errorf("selected %s image must exist locally or in the development image registry: %w", role, err)
+		}
 		return nil
 	}
-	if controller == "" || runtime == "" {
-		return fmt.Errorf("OCC_DEVELOPMENT_CONTROLLER_IMAGE and OCC_KUBERNETES_RUNTIME_IMAGE must be selected together")
+	if _, err := r.output(ctx, r.engine, "image", "inspect", "--format", "{{.Id}}", image); err == nil {
+		return nil
 	}
-	for _, image := range []string{controller, runtime} {
-		name, digest, found := strings.Cut(image, "@")
-		if !found || name == "" || strings.ContainsAny(name, " \t\n\r@") || !imageDigest.MatchString(digest) {
-			return fmt.Errorf("selected controller and runtime images must use immutable sha256 digest references")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fmt.Fprintf(r.opts.Out, "Pulling %s image %s...\n", role, image)
+	if err := r.run(ctx, r.engine, "pull", image); err != nil {
+		return fmt.Errorf("pull %s image %s: %w", role, image, err)
+	}
+	return nil
+}
+
+func (r *runner) validateStandaloneDevelopmentImages(ctx context.Context, images developmentImageSelection) error {
+	for _, item := range []struct{ role, image string }{
+		{"controller", images.controller},
+		{"runtime", images.runtime},
+	} {
+		if err := r.ensureStandaloneDevelopmentImage(ctx, item.role, item.image); err != nil {
+			return err
+		}
+	}
+	if !images.releaseDefaults {
+		return nil
+	}
+	revision, ok := embeddedBuildRevision()
+	if !ok {
+		return nil
+	}
+	for _, image := range []string{images.controller, images.runtime} {
+		label, err := r.developmentImageRevision(ctx, image)
+		if err != nil {
+			return err
+		}
+		if label != revision {
+			return fmt.Errorf("release image revision %q does not match occ build revision %s: %s", label, revision, image)
 		}
 	}
 	return nil
+}
+
+func validOCIChartHostPort(hostPort string) bool {
+	if hostPort == "" {
+		return false
+	}
+	var host, port string
+	bracketed := strings.HasPrefix(hostPort, "[")
+	if bracketed {
+		if strings.Contains(hostPort, "]:") {
+			var err error
+			host, port, err = net.SplitHostPort(hostPort)
+			if err != nil || host == "" || port == "" {
+				return false
+			}
+		} else {
+			if !strings.HasSuffix(hostPort, "]") {
+				return false
+			}
+			host = hostPort[1 : len(hostPort)-1]
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return false
+		}
+	} else if strings.ContainsRune(hostPort, ':') {
+		var err error
+		host, port, err = net.SplitHostPort(hostPort)
+		if err != nil || host == "" || port == "" {
+			return false
+		}
+	} else {
+		host = hostPort
+	}
+	if port != "" {
+		if strings.HasPrefix(port, "0") || strings.Trim(port, "0123456789") != "" {
+			return false
+		}
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	if !bracketed {
+		if len(host) > 253 || !developmentOCIHost.MatchString(host) {
+			return false
+		}
+		if allDigitsOrDots.MatchString(host) {
+			addr, err := netip.ParseAddr(host)
+			if err != nil || !addr.Is4() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validateDevelopmentChartRef(ref string) (isOCI bool, err error) {
+	invalid := fmt.Errorf("invalid OCC_DEVELOPMENT_CHART_REF: must be a canonical oci://<host>/<path> reference (without credentials, query, or fragment) or a canonical absolute local path")
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.IndexFunc(ref, func(ch rune) bool { return unicode.IsSpace(ch) || unicode.IsControl(ch) }) >= 0 {
+		return false, invalid
+	}
+	if rest, ok := strings.CutPrefix(ref, "oci://"); ok {
+		if strings.ContainsAny(rest, "@?#\\") {
+			return false, invalid
+		}
+		hostPort, repoPath, hasSlash := strings.Cut(rest, "/")
+		if !hasSlash || repoPath == "" || len(repoPath) > 255 || !validOCIChartHostPort(hostPort) {
+			return false, invalid
+		}
+		for _, segment := range strings.Split(repoPath, "/") {
+			if segment == "" || segment == "." || segment == ".." || !developmentOCISegment.MatchString(segment) {
+				return false, invalid
+			}
+		}
+		parsed, err := url.Parse(ref)
+		if err != nil || parsed.Scheme != "oci" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Host != hostPort || parsed.Path != "/"+repoPath {
+			return false, invalid
+		}
+		return true, nil
+	}
+	if filepath.IsAbs(ref) && filepath.Clean(ref) == ref {
+		return false, nil
+	}
+	return false, invalid
+}
+
+func (r *runner) resolveDevelopmentChart() (developmentChartSelection, error) {
+	ref := r.env["OCC_DEVELOPMENT_CHART_REF"]
+	version := r.env["OCC_DEVELOPMENT_CHART_VERSION"]
+	if version != "" && !developmentChartSemver.MatchString(version) {
+		return developmentChartSelection{}, fmt.Errorf("invalid OCC_DEVELOPMENT_CHART_VERSION %q: must be a semver version X.Y.Z", version)
+	}
+	if ref != "" {
+		isOCI, err := validateDevelopmentChartRef(ref)
+		if err != nil {
+			return developmentChartSelection{}, err
+		}
+		if !isOCI && version != "" {
+			return developmentChartSelection{}, fmt.Errorf("OCC_DEVELOPMENT_CHART_VERSION cannot be combined with a local OCC_DEVELOPMENT_CHART_REF path")
+		}
+		return developmentChartSelection{ref: ref, version: version, remote: true}, nil
+	}
+	if r.opts.Repository != "" {
+		if version != "" {
+			return developmentChartSelection{}, fmt.Errorf("OCC_DEVELOPMENT_CHART_VERSION requires OCC_DEVELOPMENT_CHART_REF when running inside a source checkout")
+		}
+		return developmentChartSelection{ref: localDevelopmentChartRef}, nil
+	}
+	repository, relVersion, ok := ReleaseChartRef()
+	if !ok {
+		return developmentChartSelection{}, fmt.Errorf("standalone occ dev up requires a pinned release Helm chart; run a released occ binary, run from an OpenClaw Enterprise source checkout, or set OCC_DEVELOPMENT_CHART_REF (and optional OCC_DEVELOPMENT_CHART_VERSION)")
+	}
+	if version != "" {
+		relVersion = version
+	}
+	return developmentChartSelection{ref: repository, version: relVersion, remote: true}, nil
+}
+
+// prepareDevelopmentChart resolves the Helm chart for startup and, when it is
+// an oci:// reference, pulls it once into a private directory inside state so
+// helm show values and every helm upgrade pass use the exact same local archive.
+func (r *runner) prepareDevelopmentChart(ctx context.Context, state *developmentState) (selection developmentChartSelection, result error) {
+	if state != nil && state.pulledChartPath != "" {
+		if err := privateOwned(state.pulledChartPath, false); err != nil {
+			return developmentChartSelection{}, err
+		}
+		return developmentChartSelection{ref: state.pulledChartPath, remote: true}, nil
+	}
+	chart, err := r.resolveDevelopmentChart()
+	if err != nil {
+		return developmentChartSelection{}, err
+	}
+	if !strings.HasPrefix(chart.ref, "oci://") {
+		return chart, nil
+	}
+	if state == nil || state.directory == "" {
+		return developmentChartSelection{}, fmt.Errorf("state directory is required to pull OCI Helm chart")
+	}
+	chartDir := filepath.Join(state.directory, "chart")
+	if err := os.Mkdir(chartDir, 0o700); err != nil {
+		return developmentChartSelection{}, fmt.Errorf("create private directory for OCI Helm chart: %w", err)
+	}
+	defer func() {
+		if result != nil {
+			if removeErr := os.RemoveAll(chartDir); removeErr != nil {
+				result = errors.Join(result, fmt.Errorf("remove failed OCI Helm chart directory: %w", removeErr))
+			}
+		}
+	}()
+	if err := privateOwned(chartDir, true); err != nil {
+		return developmentChartSelection{}, err
+	}
+	args := []string{"pull", chart.ref}
+	if chart.version != "" {
+		args = append(args, "--version", chart.version)
+	}
+	args = append(args, "--destination", chartDir)
+	if err := r.run(ctx, "helm", args...); err != nil {
+		return developmentChartSelection{}, err
+	}
+	entries, err := os.ReadDir(chartDir)
+	if err != nil {
+		return developmentChartSelection{}, fmt.Errorf("read pulled OCI Helm chart directory: %w", err)
+	}
+	var archives []string
+	for _, entry := range entries {
+		candidate := filepath.Join(chartDir, entry.Name())
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return developmentChartSelection{}, fmt.Errorf("inspect pulled OCI Helm chart entry: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return developmentChartSelection{}, fmt.Errorf("pulled OCI Helm chart directory contains unexpected symlink: %s", entry.Name())
+		}
+		if info.Mode().IsRegular() && strings.HasSuffix(entry.Name(), ".tgz") {
+			archives = append(archives, candidate)
+		}
+	}
+	if len(archives) != 1 {
+		return developmentChartSelection{}, fmt.Errorf("expected exactly 1 pulled OCI Helm chart archive in %s, found %d", chartDir, len(archives))
+	}
+	canonicalDir, err := filepath.EvalSymlinks(chartDir)
+	if err != nil {
+		return developmentChartSelection{}, fmt.Errorf("resolve pulled OCI Helm chart directory: %w", err)
+	}
+	canonical, err := filepath.EvalSymlinks(archives[0])
+	if err != nil {
+		return developmentChartSelection{}, fmt.Errorf("resolve pulled OCI Helm chart archive: %w", err)
+	}
+	if !filepath.IsAbs(canonical) || filepath.Dir(canonical) != canonicalDir {
+		return developmentChartSelection{}, fmt.Errorf("pulled OCI Helm chart archive must stay inside %s", chartDir)
+	}
+	if err := os.Chmod(canonical, 0o600); err != nil {
+		return developmentChartSelection{}, fmt.Errorf("restrict pulled OCI Helm chart archive permissions: %w", err)
+	}
+	if err := privateOwned(canonical, false); err != nil {
+		return developmentChartSelection{}, err
+	}
+	state.pulledChartPath = canonical
+	return developmentChartSelection{ref: canonical, remote: true}, nil
 }
 
 func (r *runner) validateDevelopmentImageRevisions(ctx context.Context) error {
@@ -641,6 +1093,16 @@ func (r *runner) requireSelectedDevelopmentImage(ctx context.Context, role, imag
 }
 
 func (r *runner) importDevelopmentController(ctx context.Context, state *developmentState) (string, error) {
+	if r.opts.Repository == "" {
+		images, err := r.resolveDevelopmentImages()
+		if err != nil {
+			return "", err
+		}
+		if err := r.ensureStandaloneDevelopmentImage(ctx, "controller", images.controller); err != nil {
+			return "", err
+		}
+		return r.importDevelopmentImage(ctx, state, images.controller)
+	}
 	image := r.setting("OCC_DEVELOPMENT_CONTROLLER_IMAGE", developmentController)
 	if r.env["OCC_DEVELOPMENT_CONTROLLER_IMAGE"] != "" {
 		if err := r.requireSelectedDevelopmentImage(ctx, "controller", image); err != nil {
@@ -872,6 +1334,36 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	if err := r.writeAndApply(ctx, state, "oce-secrets", secrets); err != nil {
 		return err
 	}
+	if state.openShellExternal != nil {
+		// The external gateway's OIDC client secret mounts read-only into the API
+		// and worker Deployments beside the other development credentials.
+		clientSecret, err := os.ReadFile(state.openShellExternal.clientSecretPath)
+		if err != nil {
+			return fmt.Errorf("read the OpenShell OIDC client secret: %w", err)
+		}
+		oidcSecret := map[string]any{
+			"apiVersion": "v1", "kind": "Secret",
+			"metadata":   kubernetesMetadata("occ-openshell-oidc", namespace, labels),
+			"stringData": map[string]string{"client-secret": string(clientSecret)},
+		}
+		if err := r.writeAndApply(ctx, state, "openshell-oidc-client-secret", oidcSecret); err != nil {
+			return err
+		}
+		if state.openShellExternal.caPath != "" {
+			caBundle, err := os.ReadFile(state.openShellExternal.caPath)
+			if err != nil {
+				return fmt.Errorf("read the OpenShell external CA bundle: %w", err)
+			}
+			caSecret := map[string]any{
+				"apiVersion": "v1", "kind": "Secret",
+				"metadata":   kubernetesMetadata("occ-openshell-ca", namespace, labels),
+				"stringData": map[string]string{"ca.crt": string(caBundle)},
+			}
+			if err := r.writeAndApply(ctx, state, "openshell-external-ca", caSecret); err != nil {
+				return err
+			}
+		}
+	}
 	values := map[string]any{
 		"images":            map[string]string{"controller": controllerImage},
 		"installation":      map[string]string{"name": "Kubernetes development"},
@@ -907,6 +1399,19 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		values["auth"] = map[string]string{"baseUrl": developmentBrowserOrigin(consoleHost, state.BrowserPort)}
 		values["agentNativeAdmin"] = map[string]any{"enabled": routing, "domain": agentDomain}
 	}
+	if state.openShellExternal != nil {
+		openshell := map[string]any{
+			"oidcSecretName": "occ-openshell-oidc",
+			"oidcSecretKey":  "client-secret",
+			"oidcFilePath":   openShellClientSecretContainerPath,
+		}
+		if state.openShellExternal.caPath != "" {
+			openshell["caSecretName"] = "occ-openshell-ca"
+			openshell["caSecretKey"] = "ca.crt"
+			openshell["caFilePath"] = openShellExternalCAKubernetesPath
+		}
+		values["backend"] = map[string]any{"openshell": openshell}
+	}
 	if routing {
 		gatewayKey, err := randomDevelopmentSecret()
 		if err != nil {
@@ -916,11 +1421,32 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		if err := r.writeAndApply(ctx, state, "gateway-api-key", gatewaySecret); err != nil {
 			return err
 		}
+		explicitHostname := developmentRoutingHostname(state)
+		effectiveHostname := explicitHostname
+		if effectiveHostname == "" {
+			effectiveHostname = developmentGatewayServiceName(namespace) + "." + developmentEnvoyNamespace + ".svc"
+		}
+		var extraLeaves []devtls.Leaf
+		if state.SignIn == developmentSignInKeycloak {
+			extraLeaves = append(extraLeaves, devtls.Leaf{
+				Prefix:    "keycloak",
+				Hostnames: []string{developmentKeycloakHost(state.Cluster)},
+			})
+		}
+		if err := r.ensureDevelopmentGatewayTLS(ctx, state, namespace, effectiveHostname, extraLeaves...); err != nil {
+			return err
+		}
 
-		private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+		private := map[string]any{
+			"apiKeySecretName": "occ-private-gateway-key",
+			"tlsMode":          "existingSecret",
+			"tlsSecretName":    developmentGatewayTLSSecretName,
+			"caSecretName":     developmentGatewayCASecretName,
+			"caSecretKey":      developmentGatewayCASecretKey,
+		}
 		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
-		if hostname := developmentRoutingHostname(state); hostname != "" {
-			private["hostname"] = hostname
+		if explicitHostname != "" {
+			private["hostname"] = explicitHostname
 		}
 	}
 	valuesData, err := json.Marshal(values)
@@ -939,8 +1465,16 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 
 // helmUpgrade installs or upgrades the chart from one complete values file.
 func (r *runner) helmUpgrade(ctx context.Context, state *developmentState, valuesPath string, timeout time.Duration, options ...string) error {
+	chart, err := r.prepareDevelopmentChart(ctx, state)
+	if err != nil {
+		return err
+	}
 	args := append([]string{"upgrade"}, options...)
-	args = append(args, "openclaw-enterprise", "deploy/helm/openclaw-enterprise", "--namespace", state.PlatformNamespace, "--kubeconfig", filepath.Join(state.directory, "kubeconfig"), "--kube-context", "k3d-"+state.Cluster, "-f", valuesPath, "--wait", "--timeout", timeout.String())
+	args = append(args, "openclaw-enterprise", chart.ref)
+	if chart.version != "" {
+		args = append(args, "--version", chart.version)
+	}
+	args = append(args, "--namespace", state.PlatformNamespace, "--kubeconfig", filepath.Join(state.directory, "kubeconfig"), "--kube-context", "k3d-"+state.Cluster, "-f", valuesPath, "--wait", "--timeout", timeout.String())
 	return r.run(ctx, "helm", args...)
 }
 
@@ -1104,7 +1638,7 @@ func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developm
 	if state.SandboxDriver != "openshell" {
 		return r.run(ctx, "kubectl", "-n", namespace, "rollout", "status", "deployment/occ-development-api-proxy", "--timeout", timeout.String())
 	}
-	networkPolicies := developmentOpenShellNetworkPolicies(namespace, labels)
+	networkPolicies := developmentOpenShellNetworkPolicies(state, namespace, labels)
 	if err := r.writeAndApply(ctx, state, "openshell-network-policies", networkPolicies); err != nil {
 		return err
 	}
@@ -1112,8 +1646,10 @@ func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developm
 }
 
 // developmentOpenShellNetworkPolicies admits only the OCE clients and Agent
-// Gateways that use the Kubernetes-only profile's OpenShell gateway.
-func developmentOpenShellNetworkPolicies(namespace string, labels map[string]string) map[string]any {
+// Gateways that use the Kubernetes-only profile's OpenShell gateway. An external
+// gateway is admitted by its translated exact addresses; it has no in-cluster
+// Pods, so the gateway ingress policy does not apply.
+func developmentOpenShellNetworkPolicies(state *developmentState, namespace string, labels map[string]string) map[string]any {
 	// The worker provisions Sandboxes; the API registers credential sources.
 	controlPlaneClients := map[string]any{
 		"matchLabels": map[string]string{
@@ -1129,41 +1665,67 @@ func developmentOpenShellNetworkPolicies(namespace string, labels map[string]str
 		"app.kubernetes.io/instance": openShellGatewayService,
 	}
 	port := []any{map[string]any{"protocol": "TCP", "port": 8080}}
-	networkPolicies := map[string]any{
-		"apiVersion": "v1", "kind": "List", "items": []any{
-			map[string]any{
-				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-enterprise-openshell-egress", namespace, labels),
-				"spec": map[string]any{
-					"podSelector": controlPlaneClients,
-					"policyTypes": []string{"Egress"},
-					"egress":      []any{map[string]any{"to": []any{map[string]any{"podSelector": map[string]any{"matchLabels": gatewayLabels}}}, "ports": port}},
-				},
-			},
-			map[string]any{
-				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-development-openshell-ingress", namespace, labels),
-				"spec": map[string]any{
-					"podSelector": map[string]any{"matchLabels": gatewayLabels},
-					"policyTypes": []string{"Ingress"},
-					"ingress": []any{map[string]any{
-						"from": []any{
-							map[string]any{"podSelector": controlPlaneClients},
-							// Dedicated Agent Gateways reach OpenShell-exposed Harness endpoints
-							// through this relay.
-							map[string]any{
-								"namespaceSelector": map[string]any{
-									"matchExpressions": []any{map[string]any{"key": "openclaw.dev/gateway-namespace", "operator": "Exists"}},
-								},
-								"podSelector": map[string]any{"matchLabels": map[string]string{
-									"app.kubernetes.io/managed-by": "openclaw-enterprise",
-									"openclaw.dev/workload-role":   "gateway",
-								}},
-							},
-						},
-						"ports": port,
-					}},
-				},
+	controlPlaneEgressTargets := []any{map[string]any{"podSelector": map[string]any{"matchLabels": gatewayLabels}}}
+	gatewayPort := port
+	controlPlaneEgress := []any{map[string]any{"to": controlPlaneEgressTargets, "ports": gatewayPort}}
+	if state.openShellExternal != nil {
+		controlPlaneEgressTargets = make([]any, 0, len(state.openShellExternal.addresses))
+		for _, cidr := range state.openShellExternal.addresses {
+			controlPlaneEgressTargets = append(controlPlaneEgressTargets, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+		}
+		controlPlaneEgress = []any{map[string]any{
+			"to":    controlPlaneEgressTargets,
+			"ports": []any{map[string]any{"protocol": "TCP", "port": state.openShellExternal.port}},
+		}}
+		// The API and worker exchange client credentials with the issuer before any
+		// gateway RPC; a distinct IdP host or port needs its own translated allowance.
+		tokenTargets := make([]any, 0, len(state.openShellExternal.tokenAddresses))
+		for _, cidr := range state.openShellExternal.tokenAddresses {
+			tokenTargets = append(tokenTargets, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+		}
+		controlPlaneEgress = append(controlPlaneEgress, map[string]any{
+			"to":    tokenTargets,
+			"ports": []any{map[string]any{"protocol": "TCP", "port": state.openShellExternal.tokenPort}},
+		})
+	}
+	items := []any{
+		map[string]any{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-enterprise-openshell-egress", namespace, labels),
+			"spec": map[string]any{
+				"podSelector": controlPlaneClients,
+				"policyTypes": []string{"Egress"},
+				"egress":      controlPlaneEgress,
 			},
 		},
+	}
+	if state.openShellExternal == nil {
+		items = append(items, map[string]any{
+			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-development-openshell-ingress", namespace, labels),
+			"spec": map[string]any{
+				"podSelector": map[string]any{"matchLabels": gatewayLabels},
+				"policyTypes": []string{"Ingress"},
+				"ingress": []any{map[string]any{
+					"from": []any{
+						map[string]any{"podSelector": controlPlaneClients},
+						// Dedicated Agent Gateways reach OpenShell-exposed Harness endpoints
+						// through this relay.
+						map[string]any{
+							"namespaceSelector": map[string]any{
+								"matchExpressions": []any{map[string]any{"key": "openclaw.dev/gateway-namespace", "operator": "Exists"}},
+							},
+							"podSelector": map[string]any{"matchLabels": map[string]string{
+								"app.kubernetes.io/managed-by": "openclaw-enterprise",
+								"openclaw.dev/workload-role":   "gateway",
+							}},
+						},
+					},
+					"ports": port,
+				}},
+			},
+		})
+	}
+	networkPolicies := map[string]any{
+		"apiVersion": "v1", "kind": "List", "items": items,
 	}
 	return networkPolicies
 }
@@ -1189,7 +1751,19 @@ func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *dev
 	}
 	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
 	items := developmentTenantBindings(state.PlatformNamespace, tenant, labels)
-	items = append(items, developmentManagedSupervisorPolicies(state.PlatformNamespace, state.PlatformNamespace, tenant, nil)...)
+	// The supervisor policies select the gateway's managed workspace namespaces
+	// by its Kubernetes driver identity; an external gateway may use any ID and
+	// runs no local management Pods to admit.
+	gatewayID := openShellGatewayService
+	localGatewayPods := true
+	if state.openShellExternal != nil {
+		gatewayID = state.openShellExternal.gatewayID
+		localGatewayPods = false
+	}
+	items = append(items, developmentManagedSupervisorPolicies(state.PlatformNamespace, state.PlatformNamespace, tenant, gatewayID, localGatewayPods, nil)...)
+	if state.openShellExternal != nil {
+		items = append(items, openShellExternalHarnessEgressPolicy(state.openShellExternal, tenant, labels))
+	}
 	return r.writeAndApply(ctx, state, "managed-openshell-tenant-access", map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
 }
 

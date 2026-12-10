@@ -13,6 +13,7 @@ import {
   clientAddresses,
   consoleOrigin as origin,
   currentSession,
+  defaultInstallSettings,
   fakeOidc,
   oidcSignIn,
   oidcUpgradeSettings,
@@ -24,6 +25,7 @@ import {
   preparePostgresSignInInstallation,
   type SignInApp,
 } from "../helpers/postgres-sign-in-installation.ts";
+import type { SignInSettings } from "../helpers/sign-in-chart.ts";
 
 // Only upstream HTTP and passive Compute are fixtures. The callback, account
 // transaction, native IAM, audit, session and Agent operations are production code.
@@ -619,10 +621,14 @@ test(
       assert.equal(namespaceRole.json().data.namespaceId, namespaceId);
       await app.close();
 
-      for (const id of ["missing-role", namespaceRole.json().data.id]) {
-        const invalid = { ...policy, createAccount: { enabled: true, role: { id, scope: "all" } } };
+      const enrollment = (id: string) =>
+        JSON.stringify({ ...policy, createAccount: { enabled: true, role: { id, scope: "all" } } });
+      const partnerSecret = "partner-enrollment-secret";
+      async function assertInvalidRole(config: SignInSettings, roleId: string, setting: RegExp) {
         await assert.rejects(
-          composeApp({ ...settings, OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify(invalid) }),
+          async () => {
+            app = await composeApp(config);
+          },
           (error: unknown) => {
             let output = "";
             const logger = createOccLogger({
@@ -638,15 +644,50 @@ test(
             const event = JSON.parse(output);
             assert.equal(event.event, "startup-error");
             assert.equal(event.code, "OIDC_ENROLLMENT_ROLE_INVALID");
-            assert.equal(
-              event.reason,
-              "Set auth.oidc.enrollment.createAccount.role.id to an Installation-scoped Role from the Installation iam configuration.",
-            );
-            assert.ok(!output.includes(id));
+            assert.match(event.reason, /Installation-scoped Role/);
+            assert.match(event.reason, setting);
+            assert.ok(!output.includes(roleId));
+            assert.ok(!output.includes(clientSecret));
+            assert.ok(!output.includes(partnerSecret));
             return true;
           },
         );
       }
+
+      for (const id of ["missing-role", namespaceRole.json().data.id]) {
+        await assertInvalidRole(
+          { ...settings, OCC_AUTH_OIDC_ENROLLMENT: enrollment(id) },
+          id,
+          /auth\.oidc\.enrollment\.createAccount\.role\.id/,
+        );
+      }
+
+      // Both providers must start before we change only the second Role ID.
+      const provider = (prefix: string, client: string, secret: string): SignInSettings => ({
+        [`${prefix}_ISSUER`]: settings.OCC_AUTH_OIDC_ISSUER,
+        [`${prefix}_AUTHORIZATION_URL`]: settings.OCC_AUTH_OIDC_AUTHORIZATION_URL,
+        [`${prefix}_TOKEN_URL`]: settings.OCC_AUTH_OIDC_TOKEN_URL,
+        [`${prefix}_JWKS_URL`]: settings.OCC_AUTH_OIDC_JWKS_URL,
+        [`${prefix}_CLIENT_ID`]: client,
+        [`${prefix}_CLIENT_SECRET`]: secret,
+        [`${prefix}_ENROLLMENT`]: enrollment(roles.admin.id),
+      });
+      const named = {
+        ...defaultInstallSettings,
+        OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+        OCC_AUTH_RECOVERY_USER_ID: admin.id,
+        OCC_AUTH_OIDC_PROVIDERS: "staff,partner-sso",
+        ...provider("OCC_AUTH_OIDC_STAFF", clientId, clientSecret),
+        ...provider("OCC_AUTH_OIDC_PARTNER_SSO", "partner-client", partnerSecret),
+      };
+      app = await composeApp(named);
+      await app.close();
+      const missingRole = "missing-partner-role";
+      await assertInvalidRole(
+        { ...named, OCC_AUTH_OIDC_PARTNER_SSO_ENROLLMENT: enrollment(missingRole) },
+        missingRole,
+        /createAccount\.role\.id in OCC_AUTH_OIDC_KEY_ENROLLMENT/,
+      );
 
       for (const invalid of [
         { ...policy, groupIds: ["missing-group"] },
