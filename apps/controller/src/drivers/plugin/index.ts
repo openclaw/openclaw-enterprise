@@ -837,7 +837,9 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
   readonly incompatibleAuthMethods = ["api_key"];
 
   checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
-    if (context.harnessId !== this.harnessId) return undefined;
+    if (context.harnessId !== this.harnessId) {
+      return undefined;
+    }
     // The curated catalog is readable anonymously even if the selected model login cannot use it.
     const login = codexLogin(context);
     if (login && this.incompatibleAuthMethods.includes(login)) {
