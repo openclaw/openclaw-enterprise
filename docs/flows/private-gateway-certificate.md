@@ -139,15 +139,20 @@ cert-manager chart values. Ordinary development retains its Go-minted
 and the image lane's pinned Envoy release. Its result records both image
 identities and requires one passing test with no skips. The scenario then creates a
 disposable P-384 intermediate CA beneath the installation's existing CA. It
-checks the intermediate's public key and signature chain before applying the
-chart-rendered leaf through that issuer. Both issuance paths share the existing
+checks the intermediate's public key and signature chain before applying a
+separately named, chart-rendered leaf through that issuer. The scenario changes
+only the owned Gateway's private certificate reference, with UID, resource-version
+and complete-listener preconditions. Both issuance paths share the existing
 trust anchor; the original CA, OCC trust and Harness snapshots stay unchanged.
 The scenario checks the SHA-384 leaf served by Envoy with normal TLS verification,
 reads a native workspace file through OCC and renews with a different key.
-Cleanup restores the original Certificate spec, TLS Secret data and ownership
-metadata, verifies the original served certificate and unchanged launcher values,
-and proves native access. It then deletes the disposable issuer, CA Certificate and signing Secret. Failed
-recovery retains the run-owned installation. Run it through the
+Cleanup restores that exact Gateway reference and verifies the original served
+certificate, unchanged Certificate spec, TLS Secret UID/data/ownership, launcher
+values and native access. The original cert-manager Certificate and Secret are
+never rewritten or deleted. It then deletes the disposable leaf, issuer, CA
+Certificate and signing Secret. Failed recovery retains the run-owned installation
+and preserves both the scenario failure and recovery failure; fixture cleanup does
+not repeat a failed mutation. Run it through the
 [QA matrix](../testing/ci.md#qa-matrix) with the installation and model prerequisites.
 It establishes compatibility for the exact images and supplier versions in that
 run; it does not designate a supported release or qualify a production CA.

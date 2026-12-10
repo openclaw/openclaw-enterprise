@@ -1,3 +1,4 @@
+import { registerQaCertificateRecoveryCases } from "./qa-certificate-recovery-cases.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -663,3 +664,5 @@ test("a failed reviewed read names the review outcome before the evidence", asyn
 test("QA model failure evidence preserves the failure and its admitted revision", async () => {
   await runQaModelFailureEvidenceCase(randomUUID, registerQaSecret);
 });
+
+registerQaCertificateRecoveryCases();
