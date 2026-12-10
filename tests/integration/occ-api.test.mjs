@@ -921,6 +921,31 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   assert.equal(slot.id, serverName);
   assert.deepEqual(slot.sources, []);
 
+  // The same published URL can be selected anonymously on Codex before any Template exists.
+  const codex = await controller.request("POST", `/namespaces/${namespace.id}/agents/plugins`, {
+    body: { harnessId: "codex", catalog: "namespace" },
+  });
+  assert.equal(codex.status, 200, JSON.stringify(codex.body));
+  const publicSlot = codex.data.credentialSlots.find((entry) => entry.pluginId === pluginId);
+  assert.equal(publicSlot.id, serverName);
+  assert.equal(publicSlot.publicAccess, true);
+  const check = await controller.request("POST", `/namespaces/${namespace.id}/agents/validate`, {
+    body: {
+      executionMode: "dedicated",
+      configuration: { kind: "agent", values: createHarnessConfiguration("codex", "gpt-5.1") },
+      plugins: {
+        [pluginId]: {
+          enabled: true,
+          driverPolicy: {
+            releaseSha256: digest,
+            servers: { [serverName]: { public: true, toolNames: ["read_notes"] } },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(check.status, 204, JSON.stringify(check.body));
+
   // Bind an eligible Credential Source on a dedicated OpenClaw Agent and admit deployment.
   const configuration = await createConfiguration(
     controller,
