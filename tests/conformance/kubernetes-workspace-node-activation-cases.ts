@@ -7,6 +7,7 @@ import {
   authContext as activationContext,
   tenant,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { managedSandbox, stagedManagedRelease } from "./kubernetes-managed-release-cases.ts";
 import {
   containerEnv,
   prepareAndMarkWorkloadsReady,
@@ -381,4 +382,125 @@ export async function checkActivationWithoutStatusProxy(
     ),
     false,
   );
+}
+
+// Pending workload observations must not repeat SSA writes to otherwise unchanged manifests,
+// including Deployment status updates that bump resourceVersion without changing generation,
+// while still repairing out-of-band drift immediately.
+export async function checkPendingManifestRechecks(createFixture: DedicatedDeployFixtureFactory) {
+  const fixture = createFixture();
+  assert.equal((await fixture.prepare()).ready, false);
+  const before = new Map(
+    [...fixture.objects]
+      .filter(([, object]) =>
+        ["ServiceAccount", "Service", "NetworkPolicy", "Deployment"].includes(object.kind),
+      )
+      .map(([key, object]) => [key, object.metadata.resourceVersion]),
+  );
+  assert.ok(
+    before.size >= 10,
+    "the deployed workload has networking, identity and Deployment prerequisites",
+  );
+  // Simulate Kubernetes advancing Deployment status and resourceVersion without changing generation.
+  for (const name of [fixture.gatewayName, fixture.agentName]) {
+    const deployment = fixture.read("Deployment", name);
+    deployment.metadata.resourceVersion = String(Number(deployment.metadata.resourceVersion) + 5);
+    deployment.status = {
+      observedGeneration: deployment.metadata.generation,
+      replicas: 1,
+      updatedReplicas: 1,
+      readyReplicas: 0,
+    };
+    fixture.save(deployment);
+    before.set(fixture.key("Deployment", name), deployment.metadata.resourceVersion);
+  }
+  for (let pass = 0; pass < 4; pass += 1) {
+    assert.equal((await fixture.prepare()).ready, false, "an apply receipt is not readiness");
+    for (const [key, resourceVersion] of before) {
+      assert.equal(fixture.objects.get(key)?.metadata.resourceVersion, resourceVersion, key);
+    }
+  }
+  // Out-of-band generation drift on the Harness Deployment must trigger a re-apply.
+  const harness = fixture.read("Deployment", fixture.agentName);
+  const driftedGeneration = Number(harness.metadata.generation) + 1;
+  const driftedVersion = String(Number(harness.metadata.resourceVersion) + 1);
+  harness.metadata.generation = driftedGeneration;
+  harness.metadata.resourceVersion = driftedVersion;
+  fixture.save(harness);
+  assert.equal((await fixture.prepare()).ready, false);
+  assert.notEqual(
+    fixture.read("Deployment", fixture.agentName).metadata.resourceVersion,
+    driftedVersion,
+    "drifted Deployment must be re-applied",
+  );
+
+  fixture.markWorkloadsReady();
+  fixture.state.connected = true;
+  assert.equal((await fixture.prepare()).ready, true, "fresh readiness still advances deployment");
+}
+
+// A terminating transport-only Harness Secret must be rejected before replaceNamespacedSecret
+// so finalizers on the deleting Secret are never cleared by a PUT write.
+export async function checkTerminatingHarnessSecretAvoidsReplace(
+  createFixture: (options?: Record<string, unknown>) => ReturnType<DedicatedDeployFixtureFactory>,
+) {
+  const baseSandbox = managedSandbox(() => {});
+  const sandboxDriver = {
+    ...baseSandbox,
+    implementation: "strands-box",
+    async provisionStagedHarness(input: {
+      revision: { namespaceId: string; agentId: string; id: string };
+    }) {
+      return {
+        namespaceId: input.revision.namespaceId,
+        agentId: input.revision.agentId,
+        revisionId: input.revision.id,
+        sandboxId: "terminating-secret-fixture",
+      };
+    },
+    async prepareStagedHarness() {},
+    async activateStagedHarness() {},
+  };
+  const staged = stagedManagedRelease(sandboxDriver, { harnessId: "codex" });
+  const fixture = createFixture({
+    sandboxDriver,
+    credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
+    context: staged.context,
+    revision: { ...staged.revision, sandboxDriverId: sandboxDriver.id },
+  });
+  assert.equal((await fixture.prepare()).ready, false);
+
+  const harnessSecrets = [...fixture.objects.values()].filter(
+    (object) => object.kind === "Secret" && object.metadata.name.startsWith("harness-secrets-"),
+  );
+  assert.equal(harnessSecrets.length, 1, "expected one projected transport-only Harness Secret");
+  const secretName = harnessSecrets[0]!.metadata.name;
+  const terminating = fixture.read("Secret", secretName);
+  terminating.metadata.deletionTimestamp = "2026-12-09T00:00:00Z";
+  terminating.metadata.finalizers = ["example.test/preserve-cleanup"];
+  fixture.save(terminating);
+
+  let secretMutations = 0;
+  const originalReplace = fixture.clients.core.replaceNamespacedSecret;
+  const originalCreate = fixture.clients.core.createNamespacedSecret;
+  fixture.clients.core.replaceNamespacedSecret = async (...args) => {
+    secretMutations += 1;
+    assert.ok(originalReplace);
+    return originalReplace(...args);
+  };
+  fixture.clients.core.createNamespacedSecret = async (...args) => {
+    secretMutations += 1;
+    assert.ok(originalCreate);
+    return originalCreate(...args);
+  };
+
+  await assert.rejects(fixture.prepare(), /Runtime credential delivery is unavailable\./);
+  assert.equal(
+    secretMutations,
+    0,
+    "terminating Harness Secret must never be replaced or recreated",
+  );
+  assert.deepEqual(fixture.read("Secret", secretName).metadata.finalizers, [
+    "example.test/preserve-cleanup",
+  ]);
 }
