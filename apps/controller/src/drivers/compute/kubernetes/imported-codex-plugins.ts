@@ -115,9 +115,13 @@ export function importedCodexPluginFiles(
     });
     const skillNames = new Set<string>();
     for (const skill of release.skills) {
-      if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(skill.name)) {
+      if (
+        !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(skill.name) ||
+        skillNames.has(skill.name)
+      ) {
         throw new ConfigurationHarnessError("Invalid or duplicate imported Codex skill name.");
       }
+      skillNames.add(skill.name);
       for (const file of skill.files) {
         // Codex 0.164 reads this reserved file as active skill metadata. It can
         // declare commands and additional MCP endpoints outside the approved set.
