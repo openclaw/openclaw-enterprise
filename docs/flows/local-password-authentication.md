@@ -1,6 +1,6 @@
 ---
 created: 2026-08-24
-updated: "2026-12-09 22:47"
+updated: "2026-12-09 23:15"
 last_updated_session: "oidc-cleanup-20261209"
 ---
 
@@ -155,6 +155,11 @@ reads the durable holder for the reserved password lane. Session reads check
 account, method, version and Principal; sessions expire after 8h without refresh.
 HTTPS uses the [shared session cookie](../reference/authentication.md#native-admin-shared-sessions);
 reads and logout reject duplicates.
+
+For Helm installs, `deploy/helm/openclaw-enterprise/templates/deployments.yaml`
+sorts named keys, selects each client's Secret and doubles dollar signs in
+literal OIDC fields so Kubernetes preserves them. The [profile renderer](installation-profile-rendering.md)
+can supply the chart values. Neither step attaches an identity.
 
 `auth/oidc.ts:oidcLoginConfigurations` reads flat settings or up to eight
 [named providers](../reference/settings/oidc.md#multiple-oidc-providers) in
@@ -345,6 +350,8 @@ rechecks the proof.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 23:15: Trace Helm multi-provider OIDC settings and literal dollar-sign escaping. (oidc-cleanup-20261209 - 1d89f589403)
 
 - 2026-12-09 22:47: Trace named OIDC routes, callback limits, audit and keyed attachment checks. (oidc-cleanup-20261209 - 12718f0be67)
 

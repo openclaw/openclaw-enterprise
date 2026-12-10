@@ -47,9 +47,10 @@ export const googleParsed = {
   recoveryUserId,
 };
 
-const fixtureSecrets: Readonly<Record<string, string>> = secrets;
-
-export function resolveSecrets(settings: SignInSettings): Record<string, string> {
+export function resolveSecrets(
+  settings: SignInSettings,
+  fixtureSecrets: Readonly<Record<string, string>> = secrets,
+): Record<string, string> {
   return Object.fromEntries(
     Object.entries(settings).map(([name, value]) => {
       if (typeof value === "string") {
@@ -91,7 +92,8 @@ async function limited<T>(task: () => Promise<T>): Promise<T> {
     }
   }
 }
-export const render = (values: ChartValues) => limited(() => renderChart(values));
+export const render = (values: ChartValues, valuesFiles: readonly string[] = []) =>
+  limited(() => renderChart(values, valuesFiles));
 export const refusal = (values: ChartValues) => limited(() => chartRefusal(values));
 
 // One workspace for every API start: the Installation file, the gateway key the chart mounts,

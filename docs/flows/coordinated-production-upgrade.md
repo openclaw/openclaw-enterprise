@@ -153,6 +153,12 @@ Immutable Secret changes need a staged successor via `--candidate-values`.
 `prepare_upgrade` checks both identities, unrelated data and candidate YAML;
 `upgrade-evidence.py` binds snapshots, and prepared attempts keep their recorded Secret.
 
+During fresh preparation, `preflight_startup` runs `scripts/upgrade-helm-state.py:check_oidc`
+for single-provider literals with `$`, comparing candidate, installed manifest, and
+captured API Deployment; changed or uncertain values
+[stop preparation](../guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade)
+before startup Jobs or shutdown (resume skips this; keep the freeze).
+
 `preflight_startup` dry-runs Certificate admission before Jobs (45s timeout, 30s
 webhook); failure retains protected diagnostics and blocks shutdown.
 
@@ -243,51 +249,47 @@ shutdown, exclusive ownership, resource reconciliation and database history.
 
 ### 3. Quiesce writers and run the candidate release
 
-Stop other writers and autoscalers. Keep nodes reachable.
+Stop other writers and autoscalers; keep nodes reachable.
 `observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
 
 At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
-matching attempt, UID and generation before Agent Stop. Preserve PATCH inputs.
-Skip Worker PATCH and inventory.
+(attempt, UID, generation) before Agent Stop, preserving PATCH inputs and skipping
+Worker PATCH and inventory.
 
 For a [one-off channel transition](channel-egress.md#0-install-or-upgrade-channel-routing),
-check running Worker patch access. Preview running writers' PATCHes before Agent Stop.
-If both stopped, verify recorded Stops. Recheck Deployments and receipt. Block
-UID, generation or replica changes.
+check Worker patch access, preview running writers' PATCHes before Agent Stop (or
+verify recorded Stops if stopped), and recheck Deployments and receipt (blocking
+UID, generation, or replica changes). Running Workers require named patch checks
+(denials block; inconclusive warns) and refreshed inventory (changes require
+recorded channel Stops); preview Worker before API shutdown with zero-replica previews.
 
-Running Workers require named patch checks and refreshed inventory.
-Denials block. Inconclusive reviews warn. Inventory changes require recorded channel Stops. Preview Worker shutdown before API shutdown. Require zero-replica previews.
+PATCHes test UID, fresh resource version, and replicas; `observe_stopped_writer`
+confirms zero original API replicas before Worker shutdown (conflicts may leave
+API stopped). Worker acknowledgment requires UID, next generation, and zero
+replicas; recheck Deployments and receipt after drain.
 
-PATCHes test UID, fresh resource version and replicas. Before Worker shutdown,
-`observe_stopped_writer` confirms zero replicas on the original API Deployment.
-Conflicts may leave the API stopped. Worker acknowledgment requires UID,
-next generation and zero replicas. Recheck Deployments and receipt after drain.
-
-Separate mode verifies Secrets, records writer UIDs and generations, then exits 3.
-Keep writers stopped and Secrets unchanged. Recheck generations before Helm.
+Separate mode verifies Secrets, records writer UIDs/generations, and exits 3
+(keep writers stopped and Secrets unchanged; recheck generations before Helm).
 [Managed apply](../guides/deploy/separate-database-upgrade.md) requires irreversible
-SQL approval. Check writers and Worker receipt before intent and submission.
-With pending SQL, apply locks tables and rechecks Installation ownership transactionally.
-Unknown outcomes retain lock and kubeconfig. Clean up Jobs and Pods before
-retrying verification. Resume requires both.
+SQL approval, rechecks writers and Worker receipt before intent/submission, and
+locks tables to recheck Installation ownership transactionally. Unknown outcomes
+retain lock/kubeconfig; clean up Jobs and Pods before retrying verification (resume
+requires both). Preserve evidence and
+[reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence);
+destructive recovery requires human risk review.
 
-Preserve evidence and [reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence).
-Destructive recovery requires human risk review.
-
-After drain, run `verify_pair_nodes`. Helm status drift blocks writes
-except live Helm v4 `.info.resources`. Replace settings atomically. Resource-version
-checks preserve unrelated Secret data. Switches retain both Secrets and select
+After drain, run `verify_pair_nodes`. Helm status drift blocks writes except live
+Helm v4 `.info.resources`. Replace settings atomically; resource-version checks
+preserve unrelated Secret data, and switches retain both Secrets while selecting
 the successor and checksum in both writer templates.
 
-`upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values.
-Hooks and initializer Pods receive `installation.upgradeAttemptId`.
-`record_submission` saves intent and predecessor before `helm-started`.
-Staging can resume if it matches. Intent survives retries.
-
-`migrateWithHistory` checks Installation identity and history under lock.
-Separate mode permits pending SQL before handoff. Resume requires fresh
-`completed` history before changing settings or submitting Helm. Upgrade checks
-again in the hook. Recovery skips it. Hook mode applies pending SQL.
+`upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values, passing
+`installation.upgradeAttemptId` to hooks and initializers; `record_submission`
+saves intent and predecessor before `helm-started` (matching staging can resume;
+intent survives retries). `migrateWithHistory` checks Installation identity and
+history under lock (separate mode permits pending SQL before handoff; resume
+requires fresh `completed` history before settings/Helm; hook mode applies pending
+SQL and rechecks; recovery skips it).
 
 ### 4. Verify control-plane recovery
 
@@ -393,7 +395,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
-- 2026-12-09 22:47: Check API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 12718f0be67)
+- 2026-12-09 23:15: Check OIDC literals and API sign-in settings before stopping writers. (oidc-cleanup-20261209 - 1d89f589403)
 
 - 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
 
