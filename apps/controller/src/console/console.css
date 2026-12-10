@@ -3539,6 +3539,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .dialog--framed {
   width: min(38rem, calc(100% - 2 * var(--space-4)));
 }
+.plugin-connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 .connection-template-dialog {
   width: min(54rem, calc(100% - 2 * var(--space-4)));
 }
@@ -3551,6 +3556,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: 0;
   margin: 0;
   border: 0;
+}
+.template-import {
+  float: inline-end;
+  margin-block-start: calc(-1 * var(--space-1));
 }
 .connection-template-fields legend {
   font-weight: var(--weight-semibold);

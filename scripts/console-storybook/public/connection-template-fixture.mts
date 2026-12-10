@@ -150,7 +150,7 @@ export function createConnectionTemplateFixture(
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";
   // Fixture responses for the account slot. OCC owns the real compatibility check.
   const accountPlugins = new Map([[googleTemplateId, "occ-plugin:google@1.1.2"]]);
-  templates.unshift({
+  const existingGoogle = {
     id: googleTemplateId,
     displayName: "Google OAuth",
     createdAt,
@@ -173,7 +173,10 @@ export function createConnectionTemplateFixture(
       ],
       createdAt,
     },
-  });
+  };
+  if (mode === "ready" || mode === "unconfirmed-save") {
+    templates.unshift(existingGoogle);
+  }
   if (mode === "manual-shared") {
     templates.push({
       id: templateId,
@@ -606,6 +609,12 @@ export function createConnectionTemplateFixture(
         };
         const template = { id, displayName, namespaceId, current, createdAt };
         templates.push(template);
+        // The two Plugin previews save a matching example and refresh the picker.
+        if (mode === "microsoft-graph") {
+          accountPlugins.set(id, "occ-plugin:microsoft-graph@1.0.1");
+        } else if (mode === "google-workspace") {
+          accountPlugins.set(id, "occ-plugin:google@1.1.2");
+        }
         return response(template, 201);
       }
     }
