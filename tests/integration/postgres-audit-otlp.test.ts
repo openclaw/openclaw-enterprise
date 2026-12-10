@@ -1187,7 +1187,8 @@ test(
         await waitUntil("worker prepare() waiting on shared metadata retention lock", async () => {
           const result = await admin.query(
             `SELECT 1 FROM pg_locks
-              WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted`,
+              WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
           );
           return result.rowCount !== null && result.rowCount > 0;
         });
@@ -1212,6 +1213,77 @@ test(
 
     await runConcurrentRetention("ROLLBACK");
     await runConcurrentRetention("COMMIT");
+  },
+);
+
+test(
+  "Expiry leaves an unsent export retryable when approval revocation rolls back during release",
+  options,
+  async (t) => {
+    const app = await setupExportFixture(t);
+    const { pool, migrator, installationId, collector, receipts } = app;
+    const stale = app.event({ occurredAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+    const fresh = app.event();
+    await writeBulk(pool, [stale, fresh]);
+    const before = await app.readHealth();
+
+    // Pause after the real send intents commit, before the Collector writes any bytes.
+    const worker = await app.startWorker({
+      destinationId: collector.destinationId,
+      send: (prepare, signal) =>
+        collector.send(async () => {
+          const payload = await prepare();
+          await waitUntil("shutdown before the HTTP write", () => signal.aborted);
+          return payload;
+        }, signal),
+    });
+    await waitUntil("both events prepared together", async () => {
+      const rows = await pool.query(
+        "SELECT 1 FROM occ.audit_otlp_outbox WHERE sending AND event_id = ANY($1::text[])",
+        [[stale.id, fresh.id]],
+      );
+      return rows.rowCount === 2;
+    });
+
+    // Keep expiry open past the release timeout, but roll back revocation while release waits.
+    const expiry = await migrator.connect();
+    try {
+      await expiry.query("BEGIN");
+      await setRetentionDays(expiry, installationId, 1);
+      await expiry.query("SELECT occ.expire_audit_metadata(100)");
+      await expiry.query("SAVEPOINT revoke");
+      await expiry.query("DELETE FROM occ.audit_otlp_approvals WHERE agent_id=$1", [app.agent.id]);
+      const stopping = worker.stop();
+      await waitUntil("unsent release waits on this transaction", async () => {
+        const result = await expiry.query(
+          "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+        );
+        return result.rows.length > 0;
+      });
+      await expiry.query("ROLLBACK TO SAVEPOINT revoke");
+      await stopping;
+      await expiry.query("COMMIT");
+    } finally {
+      expiry.release(true);
+    }
+    assert.deepEqual(receipts, []);
+    assert.equal(await ledgerRows(pool, stale.id), 0);
+    const remaining = await pool.query(
+      "SELECT event_id, attempts, sending, lease_id FROM occ.audit_otlp_outbox",
+    );
+    assert.deepEqual(remaining.rows, [
+      { event_id: fresh.id, attempts: 0, sending: false, lease_id: null },
+    ]);
+
+    const restarted = await app.startWorker(collector);
+    await waitForDrain(pool, "the surviving event to settle on restart");
+    await restarted.stop();
+    assert.equal(receipts.length, 1);
+    assert.deepEqual(receivedIds(receipts), [fresh.id]);
+    const after = await app.readHealth();
+    assert.equal(after.failedRequests, before.failedRequests);
+    assert.equal(after.rejectedEvents, before.rejectedEvents);
+    assert.equal(after.unconfirmedEvents, before.unconfirmedEvents);
   },
 );
 
@@ -1253,7 +1325,8 @@ test(
       await waitUntil("worker prepare() holding at retention lock before shutdown", async () => {
         const result = await adminA.query(
           `SELECT 1 FROM pg_locks
-            WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted`,
+            WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
         );
         return result.rowCount !== null && result.rowCount > 0;
       });
@@ -1321,7 +1394,8 @@ test(
         }
         const result = await adminB.query(
           `SELECT 1 FROM pg_locks
-            WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted`,
+            WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
         );
         return result.rowCount !== null && result.rowCount > 0;
       });

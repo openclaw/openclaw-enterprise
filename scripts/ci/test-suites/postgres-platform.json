@@ -458,6 +458,7 @@
         "Exhausted audit retries report the gap and preserve the ledger",
         "Audit expiry, IAM revocation, disabled human accounts, and accepted purge cancel pending export",
         "Concurrent retention shortening serializes with OTLP export prepare without deadlock",
+        "Expiry leaves an unsent export retryable when approval revocation rolls back during release",
         "Pre-write shutdown and peer TLS disconnect preserve the final retry attempt",
         "Bearer token file hot-reloads on rotation without restarting the worker",
         "Concurrent slot reservations and outbox overload preserve the ledger without backfill"

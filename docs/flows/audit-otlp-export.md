@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
 updated: "2026-12-10"
-last_updated_session: "authoring-run/ef4056d6-8c0f-4fcc-82ea-d55eb7fb0ea7"
+last_updated_session: "authoring-run/e9877a03-4230-4b8d-8fa0-e14a21edc1db"
 ---
 
 # Agent audit export flow
@@ -105,11 +105,14 @@ headers.
 
 If shutdown or peer disconnect occurs after `prepare` commits `sending = true`
 and before writing request bytes, `collector.send` returns `deferred` with the
-prepared IDs. The worker calls `outbox.release` (`lease_id = NULL`,
-`sending = false`, preserving `attempts` and health counters) and settles any
-remaining interrupted or ineligible rows from the same claim. Release waits
-up to two seconds for a lock on a prepared row. Skipping it during a revocation
-that later rolls back would leave the unsent batch marked as in flight.
+prepared IDs. The worker calls `outbox.release` to release unlocked rows first.
+It clears `lease_id` and `sending` without spending an attempt or changing health
+counters. For prepared rows it still owns, the worker waits up to two seconds
+per lock so a pending revocation can roll back. If that release fails, the
+worker uses `SKIP LOCKED` once more before propagating the error. This lets it
+recover rows that became available during the wait even if expiry still locks
+another row. After a successful release, the worker settles any remaining
+interrupted or ineligible rows from the same claim.
 
 ### 3. The worker settles the Collector outcome
 
@@ -142,6 +145,7 @@ have accepted part of the batch before interruption.
 
 ## Changelog
 
+- 2026-12-10 15:19: Trace release of unsent rows when expiry overlaps approval revocation. (authoring-run/e9877a03-4230-4b8d-8fa0-e14a21edc1db - 5e3a108fbf4bebdbeb6bf64e95e97587f782eac4)
 - 2026-12-10 23:00: Trace release of unsent records during revocation and handling of unexpected HTTP upgrades. (authoring-run/ef4056d6-8c0f-4fcc-82ea-d55eb7fb0ea7 - 95aa3333097eaff0e1d9d1c7b48b82665e2c7d88)
 
 - 2026-12-10: Renumber outbox migration to 0142; add principal account lock, shared retention advisory lock ordering, pre-write deferred lease release, SKIP LOCKED revocation handling, and bearer token hot-reload.
