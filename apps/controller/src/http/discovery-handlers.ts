@@ -1,5 +1,6 @@
 import type {
   CredentialSourceReference,
+  DiscoverAgentPluginDetailsBody,
   DiscoverSavedAgentPluginDetailsBody,
   OccApiRoute,
 } from "@openclaw-enterprise/contracts";
@@ -79,7 +80,7 @@ export interface DiscoveryHandlerInput {
 export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
   const readManagedMcpToolNames = (
     endpoint: string,
-    accessToken: string,
+    accessToken: string | null,
     signal?: AbortSignal,
     guard?: Parameters<typeof listManagedMcpToolNames>[3],
   ) =>
@@ -167,18 +168,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
           : await controller.discoverAgentPluginDetails(
               context.actorId,
               namespaceId,
-              {
-                ...input,
-                pluginId: body?.pluginId as string,
-                ...(body?.managedConnection === undefined
-                  ? {}
-                  : {
-                      managedConnection: body.managedConnection as {
-                        slot: string;
-                        sourceId: string;
-                      },
-                    }),
-              },
+              body as DiscoverAgentPluginDetailsBody,
               pluginDiscoveryRequestSignal(reply),
               readManagedMcpToolNames,
             );

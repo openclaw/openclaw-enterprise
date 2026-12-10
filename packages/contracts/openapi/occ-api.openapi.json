@@ -24099,16 +24099,30 @@
                         ]
                       },
                       "managedConnection": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
-                          "sourceId": {
-                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                            "type": "string"
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
+                              "sourceId": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["slot", "sourceId"],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "description": "List tools without credentials for a public slot on a dedicated Codex import.",
+                            "properties": {
+                              "public": { "const": true, "type": "boolean" },
+                              "slot": { "maxLength": 64, "minLength": 1, "type": "string" }
+                            },
+                            "required": ["slot", "public"],
+                            "type": "object"
                           }
-                        },
-                        "required": ["slot", "sourceId"],
-                        "type": "object"
+                        ]
                       },
                       "pluginId": { "maxLength": 256, "minLength": 1, "type": "string" }
                     },
@@ -39772,16 +39786,30 @@
                     "additionalProperties": false,
                     "properties": {
                       "managedConnection": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
-                          "sourceId": {
-                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                            "type": "string"
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "slot": { "maxLength": 64, "minLength": 1, "type": "string" },
+                              "sourceId": {
+                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["slot", "sourceId"],
+                            "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "description": "List tools without credentials for a public slot on a dedicated Codex import.",
+                            "properties": {
+                              "public": { "const": true, "type": "boolean" },
+                              "slot": { "maxLength": 64, "minLength": 1, "type": "string" }
+                            },
+                            "required": ["slot", "public"],
+                            "type": "object"
                           }
-                        },
-                        "required": ["slot", "sourceId"],
-                        "type": "object"
+                        ]
                       },
                       "pluginId": { "maxLength": 256, "minLength": 1, "type": "string" }
                     },

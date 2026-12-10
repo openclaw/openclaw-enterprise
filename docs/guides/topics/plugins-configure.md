@@ -77,8 +77,8 @@ Gateway can select a same-name workspace skill over the imported skill.
    Namespace releases with `catalog: "namespace"`. Clear any hosted selections.
    In **Plugin selections JSON** or the API, set `occ-import:<digest>` to
    `{"enabled": true}` for skills alone. For MCP, select [public or managed access](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
-   and name at least one tool per connected server. A model API key works with
-   both skills and MCP.
+   and enable at least one tool per connected server. Use the [details endpoint](../../reference/drivers/plugin.md#selection-and-catalogs)
+   to list the tools. A model API key works with both skills and MCP.
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its

@@ -139,6 +139,10 @@ state before dispatch and audits authorization denials.
   checks the Agent grant on its bound account. TokenService owns refresh. OCC
   passes the token and account metadata to the Driver in server memory. Omit
   `credentialSource` for credential-free catalogs.
+- For a dedicated Codex import with `publicAccess: true`, send `managedConnection`
+  with `slot` and `public: true`. OCC calls `tools/list` without credentials at
+  the published server URL. It checks public DNS and rejects redirects. If the
+  server requires authentication, choose an account and load tools again.
 - For managed MCP details, send `managedConnection` with `slot` and `sourceId`.
   Use a ready TokenService Source with a visible ASCII bearer (no spaces). OCC
   requires caller `operate`. Only saved discovery can use a verified binding

@@ -3,13 +3,21 @@ import test from "node:test";
 import { listManagedMcpToolNames } from "../../apps/controller/src/connections/mcp-tool-discovery.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 
-test("MCP discovery reads tool names using one pinned authenticated session", async () => {
-  const url = "https://tools.example/api/mcp/v1";
-  const token = "fixture:mcp-discovery-token";
+const url = "https://tools.example/api/mcp/v1";
+const token = "fixture:mcp-discovery-token";
+
+async function checkDiscovery(accessToken: string | null, postOnly = false) {
   const calls: string[] = [];
-  const result = await listManagedMcpToolNames(url, token, undefined, {
+  let guardedRequests = 0;
+  let resolutions = 0;
+  const result = await listManagedMcpToolNames(url, accessToken, undefined, {
+    ...(postOnly && { allowedMethods: ["POST"] }),
+    async beforeRequest() {
+      guardedRequests++;
+    },
     async resolveHost(host) {
       assert.equal(host, "tools.example");
+      resolutions++;
       return [{ address: "8.8.8.8", family: 4 }];
     },
     async fetch(target, request) {
@@ -19,7 +27,11 @@ test("MCP discovery reads tool names using one pinned authenticated session", as
       assert.equal(request.credentials, "omit");
       assert.equal(request.redirect, "error");
       const headers = new Headers(request.headers);
-      assert.equal(headers.get("Authorization"), `Bearer ${token}`);
+      assert.equal(
+        headers.get("Authorization"),
+        accessToken === null ? null : `Bearer ${accessToken}`,
+      );
+      assert.equal(headers.get("Cookie"), null);
       if (request.method === "GET" || request.method === "DELETE") {
         assert.equal(headers.get("mcp-session-id"), "fixture-session");
         assert.equal(request.body, undefined);
@@ -43,7 +55,7 @@ test("MCP discovery reads tool names using one pinned authenticated session", as
               serverInfo: { name: "Document MCP fixture", version: "1" },
             },
           },
-          { headers: { "mcp-session-id": "fixture-session" } },
+          { headers: { "mcp-session-id": "fixture-session", "set-cookie": "session=ignored" } },
         );
       }
       assert.equal(headers.get("mcp-session-id"), "fixture-session");
@@ -73,29 +85,80 @@ test("MCP discovery reads tool names using one pinned authenticated session", as
     },
   });
   assert.deepEqual([...result], ["search_documents", "create_document"]);
+  assert.equal(resolutions, 1);
+  assert.equal(guardedRequests, calls.length);
   assert.deepEqual(
     calls.filter((method) => method !== "GET"),
-    ["initialize", "notifications/initialized", "tools/list", "tools/list", "DELETE"],
+    [
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+      "tools/list",
+      ...(postOnly ? [] : ["DELETE"]),
+    ],
   );
+  if (postOnly) {
+    assert.ok(!calls.includes("GET"));
+  }
+}
+
+test("MCP discovery reads tool names using one pinned authenticated session", async () => {
+  await checkDiscovery(token);
 });
 
-test("MCP discovery refuses unsafe bearer values, private DNS answers, and redirects", async () => {
-  const url = "https://tools.example/api/mcp/v1";
-  const token = "fixture-mcp-discovery-token";
+test("public MCP discovery omits credentials on every page and honors a POST-only grant", async () => {
+  await checkDiscovery(null);
+  await checkDiscovery(null, true);
+});
+
+test("public MCP discovery refuses authentication challenges without retrying or following metadata", async () => {
+  for (const status of [401, 403]) {
+    const targets: string[] = [];
+    await assert.rejects(
+      listManagedMcpToolNames(url, null, undefined, {
+        resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
+        async fetch(target, request) {
+          targets.push(String(target));
+          assert.equal(new Headers(request?.headers).get("Authorization"), null);
+          return new Response(null, {
+            status,
+            headers: {
+              "www-authenticate": 'Bearer resource_metadata="https://other.example/metadata"',
+            },
+          });
+        },
+      }),
+      { reason: "credentials_rejected" },
+    );
+    assert.deepEqual(targets, [url]);
+  }
+});
+
+test("MCP discovery refuses unsafe or missing bearer values before DNS", async () => {
+  let attempted = false;
+  for (const invalid of ["fixture\r\ntoken", "", undefined]) {
+    await assert.rejects(
+      // @ts-expect-error An untyped caller must explicitly choose null to omit authentication.
+      listManagedMcpToolNames(url, invalid, undefined, {
+        async resolveHost() {
+          attempted = true;
+          return [];
+        },
+      }),
+      { reason: "invalid_response" },
+    );
+  }
+  assert.equal(attempted, false);
+});
+
+async function checkEndpointGuards(accessToken: string | null) {
   let attempted = false;
   await assert.rejects(
-    listManagedMcpToolNames(url, "fixture\r\ntoken", undefined, {
-      async resolveHost() {
-        attempted = true;
-        return [];
-      },
-    }),
-    { reason: "invalid_response" },
-  );
-  assert.equal(attempted, false);
-  await assert.rejects(
-    listManagedMcpToolNames(url, token, undefined, {
-      resolveHost: async () => [{ address: "127.0.0.1", family: 4 }],
+    listManagedMcpToolNames(url, accessToken, undefined, {
+      resolveHost: async () => [
+        { address: "8.8.8.8", family: 4 },
+        { address: "127.0.0.1", family: 4 },
+      ],
       async fetch() {
         attempted = true;
         throw new Error("Unexpected request");
@@ -106,7 +169,7 @@ test("MCP discovery refuses unsafe bearer values, private DNS answers, and redir
   assert.equal(attempted, false);
   const targets: string[] = [];
   await assert.rejects(
-    listManagedMcpToolNames(url, token, undefined, {
+    listManagedMcpToolNames(url, accessToken, undefined, {
       resolveHost: async () => [{ address: "8.8.8.8", family: 4 }],
       async fetch(target) {
         assert(target instanceof URL);
@@ -117,4 +180,9 @@ test("MCP discovery refuses unsafe bearer values, private DNS answers, and redir
     { reason: "invalid_response" },
   );
   assert.deepEqual(targets, [url]);
+}
+
+test("authenticated and public MCP discovery refuse private DNS answers and redirects", async () => {
+  await checkEndpointGuards(token);
+  await checkEndpointGuards(null);
 });

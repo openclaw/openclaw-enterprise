@@ -121,8 +121,10 @@ unsupported. Choose access independently for each server.
 
 - **Public.** When the catalog slot has `publicAccess: true`, use
   `{"public": true, "toolNames": ["search_docs"]}` as the server entry.
-  Enter exact tool names. The release declares no bearer placeholder, but
-  the server may still require authentication. Codex can probe OAuth metadata
+  To list available tools, send `"managedConnection": {"slot": "docs", "public": true}`
+  with the plugin ID to the [details endpoint](drivers/plugin.md#selection-and-catalogs).
+  Use the published server name for `slot`. Save only the tool IDs you choose.
+  A server may still require authentication. Codex can probe OAuth metadata
   anonymously. Startup refuses cached MCP credentials. Public access needs no
   Source or Sandbox and grants no additional network access. Use a different
   host or port from any credential route.
