@@ -279,7 +279,7 @@ const inPlaceFix = new RegExp(
 );
 
 test("Create Agent retires denied plugin choices until an explicit reload", async (t) => {
-  const original = { "occ-plugin:slack@1.0.0": { enabled: false } };
+  const original = { "occ-plugin:slack@1.0.1": { enabled: false } };
   const draft = JSON.stringify(original, null, 2) + "\n";
   const { page, fixture, namespace, pluginJson, agentsUrl, writes } = await filledCreateForm(
     t,
@@ -351,12 +351,12 @@ test("Create Agent retires denied plugin choices until an explicit reload", asyn
   await button("Add Google Workspace").press("Enter");
   assert.deepEqual(JSON.parse(await pluginJson.inputValue()), {
     ...original,
-    "occ-plugin:google@1.1.0": { enabled: true },
+    "occ-plugin:google@1.1.2": { enabled: true },
   });
 });
 
 test("Create Agent ignores account consent across a denied catalog refresh", async (t) => {
-  const slack = "occ-plugin:slack@1.0.0";
+  const slack = "occ-plugin:slack@1.0.1";
   const draft = JSON.stringify({ [slack]: { enabled: true } }, null, 2);
   const secretDriver = createTestSecretDriver();
   let state: PlatformStateStore | undefined;

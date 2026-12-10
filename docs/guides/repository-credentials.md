@@ -13,11 +13,21 @@ and do not require the legacy egress proxy.
 
 ## Set GitHub App access for an OpenShell Agent
 
-The local OpenShell guide selects the Console-managed GitHub Backend when
-you apply its configuration script. Running `occ dev up` alone skips that step.
-The Kubernetes and EKS guides select the Backend in their shared template.
+New OpenShell Agent revisions can clone and fetch public GitHub repositories
+over HTTPS by default. For example, run `git clone https://github.com/octocat/Hello-World.git`.
+Public reads require no App. For managed access, register an App and grant
+access below. The Kubernetes and EKS guides select the GitHub Backend.
+Locally, use the [Kubernetes-only quickstart](deploy/local-setup.md).
+The launcher enables this Backend only with an authenticated OpenShell Gateway.
+The Compose profile supports public reads and leaves managed access unconfigured.
 For other setups, follow the
 [native Git walkthrough](repository-credentials/openshell-git-push.md).
+
+**Before upgrading**, follow the [upgrade checklist](deploy/upgrade-checklist.md#classify-the-release).
+To omit the public read rule, set `sandboxNetworkPolicyDefaults: []` at the
+Installation root before deploying new revisions. Existing revisions keep
+their saved rules. Explicit rules still apply. On older local installations,
+remove the `source-control` passthrough to combine public and managed Git.
 
 ### Register the App
 

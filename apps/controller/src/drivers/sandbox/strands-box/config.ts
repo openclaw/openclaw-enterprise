@@ -13,10 +13,7 @@ import {
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
-import {
-  isGitHubActionsReadRequest,
-  isGitHubRepositoryReadRequest,
-} from "../../repo/github/access/registry.ts";
+import { isGitHubApiReadRequest } from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
 
 // Box's Shell names a path under the operator home (/home/node) as ~/...
@@ -194,6 +191,18 @@ export const OPENAI_RESPONSES = {
 } as const;
 
 export const GITHUB_GIT_ENV = "OCE_GITHUB_GIT_AUTH";
+export const STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME = "oce-public-git-reads";
+
+// Box removes dot segments before policy, so `..` and `/./` never reach these
+// predicates. It keeps `//`, which GitHub collapses, and escapes such as `%2f`.
+const PUBLIC_GIT_READ_ESCAPE_GUARD =
+  '!(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*")';
+
+/** Public GitHub smart-HTTP clone/fetch only. Exact two-segment paths; never permits git-receive-pack. */
+export const PUBLIC_GIT_READ_CEDAR_PREDICATES = Object.freeze([
+  `context.input.method == "GET" && context.input.path like "/*/*/info/refs" && !(context.input.path like "/*/*/*/info/refs") && ${PUBLIC_GIT_READ_ESCAPE_GUARD}`,
+  `context.input.method == "POST" && context.input.path like "/*/*/git-upload-pack" && !(context.input.path like "/*/*/*/git-upload-pack") && ${PUBLIC_GIT_READ_ESCAPE_GUARD}`,
+] as const);
 
 export interface StockStagedSourceDescriptor {
   readonly sourceId: string;
@@ -323,11 +332,15 @@ export function interceptedEndpoint(
   port: number,
   requests: readonly [StockHttpRequest, ...StockHttpRequest[]],
   balance = false,
+  extraPredicates: readonly string[] = [],
 ) {
-  const predicates = requests.map(
-    ({ method, path, guardRepositoryRead }) =>
-      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryRead)}`,
-  );
+  const predicates = [
+    ...requests.map(
+      ({ method, path, guardRepositoryRead }) =>
+        `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryRead)}`,
+    ),
+    ...extraPredicates,
+  ];
   const alternatives = cedarAlternatives(predicates, balance);
   const requestScope = ` && context.input.intercepted && ${alternatives}`;
   const destinations = [
@@ -476,6 +489,7 @@ export function httpDestinations(matches: readonly DeploymentRequestMatch[]): st
 export function compileStockRoutes(
   policy: DeploymentPolicy,
   credentialSources?: readonly CredentialSourceSnapshot[],
+  publicGitReads = false,
 ): {
   readonly routes: readonly {
     readonly policy: string;
@@ -489,9 +503,7 @@ export function compileStockRoutes(
   const repositoryReads = policy.injectionPolicies
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
-    .filter(
-      (request) => isGitHubRepositoryReadRequest(request) || isGitHubActionsReadRequest(request),
-    );
+    .filter(isGitHubApiReadRequest);
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
@@ -574,15 +586,21 @@ export function compileStockRoutes(
     }
     shared.hosts.push(group.host);
   }
+  let hasGitHubGitSlot = false;
   for (const slot of orderedSlots) {
     if (slot.kind === "single") {
+      const appendPublicGit = publicGitReads && slot.host === "github.com" && slot.port === 443;
+      if (appendPublicGit) {
+        hasGitHubGitSlot = true;
+      }
       policies.push(
         interceptedEndpoint(
           endpointIndex++,
           slot.host,
           slot.port,
           slot.requests,
-          !!repositoryReads?.length,
+          Boolean(repositoryReads?.length || appendPublicGit),
+          appendPublicGit ? PUBLIC_GIT_READ_CEDAR_PREDICATES : [],
         ).policy,
       );
       continue;
@@ -602,6 +620,16 @@ export function compileStockRoutes(
         ),
       );
     }
+  }
+  if (publicGitReads && !hasGitHubGitSlot) {
+    policies.push(
+      endpointPermit(
+        endpointIndex,
+        "github.com",
+        443,
+        ` && context.input.intercepted && ${cedarAlternatives(PUBLIC_GIT_READ_CEDAR_PREDICATES, false)}`,
+      ),
+    );
   }
 
   const injections = new Map(
@@ -717,9 +745,16 @@ export function compileStockRoutes(
     policies.push(
       `@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == ${JSON.stringify(SHELL_SKILLS)} || context.input.path like ${JSON.stringify(`${SHELL_SKILLS}/*`)} };`,
     );
-  } else if (hasDirectApi) {
+  } else if (publicGitReads || hasDirectApi) {
+    const programs = [
+      ...(publicGitReads ? ["/usr/bin/git"] : []),
+      ...(hasDirectApi ? ["/usr/bin/curl"] : []),
+    ];
+    const spawnMatch = programs
+      .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
+      .join(" || ");
     policies.push(
-      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { context.input.program_path == ${JSON.stringify("/usr/bin/curl")} };`,
+      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
     );
   }
 
@@ -736,8 +771,9 @@ export function compileStockPolicy(
   policy: DeploymentPolicy,
   workspace = "/home/node/workspace",
   credentialSources?: readonly CredentialSourceSnapshot[],
+  publicGitReads = false,
 ): string {
-  const { routes } = compileStockRoutes(policy, credentialSources);
+  const { routes } = compileStockRoutes(policy, credentialSources, publicGitReads);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,

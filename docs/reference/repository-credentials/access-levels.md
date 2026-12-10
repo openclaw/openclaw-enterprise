@@ -1,38 +1,43 @@
 # GitHub access levels
 
 For Credential Design 1.0, choose repository **Read** or **Read/write**.
-TokenService supplies credentials for admitted Git operations. Either access
-level can permit [public repository metadata](#public-repository-metadata).
-Read/write can also authorize [pull request creation](#pull-request-creation)
-subject to the Source's Repository coverage. Branch protection and the separate
-prepared broker are outside Credential Design 1.0.
+TokenService supplies credentials for admitted Git operations. Either level can
+permit [public repository metadata](#public-repository-metadata); Read/write can
+also authorize [pull request creation](#pull-request-creation) within Source
+coverage. Branch protection and the prepared broker are outside Credential
+Design 1.0.
+
+## Public Git reads
+
+OpenShell and eligible Strands Box Sandboxes allow [public Git reads](public-git-reads.md)
+by default, independent of these access levels and unaffected by a `none`
+repository limit.
 
 ## Console-managed access
 
 Without a [configured registry](../backends.md#github-repository-credentials),
-an Installation administrator approves GitHub installations on each Client.
-Listing accounts or repositories grants no access. The administrator grants
-each Namespace **Read** or **Write** through that Client and GitHub account.
-Choosing **Write** grants push access and includes opening PRs and creating
-issues when the App has the corresponding write permissions. Editing another
-Namespace leaves existing grants unchanged.
+an Installation administrator approves GitHub installations per Client (listing
+accounts or repositories grants no access) and grants each Namespace **Read** or
+**Write** through that Client and account. **Write** grants push access and
+includes opening PRs and creating issues when the App has those write
+permissions. Changing a grant leaves other Clients and Namespaces alone.
 
 <a id="issue-creation" class="anchor-alias"></a>
-The Namespace editor and Agent picker show what **Write** includes.
-With OCC TokenService on OpenShell or Box, any process in the Agent's Sandbox
-can request issue creation (`POST /repos/{owner}/{repo}/issues`) if the approval
-includes Issues write and every selection has **Read/write Git**.
-Box must allow `api.github.com:443`. GitHub handles the issue and any parent link.
+The Namespace editor and Agent picker show what **Write** includes; there is no
+separate issue switch. On a Console-managed account using OCC TokenService on
+OpenShell or Box, any process in the Agent's Sandbox can file issues
+(`POST /repos/{owner}/{repo}/issues`) when the App has Issues write, every
+selection has **Read/write Git**, and the runtime supports it (Box must allow
+`api.github.com:443`). GitHub handles the whole issue, including parent links.
+In repository options, `githubSelection.issueCreation` reports this with Write;
+if absent, check the approval and runtime. Review the selection again before
+deploying if available permissions change, even for Read; renewal cannot add
+issue access to a running revision.
 
-In repository options, `githubSelection.issueCreation` reports this capability
-with Write. If absent, check the approval and runtime before deploying. Review
-changed permissions again, even for Read. Renewal cannot add issue access to
-a running revision.
-
-OCC requires each GitHub list it reads to be complete. The App's installation
-list and each installation's repository list have separate limits of 100 pages
-of 20 entries. A longer list fails the check even for a first-page match.
-Deployment checks the selected installation's full repository list.
+OCC requires complete GitHub lists: the App's installations and each
+installation's repositories each cap at 100 pages of 20 entries; longer lists
+fail even on a first-page match. Deployment checks the selected installation's
+full repository list.
 
 Assign at most 1,000 repositories per Namespace for a Client and GitHub account.
 The administrator assigns one Client and GitHub installation to the Agent.
@@ -296,6 +301,14 @@ including Stop. Admission-only opt-outs preserve saved grants during recovery
 while Source, Namespace and Agent authority covers that repository.
 Recovery preserves older exact grants and never expands saved requests or subjects.
 
+### Commit checks and statuses reads
+
+Checks or Commit statuses in the App approval admit GETs on API-eligible
+repositories, by slug or ID: `/repos/OWNER/REPO/commits/**` for either, and
+`check-runs/**` and `check-suites/**` for Checks. Tokens request `read` only.
+Deployments gain the routes after approval. Removing the App permission
+withdraws revisions deployed with it.
+
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
 <a id="cut-over-existing-registrations"></a>
@@ -328,8 +341,7 @@ On [managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-
 `policy.network.endpoints` must allow `api.github.com:443`. When permitted,
 any Sandbox process can send that request; Box separately limits shell programs.
 
-Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
-are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
+Earlier REST routes and limits are in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
 The separate [prepared native Git broker](prepared-native-git.md) is outside 1.0;
 its draft-PR feature is not equivalent to a Source-backed Git grant.
 

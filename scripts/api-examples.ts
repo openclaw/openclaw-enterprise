@@ -389,6 +389,8 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  pluginId: "occ-plugin:microsoft-graph@1.0.1",
+  slotId: "account",
   auditEventId: linkedTurn.id,
   ref: uuid,
   projectionVersion: "6",
