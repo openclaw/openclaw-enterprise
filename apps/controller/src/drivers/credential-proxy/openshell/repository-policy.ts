@@ -22,23 +22,19 @@ import {
 import {
   githubRepositoryGitRequests,
   githubIssueCreationRequest,
-  githubIssueNumberedWriteRequests,
   githubPullRequestCreationRequest,
-  githubPullRequestNumberedWriteRequests,
   githubRepositoryReadRequests,
+  githubRepositoryWriteRequests,
   githubActionsReadRequests,
   githubCheckStatusReadRequests,
   isGitHubActionsReadRequest,
   isGitHubCheckStatusReadRequest,
   isGitHubIssueCreationRequest,
-  isGitHubIssueNumberedWriteRequest,
-  isGitHubPullRequestNumberedWriteRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialMethodLimits,
-  openShellEndpointPath,
   requestPaths,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
@@ -112,43 +108,33 @@ export function narrowOpenShellRepositoryRoutes(
   if (!requests) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
+  // Write subtrees render as admitted; SQL checked that each rides its creation route.
+  const writes = (family: "issues" | "pulls", repository: string) =>
+    githubRepositoryWriteRequests(repository, family, { binary: ANY_EXECUTABLE }).filter(
+      (request) => admitted.some((allowed) => isDeepStrictEqual(request, allowed)),
+    );
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
     // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
-    const create = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
-    const allowedCreate = admitted.find((saved) =>
-      isDeepStrictEqual(currentRepositoryRequest(saved), create),
+    const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
+    const allowed = admitted.find((saved) =>
+      isDeepStrictEqual(currentRepositoryRequest(saved), request),
     );
-    const numbered = githubPullRequestNumberedWriteRequests(repository, {
-      binary: ANY_EXECUTABLE,
-    });
-    const hasNumbered = numbered.some((request) =>
-      admitted.some(
-        (allowed) =>
-          isGitHubPullRequestNumberedWriteRequest(allowed) && isDeepStrictEqual(request, allowed),
-      ),
-    );
-    return [...(allowedCreate ? [allowedCreate] : []), ...(hasNumbered ? numbered : [])];
+    return [...(allowed ? [allowed] : []), ...writes("pulls", repository)];
   });
   const git = openShellRepositoryCredentialRequests(grants);
-  const issuesEligible = grants.every(
-    ({ access, apiLimits }) =>
-      limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
-  );
-  const hasIssueCreate = admitted.some(isGitHubIssueCreationRequest);
-  const hasIssueNumbered = admitted.some(isGitHubIssueNumberedWriteRequest);
   const issues =
-    issuesEligible && (hasIssueCreate || hasIssueNumbered)
+    admitted.some(isGitHubIssueCreationRequest) &&
+    grants.every(
+      ({ access, apiLimits }) =>
+        limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
+    )
       ? grants.flatMap(({ repository }) => [
-          ...(hasIssueCreate
-            ? [githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE })]
-            : []),
-          ...(hasIssueNumbered
-            ? githubIssueNumberedWriteRequests(repository, { binary: ANY_EXECUTABLE })
-            : []),
+          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
+          ...writes("issues", repository),
         ])
       : [];
   const reads: DeploymentRequestMatch[] = [];
@@ -225,25 +211,26 @@ export function narrowOpenShellRepositoryRoutes(
         route.host === host &&
         route.port === 443 &&
         route.endpointPath === route.path &&
-        (openShellEndpointPath(requestPolicy.path) === route.path ||
-          pathCovered(route.path, requestPolicy.path)),
+        pathCovered(route.path, requestPolicy.path),
     );
-    if (
-      expectedApi.some(
-        ({ requestPolicy }) =>
-          requestPolicy?.type === "http" &&
-          openShellEndpointPath(requestPolicy.path) === route.path,
-      ) &&
-      isDeepStrictEqual(
-        route.rules,
-        expectedApi.flatMap(({ requestPolicy }) =>
-          requestPolicy?.type === "http"
-            ? requestPaths(requestPolicy.path).map((p) => ({
-                allow: { method: requestPolicy.method, path: p },
-              }))
-            : [],
-        ),
+    // An exact creation route and its write subtree both yield the creation rule; it compiles once.
+    const expectedRules = expectedApi
+      .flatMap(({ requestPolicy }) =>
+        requestPolicy?.type === "http"
+          ? requestPaths(requestPolicy.path).map((p) => ({
+              allow: { method: requestPolicy.method, path: p },
+            }))
+          : [],
       )
+      .filter(
+        ({ allow }, index, rules) =>
+          rules.findIndex(
+            (rule) => rule.allow.method === allow.method && rule.allow.path === allow.path,
+          ) === index,
+      );
+    if (
+      expectedApi.some(({ requestPolicy }) => requestPolicy?.path === route.path) &&
+      isDeepStrictEqual(route.rules, expectedRules)
     ) {
       // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
       return route;
