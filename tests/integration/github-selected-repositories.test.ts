@@ -1,3 +1,9 @@
+import { openShellAdmissionSandbox } from "./sandbox-driver-installation-fixture.ts";
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+} from "../../apps/controller/src/composition/github-repository-admission.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -113,11 +119,6 @@ test("selected repository response requires exact IDs, names and permissions and
   }
 });
 
-import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-} from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import {
   createGitHubRepositoryDeliveryResolver,
@@ -403,7 +404,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
   ]);
   const singleSource = makeSource("cs_single", [{ repositoryId: "101", repository: "org-a/app" }]);
   const tightenedCeiling = [{ repository: "org-a/app", access: "read" as const }];
-  const prepared = prepareOpenShellRepositorySource(registry, {
+  const prepared = prepareGitHubRepositorySource(registry, {
     namespaceId: "team",
     access: {
       githubAppClientId: "ccr_1",
@@ -419,7 +420,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     { repository: "org-a/app", access: "read" },
   ]);
   assert.deepEqual(
-    openShellRepositorySourceCeiling(registry, {
+    githubRepositorySourceCeiling(registry, {
       namespaceId: "team",
       source: sharedSource,
       bindings: appBindings,
@@ -428,7 +429,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     [],
   );
   assert.deepEqual(
-    openShellRepositorySourceCeiling(registry, {
+    githubRepositorySourceCeiling(registry, {
       namespaceId: "team",
       source: singleSource,
       bindings: appBindings,
@@ -437,7 +438,8 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     [{ repository: "org-a/app", access: "read" }],
   );
   assert.equal(
-    admitOpenShellRepositoryCredentials(registry, {
+    admitGitHubRepositoryCredentials(registry, {
+      sandbox: openShellAdmissionSandbox(),
       namespaceId: "team",
       source: sharedSource,
       bindings: appBindings,
@@ -447,7 +449,8 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     undefined,
   );
   assert.ok(
-    admitOpenShellRepositoryCredentials(registry, {
+    admitGitHubRepositoryCredentials(registry, {
+      sandbox: openShellAdmissionSandbox(),
       namespaceId: "team",
       source: singleSource,
       bindings: appBindings,

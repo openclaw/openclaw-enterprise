@@ -101,16 +101,18 @@ Focused jobs verify SHA and ordered PR parents. QA materializes only the
 [Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
 `github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
 `readUnmarkedClock` excludes explicit live targets.
-`scripts/ci/full-integration-schedule-history.ts` requires a valid workflow ID
-before excluding another workflow. Missing, invalid or repeated job IDs within
-an attempt page stop admission even when the count matches.
+`scripts/ci/full-integration-schedule-history.ts` validates workflow IDs before
+filtering. Each attempt page requires valid, unique job IDs.
 
-Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it. Admission and coverage share one short-list recheck (limit 100).
-Starting or claiming coverage requires complete lists, nondecreasing totals
-and preserved eligible artifact IDs, runs, SHAs and timestamps.
-Matching short admission pages permit only a skip after rechecking the newest
-scheduled candidate. Confirmed admission plus a running lane step proves activity.
-A completed step can prove cooldown without an eligibility time. Otherwise stop.
+Scheduled GETs share one 502/503/504 retry unless `Retry-After` or zero quota
+prevents it. Admission and coverage share one short-list recheck (limit 100).
+Both require complete lists, nondecreasing totals and unchanged eligible
+artifact IDs, runs, SHAs and timestamps.
+Matching short pages can only justify skipping. Preflight rechecks the newest
+scheduled admission and verifies a running lane step or completed work in
+cooldown. Both job timestamps must precede or equal run completion. Only
+skipped jobs can report them in reverse order. Partial history never proves
+eligibility.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
 (dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
@@ -298,6 +300,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 05:52: Explain skipped job timestamps.
 
 - 2026-12-03 16:35: Trace registry handoff. (authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4 - f582e3f8509673237c7267dedd08c4c5b153ae2d)
 

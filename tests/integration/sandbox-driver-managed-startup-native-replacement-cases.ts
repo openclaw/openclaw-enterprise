@@ -25,7 +25,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
   test("managed native replacement restores its startup exposure and withdraws it after enrollment", async (t) => {
     const client = workspaceGatewayClient();
     const configuration = sandboxInstallation().drivers.sandbox.configuration;
-    configuration.integrationMode = "service";
+
     configuration.gateway = {};
     configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     const driver = new ManagedOpenShellSandbox(configuration, {

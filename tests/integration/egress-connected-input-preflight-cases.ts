@@ -46,14 +46,13 @@ import {
 import type { ConnectedApiOperation } from "../helpers/egress-upgrade-contracts.ts";
 import { listen } from "../helpers/listen.ts";
 import {
-  assertOpenShellHarnessBinding,
-  openShellAgentName,
-  openShellRevisionName,
+  assertManagedHarnessBinding,
+  openshellHash,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import { waitForResult } from "../helpers/wait-for.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
-type WorkloadPod = Parameters<typeof assertOpenShellHarnessBinding>[3];
+type WorkloadPod = Parameters<typeof assertManagedHarnessBinding>[3];
 type SyntheticUrlOptions = Parameters<typeof syntheticCredentialUrl>[0];
 
 function isApiOperation(value: unknown): value is ConnectedApiOperation {
@@ -100,17 +99,17 @@ async function createHttpRunEvidence(
 export function registerConnectedEgressInputPreflightCases(): void {
   // These are oracle inputs, not simulated evidence of a running supplier. The
   // selected account comes from the maintained launcher, independently of the Pod.
-  test("connected workload binding accepts only the maintained launcher identity and isolation", async (t) => {
+  test("connected workload binding requires managed Sandbox identity and isolation", async (t) => {
     const revision = {
       namespaceId: "ns_fixture",
       agentId: "agent_fixture",
       id: "revision_fixture",
     };
     const sandbox = {
-      apiVersion: "agents.x-k8s.io/v1alpha1",
+      apiVersion: "agents.x-k8s.io/v1beta1",
       metadata: {
         namespace: "workspace",
-        name: "sandbox-fixture",
+        name: `oc-${openshellHash(revision.agentId, 16)}`,
         uid: "sandbox-uid",
         labels: { "openshell.ai/sandbox-id": "sandbox-id" },
       },
@@ -124,10 +123,6 @@ export function registerConnectedEgressInputPreflightCases(): void {
         labels: {
           "openclaw.dev/namespace": revision.namespaceId,
           "openclaw.dev/agent": revision.agentId,
-          "openclaw.dev/revision": revision.id,
-          "openclaw.dev/workload-role": "agent",
-          "openclaw.dev/network-profile": "provider-fenced-v1",
-          "app.kubernetes.io/name": openShellRevisionName(revision),
           "openshell.ai/boundary-pair": "sandbox-id",
           "openshell.ai/boundary-role": "workload",
         },
@@ -155,80 +150,9 @@ export function registerConnectedEgressInputPreflightCases(): void {
         ],
       },
     };
-    const check = (pod: WorkloadPod, profile = "maintainedLauncher") =>
-      assertOpenShellHarnessBinding("workspace", revision, sandbox, pod, profile);
+    const check = (pod: WorkloadPod) =>
+      assertManagedHarnessBinding("workspace", revision, sandbox, pod);
     check(valid);
-    // The shared helper must still reject the launcher account for per-Agent callers.
-    assert.throws(() => assertOpenShellHarnessBinding("workspace", revision, sandbox, valid), {
-      code: "ERR_ASSERTION",
-    });
-    const perAgent = structuredClone(valid);
-    perAgent.spec.serviceAccountName = openShellAgentName(revision.agentId);
-    assertOpenShellHarnessBinding("workspace", revision, sandbox, perAgent);
-    assert.throws(() => check(valid, "unknown"), { code: "ERR_ASSERTION" });
-
-    await t.test(
-      "namespace-shared account preserves exact workload ownership without a token",
-      () => {
-        const configuredAccount = openShellAgentName("first_agent");
-        const shared = structuredClone(valid);
-        shared.spec.serviceAccountName = configuredAccount;
-        const checkShared = (pod: WorkloadPod, expected = configuredAccount) =>
-          assertOpenShellHarnessBinding(
-            "workspace",
-            revision,
-            sandbox,
-            pod,
-            "namespaceShared",
-            expected,
-          );
-        checkShared(shared);
-        assert.throws(() => checkShared(shared, ""), { code: "ERR_ASSERTION" });
-        assert.throws(
-          () =>
-            assertOpenShellHarnessBinding(
-              "workspace",
-              revision,
-              sandbox,
-              shared,
-              "namespaceShared",
-            ),
-          { code: "ERR_ASSERTION" },
-        );
-        assert.throws(() => checkShared(shared, "wrong-account"), { code: "ERR_ASSERTION" });
-        assert.throws(() => assertOpenShellHarnessBinding("workspace", revision, sandbox, shared), {
-          code: "ERR_ASSERTION",
-        });
-        const mutations: ((pod: typeof shared) => void)[] = [
-          (pod) => {
-            pod.metadata.labels["openclaw.dev/agent"] = "first_agent";
-          },
-          (pod) => {
-            pod.metadata.labels["openclaw.dev/revision"] = "other_revision";
-          },
-          (pod) => {
-            pod.metadata.ownerReferences[0].uid = "replaced-sandbox";
-          },
-          (pod) => {
-            pod.spec.automountServiceAccountToken = true;
-          },
-          (pod) => {
-            delete pod.spec.automountServiceAccountToken;
-          },
-          (pod) => {
-            pod.spec.volumes.push({
-              name: "unexpected-token",
-              projected: { sources: [{ serviceAccountToken: { path: "token" } }] },
-            });
-          },
-        ];
-        for (const mutate of mutations) {
-          const changed = structuredClone(shared);
-          mutate(changed);
-          assert.throws(() => checkShared(changed), { code: "ERR_ASSERTION" });
-        }
-      },
-    );
 
     const rejects = (name: string, overrides: Partial<WorkloadPod>) =>
       t.test(name, () => {
@@ -239,9 +163,6 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const token = { audience: "openshell-gateway", path: "token", expirationSeconds: 600 };
     for (const [name, change] of Object.entries({
       "wrong account": { serviceAccountName: "default" },
-      "per-Agent account in launcher profile": {
-        serviceAccountName: perAgent.spec.serviceAccountName,
-      },
       "automount enabled": { automountServiceAccountToken: true },
       "token projection even without a workload mount": {
         volumes: [
@@ -683,7 +604,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
       // A real HTTP rejection is recorded before the caller's expected-status assertion.
       // Later cleanup must not erase its correlation ID or retain arbitrary response material.
       progress.stage = "deploy-request";
-      await assert.rejects(evidence.api("POST", route + "/deploy", {}, 202), {
+      await assert.rejects(evidence.api("POST", route + "/deploy", { development: true }, 202), {
         code: "ERR_ASSERTION",
       });
       assert.ok(pending);
@@ -714,9 +635,9 @@ export function registerConnectedEgressInputPreflightCases(): void {
     assert.ok(firstFailure);
     const { operationId: firstId } = firstFailure;
     assert.deepEqual(
-      history.apiOperations.find(({ operationId }) => operationId === firstId),
-      firstFailure,
-      "the first failed POST must survive the entire cleanup sequence",
+      history.apiOperations.filter(({ operationId }) => operationId === firstId),
+      [firstFailure],
+      "the first failed POST must survive cleanup exactly once",
     );
   });
 
@@ -752,7 +673,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const route = `/namespaces/ns_${randomUUID()}/agents/agt_${randomUUID()}`;
     for (fault of faults.slice(0, 2)) {
       await assert.rejects(
-        evidence.request("POST", route + "/deploy", {}),
+        evidence.request("POST", route + "/deploy", { development: true }),
         fault === "malformed" ? SyntaxError : TypeError,
       );
       await evidence.request("DELETE", route, undefined, true);
@@ -769,7 +690,10 @@ export function registerConnectedEgressInputPreflightCases(): void {
     // A second failure while saving diagnostics must not replace the original
     // decoder error or imply that the already-dispatched write can be replayed.
     fault = "malformed-with-ledger-failure";
-    await assert.rejects(evidence.request("POST", route + "/deploy", {}), SyntaxError);
+    await assert.rejects(
+      evidence.request("POST", route + "/deploy", { development: true }),
+      SyntaxError,
+    );
     const { lastApi: failedPost } = await readObservations();
     assert.equal(failedPost.method, "POST");
     assert.equal(failedPost.outcome, "unknown");
@@ -785,6 +709,13 @@ export function registerConnectedEgressInputPreflightCases(): void {
     assert.deepEqual(received, [...expectedBeforeCleanup, "DELETE"]);
     // Recovery can persist the refused cleanup attempt and the POST's response metadata.
     const recovered = await readObservations();
+    const { lastApi } = recovered;
+    assert.deepEqual(recovered.apiOperations.at(-1), lastApi);
+    assert.equal(lastApi.method, "DELETE");
+    assert.equal(lastApi.phase, "cleanup");
+    assert.equal(lastApi.outcome, "received-success-status");
+    assert.equal(lastApi.status, 204);
+    assert.equal(recovered.raw.includes(sentinel), false);
     const matches = recovered.apiOperations.filter(
       ({ operationId }) => operationId === failedPost.operationId,
     );

@@ -104,21 +104,15 @@ export async function verifyPostgresStateConformance(context: TestContext) {
     [
       {
         method: "api_key",
-        source: {
-          ...fixture.agent.harnessAuth.source,
-          namespaceId: fixture.serviceAccountNamespace.id,
-        },
+        source: { kind: "secret", namespaceId: fixture.namespace.id, id: `sec_${randomUUID()}` },
       },
       "23514",
       "agents_harness_auth_valid",
     ],
     [
-      {
-        method: "api_key",
-        source: { kind: "secret", namespaceId: fixture.namespace.id, id: `sec_${randomUUID()}` },
-      },
+      { method: "credential_source", sourceId: `cs_${randomUUID()}` },
       "23503",
-      "agents_harness_auth_secret_owner",
+      "agents_harness_auth_credential_source_owner",
     ],
     [
       {
@@ -140,10 +134,16 @@ export async function verifyPostgresStateConformance(context: TestContext) {
     ["api_key", "23514", "agents_harness_auth_valid"],
   ] as const) {
     await assert.rejects(
-      pool.query("UPDATE occ.agents SET harness_auth = $1::jsonb WHERE id = $2", [
-        JSON.stringify(binding),
-        fixture.agent.id,
-      ]),
+      pool.query(
+        "UPDATE occ.agents SET harness_auth = $1::jsonb, credential_sources = $3::jsonb WHERE id = $2",
+        [
+          JSON.stringify(binding),
+          fixture.agent.id,
+          typeof binding === "object" && "sourceId" in binding
+            ? JSON.stringify([{ sourceId: binding.sourceId }])
+            : null,
+        ],
+      ),
       (error) =>
         error instanceof DatabaseError && error.code === code && error.constraint === constraint,
     );

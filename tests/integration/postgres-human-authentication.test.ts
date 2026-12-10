@@ -113,12 +113,17 @@ test(
     // The external provider instance this suite attaches is the configured one.
     const configured = { externalProviderIds: [providerId] };
     const persistence = new PostgresHumanAuthentication(state, installationId, issuer, configured);
-    const peer = new PostgresHumanAuthentication(
-      new PostgresPlatformState(pool),
-      installationId,
-      issuer,
-      configured,
-    );
+    const peerState = new PostgresPlatformState(pool);
+    const peer = new PostgresHumanAuthentication(peerState, installationId, issuer, configured);
+    const listAudit = async () => {
+      await waitUntil(
+        "human authentication audit delivery drained",
+        () =>
+          state.auditDelivery.health().queuedEvents === 0 &&
+          peerState.auditDelivery.health().queuedEvents === 0,
+      );
+      return state.transact((unit) => unit.audit.list());
+    };
     const subject = "immutable-subject";
     const legacySession = sessionRecord(person.id);
     await pool.query(
@@ -270,7 +275,7 @@ test(
           ).rows[0]?.count,
           3,
         );
-        const activation = (await state.transact((unit) => unit.audit.list())).find(
+        const activation = (await listAudit()).find(
           (event) => event.action === "authentication.recovery.activate",
         );
         assert.ok(activation?.details);
@@ -390,7 +395,7 @@ test(
       async () => {
         const { actor: admin } = signedInAdmin();
         const before = await persistence.readAccount(person.id, admin);
-        const auditsBefore = await state.transact((unit) => unit.audit.list());
+        const auditsBefore = await listAudit();
         const writer = await pool.connect();
         try {
           await writer.query("BEGIN");
@@ -415,7 +420,7 @@ test(
           writer.release();
         }
         assert.deepEqual(await persistence.readAccount(person.id, admin), before);
-        assert.deepEqual(await state.transact((unit) => unit.audit.list()), auditsBefore);
+        assert.deepEqual(await listAudit(), auditsBefore);
         // The failed attempt leaves neither a version change nor a retained lock.
         await persistence.changeAccount(person.id, "revoke", admin, before.version);
         assert.equal((await persistence.readAccount(person.id, admin)).version, before.version + 1);
@@ -433,7 +438,7 @@ test(
         sessionId: session.id,
       });
       const before = await persistence.readAccount(person.id, admin);
-      const auditsBefore = await state.transact((unit) => unit.audit.list());
+      const auditsBefore = await listAudit();
       // Seed an otherwise current session near its real deadline. No clock or
       // authorization result is replaced; the database clock advances normally.
       const {
@@ -485,7 +490,7 @@ test(
         },
       );
       assert.deepEqual(await persistence.readAccount(person.id, admin), before);
-      assert.deepEqual(await state.transact((unit) => unit.audit.list()), auditsBefore);
+      assert.deepEqual(await listAudit(), auditsBefore);
     });
 
     await context.test(
@@ -1245,7 +1250,7 @@ test(
     }
 
     await context.test(
-      "administrative audit failure rolls back and unknown commit requires a separately guarded read",
+      "revocation survives audit failure and an unknown commit requires a separately guarded read",
       async () => {
         const { actor: admin } = signedInAdmin();
         const target = await persistence.readAccount(person.id, admin);
@@ -1256,16 +1261,22 @@ test(
           }
           return client.query(sql, parameters);
         });
+        const rejectState = new PostgresPlatformState(rejectAuditPool, {
+          auditDelivery: { maxAttempts: 1 },
+        });
         const rejecting = new PostgresHumanAuthentication(
-          new PostgresPlatformState(rejectAuditPool),
+          rejectState,
           installationId,
           issuer,
           configured,
         );
-        await assert.rejects(rejecting.changeAccount(person.id, "revoke", admin, target.version), {
-          name: "ScopeViolationError",
-        });
-        assert.deepEqual(await peer.readAccount(person.id, admin), target);
+        await rejecting.changeAccount(person.id, "revoke", admin, target.version);
+        const current = await peer.readAccount(person.id, admin);
+        assert.equal(current.version, target.version + 1);
+        await waitUntil(
+          "rejected revocation audit",
+          () => rejectState.auditDelivery.health().state === "gap",
+        );
         let commits = 0;
         const lostAckPool = transportPool(pool, async (client, sql, parameters) => {
           const result = await client.query(sql, parameters);
@@ -1281,13 +1292,13 @@ test(
           issuer,
           configured,
         );
-        await assert.rejects(uncertain.changeAccount(person.id, "revoke", admin, target.version), {
+        await assert.rejects(uncertain.changeAccount(person.id, "revoke", admin, current.version), {
           name: "PostgresCommitOutcomeUnknownError",
         });
         assert.equal(commits, 1, "an uncertain mutation is never replayed");
         // This is current state, not a receipt attributing the effect to a request.
-        assert.equal((await peer.readAccount(person.id, admin)).version, target.version + 1);
-        await assert.rejects(peer.changeAccount(person.id, "revoke", admin, target.version), {
+        assert.equal((await peer.readAccount(person.id, admin)).version, current.version + 1);
+        await assert.rejects(peer.changeAccount(person.id, "revoke", admin, current.version), {
           name: "ResourceStateConflictError",
         });
       },
@@ -1323,7 +1334,7 @@ test(
           { name: "ResourceStateConflictError", message: /account is disabled/ },
         );
         assert.deepEqual(await persistence.readAccount(person.id, admin), disabledTarget);
-        const audits = await state.transact((unit) => unit.audit.list());
+        const audits = await listAudit();
         assert.ok(
           audits.some(
             (event) =>
@@ -1557,7 +1568,7 @@ test(
           persistence.activateRecovery(recoveryUserId, recoveryPrincipalId),
           /designation cannot be changed/,
         );
-        const audits = await state.transact((unit) => unit.audit.list());
+        const audits = await listAudit();
         const audit = audits.find((event) => event.action === "authentication.recovery.replace");
         assert.ok(audit);
         assert.equal(audit.actorId, recoveryPrincipalId);
@@ -1652,7 +1663,7 @@ test(
         assert.equal((await peer.currentSession(externalSession.token))?.user.id, person.id);
 
         const endings = async () =>
-          (await state.transact((unit) => unit.audit.list())).filter((event) => {
+          (await listAudit()).filter((event) => {
             if (event.action !== "authentication.session.end") {
               return false;
             }
@@ -1738,7 +1749,7 @@ test(
           /no longer current/,
         );
         assert.ok(await persistence.snapshotPassword(person.email));
-        const audits = await state.transact((unit) => unit.audit.list());
+        const audits = await listAudit();
         assert.ok(
           audits.some((event) => {
             if (event.action !== "authentication.method.detach") {

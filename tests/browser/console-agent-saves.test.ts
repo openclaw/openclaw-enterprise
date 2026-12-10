@@ -24,7 +24,7 @@ import type {
 } from "../../packages/contracts/src/api/resources.ts";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { responseTo } from "./console-action-helpers.ts";
 import {
@@ -43,22 +43,14 @@ import {
   pathRequests,
   recordFocusTrail,
   recordLayoutShifts,
-  selectSecret,
   setSlackSelection,
   stopFocusTrail,
   takeLayoutShifts,
   waitForEnabled,
   waitForFocusFrames,
   waitForInputValue,
-  waitForShownInputValue,
-  secretOptionLabel,
 } from "./console-agents-browser-helpers.ts";
-import {
-  settledFetches,
-  trackSettledFetches,
-  waitForIdleFetches,
-  waitForSettledFetches,
-} from "./console-fetch-accounting.ts";
+import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { createRepositoryLaunchFixture } from "./console-agents-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
@@ -98,8 +90,8 @@ const pageReloadReads = (requests: Requests) =>
     .map((request) => request.path)
     .filter((path) => /\/api\/auth\/session|\/revisions|\/permissions|\/deployments/.test(path))
     // The permission answers are read again by an in-place refresh too: the draft's Deploy gate
-    // follows the Secret operate answer (finding 2546).
-    .filter((path) => !/\/agents\/[^/]+\/permissions(\/secrets)?$/.test(path));
+    // follows the Source operate answer (finding 2546).
+    .filter((path) => !/\/agents\/[^/]+\/permissions$/.test(path));
 
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
@@ -329,9 +321,9 @@ test("collaboration and safety toggles stage their settings in the Configuration
   assert.equal(await source("collaborative-steering").textContent(), "Default: on. ");
 });
 
-// Configuration save refuses an enabled channel's token reference without a Secret binding
+// Configuration save refuses an enabled channel's token reference without a credential binding
 // (finding 2319). The Slack drawer names the missing token under its picker and sends nothing; the
-// JSON editor, which cannot bind Secrets, shows the API's refusal, naming the setting and the
+// JSON editor, which cannot bind credentials, shows the API's refusal, naming the setting and the
 // binding, under the Configuration JSON.
 test("an unbound Slack token is refused at save, under its picker and under the Configuration JSON", async (t) => {
   // The bundled Kubernetes Compute's implementation, under which OCC applies the rule.
@@ -547,6 +539,7 @@ const inPlaceCases: {
           response.request().method() === "POST" &&
           response.url().endsWith(`/namespaces/${c.namespace.id}/agents/${c.agent.id}/deploy`),
       );
+      await page.getByLabel("Development mode").check();
       await page.getByRole("button", { name: "Deploy new version" }).click();
       assert.equal((await deploying).status(), 202);
     },
@@ -660,21 +653,35 @@ for (const c of inPlaceCases) {
 // the saved Agent, and a second save checks against that saved state instead of the page's
 // first read. Reload authentication source keeps focus too (finding 1446).
 test("saving and reloading the authentication source update the Agent page in place", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Authentication in place");
-  const first = await fixture.createSecret(namespace.id, "First harness Secret", "hidden-first");
-  const second = await fixture.createSecret(namespace.id, "Second harness Secret", "hidden-second");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Authentication in place", {
+    dedicatedModelDelivery: () => "direct",
+  });
+  const first = await fixture.createStaticSource(
+    namespace.id,
+    "First model credential",
+    "synthetic-first",
+  );
+  const second = await fixture.createStaticSource(
+    namespace.id,
+    "Second model credential",
+    "synthetic-second",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Authentication In Place",
     nativeValues("auth", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: first.ref }, executionMode: "dedicated" },
+    {
+      harnessAuth: { method: "credential_source", sourceId: first.id },
+      credentialSources: [{ sourceId: first.id }],
+      executionMode: "dedicated",
+    },
   );
   const page = await openTab(t, fixture, namespace, agent, "credentials", {
     viewport: { width: 390, height: 844 },
   });
   await page.getByRole("heading", { name: "Authentication In Place" }).waitFor();
-  const secretField = page.getByLabel("API key Secret");
-  await waitForInputValue(secretField, secretOptionLabel(first));
+  const sourceField = page.getByLabel("Model credential", { exact: true });
+  await waitForInputValue(sourceField, first.id);
   // The card starts at its padding, and Save and Reload keep the shared action gap instead of
   // touching (finding 2386).
   assert.deepEqual(
@@ -704,17 +711,17 @@ test("saving and reloading the authentication source update the Agent page in pl
     (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).data
       .harnessAuth;
 
-  for (const secret of [second, first]) {
-    await selectSecret(page, "API key Secret", secret);
+  for (const source of [second, first]) {
+    await sourceField.selectOption(source.id);
     await saveAuthentication.scrollIntoViewIfNeeded();
     assert.ok((await scrollY(page)) > 0, "the Save button sits below the first screen");
     await saveAuthentication.click();
     await page.getByRole("status").filter({ hasText: "Authentication source saved." }).waitFor();
-    await waitForInputValue(secretField, secretOptionLabel(secret));
+    await waitForInputValue(sourceField, source.id);
     assert.deepEqual(await kept(), { marker: "kept", reloadedText: [] });
     assert.equal(await focusedText(page), "Save authentication source");
     assert.equal(await focusedDescription(page), "Authentication source saved.");
-    // The staged Secret hint can disappear after save. Keep the action in view as the card shrinks.
+    // Keep the action in view as the authentication card rebuilds after save.
     assert.ok(
       await saveAuthentication.evaluate((button) => {
         const { top, height } = button.getBoundingClientRect();
@@ -723,13 +730,13 @@ test("saving and reloading the authentication source update the Agent page in pl
       }),
       "the Save button stays in the viewport after the authentication source is saved",
     );
-    assert.deepEqual(await savedAgent(), { method: "api_key", source: secret.ref });
+    assert.deepEqual(await savedAgent(), { method: "credential_source", sourceId: source.id });
   }
 
   const reload = page.getByRole("button", { name: "Reload authentication source" });
-  await selectSecret(page, "API key Secret", second);
+  await sourceField.selectOption(second.id);
   await reload.click();
-  await waitForInputValue(secretField, secretOptionLabel(first));
+  await waitForInputValue(sourceField, first.id);
   assert.deepEqual(await kept(), { marker: "kept", reloadedText: [] });
   assert.equal(await focusedText(page), "Reload authentication source");
 
@@ -743,7 +750,7 @@ test("saving and reloading the authentication source update the Agent page in pl
   read.release();
   await page.unroute(agentPath);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  await waitForInputValue(secretField, secretOptionLabel(first));
+  await waitForInputValue(sourceField, first.id);
   await saveAuthentication.waitFor();
   await waitForEnabled(saveAuthentication);
   await waitForEnabled(reload);
@@ -753,16 +760,24 @@ test("saving and reloading the authentication source update the Agent page in pl
 // repository access nested the picker's card inside the tab's card (finding 2402).
 test("the Credentials and Repositories tabs are one card each with a heading gap", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "One card");
-  const first = await fixture.createSecret(namespace.id, "First harness Secret", "hidden-first");
+  const first = await fixture.createStaticSource(
+    namespace.id,
+    "First model credential",
+    "synthetic-first",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "One Card",
     nativeValues("card", { harnessId: "codex" }),
-    { harnessAuth: { method: "api_key", source: first.ref }, executionMode: "dedicated" },
+    {
+      harnessAuth: { method: "credential_source", sourceId: first.id },
+      credentialSources: [{ sourceId: first.id }],
+      executionMode: "dedicated",
+    },
   );
   const page = await openTab(t, fixture, namespace, agent, "credentials");
-  const secretField = page.getByLabel("API key Secret");
-  await waitForShownInputValue(secretField, secretOptionLabel(first));
+  const sourceField = page.getByLabel("Model credential", { exact: true });
+  await waitForInputValue(sourceField, first.id);
   const gap = await page
     .locator("fieldset.harness-auth-fields")
     .evaluate(
@@ -1304,8 +1319,8 @@ test("a Channels conflict offers Reload draft, which recovers in place", async (
 });
 
 // A Channels conflict closed the editor and dropped its edits with no warning: DM policy,
-// allowlists and a Secret chosen there (finding 1504). The conflict now names the chosen
-// Secret, and Reload draft reopens only the reader's edits over the reread settings, so the
+// allowlists and a Source chosen there (finding 1504). The conflict now names the chosen
+// Source, and Reload draft reopens only the reader's edits over the reread settings, so the
 // other browser's changes are kept too.
 test("a Channels conflict keeps the editor's edits for Reload draft", async (t) => {
   const context = await slackAgent(t, "Channels Carry");
@@ -1323,7 +1338,7 @@ test("a Channels conflict keeps the editor's edits for Reload draft", async (t) 
     "UCARRY123",
   );
   await dialog.getByLabel("Slack bot token", { exact: true }).selectOption(carriedBot.id);
-  // Another browser turns off mentions and swaps the app token Secret.
+  // Another browser turns off mentions and swaps the app token Source.
   await rebindElsewhere(context, "SLACK_APP_TOKEN", otherApp, (values) => ({
     ...values,
     channels: { slack: { ...values.channels.slack, requireMention: false } },
@@ -1353,9 +1368,9 @@ test("a Channels conflict keeps the editor's edits for Reload draft", async (t) 
   assert.deepEqual(saved.secretBindings.SLACK_BOT_TOKEN, envBinding(carriedBot));
 });
 
-// A Secret picked and then picked back is no edit: carrying it would put the old binding back
+// A Source picked and then picked back is no edit: carrying it would put the old binding back
 // over another browser's change.
-test("a Channels conflict does not carry a Secret picked back to the saved one", async (t) => {
+test("a Channels conflict does not carry a Source picked back to the saved one", async (t) => {
   const context = await slackAgent(t, "Channels Pick Back");
   const { fixture, namespace, agent } = context;
   const original = (await fixture.request("GET", configurationPath(context))).data.secretBindings
@@ -1706,7 +1721,7 @@ for (const [c, generic] of configurationSaveCases.flatMap((c) => [
     }
     assert.equal(await page.getByText(RESOURCE_CONFLICT).count(), 0);
     if (c.tab === "credentials") {
-      // The refused write did not bind these Secrets. Keep both choices in the rebuilt form.
+      // The refused write did not bind these Sources. Keep both choices in the rebuilt form.
       await waitForInputValue(page.getByLabel("Slack app token"), context.secondApp.id);
       await waitForInputValue(page.getByLabel("Slack bot token"), context.secondBot.id);
       assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
@@ -1725,11 +1740,11 @@ for (const [c, generic] of configurationSaveCases.flatMap((c) => [
 
 // Deploy delivers saved bindings, so an unsaved Source choice blocks it until saved or discarded (finding 1640).
 test("an unsaved channel Source choice blocks Deploy new version until it is saved", async (t) => {
-  const context = await slackAgent(t, "Unsaved Secrets");
+  const context = await slackAgent(t, "Unsaved Sources");
   const { fixture, namespace, agent, bot } = context;
   const secondBot = (await context.enroll("Second bot token")).source;
   const page = await openTab(t, fixture, namespace, agent, "credentials");
-  await page.getByRole("heading", { name: "Unsaved Secrets" }).waitFor();
+  await page.getByRole("heading", { name: "Unsaved Sources" }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await page.getByRole("button", { name: "Deploy new version", disabled: false }).waitFor();
   await page.getByLabel("Slack bot token", { exact: true }).selectOption(secondBot.id);
@@ -1900,8 +1915,8 @@ test("a Configuration conflict merges the JSON edits over the reread document", 
   );
 });
 
-// Picks a second bot token Secret on the Credentials tab, lets another browser save first, and
-// saves into the conflict. By default the other browser binds a new app token Secret.
+// Picks a second bot token Source on the Credentials tab, lets another browser save first, and
+// saves into the conflict. By default the other browser binds a new app token Source.
 // `agentRead` may answer the page's Agent reads, and returns true when it did.
 async function channelCredentialsConflict(
   t: TestContext,
@@ -1947,7 +1962,7 @@ async function channelCredentialsConflict(
 // (finding 1512), applying them over the reread bindings so another
 // browser's change to the other token stays.
 test("a channel credentials conflict carries the chosen Source over the reread bindings", async (t) => {
-  const { context, page } = await channelCredentialsConflict(t, "Carried Secrets");
+  const { context, page } = await channelCredentialsConflict(t, "Carried Sources");
   const { fixture, secondBot, otherApp } = context;
   assert.ok(otherApp);
   // The choice stays visible while the panel waits for Reload draft.
@@ -1997,7 +2012,7 @@ test("Reload draft does not reapply Slack Source choices after another actor dis
 test("carried channel Source choices survive the page load after a failed reread", async (t) => {
   let failAgentRead = false;
   let failedReads = 0;
-  const { context, page } = await channelCredentialsConflict(t, "Reloaded Secrets", {
+  const { context, page } = await channelCredentialsConflict(t, "Reloaded Sources", {
     async agentRead(route) {
       if (!failAgentRead) {
         return false;
@@ -2030,190 +2045,6 @@ test("carried channel Source choices survive the page load after a failed reread
   const saved = (await fixture.request("GET", configurationPath(context))).data;
   assert.deepEqual(saved.secretBindings.SLACK_BOT_TOKEN, envBinding(secondBot));
   assert.deepEqual(saved.secretBindings.SLACK_APP_TOKEN, envBinding(otherApp));
-});
-
-// Hold the real save's answer and the metadata reread separately so readers can reach the
-// Summary link while saving and move again before the reread completes.
-async function holdSummaryModelKeySave(
-  t: TestContext,
-  {
-    viewport,
-    metadataUnavailable = false,
-  }: { viewport?: Viewport; metadataUnavailable?: boolean } = {},
-) {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Summary Name");
-  const model = await fixture.createSecret(namespace.id, "Summary model key", "hidden-model");
-  const agent = await fixture.createAgent(namespace.id, "Summary Name", nativeValues("before"), {
-    harnessAuth: { method: "api_key", source: model.ref },
-  });
-  const page = await openTab(t, fixture, namespace, agent, "configuration", {
-    viewport,
-    beforeLogin: trackSettledFetches,
-  });
-  await page.getByRole("heading", { name: "Summary Name" }).waitFor();
-  const link = page.getByRole("link", { name: "Summary model key", exact: true });
-  await link.waitFor();
-  const href = await link.getAttribute("href");
-  assert.ok(href);
-  const linkIsFocused = () => link.evaluate((node) => node === globalThis.document.activeElement);
-  const metadataLoading = await page.evaluateHandle(() => {
-    const seen: string[] = [];
-    new globalThis.MutationObserver(() => {
-      for (const node of globalThis.document.querySelectorAll(".secret-reference")) {
-        if (node.textContent.includes("Loading metadata")) {
-          seen.push(node.textContent);
-        }
-      }
-    }).observe(globalThis.document.body, { childList: true, subtree: true, characterData: true });
-    return seen;
-  });
-  await page.getByRole("button", { name: "Edit Configuration" }).click();
-  await openAdvancedSettings(page);
-  await page.getByLabel("Configuration JSON").fill(JSON.stringify(nativeValues("after"), null, 2));
-
-  const patch = await holdRequests(t, page, `**${configurationPath({ namespace, agent })}`, {
-    once: true,
-    method: "PATCH",
-    afterServer: true,
-  });
-  const secretPath = `/namespaces/${namespace.id}/secrets/${model.id}`;
-  const metadata = await holdRequests(t, page, `**${secretPath}`, {
-    once: true,
-    method: "GET",
-    fulfill: metadataUnavailable ? proxyErrorResponse(503) : null,
-  });
-  await page.getByRole("button", { name: "Save Configuration" }).focus();
-  await page.keyboard.press("Enter");
-  assert.equal((await patch.requested)?.status(), 200);
-  assert.equal(await focusedText(page), "Checking Configuration…");
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Shift+Tab");
-  assert.equal(await linkIsFocused(), true, "the model key link is reachable while saving");
-
-  return {
-    page,
-    origin: fixture.origin,
-    link,
-    href,
-    linkIsFocused,
-    model,
-    agent,
-    async refresh() {
-      patch.release();
-      await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
-      await metadata.requested;
-      assert.equal(await link.isVisible(), true);
-      assert.equal(await link.getAttribute("href"), href);
-      assert.deepEqual(await metadataLoading.jsonValue(), []);
-      assert.equal(
-        await linkIsFocused(),
-        true,
-        "the rebuilt Summary keeps focus on the model key link",
-      );
-    },
-    async finishReread() {
-      const priorReads = await settledFetches(page, secretPath);
-      const response = responseTo(page, "GET", fixture.origin + secretPath);
-      metadata.release();
-      assert.equal((await response).status(), metadataUnavailable ? 503 : 200);
-      await waitForSettledFetches(page, secretPath, priorReads + 1);
-    },
-  };
-}
-
-// The cached name avoids "Loading metadata…" moving the cards below during a save
-// (CLS 0.073, finding 1482). The reader can still follow the link after the reread.
-test("a Configuration save keeps the focused Summary model key link through the Secret reread", async (t) => {
-  const { page, link, href, linkIsFocused, model, agent, refresh, finishReread } =
-    await holdSummaryModelKeySave(t);
-  await refresh();
-  await finishReread();
-  assert.equal(await link.getAttribute("href"), href);
-  assert.equal(
-    await linkIsFocused(),
-    true,
-    "the metadata response leaves the model key link focused",
-  );
-
-  const opened = page.context().waitForEvent("page");
-  await page.keyboard.press("Enter");
-  const metadataPage = await opened;
-  await metadataPage
-    .getByRole("dialog", { name: model.name, exact: true })
-    .getByRole("link", { name: agent.name, exact: true })
-    .waitFor();
-  await metadataPage.close();
-});
-
-test("a Configuration save keeps the reader below the focused Summary model key after scrolling away", async (t) => {
-  const viewport = { width: 1280, height: 360 };
-  const { page, link, linkIsFocused, refresh, finishReread } = await holdSummaryModelKeySave(t, {
-    viewport,
-  });
-  const keyIsAboveViewport = () => link.evaluate((node) => node.getBoundingClientRect().bottom < 0);
-  // Wheel over the page margin to read the lower cards while the key still holds keyboard focus.
-  await page.mouse.move(viewport.width - 10, viewport.height - 40);
-  const pageHeight = await page.evaluate(() => globalThis.document.documentElement.scrollHeight);
-  await page.mouse.wheel(0, pageHeight);
-  await page.waitForFunction(() => {
-    const root = globalThis.document.scrollingElement;
-    return root !== null && root.scrollHeight - root.scrollTop - root.clientHeight <= 1;
-  });
-  assert.equal(await keyIsAboveViewport(), true, "the wheel moved the key above the viewport");
-  assert.equal(await linkIsFocused(), true);
-
-  await refresh();
-  await finishReread();
-  assert.equal(await linkIsFocused(), true);
-  assert.equal(
-    await keyIsAboveViewport(),
-    true,
-    "restoring focus keeps the key above the viewport",
-  );
-});
-
-test("a failed Summary model key reread focuses its unavailable status without offering an action", async (t) => {
-  const { page, origin, link, refresh, finishReread } = await holdSummaryModelKeySave(t, {
-    metadataUnavailable: true,
-  });
-  await refresh();
-  await finishReread();
-  const status = page.getByRole("status").filter({ hasText: "Metadata unavailable" });
-  await status.waitFor();
-  assert.equal(await link.count(), 0, "the failed reread removes the cached link");
-  assert.equal(
-    await status.evaluate((node) => node === globalThis.document.activeElement),
-    true,
-    "the reader stays on the model key status when its focused link disappears",
-  );
-
-  const requests = apiRequests(page, origin);
-  const url = page.url();
-  const pageCount = page.context().pages().length;
-  await page.keyboard.press("Enter");
-  assert.equal(await status.evaluate((node) => node === globalThis.document.activeElement), true);
-  assert.equal(page.url(), url);
-  assert.equal(page.context().pages().length, pageCount, "Enter does not open Secret metadata");
-  assert.deepEqual(nonAuthWriteRequests(requests), [], "Enter does not send another save");
-});
-
-test("a failed Summary model key reread leaves focus where the reader moved it", async (t) => {
-  const { page, link, linkIsFocused, refresh, finishReread } = await holdSummaryModelKeySave(t, {
-    metadataUnavailable: true,
-  });
-  await refresh();
-  await page.keyboard.press("Tab");
-  const elsewhere = await page.locator(":focus:not(body)").elementHandle();
-  assert.equal(await linkIsFocused(), false, "Tab moves focus to another control");
-
-  await finishReread();
-  await page.getByRole("status").filter({ hasText: "Metadata unavailable" }).waitFor();
-  assert.equal(await link.count(), 0);
-  assert.equal(
-    await elsewhere.evaluate((node) => node === globalThis.document.activeElement),
-    true,
-    "the asynchronous status leaves the reader's new focus alone",
-  );
 });
 
 // A channel save's own state clears before the saved draft refreshes, so only the refresh keeps

@@ -15,6 +15,7 @@ import { generateInstallationCheck } from "../../deploy/helm/src/generate-instal
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   acceptedStartupCase,
+  argoReconciliationCase,
   gatewayRoutingCase,
   leftoverBrokerPeerCase,
   malformedComputeCase,
@@ -32,6 +33,12 @@ const checkScript = await readFile(
   "utf8",
 );
 const tooling = await chartTooling();
+test(
+  "Argo sync retains bootstrap evidence and verifies the incumbent before rollout",
+  tooling,
+  argoReconciliationCase,
+);
+
 const repositoryCredentialValues = {
   "repositoryCredentials.enabled": "true",
   "repositoryCredentials.authority": "prepared-git",
@@ -230,14 +237,22 @@ test(
       const role = objects.find(
         (o) => o.kind === "ClusterRole" && o.metadata.name === "oce-openclaw-tenant-worker",
       );
-      assert.equal(
-        role.rules.some(
-          (r) =>
-            r.apiGroups.includes("apps") &&
-            r.resources.includes("replicasets") &&
-            r.verbs.includes("get"),
-        ),
-        replicaSet,
+      const replicaSetRules = role.rules.filter(
+        (r) => r.apiGroups.includes("apps") && r.resources.includes("replicasets"),
+      );
+      assert.deepEqual(
+        replicaSetRules,
+        replicaSet ? [{ apiGroups: ["apps"], resources: ["replicasets"], verbs: ["get"] }] : [],
+      );
+      assert.deepEqual(
+        role.rules.filter((r) => r.resources.includes("secrets")),
+        [
+          {
+            apiGroups: [""],
+            resources: ["secrets"],
+            verbs: ["get", "create", "update", "patch", "delete"],
+          },
+        ],
       );
       const policy = objects.find(
         (o) =>
@@ -250,6 +265,14 @@ test(
         ) ?? false,
         egress,
       );
+      if (egress) {
+        assert.deepEqual(policy.metadata.labels, {
+          "app.kubernetes.io/name": "openclaw-enterprise",
+          "app.kubernetes.io/instance": "oce",
+          "app.kubernetes.io/component": "gateway-routing",
+          "app.kubernetes.io/managed-by": "Helm",
+        });
+      }
       const { hook } = await render(values, isUpgrade);
       const [check] = hook.initContainers;
       assert.deepEqual(check.args, ["--input-type=module", "-e", checkScript]);
@@ -281,6 +304,30 @@ test(
         );
       }
     }
+    // Combining Strands Box worker readiness with channel egress emits a single
+    // deduplicated apps/replicasets rule instead of overlapping [get] and [get, list] entries.
+    const combinedObjects = await parseProductionChart(
+      (
+        await renderProductionChart(
+          {
+            ...gatewayValues,
+            "strandsBox.workerReadiness": true,
+            "channelEgress.enabled": true,
+            "channelEgress.excludedCidrs[0]": "10.0.0.0/8",
+          },
+          { isUpgrade: true },
+        )
+      ).stdout,
+    );
+    const combinedRole = combinedObjects.find(
+      (o) => o.kind === "ClusterRole" && o.metadata.name === "oce-openclaw-tenant-worker",
+    );
+    assert.deepEqual(
+      combinedRole.rules.filter(
+        (r) => r.apiGroups.includes("apps") && r.resources.includes("replicasets"),
+      ),
+      [{ apiGroups: ["apps"], resources: ["replicasets"], verbs: ["get", "list"] }],
+    );
   },
 );
 

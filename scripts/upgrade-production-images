@@ -678,10 +678,10 @@ require_mutable_installation_secret() {
 }
 
 check_installation_update_access() {
-  local decision
+  local decision next_step=$1
   if decision=$(named_access_review update "" secrets "$installation_secret" 15); then
     [[ "$decision" == true ]] ||
-      die "Kubernetes denied update on Installation Secret $namespace/$installation_secret. Obtain update access before upgrading."
+      die "Kubernetes denied update on Installation Secret $namespace/$installation_secret. $next_step"
   else
     warn "Could not verify update access to the Installation Secret. The upgrade requires update permission on that Secret."
   fi
@@ -1325,7 +1325,7 @@ if ((resume)); then
   [[ "$parameters" == "$original_parameters" ]] || die "resume evidence directory, inputs, kubeconfig, CA, scripts, image rule, chart, or flow changed; use the original evidence directory and investigate before continuing."
   [[ ! -e "$evidence_dir/completed" && ! -L "$evidence_dir/completed" ]] ||
     die "a completion marker exists; this upgrade cannot be resumed. Preserve its evidence and investigate if completion was unexpected."
-  [[ -f "$evidence_dir/prepared" ]] || die "evidence is not a prepared deployment. Inspect it and any remaining temporary preflight resources, then start with a new evidence directory."
+  [[ -f "$evidence_dir/prepared" ]] || die "evidence is not a prepared deployment. The prepared marker is unavailable. Earlier operations may have taken effect. Preserve the evidence and sibling journals. Reconcile preflight resources and prior operations, including Agent deployments. Do not retry while any outcome is unknown."
   migration_status_args=()
   if ((migration_apply_only)); then
     migration_status_args=(--require-protected-parent)
@@ -1484,8 +1484,10 @@ PYTHON
 }
 
 acknowledge_preflight_check() {
-  acknowledge_preflight "$@" ||
-    die "preflight create acknowledged, but local identity evidence could not be confirmed; no OCC writer was stopped."
+  acknowledge_preflight "$@" && return 0
+  local observation="preflight create acknowledged"
+  [[ "$1" != *-pod ]] || observation="preflight child Pod observed"
+  die "$observation, but local identity evidence could not be confirmed (preflight-$1-identity.json). This check did not stop any OCC writers. Verify the API and Worker state and keep previously stopped writers offline. Preserve the original evidence directory and any sibling journals. Confirm cleanup of temporary preflight resources before continuing."
 }
 source scripts/lib/upgrade-preflight-cleanup.sh
 if ((migration_apply_only == 0)); then
@@ -1681,7 +1683,7 @@ run_preflight_jobs() {
             grep -qx agent-draft-check-unavailable "$evidence_dir/preflight-api.log"; then
             warn "the selected controller image cannot check Agent drafts before the upgrade; OCC checks each draft when the upgrade deploys it."
           elif [[ -z "$message" && "$component" == api && -n "$drafts" ]] &&
-            ! grep -qx agent-drafts-accepted "$evidence_dir/preflight-api.log"; then
+            ! grep -Eq '^(agent-drafts-accepted|agent-configuration-omitted)$' "$evidence_dir/preflight-api.log"; then
             message="the api startup preflight succeeded without checking the Agent drafts; no ${writer_qualifier}OCC writer was stopped."
           fi
           if [[ -z "$message" && "$component" == worker && -n "${channel_targets:-}" ]] &&
@@ -1715,6 +1717,8 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
+              elif . == [["migration.failed", "MIGRATION_NAMESPACE_SECRETS_REMAIN"]] then "namespace-secrets"
+              elif . == [["migration.failed", "MIGRATION_LEGACY_HARNESS_BINDINGS"]] then "harness-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_CONFIGURATION_BINDINGS"]] then "configuration-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"]] then "legacy-proxy"
@@ -1728,7 +1732,11 @@ run_preflight_jobs() {
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
             migration_failure=''
           fi
-          if [[ "$migration_failure" == configuration-bindings ]]; then
+          if [[ "$migration_failure" == namespace-secrets ]]; then
+            message="Namespace Secrets block the upgrade (MIGRATION_NAMESPACE_SECRETS_REMAIN). No ${writer_qualifier}Agent or OCC writer was stopped. Remove references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == harness-bindings ]]; then
+            message="Old Harness bindings block the upgrade (MIGRATION_LEGACY_HARNESS_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. On the installed release, remove Namespace Secret references from Agent drafts and Presets and settle pending provisioning. Back up affected workspaces before deleting Agents with old revisions. Deleting an Agent permanently removes its workspace and version history. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == configuration-bindings ]]; then
             message="Old Configuration bindings block the upgrade (MIGRATION_LEGACY_CONFIGURATION_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. Back up any data you need. Delete an Agent only if a retained revision contains an old binding. Deletion permanently removes its workspace and version history. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == channel-proxy ]]; then
             message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."
@@ -1750,6 +1758,9 @@ run_preflight_jobs() {
             fi
           elif [[ "$component" == migration ]]; then
             message="the selected controller image could not confirm database migration compatibility. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No additional OCC writer was stopped; reconcile the database history, migrator access, or database connectivity before retrying."
+          elif [[ "$component" == api && "$preflight_action" == job && "$logs_status" == 0 ]] &&
+            grep -Fxq 'API sign-in check failed.' "$evidence_dir/preflight-api.log"; then
+            message="API sign-in check failed. No OCC writer was stopped. Check the selected controller image, chart authentication settings and referenced Secrets privately. See docs/guides/deploy/upgrade-checklist.md. Confirm cleanup before repeating preflight with a new evidence directory."
           elif [[ -n "$draft_refusals" ]]; then
             message="the selected controller image refuses to deploy $(grep -c '^Agent draft refused: ' "$evidence_dir/preflight-api.log") recorded Agent draft(s):
 $draft_refusals
@@ -1764,16 +1775,24 @@ No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Cor
           elif [[ -n "$name_refusal" ]]; then
             message="the $component startup preflight stopped: $name_refusal (INSTALLATION_NAME_INVALID) No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Rename the Installation as in docs/guides/deploy/production-upgrade-recovery.md#correct-an-invalid-installation-name, then start again with a new evidence directory."
           elif [[ -n "$refusal" ]]; then
-            message="the $component startup preflight stopped: $refusal No ${writer_qualifier}OCC writer was stopped; the old release keeps serving."
-            if [[ "$refusal" == *split-layout* ]]; then
-              message+=" See docs/reference/drivers/kubernetes-compute.md#existing-split-layout-installations."
-            elif [[ "$refusal" == *"openclaw-execution chart"* ]]; then
-              message+=" Upgrade the execution release as in docs/testing/kubernetes.md#upgrade-the-execution-chart, then start again with a new evidence directory."
-            elif [[ "$refusal" == *"execution cluster tenant grant review failed"* ]]; then
-              message+=" The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there; fix that access and start again with a new evidence directory."
-            else
-              message+=" The Pod uses the installed release's service account and RBAC and only the chart's dependency egress (preflight-networkpolicy.json); fix its Kubernetes API access and start again with a new evidence directory."
-            fi
+            message="the $component startup preflight stopped: $refusal No ${writer_qualifier}OCC writer was stopped."
+            # A webhook error can mention a chart or storage layout without
+            # establishing that the release needs either change.
+            case "$refusal" in
+              "Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade."*)
+                message+=" See docs/reference/drivers/kubernetes-compute.md#existing-split-layout-installations."
+                ;;
+              "Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant $component grant in Namespace "*" lacks "*"Upgrade the openclaw-execution chart before this release."*)
+                message+=" Upgrade the execution release as in docs/testing/kubernetes.md#upgrade-the-execution-chart."
+                ;;
+              "Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed:"*)
+                message+=" Check why the execution cluster could not evaluate the review. The preflight kubeconfig must allow listing Namespaces and creating SelfSubjectAccessReviews."
+                ;;
+              *)
+                message+=" Inspect preflight-$component.log, preflight-$component-status.json, preflight-$component-job.json and preflight-networkpolicy.json before changing access."
+                ;;
+            esac
+            message+=" Resolve the cause and confirm cleanup before repeating preflight with a new evidence directory."
           else
             message=$(tail -n 3 "$evidence_dir/preflight-$component.log" | tr '\n' ' ' | cut -c 1-600)
             [[ -n "${message// /}" ]] || message="no output (see preflight-$component-status.json). "
@@ -1844,7 +1863,7 @@ preflight_startup() {
   ((resume == 0)) || writer_qualifier='additional '
   [[ "$evidence_dir" == "$upgrade_evidence_dir" ]] || attempt=${evidence_dir##*/}
   local suffix secret delete_options
-  local drafts='' channel_targets='' drafts_flag=none drafts_status=0 guarded_migration_id=''
+  local drafts='' channel_targets='' drafts_flag=none guarded_migration_id=''
   suffix=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
   if [[ "$preflight_action" == job && -s "${agent_drafts:-}" ]]; then
     drafts="$evidence_dir/inventory/agent-drafts.json.gz"
@@ -1852,16 +1871,10 @@ preflight_startup() {
       channel_targets="$evidence_dir/inventory/channel-targets.json.gz"
     fi
     node scripts/upgrade-startup-preflight.ts drafts "$agent_drafts" "$candidate_installation" \
-      "$drafts" "$channel_targets" >/dev/null || drafts_status=$?
-    [[ -s "$channel_targets" ]] || channel_targets=''
-    if ((drafts_status == 3)); then
-      warn "the recorded Agents' drafts do not fit in the startup preflight Secret beside the candidate Installation, so it does not check them; OCC checks each draft when the upgrade deploys it."
-      drafts=
-    elif ((drafts_status != 0)); then
+      "$drafts" "$channel_targets" >/dev/null ||
       die "cannot gather the recorded Agents' drafts for the startup preflight; no ${writer_qualifier}OCC writer was stopped."
-    else
-      drafts_flag=drafts
-    fi
+    [[ -s "$channel_targets" ]] || channel_targets=''
+    drafts_flag=drafts
   fi
   secret="$release-upgrade-preflight-$suffix"
   yq -p=yaml -o=json -I=0 '.' "$rendered" >"$evidence_dir/preflight-rendered.jsonl" ||
@@ -1875,6 +1888,8 @@ preflight_startup() {
     guarded_migration_id=$installation_id
   fi
   if [[ "$preflight_action" == job ]]; then
+    python3 scripts/upgrade-helm-state.py check-oidc "$evidence_dir" "$namespace" ||
+      die "Cannot confirm unchanged OIDC settings. No OCC writer was stopped. See docs/guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade."
     # Helm's server-side dry-run renders the release but does not submit each
     # Certificate for admission. Check these before creating the startup Jobs.
     local certificates="$evidence_dir/preflight-certificates.json"
@@ -2753,7 +2768,9 @@ Stop or delete each running Agent without an active revision (occ --namespace NA
       --slurpfile agent "$prefix.agent.json" '
       select(.id == $configurationId and (.values | type) == "object") |
       {namespaceId: $namespaceId, agentId: $agentId, name: $agent[0].name,
-        configurationId: $configurationId, executionMode: $executionMode, values: .values}
+        configurationId: $configurationId, executionMode: $executionMode,
+        harnessAuth: ($agent[0].harnessAuth | if . == null then null else {method} end),
+        repositoryAccess: $agent[0].repositoryAccess, values: .values}
     ' "$prefix.configuration.json" >>"$agent_drafts" ||
       die "OCC returned no values for Configuration $configuration_id of Agent $agent_id; no cluster changes were made."
   done <"$targets"
@@ -2989,7 +3006,7 @@ if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]] ||
   if [[ ! -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
     require_mutable_installation_secret "$live_installation_secret" \
       "Stage a versioned immutable successor with the final candidate Installation configuration. Pass --candidate-values with installation.secretName set to the successor and use a fresh evidence directory. See docs/guides/deploy/immutable-installation-upgrade.md."
-    check_installation_update_access
+    check_installation_update_access "Obtain update access before upgrading."
   fi
   touch "$evidence_dir/installation-changed"
   installation_checksum=$(
@@ -3092,6 +3109,12 @@ dispatch_prefix() {
 }
 read_dispatch_response() {
   jq -cser 'select(length == 1) | .[0] | select(.id | type == "string" and length > 0) | '"$2" "$1"
+}
+read_deployment_status() {
+  jq -ser --arg namespace "$1" --arg agent "$2" --arg deployment "$3" '
+    select(length == 1) | .[0] |
+    select(.namespaceId == $namespace and .agentId == $agent and .deploymentId == $deployment) |
+    .status | select(IN("queued", "running", "succeeded", "failed"))'
 }
 if [[ -n "$dispatch_journal" ]]; then
   dispatch_snapshot=$(dispatch_state snapshot "$targets")
@@ -3278,6 +3301,9 @@ if ((helm_complete == 0)); then
     ! matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation"; then
     require_mutable_installation_secret "$live_secret" \
       "The prepared upgrade is bound to the recorded Installation Secret. Keep the maintenance freeze and preserve the original inputs and evidence. See docs/guides/deploy/production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable."
+    if ((resume)); then
+      check_installation_update_access "Keep the maintenance freeze. Restore update access and resume with the original inputs and evidence."
+    fi
     replace_installation_secret=1
   fi
   if [[ -f "$evidence_dir/helm-started" ]]; then
@@ -3733,10 +3759,7 @@ if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
   confirmed_deployment_status() {
     local namespace_id=$1 agent_id=$2 revision=$3
     "${occ_json[@]}" --namespace "$namespace_id" agent deployment-status "$agent_id" "$revision" </dev/null |
-      jq -ser --arg namespace "$namespace_id" --arg agent "$agent_id" --arg revision "$revision" '
-        select(length == 1) | .[0] |
-        select(.namespaceId == $namespace and .agentId == $agent and .deploymentId == $revision) |
-        .status | select(. == "queued" or . == "running" or . == "succeeded" or . == "failed")'
+      read_deployment_status "$namespace_id" "$agent_id" "$revision"
   }
 
   # Reconcile every existing attempt before starting any additional sends.
@@ -3847,25 +3870,33 @@ if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
       not_sent+=("  - $agent: $refusal")
     fi
   done
+  if ((${#unknown[@]})); then
+    warn "Stop. At least one Agent deployment outcome is unknown. OCC may already have deployed these Agents. Do not resume or redeploy while any outcome is unknown.
+$(printf '%s\n' "${unknown[@]}")
+Keep the original evidence and dispatch journal. Check $evidence_dir/dispatch/*.error, revision history and audit records.
+Follow docs/guides/deploy/production-upgrade-recovery.md to record each confirmed revision. If you cannot identify a revision, stop and contact the release owner.
+Do not replace a failed revision until resume records its ID in the dispatch journal."
+  fi
   if ((${#key_refused[@]})); then
     warn "OCC rejected the service key in $OCC_SERVICE_KEY_FILE, so it did not deploy ${#key_refused[@]} recorded Agent(s) and saved no revision for them:
 $(printf '%s\n' "${key_refused[@]}")
-The key is invalid, expired or revoked; the Agents are not at fault. Ask an Installation administrator for a new key, point OCC_SERVICE_KEY_FILE at it, then repeat this command with --resume and the same evidence directory. The resume deploys these Agents once."
+The key is invalid, expired or revoked. Ask an Installation administrator for a new key and point OCC_SERVICE_KEY_FILE at it."
   fi
   if ((${#refused[@]})); then
     warn "OCC refused to deploy ${#refused[@]} recorded Agent(s) with the new release and saved no revision for them:
-$(printf '%s\n' "${refused[@]}")
-Correct what each refusal names, such as a Configuration setting the new release refuses, then repeat this command with --resume and the same evidence directory. The resume deploys each refused Agent once; do not deploy it yourself. The refusals are in dispatch/*.rejected."
+$(printf '%s\n' "${refused[@]}")"
   fi
   if ((${#not_sent[@]})); then
     warn "occ sent no deployment request for ${#not_sent[@]} recorded Agent(s), so OCC saved no revision for them:
 $(printf '%s\n' "${not_sent[@]}")
-occ could not establish the Harness overrides that each Agent's active revision requested. Correct what each error names, then repeat this command with --resume and the same evidence directory. The resume deploys each of these Agents once; do not deploy it yourself. The errors are in dispatch/*.rejected."
+occ could not determine the Harness overrides that each Agent's active revision requested."
   fi
-  ((${#unknown[@]} == 0)) || die "at least one Agent deployment outcome is unknown; inspect $evidence_dir/dispatch and reconcile it before resuming:
-$(printf '%s\n' "${unknown[@]}")"
-  if ((${#key_refused[@]} || ${#refused[@]} || ${#not_sent[@]})); then
-    exit 1
+  refusal_count=$((${#key_refused[@]} + ${#refused[@]} + ${#not_sent[@]}))
+  if ((refusal_count)); then
+    warn "Fix the errors above. See dispatch/*.rejected for the refusal history. Do not deploy these Agents yourself. The upgrade retries each refused or unsent request once on resume."
+  fi
+  if ((${#unknown[@]} || refusal_count)); then
+    die "Once you have confirmed every outcome and fixed any errors, resume with the original checkout, inputs and evidence directory. For a profile, use the resume subcommand and keep the required attestations. Otherwise add --resume to the original command."
   fi
 fi
 
@@ -3876,6 +3907,92 @@ else
   : >"$deployments"
 fi
 
+# deployment-status reads both the deployment and the Agent. Limit the whole
+# command to the remaining fleet wait, preserving any shorter OCC request limit.
+# Keep stdout on fd 3 so a deadline can be reported separately from every native
+# exit code (including 124) and from the exact reply bytes.
+fleet_read() {
+  local on_timeout=$1 result
+  shift
+  result=$(
+    python3 -I -S - "$read_deadline" "${occ_json[@]}" "$@" <<'PYTHON'
+import os, signal, subprocess, sys, time
+
+deadline = int(sys.argv[1])
+interrupted = 0
+
+
+def interrupt(signum, frame):
+    global interrupted
+    interrupted = signum
+
+
+# Only the wait loop can signal or reap the child. Keep its process group ID
+# reserved even if the caller ignored SIGCHLD or an interrupt arrives at spawn.
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, interrupt)
+
+if interrupted:
+    sys.exit(128 + interrupted)
+if time.time() >= deadline:
+    print("timeout")
+    sys.exit(0)
+try:
+    # Descendants must inherit the evidence and journal locks, even if this
+    # supervisor dies. Only the supervisor can publish the completed reply.
+    os.set_inheritable(3, False)
+    child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             close_fds=False, start_new_session=True)
+except OSError as error:
+    print(error, file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+
+while not interrupted:
+    remaining = deadline - time.time()
+    if remaining <= 0:
+        break
+    try:
+        output, _ = child.communicate(timeout=min(remaining, 0.2))
+    except subprocess.TimeoutExpired:
+        continue
+    if interrupted:
+        sys.exit(128 + interrupted)
+    code = child.returncode
+    if code:
+        sys.exit(code if code > 0 else 128 - code)
+    if time.time() < deadline:
+        with os.fdopen(3, "wb") as reply:
+            reply.write(output)
+        if interrupted:
+            sys.exit(128 + interrupted)
+        print("ok")
+    else:
+        print("timeout")
+    sys.exit(0)
+
+# The session leader is still waitable, so this cannot target a reused PID.
+try:
+    os.killpg(child.pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+child.stdout.close()
+try:
+    child.wait(timeout=1)
+except subprocess.TimeoutExpired:
+    pass
+if interrupted:
+    sys.exit(128 + interrupted)
+print("timeout")
+PYTHON
+  ) || return
+  case "$result" in
+    ok) ;;
+    timeout) "$on_timeout" ;;
+    *) die "Could not confirm the OCC read outcome." ;;
+  esac
+} 3>&1
+
 # A failing CLI can still print a complete status. Publish the snapshot only
 # after the command succeeds and its output contains one known deployment state.
 poll_deployment_status() (
@@ -3883,20 +4000,21 @@ poll_deployment_status() (
   local snapshot status
   snapshot=$(mktemp "${destination}.XXXXXXXX") || return
   trap 'rm -f "$snapshot"' EXIT
-  "${occ_json[@]}" --namespace "$namespace_id" agent deployment-status "$agent_id" "$deployment_id" \
+  fleet_read deployment_timeout --namespace "$namespace_id" agent deployment-status "$agent_id" "$deployment_id" \
     >"$snapshot" || return
-  status=$(jq -ser 'select(length == 1) | .[0].status | select(IN("queued","running","succeeded","failed"))' "$snapshot") ||
+  status=$(read_deployment_status "$namespace_id" "$agent_id" "$deployment_id" <"$snapshot") ||
     die "OCC returned an invalid deployment status for $deployment_id."
+  ((SECONDS < deadline)) || deployment_timeout
   [[ ! -d "$destination" ]] || die "deployment status destination is a directory: $destination"
   mv -f "$snapshot" "$destination" || return
   printf '%s\n' "$status"
 )
 
-# Report from local evidence only. Each input pair is a complete deployment JSON line
-# and its last status (empty before the first poll), so IDs may contain whitespace.
+# Match this run's last confirmed statuses to the recorded deployment order.
+# A saved reply on disk can be from a previous run.
 incomplete_agents() {
-  python3 - 3<&0 <<'PYTHON'
-import json, os, re, stat
+  python3 - "$current" "$deployments" "$poll_remaining" "$timeout_seconds" 3<&0 <<'PYTHON'
+import json, os, re, stat, sys
 
 try:
     inventory = os.open("inventory", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=8)
@@ -3926,49 +4044,79 @@ def saved_name(namespace, agent):
     return None
 
 
-with os.fdopen(3, encoding="utf-8") as pending:
-    for line in pending:
+current = int(sys.argv[1])
+with open(sys.argv[2], encoding="utf-8") as deployments, os.fdopen(3, encoding="utf-8") as statuses:
+    for i, line in enumerate(deployments):
         deployment = json.loads(line)
         namespace, agent = deployment["namespaceId"], deployment["agentId"]
-        status = next(pending).rstrip("\n")
+        status = statuses.readline().rstrip("\n")
+        if status == "succeeded" and i != current:
+            continue
         name = saved_name(namespace, agent)
         label = "saved name " + json.dumps(name) if name else "name unavailable"
-        observed = f"last status {status}" if status else "no status read"
-        print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}): "
-              f"{observed}, waiting for succeeded")
+        observed = f"last confirmed status this run: {status}" if status else "no status confirmed this run"
+        if i == current:
+            remaining = max(0, int(sys.argv[3]))
+            observed += f", polling stopped here ({remaining} of {sys.argv[4]} seconds remained before this poll)"
+        print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}), "
+              f"deployment {json.dumps(deployment['deploymentId'])}: {observed}")
 PYTHON
+}
+
+timeout_recovery="Check deployment status in OCC before resuming. Keep the original checkout, options and evidence directory. With a profile, use the 'resume' command. For scripts/upgrade-production-images, add --resume."
+
+deployment_timeout() {
+  die "Timed out checking Agent deployments:
+$(printf '%s\n' "${last_statuses[@]}" | incomplete_agents)
+Deployments may continue. $timeout_recovery"
+}
+
+active_timeout() {
+  die "Could not read the active revision for Agent $agent_id in Namespace $namespace_id before the upgrade timeout. The timeout did not cancel deployment $deployment_id. $timeout_recovery"
 }
 
 pending=$target_count
 if ((target_count > 0)); then
+  # Translate the existing Bash deadline once. Retry if the second changes
+  # while reading the wall clock, so starting a supervisor never adds time.
+  read_deadline=0
+  while ((SECONDS < deadline)); do
+    sampled=$SECONDS
+    epoch=$(date +%s)
+    if ((SECONDS == sampled)); then
+      read_deadline=$((epoch + deadline - sampled))
+      break
+    fi
+  done
   progress "Waiting for Agent revisions and Pods to become ready."
 fi
-incomplete=()
-while IFS= read -r deployment; do
-  incomplete+=("$deployment" "")
-done <"$deployments"
+# A timeout can stop a sweep before it reaches all previously polled Agents.
+last_statuses=("")
 while ((pending > 0)); do
-  ((SECONDS < deadline)) || die "$pending Agent deployments remained incomplete at the upgrade timeout:
-$(printf '%s\n' "${incomplete[@]}" | incomplete_agents)
-Their last statuses are in $evidence_dir/status."
+  current=-1
+  poll_remaining=0
+  ((SECONDS < deadline)) || deployment_timeout
   pending=0
   failed=0
-  incomplete=()
+  current=0
   while IFS= read -r deployment; do
     json_fields "$deployment" namespace_id=namespaceId agent_id=agentId deployment_id=deploymentId
     status_file="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").json"
+    poll_remaining=$((deadline - SECONDS))
     status=$(poll_deployment_status "$namespace_id" "$agent_id" "$deployment_id" "$status_file")
+    last_statuses[current]=$status
+    ((++current))
     case "$status" in
-      queued | running)
-        ((pending += 1))
-        incomplete+=("$deployment" "$status")
-        ;;
+      queued | running) ((pending += 1)) ;;
       succeeded) ;;
       failed) failed=1 ;;
     esac
   done <"$deployments"
   ((failed == 0)) || die "at least one Agent deployment failed; inspect $evidence_dir/status."
-  ((pending == 0)) || sleep 2
+  if ((pending > 0)); then
+    remaining_seconds=$((deadline - SECONDS))
+    ((remaining_seconds <= 0)) || sleep "$((remaining_seconds < 2 ? remaining_seconds : 2))"
+  fi
 done
 
 doctor_targets="$evidence_dir/doctor-targets.jsonl"
@@ -3981,7 +4129,16 @@ while IFS= read -r deployment; do
     dedicated) expected_runtime_count=2 ;;
     *) die "Agent $agent_id returned unsupported execution mode $execution_mode." ;;
   esac
-  selected=$("${occ_json[@]}" --namespace "$namespace_id" agent get "$agent_id" | jq -er '.activeRevisionId')
+  selected=$(
+    fleet_read active_timeout --namespace "$namespace_id" agent get "$agent_id" |
+      jq -er '.activeRevisionId' || {
+        # A failed read can also leave jq with empty input. Keep the read's status.
+        statuses=("${PIPESTATUS[@]}")
+        ((statuses[0] == 0)) || exit "${statuses[0]}"
+        exit "${statuses[1]}"
+      }
+  )
+  ((SECONDS < deadline)) || active_timeout
   [[ "$selected" == "$deployment_id" ]] ||
     die "Agent $agent_id selected $selected instead of deployment $deployment_id."
   pods="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").pods.json"
@@ -4360,6 +4517,8 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   die "$final_helm_refusal"
 "${kube[@]}" get deployments,statefulsets,pods,persistentvolumeclaims --all-namespaces \
   --output json >"$evidence_dir/after-workloads.json"
+python3 scripts/upgrade-deployment-identity.py completion "$evidence_dir" "$namespace" "$release" ||
+  die "could not verify OCC writers in the final workload inventory; completion was not recorded."
 # Record the terminal state only after every required check and evidence read.
 # A lost final console message must not permit another run after the window closes.
 (
