@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/84b621f7-56b8-4e6d-8a7b-09b251a84a00
+last_updated_session: authoring-run/bbdfaf45-8c0b-49a3-b4ac-818d3849ca6e
 ---
 
 # Agent Plugin Deployment Flow
@@ -80,6 +80,7 @@ graph TD
 
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins`
 for archives, pinned GitHub packages and MCP URLs.
+[Endpoint validation](../../apps/controller/src/drivers/plugin/import-mcp-url.ts) lowercases the host and drops the default HTTPS port before hashing. It rejects paths that change during URL parsing.
 [Publication](../../packages/occ/src/plugin-releases.ts) verifies both digests and atomically saves
 release and audit. Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` releases.
 
@@ -308,6 +309,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 16:44: Normalize HTTPS authorities for MCP imports. (authoring-run/bbdfaf45-8c0b-49a3-b4ac-818d3849ca6e - 2a4eaa98b2a7f56ab141413bfc01db98aede7015)
 
 - 2026-12-09 19:52: Connect import sources to Codex release selection. (authoring-run/84b621f7-56b8-4e6d-8a7b-09b251a84a00 - 14b42d5b5c93d43f68f531d9c366e523ceb2dd16)
 - 2026-12-09 17:59: Trace local Codex plugin installation. (authoring-run/29935661-e241-48de-a5ce-c36043d6922b - 9fc597528a3c6690345ffac031b5953c7c912960)

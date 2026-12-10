@@ -886,9 +886,14 @@ test("a publisher reviews one remote MCP URL and publishes only the reviewed end
   const unsafe = await preview({ mcpUrl: input.mcpUrl + "?token=" + secret });
   assertApiError(unsafe, 422, "INVALID_REQUEST");
   assert.equal(JSON.stringify(unsafe.body).includes(secret), false);
-  const review = await preview(input);
+  const review = await preview({ ...input, mcpUrl: "https://Notes.EXAMPLE.org:443/team/mcp" });
   assert.equal(review.status, 200, JSON.stringify(review.body));
   assert.equal(review.data.format, "mcp-url");
+  assertApiError(
+    await preview({ mcpUrl: "https://Notes.EXAMPLE.org:443/a/../mcp" }),
+    422,
+    "INVALID_REQUEST",
+  );
   assert.equal(review.data.name, input.displayName);
   assert.deepEqual(review.data.skills, []);
   assert.deepEqual(
