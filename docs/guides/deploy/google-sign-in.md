@@ -47,7 +47,7 @@ endpoints as fixed values. It does not fetch the discovery document at runtime.
 ## Configure the chart
 
 Create a dedicated Secret. It must differ from every other Secret the chart reads,
-including `auth.oidc.secretName`:
+including each [OIDC credential Secret](../../reference/settings/oidc.md).
 
 ```bash
 kubectl -n openclaw-system create secret generic occ-google-login \
@@ -182,8 +182,8 @@ A Google outage, blocked egress, or rejected ID token fails that sign-in closed 
 returns the browser to `/console/?authError=google`. The password sign-in policy still applies. An
 outage adds `authReason=provider-unavailable`, and the Console says Google sign-in is
 unavailable right now.
-Google start and callback share the OIDC admission budget, so enabling both does not
-raise the external sign-in limits.
+Google and OIDC share rate limits. With multiple providers, the API also limits
+[concurrent callbacks per provider](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
 
 ## Related
 

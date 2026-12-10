@@ -8,18 +8,18 @@ author: freeqaz
 
 - **ID:** RFC-20261201-sandbox-agnostic-repository-network-policy
 - **Created:** 2026-12-01
-- **Last updated:** 2026-12-08
+- **Last updated:** 2026-12-09
 - **RFC PR:** [#7745](https://github.com/openclaw/openclaw-enterprise/pull/7745)
 
 <a id="problem-and-decision"></a>
 
 ## Summary
 
-Select a repository once. An Agent can read a private issue, push a fix, open a pull request (PR) and post the link on the issue when its grant permits each step.
+Let a member select a repository once so an Agent can read a private issue, push a fix, open a pull request (PR) and post the link on the issue when its grant permits each step.
 
 ## Motivation
 
-[Managed Git and GitHub access](../../docs/reference/repository-credentials/access-levels.md) already cover Git, eligible issue and PR creation, private issue and PR reads, and selected Actions downloads. Today an administrator still assigns an account to each Agent. The complete workflow needs delegation and additional REST operations, including posting comments.
+An administrator still assigns a GitHub account to each Agent. With [managed Git and GitHub access](../../docs/reference/repository-credentials/access-levels.md), an eligible Agent can open the PR but cannot post its link back to the issue.
 
 <a id="scope"></a>
 
@@ -60,24 +60,26 @@ The dashed step is proposed. OCC checks access at deployment. The proxy enforces
 
 For example, an admin enables **Read issues** and **Open PRs** once in the GitHub Plugin. An editor selects `acme/site`. OCC checks the requested operations against the repository grant, Namespace limits, GitHub App permissions and runtime support. Reuse the Repository Credential Source when its scope matches. Neither tool authorizes merge.
 
-Keep existing PR creation available during the transition. A tool describes how to use a grant. Any eligible client in the revision can use an admitted route. [Public dependency reads](20261206-public-git-reads.md) are a separate network default and supply no managed credential.
+Keep existing PR creation available during the transition. A tool describes how to use a grant. Any eligible client in the revision can use an admitted route. The proposed [default for public Git clones](20261206-public-git-reads.md) supplies no managed credential and can ship independently.
 
 ### GitHub operations
 
-The table describes the target. REST paths follow the verified repository prefix.
+Current operations require a matching grant and runtime support. Proposed operations need new rules. REST paths follow the verified repository prefix.
 
-**Grant reads by repository.** With PR read access to B, an Agent can read any PR in B, including one opened after deployment. With Checks read, it can follow a new commit after each push. The PR number, SHA and job ID select what to fetch. None requires a new grant. Repository A and ungranted API families stay outside the grant.
+**Grant reads by repository.** With PR read access to B, an Agent can read any PR in B, including one opened after deployment. With Actions read, it can find new runs after each push. The PR number, SHA and job ID select what to fetch. None requires a new grant. Repository A and ungranted API families stay outside the grant.
 
-| Task                                                    | GitHub API                                                                                                       | Permission or constraint                                                                               |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Fetch, push, open and read a PR                         | Git, `POST /pulls`, `GET /pulls/{n}`                                                                             | Contributor can push and open a PR. Asking for a draft does not enforce draft-only.                    |
-| Read, create and discuss issues                         | `GET /issues/{n}`, `POST /issues`, `GET` and `POST /issues/{n}/comments`                                         | Issue paths also serve PRs. Honor both limits. Contributor includes eligible issue creation.           |
-| Edit, close, label and assign                           | `PATCH /issues/{n}`, `POST` and `DELETE /issues/{n}/labels`, `POST /issues/{n}/assignees`                        | Triage can edit PRs too. DELETE removes all labels.                                                    |
-| Edit a PR, update its branch, request reviewers         | `PATCH /pulls/{n}`, `PUT /pulls/{n}/update-branch`, `POST` and `DELETE /pulls/{n}/requested_reviewers`           | Require PR write. Branch updates also need Contents write on the head repository, which the URL omits. |
-| Read reviews, approve, request changes and reply inline | `GET` and `POST` on `/pulls/{n}/reviews` and `/pulls/{n}/comments`                                               | Require review authority for the writes. A review POST can approve.                                    |
-| Merge                                                   | `PUT /pulls/{n}/merge`                                                                                           | Explicit Namespace and Agent opt-in. GitHub enforces branch rules.                                     |
-| Inspect checks and find the failed job                  | `GET /commits/{sha}/check-runs`, `GET /commits/{sha}/status`, `GET /actions/runs`, `GET /actions/runs/{id}/jobs` | Use the repository’s Checks, Commit statuses and Actions read grants respectively.                     |
-| Read the job log                                        | `GET /actions/jobs/{id}/logs`                                                                                    | Send no GitHub token to storage. Keep signed URLs out of output.                                       |
+| Status   | Task                                                 | GitHub API                                                                                             | Permission or constraint                                                                                                                                                                      |
+| -------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Current  | Fetch, push and open a PR                            | Git, `POST /pulls`                                                                                     | Git Write permits push. PR creation needs separate authorization. Asking for a draft does not enforce draft-only.                                                                             |
+| Current  | Read issues, PRs, comments and reviews               | `GET /issues/**`, `GET /pulls/**`                                                                      | [Private reads](../../docs/reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests) require both Issues and PR read on every repository on the token.      |
+| Current  | Create an issue                                      | `POST /issues`                                                                                         | Require Issues write on every repository on the token.                                                                                                                                        |
+| Current  | Find runs and jobs, read logs and download artifacts | `GET /actions/runs/**`, `GET /actions/jobs/**`, `GET /actions/artifacts/**`                            | [Actions read](../../docs/reference/repository-credentials/access-levels.md#github-actions-download-egress) covers job logs. Send no GitHub token to storage. Keep signed URLs out of output. |
+| Proposed | Inspect checks and commit status                     | `GET /commits/{sha}/check-runs`, `GET /commits/{sha}/status`                                           | Require Checks read and Commit statuses read respectively.                                                                                                                                    |
+| Proposed | Comment on an issue or PR                            | `POST /issues/{n}/comments`                                                                            | Issue paths also serve PRs. Honor both limits.                                                                                                                                                |
+| Proposed | Edit, close, label and assign                        | `PATCH /issues/{n}`, `POST` and `DELETE /issues/{n}/labels`, `POST /issues/{n}/assignees`              | Triage can edit PRs too. DELETE removes all labels.                                                                                                                                           |
+| Proposed | Edit a PR, update its branch, request reviewers      | `PATCH /pulls/{n}`, `PUT /pulls/{n}/update-branch`, `POST` and `DELETE /pulls/{n}/requested_reviewers` | Require PR write. Branch updates also need Contents write on the head repository, which the URL omits.                                                                                        |
+| Proposed | Approve, request changes and reply inline            | `POST /pulls/{n}/reviews`, `POST /pulls/{n}/comments`                                                  | Require review authority. A review POST can approve.                                                                                                                                          |
+| Proposed | Merge                                                | `PUT /pulls/{n}/merge`                                                                                 | Require explicit Namespace and Agent opt-in. GitHub enforces branch rules.                                                                                                                    |
 
 Bind the installation, owner and repository ID. Use `/repositories/{id}` where supported. Match the method and path, including `HEAD` where equivalent to `GET`. Grant the full operation, including the fields GitHub accepts in its body. Omit unsupported operations and show why.
 
@@ -107,7 +109,7 @@ Define each REST operation once. For example, `GET /pulls/{number}/reviews` reus
 
 Keep independent database enforcement. Reuse the operation matcher across new checks and compare each request with the locked Source and repository grants. Preserve released migrations. Run the same cases through SQL, OCC and each runtime.
 
-### Reviews with one number in the path
+### Proposed review writes
 
 Collect comments locally, then [submit the review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) in one call. Here is a review on PR 42.
 
@@ -120,7 +122,7 @@ Content-Type: application/json
 
 Use `APPROVE`, `COMMENT` or `REQUEST_CHANGES`. Include `comments` for inline findings and `commit_id` to identify the revision reviewed. The skill always supplies `event`. The proxy allows the full POST, so another client can omit it and create a pending review. If the App already has one, stop and report it. Submitting that pending review needs `/pulls/{n}/reviews/{review_id}/events`, which is out of scope.
 
-[Reply inline](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) through the existing review-comment route. Use the root comment ID.
+[Reply inline](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) with the same review-comment route. Use the root comment ID.
 
 ```http
 POST /repos/acme/site/pulls/42/comments
@@ -150,6 +152,8 @@ GitHub interprets both bodies. The proxy authorizes the full method and path. Th
 
 ## Delivery and verification
 
-Preserve the current [OpenShell PR creation rule](../../docs/reference/repository-credentials/access-levels.md#pull-request-creation) until [Agent-wide publication](https://github.com/openclaw/openclaw-enterprise/pull/8229) qualifies. Test the installed workflow before changing defaults. New access takes effect on deployment. For each gap, name the runtime, the requests it cannot distinguish and the smallest fix. The complete workflow remains unverified.
+[#8229](https://github.com/openclaw/openclaw-enterprise/pull/8229) merged. On OpenShell, any process in a newly deployed Sandbox can [open a PR](../../docs/reference/repository-credentials/access-levels.md#pull-request-creation) with the required grant. Earlier revisions keep the `gh` restriction until redeployment. Actions access still requires `/usr/local/bin/gh` on OpenShell. Strands Box applies its Actions grant to the whole Agent.
+
+Actions reads are available. Finding the failed job and its log from a PR remains unverified. Add issue comments and CI discovery independently of Namespace delegation. Verify the full issue workflow on each installed runtime. GraphQL thread resolution remains deferred.
 
 Test HTTPS on both hops. Stock OpenShell 0.1.11 also accepts plaintext inside port-443 CONNECT. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) tracks mandatory TLS separately.

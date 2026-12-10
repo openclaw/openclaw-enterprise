@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-08 15:51"
-last_updated_session: "authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1"
+updated: "2026-12-09 00:41"
+last_updated_session: "authoring-run/ed028a0c-5707-4482-846b-991791f540c3"
 ---
 
 # CI resource preparation
@@ -71,6 +71,16 @@ before appending any assignment. It excludes `NODE_OPTIONS`.
 `k3d-otel`. With caching, `prepareLane` primes `sourceBuildFiles`; OpenShell lanes and
 installers build source. Tests inherit builder and epoch, not cache credentials.
 The `podman` profile in `.github/actions/run-ci-lane/action.yml` skips Buildx and cache credentials.
+
+In hosted Podman jobs, `scripts/ci/prepare.ts:prepareLane` builds the runtime
+before `dev-up-podman` and `qa-matrix` start the installer unless the job supplies
+a runtime image. The installer builds from source and can reuse those layers.
+If Podman reports only `Error: creating build container: <id>: image not known`
+with a 64-digit lowercase hexadecimal ID, `buildRuntimeImages` logs the error
+and repeats the same build once. Both attempts share the original lane deadline
+and one cleanup record for the temporary tag. A missing named image, a timeout
+or a second failure stops preparation. Cleanup removes the tag after success
+or failure.
 
 `openshell-build-inputs` resolves the `integration-main` controller base.
 `scripts/ci/warm-image-cache.ts` validates it before Buildx setup and builds
@@ -160,20 +170,14 @@ Agents. It checks run ownership before closing a pull request or deleting a bran
 with an exact-SHA lease. Invalid file input or an isolated target mismatch fails
 before the runner receives credential paths.
 
-For hosted `qa-matrix` jobs, `scripts/ci/lane-images.ts:imageInventory`
-records tagged or digest-pinned image references and their IDs in private
-`lane-images` state before tests. If the inventory fails, preparation warns and
-records no baseline. Workstation runs record none. During cleanup,
-`restoreLaneImages` attempts to restore changed or missing baseline tags matching
-the QA launcher patterns and remove newly observed matching tags. Cleanup does
-not target other references. A successful final inventory reports added, changed,
-and missing references. If the first cleanup inventory fails, cleanup warns and
-skips both restoration and removal. If the final inventory fails, cleanup warns
-and reports `added`, `changed`, and `missing` as `null`: the final store
-state is unknown. Tag and inventory failures warn rather than fail the job.
-A returned resource is removed from state; invalid state or ownership still
-fails cleanup. These results do not prove
-the runner accepted a shared-store commit.
+Only hosted `qa-matrix` jobs save tagged and digest-pinned references and IDs
+in private `lane-images` state via `scripts/ci/lane-images.ts:imageInventory`.
+Inventory failure before tests leaves no baseline. At cleanup, a failed initial
+inventory prevents changes. Otherwise `restoreLaneImages` restores changed or
+missing tags and removes new tags only for QA launcher patterns. Failed final
+inventory sets `added`, `changed` and `missing` to `null`. Inventory and tag
+errors warn. Cleanup drops returned records but fails on invalid state or
+ownership. Results cannot confirm shared-store commits.
 
 Each Kubernetes fixture lane uses a server and worker with a shared local-path
 mount. Preparation validates the server's route source to the worker Pod CIDR and
@@ -182,25 +186,19 @@ the imported digest alias on both nodes. A DaemonSet keeps the image active on b
 nodes until cluster cleanup and exposes no Service. The status suite schedules the
 runtime on the worker to test proxy ingress across nodes.
 
-`scripts/ci/k3d-fixture-storage.ts:buildFixtureImage` reports separate engine-version and
-fixture-build stages. The engine probe uses the existing image-command
-limit (30 seconds by default); the fixture build has a 30-minute cap to allow slow builds. These are execution limits, not
-expected durations. Both commands respect the remaining lane deadline less
-the test reserve, recalculated before each command. Without a valid lane deadline,
-the finite command limits still apply. Unsupported timer values are rejected.
-An exhausted budget reports the stage that could not start. On POSIX, timeouts
-terminate the command's owned process group, including local descendants. The
-shared `scripts/ci/cleanup-command.ts` supervisor anchors the group ID through
-its last signal, including when preparation receives SIGINT cancellation; after
-it exits, preparation sends no further group signals. Windows retains direct-child
-termination. A failed build reports up to eight numbered FROM, RUN or COPY steps
-and their reported completion states from the last 32,768 characters of each captured stream.
-The step summary omits arguments, container output and arbitrary error text. This partial
-summary identifies steps in the fixture Dockerfile; it does not establish the
-current build phase or cause of a stall. The timeout keeps its concise stage error
-and original cause. The owned image tag is recorded before
-building and becomes ready only after success, so failed preparation remains
-available to cleanup.
+`scripts/ci/k3d-fixture-storage.ts:buildFixtureImage` limits the engine probe
+to 30 seconds by default and the fixture build to 30 minutes. Each stage checks the remaining
+lane budget minus the test reserve. Caps apply without a deadline. Invalid timers
+fail validation. Exhaustion identifies the blocked stage. On POSIX,
+`scripts/ci/cleanup-command.ts` holds the owned process group through the last
+timeout or cancellation signal, including SIGINT. Signaling stops when the
+supervisor exits. Windows terminates only the direct child.
+
+On failure, the last 32,768 characters per stream supply up to eight numbered
+FROM, RUN or COPY steps and completion states. The summary excludes arguments,
+container output and error text. It cannot establish the stalled step or cause.
+Timeouts retain the stage error and cause. Cleanup owns the tag from before
+the build. Only success marks it ready.
 
 Preparation checks the storage controller before fixture setup, then restarts it
 after image registration and requires the replacement to become ready before
@@ -279,6 +277,8 @@ See [lane verification](../../testing/ci/run-lanes.md).
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-09 00:41: Document when hosted Podman jobs repeat a runtime build. (authoring-run/ed028a0c-5707-4482-846b-991791f540c3 - b16c3a51c1e6f5e292d109018d57b2a2040bc03d)
 
 - 2026-12-08 15:51: Reconcile CI PostgreSQL and Keycloak inputs. (authoring-run/e5aafdeb-cd05-4aca-8f75-8fc082d58cd1 - 00cd0208a70f)
 

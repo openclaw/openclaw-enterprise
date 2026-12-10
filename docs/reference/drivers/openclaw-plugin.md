@@ -23,11 +23,16 @@ and runtime configuration when an Agent revision starts.
 | Agent                            | Catalog selection         | Runtime capability                                                                      |
 | -------------------------------- | ------------------------- | --------------------------------------------------------------------------------------- |
 | Embedded OpenClaw                | `occ-plugin:diffs`        | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.0.0` | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.0` | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.0`  | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
 | Dedicated OpenClaw on Kubernetes | `occ-import:<digest>`     | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
 Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). Google Workspace and Slack can be selected together. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
+
+Changed release bytes are published under a new package version, so the versioned
+ID moves with them. A saved selection that names a superseded version is refused
+until it moves to the current package. See
+[update a Plugin after a package refresh](../../guides/topics/openclaw-plugins.md#update-a-plugin-after-a-package-refresh).
 
 ## Lifecycle
 
@@ -191,13 +196,14 @@ account disconnected if you need stricter controls. See
 
 ## Troubleshooting
 
-| Symptom                                          | First check                                                                                             | Corrective action and expected result                                                                                             |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Package is missing from the catalog              | Check the selected Harness mode and Driver registration.                                                | Use embedded OpenClaw for Diffs or dedicated OpenClaw on Kubernetes for Google Workspace and Slack; the compatible entry appears. |
-| Account slot is empty or save rejects the source | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                |
-| Slack **Load tools** fails                       | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                       |
-| Slack tool is absent                             | Check `driverPolicy.toolNames` and the deployed revision.                                               | Select the exact upstream name and deploy; the worker advertises it.                                                              |
-| An approval-required deployment fails            | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                     |
-| Diffs save or startup fails                      | Check `plugins.enabled`, `plugins.allow`, `plugins.deny`, `plugins.entries.diffs`, and tool deny rules. | Remove the conflicting setting or deselect Diffs; admission and startup accept the configuration.                                 |
+| Symptom                                                   | First check                                                                                             | Corrective action and expected result                                                                                             |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Package is missing from the catalog                       | Check the selected Harness mode and Driver registration.                                                | Use embedded OpenClaw for Diffs or dedicated OpenClaw on Kubernetes for Google Workspace and Slack; the compatible entry appears. |
+| Account slot is empty or save rejects the source          | Check Source grants, release digest, and slot compatibility.                                            | Grant access to an eligible Source and select the account again; save accepts the current release.                                |
+| Saved Google selection is refused after a package refresh | Check the saved plugin ID against the offered catalog.                                                  | Select the current versioned package, attach the eligible Source again, and save; the selection deploys with the current release. |
+| Slack **Load tools** fails                                | Check API egress, source authorization, token validity, and Slack scopes.                               | Repair the failing prerequisite and reload; the server's tool list appears.                                                       |
+| Slack tool is absent                                      | Check `driverPolicy.toolNames` and the deployed revision.                                               | Select the exact upstream name and deploy; the worker advertises it.                                                              |
+| An approval-required deployment fails                     | Check native Slack plugin overrides and the packaged managed MCP policy.                                | Remove conflicting overrides or use a matching runtime image; startup can prepare the policy.                                     |
+| Diffs save or startup fails                               | Check `plugins.enabled`, `plugins.allow`, `plugins.deny`, `plugins.entries.diffs`, and tool deny rules. | Remove the conflicting setting or deselect Diffs; admission and startup accept the configuration.                                 |
 
 For longer recovery procedures, see [Configure Agent plugins](../../guides/topics/plugins-configure.md) and [deployment status](../agents.md#deployment-status).

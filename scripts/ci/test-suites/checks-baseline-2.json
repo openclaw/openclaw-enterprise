@@ -151,6 +151,7 @@
     "tests/conformance/controller-stop-yields.test.ts",
     "tests/integration/dev-up-model-provider.test.ts",
     "tests/integration/egress-connected-preflight.test.ts",
+    "tests/helpers/native-ui-chat.test.ts",
     "tests/helpers/password-hasher.test.ts",
     "tests/helpers/socket-relay.test.ts",
     "tests/integration/gateway-workspace-readiness.test.ts",
@@ -240,6 +241,9 @@
     },
     {
       "path": "tests/integration/tls-peer-certificate.test.ts"
+    },
+    {
+      "path": "tests/helpers/native-ui-chat.test.ts"
     },
     {
       "path": "tests/helpers/password-hasher.test.ts"
