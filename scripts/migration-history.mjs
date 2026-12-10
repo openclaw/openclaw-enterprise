@@ -286,6 +286,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 135 && completedCount > 135) {
     return "preGitHubChecksAndStatusesReads";
   }
+  if (count === 136 && completedCount > 136) {
+    return "preOptionalGoogleTemplate";
+  }
   if (count === completedCount) {
     return "completed";
   }

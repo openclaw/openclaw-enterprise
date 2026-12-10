@@ -6,6 +6,9 @@ import type {
   StandardHttpMethod,
   StaticKeyDestination,
 } from "@openclaw-enterprise/contracts";
+import examples from "./connection-template-examples.mjs";
+import { templateImport } from "./connection-template-import.mjs";
+import { STANDARD_HTTP_METHODS, type TemplateDraft } from "./connection-template-draft.mjs";
 import { isOAuthTemplate, type OAuthTemplate } from "./credential-consent.mjs";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import {
@@ -22,15 +25,8 @@ import { oauthDeleteButton } from "./oauth-deletion.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
+type TemplateNamespace = Pick<Namespace, "id" | "name">;
 type TemplatePrefill = { issuer?: string; tokenUrl?: string; mcpServerUrl?: string };
-const STANDARD_HTTP_METHODS: readonly StandardHttpMethod[] = [
-  "GET",
-  "POST",
-  "PUT",
-  "PATCH",
-  "DELETE",
-  "HEAD",
-];
 const GITHUB_DESTINATION_HOSTS = new Set(["github.com", "api.github.com"]);
 const GITHUB_DESTINATION_HINT =
   "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.";
@@ -193,14 +189,19 @@ function destinationEditor(
     body.append(row);
     return controls.host;
   }
+  function reset(values: readonly (ConnectionEndpoint | StaticKeyDestination)[]) {
+    rows.clear();
+    body.replaceChildren();
+    for (const value of values) {
+      append(value);
+    }
+    if (!rows.size) {
+      append();
+    }
+    updateRows();
+  }
   panel.open = initial.length === 0;
-  for (const value of initial) {
-    append(value);
-  }
-  if (!rows.size) {
-    append();
-  }
-  updateRows();
+  reset(initial);
   const add = button(
     "Add destination",
     () => {
@@ -252,6 +253,7 @@ function destinationEditor(
   );
   return {
     element: panel,
+    reset,
     controls: () =>
       Array.from(rows.values()).flatMap(({ method, host, port, path }) =>
         method ? [method, host, port, path] : [host, port, path],
@@ -286,7 +288,7 @@ function destinationKeys(rows: readonly StaticKeyDestination[]) {
 
 const installationWide = "installation-wide";
 function availabilitySelect(
-  namespaces: readonly Namespace[],
+  namespaces: readonly TemplateNamespace[],
   currentNamespace: string | null,
   template?: { namespaceId?: string },
 ) {
@@ -505,11 +507,19 @@ function sharedCallbackField(checkbox: HTMLInputElement) {
   );
 }
 
-function openConnectionTemplateEditor(
+export function templateExamplesFor(pluginId?: string) {
+  return examples
+    .filter((example) => !pluginId || example.pluginId === pluginId)
+    .map(({ draft }) => draft);
+}
+
+export function openConnectionTemplateEditor(
   context: Context,
   options: {
     parent: HTMLElement;
-    namespaces: readonly Namespace[];
+    namespaces: readonly TemplateNamespace[];
+    pluginId?: string;
+    example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
     prefill?: TemplatePrefill;
@@ -601,7 +611,10 @@ function openConnectionTemplateEditor(
   const authority = element("select");
   const authorityField = field({ label: "Authorization server", control: authority });
   const observation = element("div");
-  const discover = button("Discover OAuth settings", () => void inspect(), { size: "sm" });
+  let importedIssuer: string | undefined;
+  const discover = button("Discover OAuth settings", () => void inspect(importedIssuer), {
+    size: "sm",
+  });
   const remote = element(
     "fieldset",
     { className: "connection-template-fields" },
@@ -702,6 +715,7 @@ function openConnectionTemplateEditor(
     staticFields,
     oauthFields,
   );
+  const actions = element("div", { className: "dialog-actions" }, close, save);
   dialog.append(
     element(
       "header",
@@ -709,7 +723,7 @@ function openConnectionTemplateEditor(
       element("h2", {}, template ? "Edit connection template" : "Create connection template"),
     ),
     element("div", { className: "dialog-body" }, inputs, status),
-    element("div", { className: "dialog-actions" }, close, save),
+    actions,
   );
   parent.append(dialog);
   inputs.addEventListener("input", markEdited);
@@ -959,6 +973,7 @@ function openConnectionTemplateEditor(
     }
   }
   server.addEventListener("input", () => {
+    importedIssuer = undefined;
     discoveryEpoch++;
     observed = undefined;
     discover.disabled = false;
@@ -973,6 +988,85 @@ function openConnectionTemplateEditor(
   mode.addEventListener("change", showMode);
   authentication.addEventListener("change", showMode);
   showMode();
+  if (!template && !options.prefill?.mcpServerUrl) {
+    const choices = templateExamplesFor(options.pluginId);
+    const start = element(
+      "select",
+      { id: "connection-template-start" },
+      option("blank", "Blank template"),
+      option("import", "Import JSON"),
+      ...(choices.length
+        ? [
+            element(
+              "optgroup",
+              { label: "Plugin examples" },
+              ...choices.map((draft, i) => option(String(i), draft.displayName)),
+            ),
+          ]
+        : []),
+    );
+    inputs.prepend(field({ label: "Start from", control: start }));
+    function apply(draft?: TemplateDraft) {
+      const oauth = draft?.mode === "static" ? undefined : draft;
+      const provider = oauth?.mode === "manual" ? oauth : undefined;
+      name.value = draft?.displayName ?? "";
+      authentication.value = draft?.mode === "static" ? "static" : "oauth";
+      mode.value = oauth?.mode ?? "manual";
+      issuer.value = oauth?.issuer ?? "";
+      authorizationUrl.value = provider?.authorizationUrl ?? "";
+      tokenUrl.value = provider?.tokenUrl ?? "";
+      revocationUrl.value = provider?.revocationUrl ?? "";
+      sharedCallback.checked = provider?.useSharedCallback ?? false;
+      destinations.reset(
+        provider?.destinations.map(({ host, port = 443, path = "/**", methods }) => ({
+          host,
+          port,
+          path,
+          ...(methods && { methods }),
+        })) ?? [],
+      );
+      destinations.element.open = true;
+      staticDestinations.reset(draft?.mode === "static" ? draft.destinations : []);
+      importedIssuer = oauth?.mode === "mcp_discovery" ? oauth.issuer : undefined;
+      server.value = oauth?.mode === "mcp_discovery" ? oauth.serverUrl : "";
+      observed = undefined;
+      scopeSelection.value = oauth?.scopes.length ? "restricted" : "unrestricted";
+      scopes.value = oauth?.scopes.join("\n") ?? "";
+      parameters.value = formatParameters(oauth?.authorizationParameters ?? {});
+      status.textContent = "";
+      showMode();
+    }
+    let previous = options.example ? String(choices.indexOf(options.example)) : "blank";
+    if (options.example) {
+      start.value = previous;
+      apply(options.example);
+    }
+    start.addEventListener("change", () => {
+      if (start.value !== "import") {
+        previous = start.value;
+        apply(choices[Number(start.value)]);
+        return;
+      }
+      start.value = previous;
+      function finish() {
+        importer.remove();
+        inputs.hidden = actions.hidden = status.hidden = false;
+        start.focus();
+      }
+      const importer = templateImport((draft) => {
+        finish();
+        apply(draft);
+        if (!start.querySelector('[value="loaded"]')) {
+          start.append(element("option", { value: "loaded", disabled: true }, "Imported JSON"));
+        }
+        previous = start.value = "loaded";
+        name.focus();
+      }, finish);
+      inputs.hidden = actions.hidden = status.hidden = true;
+      inputs.before(importer);
+      importer.querySelector("textarea")?.focus();
+    });
+  }
   dialog.showModal();
   name.focus();
 }

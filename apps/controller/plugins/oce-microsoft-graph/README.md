@@ -40,13 +40,14 @@ For `common`, choose permissions that work with both account types.
 ### Create the Connection Template
 
 As an Installation administrator, open **Credentials → Connection templates**
-in the Console. Choose **Create connection template**, name it **Inbox summaries**
-and set **Template availability** to the Agent's Namespace. Select **OAuth**
-and choose **Enter OAuth details manually**.
+in the Console. Choose **Create connection template** and set
+**Template availability** to the Agent's Namespace. Under **Start from**,
+select the Microsoft Graph example for your Entra app. You can rename it
+**Inbox summaries**.
 
 #### Enter the three URLs for one account type
 
-Copy all three URLs from the table that matches your Entra registration.
+Check that the three URLs match your Entra registration.
 For a single tenant, replace `organizations` in all three work or school URLs
 with the **Directory (tenant) ID** from **Overview**.
 
@@ -76,8 +77,7 @@ with the **Directory (tenant) ID** from **Overview**.
 
 #### Set the scopes and destinations
 
-All account types use the same inbox settings. Under **Scope selection**,
-choose **Use fixed scopes**. Paste this line into **Requested scopes**.
+Check that **Scope selection** shows **Use fixed scopes**. Verify **Requested scopes**.
 
 ```text
 https://graph.microsoft.com/Mail.Read offline_access
@@ -87,8 +87,7 @@ OCE requests both scopes at sign-in. `Mail.Read` lets the app read mail.
 [`offline_access`](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope)
 lets Microsoft issue a refresh token.
 
-Under **API destinations**, replace the default `/**` in the first row
-with the inbox path below. Select **GET** only. Keep just this one row.
+Under **API destinations**, verify that only this GET route appears.
 
 | Host | Port | Path | HTTP methods |
 | --- | --- | --- | --- |
