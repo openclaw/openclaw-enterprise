@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-10
-last_updated_session: authoring-run/940d247f-9df5-482c-92fd-02f97292464a
+last_updated_session: authoring-run/f94a5154-47d6-423b-a028-6936f4066ff8
 ---
 
 # Agent Plugin Deployment Flow
@@ -84,7 +84,7 @@ Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` r
 
 ### Credential-scoped discovery
 
-[Catalog discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved Agent `read` and `update`. The [Driver](../../apps/controller/src/drivers/plugin/index.ts) checks Harness and Source metadata. [OCC](../../packages/occ/src/plugin-discovery.ts) reads Namespace releases without the model credential.
+[Catalog discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved Agent `read` and `update`. For saved Agents, the [Driver](../../apps/controller/src/drivers/plugin/index.ts) checks discovery and deployment separately. Curated browsing needs no credential. A model API key cannot install hosted apps. [OCC](../../packages/occ/src/plugin-discovery.ts) reads Namespace releases without the model credential.
 
 For hosted discovery OCC rechecks grants before forwarding the TokenService bearer and account metadata. Cancellation discards late credentials. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes.
 
@@ -316,6 +316,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-10 22:11: Separate browsing from plugin deployment. (authoring-run/f94a5154-47d6-423b-a028-6936f4066ff8 - eea1c05b37df463ce6fdc5b112161a38a6be1096)
 - 2026-12-10 19:10: Trace Driver eligibility and Namespace discovery. (authoring-run/940d247f-9df5-482c-92fd-02f97292464a - 606fa891134387c265071b5c3459d1f666184b00)
 - 2026-12-10 06:29: Trace destination matching. (authoring-run/3513ae71-cfd7-4f5a-9515-e37d0c00033e - aedc79c1188fcd5db8f9f59f33ccf2132ccb6d1a)
 - 2026-12-10 06:20: Trace Template filtering before consent. (authoring-run/2af17701-9c3b-4834-8ea6-2938a39715b0 - 4abb0c8719d574becd4fe50d1762eaaf2479b8e9)

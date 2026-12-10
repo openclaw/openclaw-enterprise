@@ -25,8 +25,8 @@ existing native execution path without a review step. Diffs rejects
 `all_actions`, `write_actions`, and explicit reviewers at either scope before save.
 
 Dedicated Codex supports selected concrete apps from the
-`openai-curated-remote` catalog, served only to ChatGPT logins; API-key Agents
-get `PLUGIN_AUTH_REQUIRED` at once. Its translator accepts all four approval
+`openai-curated-remote` catalog. API-key Agents can browse recorded entries but
+cannot use these apps. The translator accepts all four approval
 modes, independent per-tool enablement/approval overrides, a default reviewer,
 and the Codex destructive default in `driverPolicy`, but rejects per-tool
 reviewers. Scoped tool IDs must match the app's native runtime inventory before
@@ -40,7 +40,7 @@ The new policy paths still need
 [real Agent verification](../testing/plugins.md#current-proof-notes). There is
 no bundled Claude PluginDriver.
 
-Codex app discovery resolves a TokenService Source after
+Hosted Codex discovery resolves a TokenService Source after
 [device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login).
 Closing the session preserves Plugin-editing access.
 
@@ -169,8 +169,7 @@ Approval cannot re-enable a disabled tool.
 ### Discover policy controls
 
 Read `data.capabilities.pluginCatalogs` from an authorized `GET /installation`.
-Each entry identifies the `harnessId` and gives its `pluginPolicies` and available
-`pluginDiscovery` settings. Each policy object includes:
+Each entry lists the `harnessId`, [catalog requirements](drivers/plugin.md#selection-and-catalogs) and `pluginPolicies`. These fields describe the policy controls.
 
 - `driver`: the selected `id` and `implementation`.
 - `toolDefaults` and `tools`: each has an `enabled` support Boolean, an `approval`

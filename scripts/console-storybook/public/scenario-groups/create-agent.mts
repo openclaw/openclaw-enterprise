@@ -17,6 +17,7 @@ import {
   pluginSetup,
   pluginToolRefusal,
 } from "../plugin-scenario-data.mts";
+import { curatedPluginDeployment } from "../installation-fixture.mts";
 import type { StoryAction } from "../../story-action.mts";
 import type {
   AgentDeploymentStatusWire,
@@ -652,8 +653,8 @@ export const createAgentFormScenarios = {
         pluginDiscovery: {
           credential: "none",
           catalog: "default",
-          incompatibleAuthMethods: ["api_key"],
         },
+        pluginDeployment: curatedPluginDeployment,
       },
       {
         harnessId: "openclaw",
@@ -699,13 +700,9 @@ export const createAgentFormScenarios = {
         details: { [linear.remoteId]: linear },
       };
     })(),
-    actions: [
-      ...form,
-      { selector: "#agent-auth-method", value: "codex_pat" },
-      click("Configure plugins"),
-    ],
+    actions: [...form, click("Configure plugins")],
     description:
-      "Both plugin catalogs are enabled. The Codex Harness offers Linear without a discovery token.",
+      "The curated catalog lists Linear with API-key authentication. A notice explains which account the Agent needs to use it.",
     steps: [
       "Choose Linear, add it, and set a default policy. Close the modal and inspect Plugin selections JSON.",
       "Change Harness to OpenClaw and select Dedicated mode. The form clears the Codex selections and can browse the selected Driver's curated catalog before the Agent exists.",

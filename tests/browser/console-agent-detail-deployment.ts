@@ -3196,12 +3196,21 @@ test("Agent draft plugin browsing explains a missing hosted credential", async (
   await login(page, fixture, url);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const unavailable =
+    "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source.";
+  await dialog.getByText(unavailable).waitFor();
+  // Load plugins and the pager are disabled for the reason that line gives, each is described
+  // by it (finding D796), and Tab still reaches each (finding 2899).
+  for (const name of ["Load plugins", "Previous page", "Next page"]) {
+    const control = dialog.getByRole("button", { name, exact: true });
+    assert.equal(await control.isDisabled(), true, name);
+    await expectReachableReason(page, control, unavailable);
+  }
+  // The empty list must not tell the user to load a catalog they cannot load.
   await dialog
-    .getByText(
-      "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source.",
-    )
+    .getByText("To add a plugin by ID, choose Done and edit Plugin selections JSON.")
     .waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
+  assert.equal(await dialog.getByText("Load plugins to browse available choices.").count(), 0);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
     0,
@@ -3238,23 +3247,16 @@ test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugi
     .waitFor();
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
-  const unavailable = "Plugin browsing is unavailable with API-key authentication.";
-  await dialog.getByText(unavailable).waitFor();
-  // Load plugins and the pager are disabled for the reason that line gives, each is described
-  // by it (finding D796), and Tab still reaches each (finding 2899).
-  for (const name of ["Load plugins", "Previous page", "Next page"]) {
-    const control = dialog.getByRole("button", { name, exact: true });
-    assert.equal(await control.isDisabled(), true, name);
-    await expectReachableReason(page, control, unavailable);
-  }
-  // The empty list must not tell the user to load a catalog they cannot load.
+  await dialog.getByRole("button", { name: "Linear", exact: true }).waitFor();
   await dialog
-    .getByText("To add a plugin by ID, choose Done and edit Plugin selections JSON.")
+    .getByText("You can browse this catalog with an API key.", { exact: false })
     .waitFor();
-  assert.equal(await dialog.getByText("Load plugins to browse available choices.").count(), 0);
-  assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).length,
-    0,
+  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isEnabled(), true);
+  assert.deepEqual(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/${agent.id}/plugins`).map(
+      ({ body }) => body,
+    ),
+    [{}],
   );
   await dialog.getByRole("button", { name: "Done" }).click();
   assert.equal(await page.getByLabel("Plugin selections JSON").isEnabled(), true);

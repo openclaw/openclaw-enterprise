@@ -1,7 +1,8 @@
 import type {
   AgentDeploymentStatusWire,
   NamespaceStatus,
-  PluginDiscoveryDecision,
+  PluginCatalogKind,
+  PluginCompatibility,
   RepositoryOption,
   RuntimeImage,
   CredentialSourceResponse,
@@ -75,7 +76,8 @@ type AuthoredRule = Omit<FixtureRule, "data"> &
     | {
         suffix: "/plugins/capabilities";
         data: NonNullable<PluginFieldsOptions["capabilities"]> &
-          PluginDiscoveryDecision & {
+          PluginCompatibility & {
+            catalog: PluginCatalogKind;
             discoveryCredential: "none" | "required";
           };
       }

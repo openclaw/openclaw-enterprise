@@ -360,6 +360,12 @@ const PluginCatalogKind = Type.Union([
   Type.Literal("namespace"),
 ]);
 
+const PluginUnavailableReason = Type.Union([
+  Type.Literal("incompatible_login"),
+  Type.Literal("credential_required"),
+  Type.Literal("unsupported"),
+]);
+
 export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
@@ -367,13 +373,9 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
         ...PluginPolicyCapabilitiesSchema.properties,
         discoveryCredential: PluginDiscoveryCredentialSchema,
         catalog: PluginCatalogKind,
-        unavailableReason: Type.Optional(
-          Type.Union([
-            Type.Literal("incompatible_login"),
-            Type.Literal("credential_required"),
-            Type.Literal("unsupported"),
-          ]),
-        ),
+        discoveryUnavailableReason: Type.Optional(PluginUnavailableReason),
+        deploymentUnavailableReason: Type.Optional(PluginUnavailableReason),
+        deploymentRequirement: Type.Optional(Type.String()),
         credentialSlots: Type.Optional(Type.Array(SavedPluginCredentialSlotSchema)),
       },
       { additionalProperties: false },
@@ -387,7 +389,6 @@ const InstallationPluginDiscoverySchema = Type.Object(
   {
     credential: PluginDiscoveryCredentialSchema,
     catalog: PluginCatalogKind,
-    incompatibleAuthMethods: Type.Optional(Type.Array(Type.String())),
   },
   { additionalProperties: false },
 );
@@ -415,6 +416,9 @@ const InstallationCapabilitiesSchema = Type.Object(
             harnessId: PluginCatalogHarnessId,
             pluginPolicies: PluginPolicyCapabilitiesSchema,
             pluginDiscovery: Type.Optional(InstallationPluginDiscoverySchema),
+            pluginDeployment: Type.Optional(
+              Type.Object({ requirement: Type.String() }, { additionalProperties: false }),
+            ),
           },
           { additionalProperties: false },
         ),

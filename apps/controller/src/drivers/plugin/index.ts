@@ -9,7 +9,7 @@ import {
   type CredentialSource,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
-  type PluginDiscoveryDecision,
+  type PluginCompatibility,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -80,7 +80,7 @@ interface PluginDriverSelection {
 }
 
 type BundledCatalogEntry = PluginCatalogEntry;
-type DiscoveryContext = Parameters<NonNullable<PluginDriver["checkDiscovery"]>>[0];
+type CompatibilityContext = Parameters<NonNullable<PluginDriver["checkCompatibility"]>>[0];
 
 export class PluginValidationError extends ScopeViolationError {}
 
@@ -452,7 +452,7 @@ function codexAccount(
 function codexLogin({
   source,
   delivery,
-}: DiscoveryContext): "api_key" | "codex_account" | undefined {
+}: CompatibilityContext): "api_key" | "codex_account" | undefined {
   if (source?.state !== "ready") {
     return undefined;
   }
@@ -472,6 +472,7 @@ function codexLogin({
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
+  readonly catalogKind = "combined" as const;
   readonly discoveryCredential = "none" as const;
   readonly credentials = managedPluginCredentials(this);
 
@@ -581,10 +582,6 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     ensureHarness(context, this.harnessId, "embedded");
     return this.catalog(OCC_CATALOG);
-  }
-
-  checkDiscovery({ harnessId }: DiscoveryContext): PluginDiscoveryDecision | undefined {
-    return harnessId === this.harnessId ? { catalog: "combined" } : undefined;
   }
 
   async discoverCatalog(input: {
@@ -834,20 +831,19 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
   }
 
   readonly discoveryAccount = codexAccount;
-  readonly incompatibleAuthMethods = ["api_key"];
+  readonly deploymentRequirement?: string;
 
-  checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
-    if (context.harnessId !== this.harnessId) {
-      return undefined;
-    }
-    // The curated catalog is readable anonymously even if the selected model login cannot use it.
+  checkCompatibility(context: CompatibilityContext): PluginCompatibility {
     const login = codexLogin(context);
-    if (login && this.incompatibleAuthMethods.includes(login)) {
-      return { catalog: "default", unavailableReason: "incompatible_login" };
+    if (login === "codex_account") {
+      return {};
     }
-    return this.discoveryCredential === "required" && !login
-      ? { catalog: "default", unavailableReason: "credential_required" }
-      : { catalog: "default" };
+    const reason = login === "api_key" ? "incompatible_login" : "credential_required";
+    // Only the hosted search itself needs the account. Both catalogs need it at startup.
+    return {
+      ...(this.discoveryCredential === "required" && { discoveryUnavailableReason: reason }),
+      deploymentUnavailableReason: reason,
+    };
   }
 
   async discoverCatalog(
@@ -909,6 +905,10 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     super(selection, { id: CODEX_DRIVER_ID, implementation: CODEX_IMPLEMENTATION });
     this.catalogSource = discovery.catalogSource;
     this.discoveryCredential = discovery.catalogSource === "openai-curated" ? "none" : "required";
+    if (discovery.catalogSource === "openai-curated") {
+      this.deploymentRequirement =
+        "You can browse this catalog with an API key. To use these plugins, sign in with ChatGPT or choose a service account token.";
+    }
     this.catalogReader =
       catalogReader ??
       (discovery.reader === undefined
