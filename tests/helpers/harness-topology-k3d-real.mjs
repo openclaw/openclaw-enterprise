@@ -3338,11 +3338,15 @@ async function assertDedicatedSkillSources(topology) {
       readGatewayFile: (path) =>
         readFileOrMissing(topology.gatewayPlacement, topology.gatewayPod.metadata.name, path),
       withNodeWritesDenied: async (run) => {
-        // Read-scoped config.get exposes only the plugin's enabled flag. Read the
-        // Gateway's local policy so the denied revision changes only write access.
-        const effective = await gatewayConfigValue(
-          topology,
-          "plugins.entries.file-transfer.config",
+        // config.get projects only the plugin's enabled flag. Pairing writes the
+        // node policy to the Gateway's state directory, not the mounted config.
+        const effective = JSON.parse(
+          await execNode(
+            topology.gatewayPlacement,
+            topology.gatewayPod.metadata.name,
+            `const config = JSON.parse(require("node:fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
+             process.stdout.write(JSON.stringify(config.plugins.entries["file-transfer"].config));`,
+          ),
         );
         const nodeId = effective?.workspaces?.main?.nodeId;
         assert.equal(typeof nodeId, "string");
@@ -3372,8 +3376,9 @@ async function assertDedicatedSkillSources(topology) {
   );
 }
 
-async function gatewayConfigValue(topology, path) {
-  return JSON.parse(
+async function assertGatewayEffectiveDefaultModel(context, topology, expectedModel) {
+  // Read through the shipped CLI instead of a removed plugin SDK export.
+  const model = JSON.parse(
     await kubectl(
       "exec",
       topology.gatewayPod.metadata.name,
@@ -3384,14 +3389,10 @@ async function gatewayConfigValue(topology, path) {
       "/app/openclaw.mjs",
       "config",
       "get",
-      path,
+      "agents.defaults.model",
       "--json",
     ),
   );
-}
-
-async function assertGatewayEffectiveDefaultModel(context, topology, expectedModel) {
-  const model = await gatewayConfigValue(topology, "agents.defaults.model");
   const actualModel = typeof model === "string" ? model : model?.primary;
   assert.ok(
     typeof actualModel === "string" && actualModel.trim(),
