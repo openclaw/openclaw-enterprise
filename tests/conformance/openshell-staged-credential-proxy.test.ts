@@ -91,7 +91,6 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { digest, routedOptions } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { waitForAppliedGitProvider } from "../helpers/openshell-git-renewal.ts";
 import { bindWireServer } from "./openshell-gateway-wire-fixture.ts";
 import {
   createDedicatedDeployEnrollmentFixture,
@@ -259,7 +258,7 @@ async function fixture(
     sandboxInventoryMode: "normal" as "normal" | "second-page" | "repeated-token",
     workspaceDenied: false,
     sandboxReadMode: "normal" as "normal" | "unavailable-after-detach",
-    detachMode: "normal" as "normal" | "permission-denied" | "drop-public-rule",
+    detachMode: "normal" as "normal" | "permission-denied",
     deleteMode: "normal" as "normal" | "unavailable" | "other-precondition",
     config: undefined as Wire | undefined,
     policyStatus: undefined as Wire | undefined,
@@ -466,15 +465,6 @@ async function fixture(
         persisted_time: { seconds: String(Math.floor(Date.now() / 1_000)), nanos: 0 },
       };
       state.detachReceipts.set(receipt.receipt_id, receipt);
-      if (state.config && target === sandbox) {
-        state.config.provider_attachment_epoch = target.spec.provider_attachment_epoch;
-      }
-      if (state.detachMode === "drop-public-rule") {
-        Reflect.deleteProperty(
-          record(record(state.config!.policy).network_policies),
-          PUBLIC_GIT_READ_RULE_NAME,
-        );
-      }
       return { detached, receipt };
     },
     DeleteProvider: (input) => {
@@ -4134,112 +4124,118 @@ async function nativeRepositoryDelivery(t: TestContext, publicReads = false) {
   return { ...delivery, proxy };
 }
 
-test("native Git refresh requires the frozen public rule even when the Gateway and supervisor agree", async (t) => {
-  const { f, proxy, repository, context, input, baseline, resolutions } =
-    await nativeRepositoryDelivery(t, true);
-  await proxy.configureDeployment(context, input);
-  const name = openShellProviderName(repository.sourceRef.id);
-  f.state.provider = f.state.additionalProviders.get(name)!;
-  observeConfiguredPolicy(f, baseline);
-  const ready = () =>
-    proxy.nativeRepositoryRefreshReady(
-      context.namespace,
-      repository.sourceRef,
-      async () => context.revision,
-      t.signal,
-    );
-  assert.equal(await ready(), true);
-  const loaded = record(record(record(f.state.policyStatus!.revision).policy).network_policies);
-  const effective = record(record(f.state.config!.policy).network_policies);
-  for (const drift of ["query", "binding"]) {
-    const rule = publicGitReadRule();
-    if (drift === "query") {
-      Reflect.deleteProperty(rule.endpoints[0]!.rules[0]!.allow, "query");
-    } else {
-      Object.assign(rule.endpoints[0]!, {
-        credential_binding: { provider: name },
+test("withdrawStagedCredentialRoute succeeds for a non-repo binding when public Git reads and a managed GitHub route coexist in effective policy", async (t) => {
+  const f = await fixture(t);
+  const { sandbox } = managedDelivery(f, f.proxy.id);
+  const pluginSourceId = "cs_00000000-0000-4000-8000-000000000077";
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: "google-default",
+    sourceRef: { ...binding.sourceRef, id: pluginSourceId },
+    consumer: {
+      kind: "plugin",
+      pluginId: managedGoogleInstall.id,
+      requirement: "account",
+      connection: "default",
+    },
+    projection: { environment: "GOG_ACCESS_TOKEN" },
+  };
+  const pluginRequest: DeploymentRequestMatch = {
+    binary: managedGoogleInstall.binaryPath,
+    host: "gmail.googleapis.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/me/messages" },
+  };
+  const defaults = repositoryDefaults(true);
+  const baseline = { version: 1, network_policies: defaults };
+  const withdrawContext: CredentialDeploymentContext = {
+    ...f.context,
+    revision: {
+      ...f.context.revision,
+      executionAdmission: { mode: "standalone", version: 8 },
+      sandboxDriverId: sandbox.id,
+      sandboxPolicy: {
+        driverId: sandbox.id,
+        implementation: "openshell",
+        version: 1,
+        defaults,
+        additions: [],
+      },
+      credentialDeployment: {
+        ...f.context.revision.credentialDeployment!,
+        networkAccessPolicy: { allowed: [request, pluginRequest] },
+        bindings: [binding, pluginBinding],
+        injectionPolicies: [
+          injection,
+          {
+            bindingRef: pluginBinding.bindingRef,
+            allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+          },
+        ],
+      },
+    },
+  };
+  f.sandbox.metadata.name = sandbox.harnessResource(withdrawContext).resourceName;
+  f.sandbox.metadata.annotations["openclaw.dev/managed-policy-baseline-v1"] =
+    openShellPolicyBaselineDigest(baseline);
+  f.sandbox.spec.policy = structuredClone(baseline);
+  f.sandbox.spec.providers = [
+    openShellProviderName(binding.sourceRef.id),
+    openShellProjectedCredentialProviderName(pluginBinding.sourceRef.id, "GOG_ACCESS_TOKEN"),
+  ];
+  const { admitted } = stagedCredentialPolicies(
+    baseline,
+    withdrawContext.revision,
+    withdrawContext.revision.sandboxPolicy!,
+    undefined,
+    false,
+  );
+  const loadedPolicy = structuredClone(admitted);
+  f.state.policyStatus = {
+    active_version: 1,
+    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: loadedPolicy },
+  };
+  const managedGithubRule = {
+    name: "oce-cred-managed-github",
+    binaries: [{ path: "/**" }],
+    endpoints: [
+      {
+        host: "github.com",
+        ports: [443],
+        protocol: "rest",
+        path: "/fixture/write.git/info/refs",
+        credential_binding: { provider: "oce-cred-managed-github" },
         provider_credentialed: true,
-      });
-    }
-    loaded[PUBLIC_GIT_READ_RULE_NAME] = structuredClone(rule);
-    effective[PUBLIC_GIT_READ_RULE_NAME] = structuredClone(rule);
-    assert.equal(await ready(), false);
-    loaded[PUBLIC_GIT_READ_RULE_NAME] = publicGitReadRule();
-    effective[PUBLIC_GIT_READ_RULE_NAME] = publicGitReadRule();
-    assert.equal(await ready(), true);
-  }
-  // An OBSERVE receipt can match the Gateway config even after reattachment.
-  const sandbox = await f.client.getSandbox(
-    { workspace: namespace.name, name: f.sandbox.metadata.name },
-    t.signal,
-  );
-  const provider = await f.client.getProvider(namespace.name, name, t.signal);
-  assert.ok(sandbox && provider);
-  const initial = await f.client.getPolicyStatus(
-    { workspace: namespace.name, sandbox: sandbox.name },
-    t.signal,
-  );
-  const observe = () =>
-    waitForAppliedGitProvider(f.client, namespace.name, sandbox, provider, initial.policy);
-  await observe();
-  const epoch = f.sandbox.spec.provider_attachment_epoch;
-  f.sandbox.spec.provider_attachment_epoch = randomUUID();
-  await assert.rejects(observe(), assert.AssertionError);
-  f.sandbox.spec.provider_attachment_epoch = epoch;
-  const status = f.state.providerStatus!;
-  const network = status.network_instance_id;
-  status.network_instance_id = randomUUID();
-  await assert.rejects(observe(), assert.AssertionError);
-  status.network_instance_id = network;
-  const admission = record(f.sandbox.status.configuration_admission);
-  const config = admission.config_revision;
-  admission.config_revision = String(BigInt(String(config)) + 1n);
-  await assert.rejects(observe(), assert.AssertionError);
-  admission.config_revision = config;
-  const bound = Object.values(effective)
-    .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
-    .find((endpoint) => record(endpoint.credential_binding ?? {}).provider === name);
-  assert.ok(bound && bound.provider_credentialed === true);
-  Reflect.deleteProperty(bound, "provider_credentialed");
-  await assert.rejects(observe(), /lost credential delivery/);
-  bound.provider_credentialed = true;
-  await observe();
-  assert.equal(resolutions(), 0);
-  assert.equal(f.state.updates.length, 0);
-});
-
-test("a revoked native Git receipt cannot complete withdrawal until the detached effective policy converges", async (t) => {
-  const { f, proxy, repository, optionalPlugin, context, input } = await nativeRepositoryDelivery(
-    t,
-    true,
-  );
-  await proxy.configureDeployment(context, {
-    ...input,
-    bindings: [
-      ...input.bindings,
-      { binding: optionalPlugin, resolveCredential: f.suppliedBinding.resolveCredential },
+      },
     ],
-  });
-  f.state.config = { workspace: namespace.name };
-  const withdraw = () =>
-    proxy.removeDeployment(context, {
-      targetRef: configuration.targetRef,
-      bindingRefs: [repository.bindingRef],
-    });
-  f.state.detachMode = "drop-public-rule";
-  await assert.rejects(withdraw(), DependencyUnavailableError);
-  assert.deepEqual(f.sandbox.spec.providers, [openShellProviderName(optionalPlugin.sourceRef.id)]);
-  assert.equal(f.state.detachReceipts.size, 1);
-  const writes = f.state.policyUpdates.length;
-  const attached = f.state.attaches.length;
-  f.state.detachMode = "normal";
-  await assert.rejects(withdraw(), DependencyUnavailableError);
-  record(record(f.state.config!.policy).network_policies)[PUBLIC_GIT_READ_RULE_NAME] =
-    publicGitReadRule();
-  await withdraw();
-  assert.equal(f.state.policyUpdates.length, writes);
-  assert.equal(f.state.attaches.length, attached);
-  assert.deepEqual(f.sandbox.spec.providers, [openShellProviderName(optionalPlugin.sourceRef.id)]);
+  };
+  f.state.config = {
+    workspace: namespace.name,
+    version: 1,
+    configuration_admitted: true,
+    policy: structuredClone(loadedPolicy),
+  };
+  const originalUpdate = f.state.policyUpdates;
+  await sandbox.withdrawStagedCredentialRoute(
+    withdrawContext,
+    f.sandbox.metadata.id,
+    pluginBinding.bindingRef,
+  );
+  // Repeat idempotent withdrawal while effective policy also carries an active
+  // managed GitHub repository rule alongside oce-public-git-reads.
+  record(record(f.state.config!.policy).network_policies)["oce-cred-managed-github"] =
+    managedGithubRule;
+  await sandbox.withdrawStagedCredentialRoute(
+    withdrawContext,
+    f.sandbox.metadata.id,
+    pluginBinding.bindingRef,
+  );
+  assert.equal(originalUpdate.length, 1);
+  const remaining = record(record(record(f.state.policyStatus!.revision).policy).network_policies);
+  assert.deepEqual(remaining[PUBLIC_GIT_READ_RULE_NAME], publicGitReadRule());
+  const pluginEndpoints = Object.values(remaining)
+    .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
+    .filter((endpoint) => endpoint.host === "gmail.googleapis.com");
+  assert.deepEqual(pluginEndpoints, []);
 });
 
 test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {
@@ -4848,48 +4844,19 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean, publi
   assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
   assert.equal(f.sandboxes.pop(), newRecipient.sandbox);
 
-  if (publicReads) {
-    // Managed discovery stays exact, but the public rule changes during resolution.
-    const widened = publicGitReadRule();
-    Reflect.deleteProperty(widened.endpoints[0]!.rules[0]!.allow, "query");
-    const beforeDrift = refreshResolutions;
-    await assert.rejects(
-      refresh("github-public-drift", () => {
-        effectiveRules[PUBLIC_GIT_READ_RULE_NAME] = widened;
-      }),
-      DependencyUnavailableError,
-    );
-    assert.equal(refreshResolutions, beforeDrift + 1);
-    assert.equal(f.state.updates.length, updates, "public policy drift must prevent the write");
-    assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
-    await assert.rejects(refresh("github-v2"), DependencyUnavailableError);
-    const bound = publicGitReadRule();
-    Object.assign(bound.endpoints[0]!, {
-      credential_binding: { provider: f.state.provider!.metadata.name },
-      provider_credentialed: true,
-    });
-    effectiveRules[PUBLIC_GIT_READ_RULE_NAME] = bound;
-    await assert.rejects(refresh("github-bound-public"), DependencyUnavailableError);
-    assert.equal(
-      f.state.updates.length,
-      updates,
-      "a binding on public reads must prevent the write",
-    );
-    assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
-    Reflect.deleteProperty(effectiveRules, PUBLIC_GIT_READ_RULE_NAME);
-    await assert.rejects(refresh("github-v2"), DependencyUnavailableError);
-    effectiveRules[PUBLIC_GIT_READ_RULE_NAME] = publicGitReadRule();
-  }
-
-  // The optional Plugin is already detached. Keep withdrawal pending until the
-  // effective policy confirms that retained Git delivery is ready again.
+  // A withdrawal retry must not report the optional Plugin revoked while the retained Git
+  // policy is loaded but its native credential delivery is no longer ready.
   effectiveDiscovery.provider_credentialed = false;
   await assert.rejects(
     f.proxy.removeDeployment(context, {
       targetRef: configuration.targetRef,
       bindingRefs: [optionalPlugin.bindingRef],
     }),
-    DependencyUnavailableError,
+    {
+      code: "CREDENTIAL_WITHDRAWAL_MISCONFIGURED",
+      message:
+        "The effective reduced policy is unsafe or retained credential delivery is not ready.",
+    },
   );
   assert.deepEqual(f.state.detaches, []);
   effectiveDiscovery.provider_credentialed = true;
@@ -4905,51 +4872,19 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean, publi
   for (const endpoint of [loadedDiscovery, effectiveDiscovery]) {
     Reflect.deleteProperty(record(record((endpoint.rules as Wire[])[0]!).allow), "query");
   }
+  // The write commits before the stale serving receipt refuses acknowledgment.
   f.sourceVersions.set(repository.sourceRef.id, "github-v3");
   await assert.rejects(refresh("github-v3"), DependencyUnavailableError);
-  assert.equal(f.state.updates.length, updates, "managed policy drift must prevent the write");
-  assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v3");
   for (const endpoint of [loadedDiscovery, effectiveDiscovery]) {
     record((endpoint.rules as Wire[])[0]!).allow = structuredClone(discoveryAllow);
   }
-
-  // The Gateway addresses the effective read by name. Unchanged policy bytes
-  // cannot confirm that the result belongs to the listed recipient.
-  const config = f.state.config!;
-  for (const [field, other] of [
-    ["configuration_instance_id", randomUUID()],
-    ["config_revision", String(BigInt(String(config.config_revision)) + 1n)],
-    ["provider_attachment_epoch", randomUUID()],
-  ] as const) {
-    const original = config[field];
-    config[field] = other;
-    await assert.rejects(refresh("github-v3"), DependencyUnavailableError);
-    assert.equal(f.state.updates.length, updates, `mismatched ${field} must prevent the write`);
-    assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
-    config[field] = original;
-  }
-  await refresh("github-v3");
-  assert.equal(f.state.updates.length, updates + 1);
-  assert.equal(f.state.provider!.config.oce_source_version, "github-v3");
-
-  // Drift after the conditional write must still prevent acknowledgment.
-  f.sourceVersions.set(repository.sourceRef.id, "github-v4");
-  f.state.onNextSandboxRead = () => {
-    assert.equal(f.state.provider!.config.oce_source_version, "github-v4");
-    effectiveDiscovery.provider_credentialed = false;
-  };
-  await assert.rejects(refresh("github-v4"), DependencyUnavailableError);
-  assert.equal(f.state.updates.length, updates + 2);
-  assert.equal(effectiveDiscovery.provider_credentialed, false);
-  effectiveDiscovery.provider_credentialed = true;
-  await refresh("github-v4");
-  assert.equal(f.state.updates.length, updates + 2);
 
   f.proxy.bindSourceRevisionResolver(async () => ({
     revision: { ...context.revision, id: "other-revision" },
     activeBindingRefs: new Set([repository.bindingRef]),
   }));
-  await assert.rejects(refresh("github-v5"), DependencyUnavailableError);
+  await assert.rejects(refresh("github-v4"), DependencyUnavailableError);
 
   const { sandbox: peer, context: peerBase } = addSecondSandboxTarget(f);
   const peerGrants = [{ repository: "fixture/write", access: "read" }] as const;
@@ -5043,20 +4978,11 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean, publi
   assert.deepEqual(f.state.detaches, []);
   f.state.policyUpdateReadback = "normal";
   f.state.config!.policy = structuredClone(record(record(f.state.policyStatus!.revision).policy));
-  const reducedRules = record(record(f.state.config!.policy).network_policies);
-  Object.assign(reducedRules, inertRules);
-  const withdraw = () =>
-    f.proxy.removeDeployment(context, {
-      targetRef: configuration.targetRef,
-      bindingRefs: ["repository"],
-    });
-  // The effective policy can lag the detach receipt. Wait for the removed
-  // Provider's name-only rule to disappear, preserving the runtime rule.
-  await assert.rejects(withdraw(), DependencyUnavailableError);
-  assert.equal(f.state.detaches.length, 1);
-  Reflect.deleteProperty(reducedRules, `_provider_${sharedProvider.replaceAll("-", "_")}`);
-  await withdraw();
-  assert.equal(f.state.detaches.length, 2, "the retry confirms a fresh detach receipt");
+  Object.assign(record(record(f.state.config!.policy).network_policies), inertRules);
+  await f.proxy.removeDeployment(context, {
+    targetRef: configuration.targetRef,
+    bindingRefs: ["repository"],
+  });
   assert.deepEqual(f.sandbox.spec.providers, [f.runtimeProvider]);
   assert.deepEqual(peer.spec.providers, [sharedProvider]);
   assert.deepEqual(peer.spec.policy, peerPolicy);

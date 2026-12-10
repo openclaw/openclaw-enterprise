@@ -205,7 +205,9 @@ The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-i
 use disposable Keycloak realms, generated credentials, PostgreSQL and the
 in-process production API. They cover single and named providers alongside
 [chart checks](../flows/installation-profile-rendering.md#debugging-and-verification).
-Installed upgrades need separate verification.
+The `keycloak-oidc-k3d` [Full Integration](ci/full-integration.md#scenarios)
+lane tests [Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
+with `k3d`, `kubectl` and `helm`.
 
 ### Verified Keycloak flows
 

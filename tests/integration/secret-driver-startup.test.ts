@@ -88,7 +88,7 @@ test("secret-driver-startup requires storage for OCC and validates the selected 
 
   await assert.rejects(
     loadInstallationFile(t, installation(), { environment: { OCC_CHART_SECRET_STORE: "false" } }),
-    /drivers\.secret requires installation\.provisionSecretStore/,
+    /Kubernetes Secret Driver requires installation\.provisionSecretStore/,
   );
 
   const packageSelection = installation();

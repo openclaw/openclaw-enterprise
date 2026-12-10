@@ -4,7 +4,7 @@ import type {
   OpenShellProviderResponse,
   OpenShellSandboxResponse,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { waitFor } from "./wait-for.ts";
+import { waitUntil } from "./wait-for.ts";
 
 /** Follow one receipt so a later update cannot satisfy an earlier version's check. */
 export async function waitForAppliedProvider(
@@ -26,13 +26,13 @@ export async function waitForAppliedProvider(
   const receiptId = initial.receipt?.receiptId;
   assert.ok(receiptId);
   assert.equal(initial.receipt?.desired?.providerResourceVersion, provider.resourceVersion);
-  return waitFor(
+  await waitUntil(
     "the exact Provider version to reach the running Sandbox",
     async () => {
-      const { state, receipt, observed, networkInstanceId } = await status(receiptId);
+      const { state, receipt, observed } = await status(receiptId);
       assert.equal(receipt?.receiptId, receiptId);
       if (state !== "PROVIDER_READINESS_STATE_READY") {
-        return undefined;
+        return false;
       }
       const desired = receipt?.desired;
       assert.ok(desired);
@@ -50,7 +50,7 @@ export async function waitForAppliedProvider(
       assert.equal(observed.configRevision, desired.configRevision);
       assert.equal(observed.attachmentEpoch, desired.attachmentEpoch);
       assert.equal(observed.policyHash, desired.policyHash);
-      return { desired, networkInstanceId };
+      return true;
     },
     { intervalMs: 1_000, timeoutMs: 120_000 },
   );

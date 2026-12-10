@@ -75,8 +75,8 @@ for packaged native tools. Deploy a new revision to change launch policy.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
 `spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request
-and a `1Gi` limit. Provider templates can override these values. Check requests
-and limits on the rendered Agent container. Per-Agent overrides are unsupported. Configure RuntimeClass
+and a `1Gi` limit. Provider templates can override sizing; verify the rendered
+container resources. Per-Agent overrides are unsupported. Configure RuntimeClass
 in Kubernetes or OpenShell.
 
 Set `policy.process.runAsUser` and `runAsGroup`. The pinned OpenShell runs

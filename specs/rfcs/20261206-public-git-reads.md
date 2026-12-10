@@ -167,7 +167,7 @@ controlled HTTPS origin. A failed Git command alone cannot prove enforcement.
 
 The [OpenShell Driver](https://github.com/openclaw/openclaw-enterprise/pull/8259)
 adds [public reads](../../docs/reference/repository-credentials/access-levels.md#public-git-reads)
-and checks the effective policy after Git withdrawal. The
+alongside managed Git. The
 [local launcher](https://github.com/openclaw/openclaw-enterprise/pull/8260)
 and Box support remain separate. Installed verification for both Harnesses,
 including autonomous Gateway renewal, is pending. Record live GitHub results

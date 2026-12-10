@@ -16,9 +16,9 @@ have no supported in-place upgrade command.
 - [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
       if you set `backend.openshell.operatorSecretName`.
 - [ ] Review [public GitHub reads](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
-      for OpenShell. To opt out, freeze deployments, upgrade the controller, then
-      [apply](production-installation-changes.md) top-level
-      `sandboxNetworkPolicyDefaults: []` before upgrading runtimes.
+      for OpenShell (existing `github.com:443` rules stay intact; OpenClaw needs the matching runtime image).
+      To opt out, freeze deployments, upgrade the controller, then
+      [apply](production-installation-changes.md) top-level `sandboxNetworkPolicyDefaults: []` first.
 - [ ] Verify the image ships every `/app/deploy/presets/` file in `presets.files`.
       Missing files block preflight. Remove those entries and restart separately
       before upgrading. Saved Presets remain.
@@ -151,16 +151,13 @@ Jobs. Use these read-only commands.
 "${kube[@]}" get events --sort-by=.metadata.creationTimestamp
 ```
 
-Apply the quota rules above for failed reads, absent limits, missing or stale
-status, and multiple quotas. For each applicable `count/jobs.batch` quota,
-check `spec.hard`, `status.hard` and `status.used`. Add the release's peak number
-of additional Job objects that can exist at once to `status.used`. The sum must
-fit within `status.hard`. Existing usage includes retained completed and failed
-Jobs. Include new Jobs that remain after completion or failure in the peak.
-Plan without relying on cleanup before creation. For example, a quota with a hard limit of 12
-and a used count of 9 leaves room for 3 Jobs. A release that needs 4 additional
-Jobs at once exceeds that limit. Ask the namespace owner about insufficient
-capacity.
+Apply the quota rules above for failed reads, absent limits, stale
+status, and multiple quotas. For each `count/jobs.batch` quota,
+check `spec.hard`, `status.hard` and `status.used`, and add the peak
+concurrent new Jobs (including retained completed or failed Jobs) to `status.used`.
+The sum must fit `status.hard` without relying on cleanup first (e.g., hard 12
+with 9 used leaves room for 3 Jobs, not 4). Ask the namespace owner if capacity
+is insufficient.
 See Kubernetes [object count quota](https://kubernetes.io/docs/concepts/policy/resource-quotas/#quota-on-object-count).
 
 A successful server dry run of one request reserves no capacity. Diagnose a

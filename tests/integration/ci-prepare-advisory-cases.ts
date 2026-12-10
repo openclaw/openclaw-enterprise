@@ -58,6 +58,7 @@ function qaRow(
 const fullQa = [
   qaRow("compose", "Codex", "console-secrets,agent-audit,http-chat", false),
   qaRow("kubernetes", "Codex", "console-secrets,http-chat,gateway-startup-credentials", false),
+  qaRow("kubernetes", "Codex", "vault-gateway-startup-credentials", true),
   qaRow("kubernetes", "OpenClaw", "http-chat", true),
   qaRow("compose", "OpenClaw", "http-chat", true),
 ];
@@ -151,8 +152,9 @@ export function registerAdvisoryCases(repo: string) {
     const steps = getSteps(qa);
     const selected = steps.find(({ name }) => name === "Materialize focused OpenClaw credentials");
     const ordinary = steps.find(({ name }) => name === "Materialize selected QA credentials");
-    assert.ok(selected && ordinary);
-    return { workflow, selected, ordinary };
+    const codex = steps.find(({ name }) => name === "Materialize focused Codex credentials");
+    assert.ok(selected && ordinary && codex);
+    return { workflow, selected, ordinary, codex };
   }
   test("advisory image preparation uses Buildx cache only for Docker QA", async (t) => {
     const { workflow } = await loadAdvisoryWorkflow();
@@ -222,7 +224,7 @@ export function registerAdvisoryCases(repo: string) {
   });
 
   test("advisory labels select only requested jobs and bind focused proof to the PR merge", async (t) => {
-    const { workflow, selected, ordinary } = await loadAdvisoryWorkflow();
+    const { workflow, selected, ordinary, codex } = await loadAdvisoryWorkflow();
     const eligibility = getJob(workflow, "eligibility");
     const qa = getJob(workflow, "qa");
     const selector = getSteps(eligibility).find(({ id }) => id === "selection")?.run;
@@ -260,7 +262,7 @@ export function registerAdvisoryCases(repo: string) {
         prEnv,
         "qa-matrix",
         "tests/integration/qa-matrix-real.test.mjs",
-        "${{ matrix.installation }}-${{ matrix.preset }}",
+        "${{ matrix.installation }}-${{ matrix.preset }}-${{ matrix.scenarios }}",
       ],
     ] as const) {
       assert.equal(job["runs-on"], runner);
@@ -273,6 +275,14 @@ export function registerAdvisoryCases(repo: string) {
         "test-file": testFile,
         "artifact-prefix": prefix,
       });
+      if (job === qa) {
+        // The regular and Vault profiles share an installation and preset.
+        const outcome = getSteps(job).find((step) => step.name === "Retain QA outcomes");
+        assert.equal(
+          asRecord(outcome?.with)?.name,
+          prefix + "-${{ github.run_id }}-${{ github.run_attempt }}",
+        );
+      }
     }
     const root = await fixture(t);
     const { base, head, sha, checkout, full, openshellFiles } = await createPrMerge(repo, root);
@@ -476,7 +486,16 @@ export function registerAdvisoryCases(repo: string) {
               label + ": " + variable,
             );
           }
-          assert.equal(evaluate(selected.if, rowContext), matrix.focused, label);
+          assert.equal(
+            evaluate(selected.if, rowContext),
+            matrix.focused && matrix.preset === "OpenClaw",
+            label,
+          );
+          assert.equal(
+            evaluate(codex.if, rowContext),
+            matrix.focused && matrix.preset === "Codex",
+            label,
+          );
           assert.equal(evaluate(ordinary.if, rowContext), !matrix.focused, label);
         }
       }
@@ -624,14 +643,16 @@ export function registerAdvisoryCases(repo: string) {
   });
 
   test("focused advisory QA validates its inputs and materializes only the selected provider", async (t) => {
-    const { workflow, selected, ordinary } = await loadAdvisoryWorkflow();
+    const { workflow, selected, ordinary, codex } = await loadAdvisoryWorkflow();
     const openai = { OPENAI_API_KEY: "${{ secrets.OPENAI_API_KEY }}" };
     assert.deepEqual(selected.env, openai);
     assert.deepEqual(ordinary.env, {
       CODEX_ACCESS_TOKEN: "${{ secrets.CODEX_ACCESS_TOKEN }}",
       ...openai,
     });
-    assert.equal(selected.if, "matrix.focused");
+    assert.equal(selected.if, "matrix.focused && matrix.preset == 'OpenClaw'");
+    assert.equal(codex.if, "matrix.focused && matrix.preset == 'Codex'");
+    assert.deepEqual(codex.env, { CODEX_ACCESS_TOKEN: "${{ secrets.CODEX_ACCESS_TOKEN }}" });
     assert.equal(ordinary.if, "${{ !matrix.focused }}");
     assert.partialDeepStrictEqual(getJob(workflow, "qa").env, {
       OCC_TEST_QA_OPENAI_MODEL: "${{ matrix.focused && vars.OCC_TEST_OPENAI_MODEL || '' }}",
@@ -713,5 +734,26 @@ export function registerAdvisoryCases(repo: string) {
         }
       }
     }
+    // A focused Codex scenario must receive only its selected provider token.
+    const runRoot = join(root, "codex");
+    await mkdir(runRoot);
+    const environment = join(runRoot, "environment");
+    assert.ok(typeof codex.run === "string" && codex.run);
+    const result = bash(codex.run, repo, {
+      RUNNER_TEMP: runRoot,
+      GITHUB_ENV: environment,
+      CODEX_ACCESS_TOKEN: "synthetic-codex-token",
+      OPENAI_API_KEY: "",
+      OCC_TEST_QA_INSTALLATION: "kubernetes",
+      OCC_TEST_QA_PRESET: "Codex",
+      OCC_TEST_QA_SCENARIOS: "vault-gateway-startup-credentials",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const entries = (await readFile(environment, "utf8")).trim();
+    const path = /^OCC_TEST_QA_CODEX_TOKEN_FILE=(.+)\nOCC_TEST_QA_ARTIFACTS=.*$/.exec(entries)?.[1];
+    assert.ok(path, "Expected only the Codex token-file entry and artifact entry");
+    assert.equal(await readFile(path, "utf8"), "synthetic-codex-token");
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    assert.ok(!result.stdout.includes("synthetic-codex-token"));
   });
 }
