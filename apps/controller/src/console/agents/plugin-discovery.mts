@@ -272,7 +272,7 @@ export function createPluginDiscovery({
     } else if (managed || managedRecovery) {
       managedRecovery = true;
       currentRefusal = withRequestId(
-        managed && "public" in managed
+        managed?.sourceId === null
           ? "Tool discovery requires Agent edit access. Choose Recheck access."
           : managedAccessAdvice,
         error.requestId,
@@ -506,7 +506,7 @@ export function createPluginDiscovery({
     ) {
       return;
     }
-    const publicTools = connection !== undefined && "public" in connection;
+    const publicTools = connection?.sourceId === null;
     const pending: ManagedToolDiscovery | undefined = connection && {
       connection,
       status: "loading",

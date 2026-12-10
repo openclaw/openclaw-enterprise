@@ -1232,7 +1232,7 @@ test("Create Agent discovers public MCP tools on OpenClaw and saves per-tool app
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.deepEqual(
     pathRequests(requests, "POST", detailsPath).map(({ body }) => body),
-    [{ harnessId: "openclaw", pluginId, managedConnection: { slot: "probe", public: true } }],
+    [{ harnessId: "openclaw", pluginId, managedConnection: { slot: "probe", sourceId: null } }],
   );
   const reply = await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
   const created = (await createdReply(fixture, reply, AgentResponse)).data;
@@ -1313,9 +1313,10 @@ for (const [kind, fixedPreset] of [
           data: {
             id: pluginId,
             name: title,
-            tools: route.request().postDataJSON().managedConnection.public
-              ? [{ id: "get_status", name: "get_status" }]
-              : [{ id: "list_reports", name: "list_reports" }],
+            tools:
+              route.request().postDataJSON().managedConnection.sourceId === null
+                ? [{ id: "get_status", name: "get_status" }]
+                : [{ id: "list_reports", name: "list_reports" }],
           },
         },
       }),
@@ -1429,7 +1430,7 @@ for (const [kind, fixedPreset] of [
     const anonymous = {
       harnessId: "codex",
       pluginId,
-      managedConnection: { slot: "probe", public: true },
+      managedConnection: { slot: "probe", sourceId: null },
     };
     assert.deepEqual(
       pathRequests(requests, "POST", catalogPath + "/details").map(({ body }) => body),

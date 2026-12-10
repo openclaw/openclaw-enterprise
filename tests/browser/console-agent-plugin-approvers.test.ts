@@ -1187,7 +1187,7 @@ async function checkPublicMcpTools(t: TestContext, harness: "openclaw" | "codex"
   const read = dialog.getByRole("checkbox", { name: "read_page enabled override", exact: true });
   const detailsPath = `${path}/plugins/details`;
   const bodies = () => pathRequests(requests, "POST", detailsPath).map(({ body }) => body);
-  const expected = { pluginId: id, managedConnection: { slot: "probe", public: true } };
+  const expected = { pluginId: id, managedConnection: { slot: "probe", sourceId: null } };
   // Keep publication, slot eligibility and Save real. Only the external tool list is simulated.
   let toolIds = ["search_docs", "read_page", "list_docs"];
   await page.route(fixture.origin + detailsPath, (route) =>

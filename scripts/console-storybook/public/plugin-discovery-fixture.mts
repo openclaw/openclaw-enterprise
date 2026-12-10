@@ -37,8 +37,8 @@ export function servePluginDiscovery(
       body.pluginId === fixture.rejectPublicPluginId &&
       typeof connection === "object" &&
       connection !== null &&
-      "public" in connection &&
-      connection.public === true
+      "sourceId" in connection &&
+      connection.sourceId === null
     ) {
       return error(400, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
     }

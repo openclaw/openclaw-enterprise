@@ -209,7 +209,7 @@ function matchesConnection(selection: EditableSelection, { slot, connection }: M
   const sourceId = boundAccount(selection, slot);
   const isPublic =
     slot.pluginId.startsWith("occ-import:") && importedServer(selection, slot)?.public === true;
-  return "public" in connection
+  return connection.sourceId === null
     ? isPublic && sourceId === undefined
     : !isPublic && sourceId === connection.sourceId;
 }
@@ -661,14 +661,10 @@ export function createPluginFields({
     selected: EditableSelection,
     canDiscover: boolean,
   ) {
-    const isPublic = "public" in connection;
+    const isPublic = connection.sourceId === null;
     const cached = entry.managedTools?.connection;
     const result =
-      canDiscover &&
-      cached?.slot === connection.slot &&
-      (isPublic
-        ? "public" in cached
-        : "sourceId" in cached && cached.sourceId === connection.sourceId)
+      canDiscover && cached?.slot === connection.slot && cached.sourceId === connection.sourceId
         ? entry.managedTools
         : undefined;
     const needsCatalogEntry = catalog?.knownEntries?.every((known) => known.id !== entry.id);
@@ -1745,7 +1741,7 @@ export function createPluginFields({
             const discovery = managedToolPicker(
               entry,
               slot,
-              { slot: slot.id, public: true },
+              { slot: slot.id, sourceId: null },
               selected,
               accountsAvailable && !reloadRequired && !stale && current === undefined,
             );
