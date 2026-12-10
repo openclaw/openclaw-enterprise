@@ -58,7 +58,8 @@ before provisioning. Installation-level `sandboxNetworkPolicyDefaults` preserves
 `[]` across reloads. Omission selects compatible defaults for new revisions only.
 
 `writeInstallation` selects the GitHub Backend and Repo Driver only for the
-Kubernetes-only profile with mutual TLS (`authenticatedOpenShell()`). Compose
+Kubernetes-only profile (`authenticatedOpenShell()`). The bundled Gateway uses
+mutual TLS. An external Gateway uses OIDC client credentials. Compose
 omits both. The local quickstart selects the plugin artifact rule in
 `docs/snippets/openshell-quickstart/configure-installation.mts` and preserves
 the repository settings. The EKS quickstart renders the same repository

@@ -9,14 +9,15 @@ import (
 	"encoding/pem"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // Inspected workspace-node connections terminate TLS in the supervisor. The
 // workload's Gateway CA alone cannot authorize that supervisor's upstream dial.
 func (r *runner) configureOpenShellDestinationTrust(ctx context.Context, state *developmentState, assets *openShellDevelopmentAssets, timeout time.Duration) error {
-	_, secret := developmentRoutingCA(state.PlatformNamespace)
-	encoded, err := r.output(ctx, "kubectl", "-n", state.PlatformNamespace, "get", "secret", secret, "-o", `jsonpath={.data.tls\.crt}`)
+	jsonPath := fmt.Sprintf("jsonpath={.data.%s}", strings.ReplaceAll(developmentGatewayCASecretKey, ".", `\.`))
+	encoded, err := r.output(ctx, "kubectl", "-n", state.PlatformNamespace, "get", "secret", developmentGatewayCASecretName, "-o", jsonPath)
 	if err != nil {
 		return fmt.Errorf("read the private Gateway public CA for OpenShell: %w", err)
 	}
@@ -58,4 +59,13 @@ func (r *runner) configureOpenShellDestinationTrust(ctx context.Context, state *
 		"--namespace", state.PlatformNamespace, "--kubeconfig", filepath.Join(state.directory, "kubeconfig"),
 		"--kube-context", "k3d-"+state.Cluster, "--reuse-values", "--wait", "--timeout", timeout.String(),
 		"--set-string=supervisor.network.additionalCaConfigMapName="+name)
+}
+
+// openShellDestinationTrustRequired reports whether this start must stage the
+// private Gateway CA for inspected workspace-node connections into the bundled
+// OpenShell release. An external gateway runs no bundled release in this
+// cluster — the Helm upgrade this step performs targets the profile's own — so
+// its operator configures the equivalent supervisor trust on their gateway.
+func openShellDestinationTrustRequired(state *developmentState, assets *openShellDevelopmentAssets, routingPodCIDR string) bool {
+	return routingPodCIDR != "" && assets != nil && state.openShellExternal == nil
 }

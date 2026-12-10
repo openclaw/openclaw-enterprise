@@ -78,6 +78,7 @@ type RecoveryChart = {
   values?(values: ChartValues): Record<string, unknown>;
   installation(installation: ChartInstallation): Record<string, unknown>;
   configMaps?: Record<string, { data: Record<string, string> }>;
+  environmentSecrets?: Record<string, Record<string, string>>;
 };
 
 type PluginDrivers = Record<string, unknown> | readonly unknown[];
@@ -169,6 +170,7 @@ type RecoverySeed = {
     preflight?: RecoveryState;
     recoveryCandidateResources?: readonly object[];
     themeConfigMaps: NonNullable<RecoveryChart["configMaps"]>;
+    environmentSecrets: NonNullable<RecoveryChart["environmentSecrets"]>;
   };
 
 function assertChartValues(value: unknown): asserts value is ChartValues {
@@ -770,6 +772,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       realChart: Boolean(chart),
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
+      environmentSecrets: chart?.environmentSecrets ?? {},
       kubeconfig: api?.kubeconfig ?? null,
       openShellTestToken,
       preflightResults,
