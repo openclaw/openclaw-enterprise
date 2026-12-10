@@ -153,18 +153,14 @@ async function profileClient(
   return client;
 }
 
-test("OpenShell preserves client credentials scope and rejects a different renewal grant", async (t) => {
+async function configureClientCredentials(t: TestContext, clientId: string, tokenUrl: string) {
   const provider = "inference-source";
   const identity = { id: "provider-id", name: provider };
   const workspace = "team";
   const credentialKey = "MODEL_ACCESS";
   const strategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS";
-  // The loopback Gateway receives an Entra profile for Azure Databricks. No token request runs.
-  const tenantEndpoint = (tenant: string) =>
-    `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`;
-  const tokenUrl = tenantEndpoint(randomUUID());
   const secret = { client_secret: "workspace-secret-name" };
-  const parameters = { client_id: randomUUID(), token_endpoint_auth_method: "client_secret_post" };
+  const parameters = { client_id: clientId, token_endpoint_auth_method: "client_secret_post" };
   const scopes = ["2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default"];
   let stored: Wire | undefined;
   const replies = [strategy, "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN"];
@@ -221,6 +217,39 @@ test("OpenShell preserves client credentials scope and rejects a different renew
   assert.ok(observed);
   const credential = { key: credentialKey, strategy } as const;
   checkRenewableProfile(observed, credential, expected);
+  const configure = () =>
+    client.configureProviderRefresh(
+      { workspace, provider, credentialKey, strategy, inputs, requestId: randomUUID() },
+      t.signal,
+    );
+  const status = await configure();
+  assert.deepEqual(status.workspaceSecretNames, secret);
+  // Configuration without an expiry does not confirm a usable token.
+  assert.equal(nativeRefreshStatus(status, identity, credential).state, "pending");
+  return { observed, credential, expected, identity, configure };
+}
+
+test("OpenShell preserves client credentials scope and rejects a different renewal grant", async (t) => {
+  // Both loopback Gateways use the same Client ID, path and scope. Only the issuer host differs.
+  const clientId = randomUUID();
+  const tenant = randomUUID();
+  const tenantEndpoint = (tenant: string) =>
+    `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`;
+  const entra = await configureClientCredentials(t, clientId, tenantEndpoint(tenant));
+  const peer = await configureClientCredentials(
+    t,
+    clientId,
+    `https://issuer.example.test/${tenant}/oauth2/v2.0/token`,
+  );
+  const { observed, credential, expected, identity, configure } = entra;
+  assert.throws(
+    () => checkRenewableProfile(peer.observed, credential, expected),
+    ResourceStateConflictError,
+  );
+  assert.throws(
+    () => checkRenewableProfile(observed, peer.credential, peer.expected),
+    ResourceStateConflictError,
+  );
   // The same host and scope are insufficient if the tenant changes.
   assert.throws(
     () =>
@@ -234,15 +263,6 @@ test("OpenShell preserves client credentials scope and rejects a different renew
     () => checkRenewableProfile(observed, credential, { ...expected, scopes: ["other"] }),
     /no longer matches/,
   );
-  const configure = () =>
-    client.configureProviderRefresh(
-      { workspace, provider, credentialKey, strategy, inputs, requestId: randomUUID() },
-      t.signal,
-    );
-  const status = await configure();
-  assert.deepEqual(status.workspaceSecretNames, secret);
-  // Configuration without an expiry does not confirm a usable token.
-  assert.equal(nativeRefreshStatus(status, identity, credential).state, "pending");
   // The Provider and key still match when the Gateway reports a different OAuth grant.
   const mismatched = await configure();
   assert.throws(
