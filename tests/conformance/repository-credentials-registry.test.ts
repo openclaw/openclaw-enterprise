@@ -784,7 +784,7 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     "namespace-a",
     ["writable"],
     false,
-    true,
+    ["actions"],
   );
   assert.deepEqual(actionsScope.permissions, { ...writableScope.permissions, actions: "read" });
 
@@ -1019,22 +1019,20 @@ test("githubCheckStatusReadRequests and Source scope cover checks and statuses r
     metadata: "read",
   });
   assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, true, false)
-      .permissions,
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, ["checks"]).permissions,
     { checks: "read", contents: "read", metadata: "read" },
   );
   assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, false, true)
-      .permissions,
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, ["statuses"]).permissions,
     { contents: "read", metadata: "read", statuses: "read" },
   );
   assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, true, true)
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, ["checks", "statuses"])
       .permissions,
     { checks: "read", contents: "read", metadata: "read", statuses: "read" },
   );
   assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["none"], false, false, true, true)
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["none"], false, ["checks", "statuses"])
       .permissions,
     { contents: "read", metadata: "read" },
   );
