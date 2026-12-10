@@ -44,7 +44,12 @@ import {
 } from "../../../backends/openshell/workspace.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
+import {
+  MANAGED_POLICY_BASELINE,
+  matchesManagedPolicyBaseline,
+  openShellPolicyBaselineDigest,
+  sameOpenShellPolicy,
+} from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 
 const DATA = "/sandbox/oce";
@@ -53,7 +58,6 @@ const WORKER_RUNTIME_PARENT = "/var/lib/oce/managed";
 const BOOTSTRAP = "/opt/oce/runtime/openshell-bootstrap.cjs";
 const REVISION = "openclaw.dev/revision-id";
 const GIT_SCOPE = "openclaw.dev/git-scope";
-const POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1";
 const stopped = (sandbox: OpenShellSandboxResponse) =>
   sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7;
 
@@ -731,8 +735,13 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           bindingUsesHeader(deployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
-    const digest = sandbox.annotations[POLICY_BASELINE];
-    if (openShellPolicyBaselineDigest(policy, stagedRepository) === digest) {
+    // Reconstruct the same idle policy that reconcileHarness recorded. Generated
+    // HTTP rules can include a fixed, credential-free repository metadata GET.
+    const baseline =
+      stagedRepository && revision.sandboxPolicy
+        ? this.stagedPolicyForAttachments(revision, sandbox, policy, revision.sandboxPolicy)!.idle
+        : policy;
+    if (matchesManagedPolicyBaseline(sandbox, baseline)) {
       return policy;
     }
 
@@ -755,7 +764,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           delete fixed[name];
         }
       }
-      if (openShellPolicyBaselineDigest({ ...policy, network_policies: fixed }) === digest) {
+      if (matchesManagedPolicyBaseline(sandbox, { ...policy, network_policies: fixed })) {
         // Activation and withdrawal still verify the full live policy.
         return policy;
       }
@@ -953,7 +962,7 @@ function withManagedPolicyBaseline(
     ...request,
     annotations: {
       ...request.annotations,
-      [POLICY_BASELINE]: openShellPolicyBaselineDigest(policy),
+      [MANAGED_POLICY_BASELINE]: openShellPolicyBaselineDigest(policy),
     },
   };
 }

@@ -404,9 +404,8 @@ import {
 } from "./repository-native-configuration.ts";
 import {
   githubPullRequestCreationRequest,
+  isGitHubApiReadRequest,
   isGitHubIssueCreationRequest,
-  isGitHubActionsReadRequest,
-  isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
 import {
@@ -841,9 +840,8 @@ function managedRuntimePackages(
       continue;
     }
     const binding =
-      install.kind === "mcp" ? managedMcpCredentialBinding(selections, install) : undefined;
+      "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
     packages.push({
-      kind: install.kind,
       packageName: install.packageName,
       slotId: Object.keys(install.credentials)[0],
       ...(gateway && { id: install.id }),
@@ -15340,8 +15338,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           injection?.allowedRequests.some(
             (rule) =>
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
-              isGitHubActionsReadRequest(injectionRequestMatch(rule)) ||
-              isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
+              isGitHubApiReadRequest(injectionRequestMatch(rule)),
           ) === true,
         skillsDirectory,
       );
