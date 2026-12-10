@@ -199,6 +199,60 @@ users and a live Agent. Select `automation/manage-schedule` to credit the
 automation alone. All five children must still finish. For diagnosis, use
 `--file tests/integration/oidc-agent-chat-k3d-real.test.ts`.
 
+### Measure QA Advisory time
+
+For a full selection, check **Select advisory QA**, **Build ordinary CI runtime**
+and 21 test jobs. The producer and 15 independent jobs can start together.
+The browser and five OpenShell jobs import the verified runtime. Fewer than two
+eligible jobs use their own builds. Installers, Podman and source-build checks
+keep their existing setup. Each test job has its own VM and cleanup journal.
+The six QA Matrix jobs still use six installations for ten selector and
+configuration pairs.
+
+The producer receives no model credentials. The browser and shared OpenShell
+jobs use `actions: read` to download the archive by ID. Check the run, tested
+commit and producer attempt. A retry can use an earlier attempt of that run.
+If the one-day archive expires, rerun the producer and consumers together.
+An import failure stops that job. See [image verification](../flows/github-actions-testing/preparation.md).
+
+Check **QA phase timing** and the final job result. The timing file covers
+setup, execution, cleanup and result handling inside the lane action. Checkout,
+credential setup and later uploads or credential removal can fall outside it.
+Missing timing, required checks or cleanup results fail the Advisory job.
+Inspect the timing file even after a failure.
+
+For a completed full PR run, use the tested checkout and a new directory.
+Set `RUN` and `ATTEMPT` to the numeric run ID and attempt. Copy `MERGE_SHA`
+from the selection summary after you verify the PR parents.
+
+```sh
+repo=openclaw/openclaw-enterprise
+dir=$(mktemp -d)
+api="repos/$repo/actions/runs/$RUN/attempts/$ATTEMPT"
+gh api "$api" > "$dir/run.json"
+gh api "$api/jobs?per_page=100" > "$dir/jobs.json"
+gh run download "$RUN" -R "$repo" -p "qa-timing-*-attempt-$ATTEMPT" -D "$dir"
+printf '%s\n' "$MERGE_SHA" > "$dir/merge-sha.txt"
+node scripts/ci/qa-advisory-budget.mjs observe "$dir"
+```
+
+`observe` reports pickup, the longest test job, cleanup, runner-minutes and
+peak jobs by runner pool. It never qualifies a merge. Elapsed time starts at
+workflow creation and ends at the final run update. Retries keep the original
+start time. Runner-minutes cover the selected attempt only.
+
+Use the same files for complete `main` runs. Omit `merge-sha.txt`. For a manual
+run, save the selection summary JSON as `selection.json`. Use the same test
+plan for all runs. Check each run against its selected cases and configurations.
+
+- For `cold DIR`, confirm an empty cache independently. Add `cold.json` with
+  string fields `runId`, `attempt`, `sha` and `evidence` (a link to the cache
+  evidence), plus `"cold": true`. The tool checks the record. It cannot inspect
+  the cache.
+- For `burst DIR1 … DIR7`, supply seven distinct full pushes to `main` within
+  20 minutes. Each must finish in less than 1,200 seconds. Current push runs
+  omit local k3d, so they cannot qualify. The tool starts no jobs.
+
 ### Native Podman advisory
 
 The `dev-up-podman` lane uses native rootful Podman and the pinned

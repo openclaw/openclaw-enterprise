@@ -348,6 +348,7 @@ OCC_TEST_QA_MATRIX=1 node --env-file="$TEST_ENV_FILE" \
 
 ## Results and limits
 
+Check [job timing and cleanup](../ci.md#measure-qa-advisory-time).
 Selected tests and cleanup must pass for the tested commit. Selection records run,
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.

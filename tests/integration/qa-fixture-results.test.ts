@@ -319,6 +319,69 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   await check("observability/trace-audit", audit.slice(0, -1), 1, {}, wrapper);
 });
 
+test("Advisory timing distinguishes failed cleanup, skipped work and missing evidence", async (t) => {
+  const directory = await temporaryDirectory(t, "qa-phase-timing-");
+  const script = fileURLToPath(new URL("../../scripts/ci/qa-phase-timing.ts", import.meta.url));
+  const summary = join(directory, "summary.md");
+  const marker = "private diagnostic";
+  async function receipt(name: string, changes: Record<string, string>, expectedStatus = 1) {
+    const path = join(directory, name + ".json");
+    const child = spawnSync(process.execPath, [script, "summarize", path], {
+      encoding: "utf8",
+      env: {
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "2",
+        GITHUB_SHA: "b".repeat(40),
+        GITHUB_JOB: "openshell",
+        QA_JOB_INDEX: "3",
+        QA_LANE: "openshell",
+        QA_SELECTION: "advisory",
+        QA_ENTRY_NS: "1000000",
+        QA_RUN_NS: "3000000",
+        QA_CLEANUP_NS: "8000000",
+        QA_CLEANUP_END_NS: "11000000",
+        QA_SETUP_OUTCOME: "success",
+        QA_RUN_OUTCOME: "success",
+        QA_CLEANUP_OUTCOME: "success",
+        QA_VERIFY_OUTCOME: "success",
+        QA_ACTION_OUTCOME: "success",
+        ...changes,
+      },
+      timeout: 5_000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, expectedStatus, child.stderr);
+    const json = await readFile(path, "utf8");
+    assert.ok((await readFile(summary, "utf8")).includes(json));
+    assert.ok(!json.includes(marker));
+    return JSON.parse(json);
+  }
+
+  const passed = await receipt("passed", {}, 0);
+  assert.equal(passed.result, "success");
+  assert.equal(passed.complete, true);
+  assert.equal(passed.jobIndex, 3);
+  assert.equal(passed.phases.run.elapsedMs, 5);
+  const partial = await receipt("partial", {
+    QA_SETUP_OUTCOME: "failure",
+    QA_RUN_OUTCOME: "skipped",
+    QA_CLEANUP_OUTCOME: "failure",
+    QA_VERIFY_OUTCOME: marker,
+  });
+  assert.equal(partial.result, "failure");
+  assert.equal(partial.complete, false);
+  assert.deepEqual(partial.phases.setup, { elapsedMs: 2, outcome: "failure" });
+  assert.deepEqual(partial.phases.run, { elapsedMs: null, outcome: "skipped" });
+  assert.deepEqual(partial.phases.cleanup, { elapsedMs: 3, outcome: "failure" });
+
+  // Successful steps cannot replace verification or repair a reversed clock.
+  assert.equal((await receipt("unverified", { QA_VERIFY_OUTCOME: "" })).result, "incomplete");
+  const reversed = await receipt("reversed", { QA_CLEANUP_END_NS: "7000000" });
+  assert.equal(reversed.result, "incomplete");
+  assert.equal(reversed.phases.cleanup.elapsedMs, null);
+});
+
 test("QA matrix summary refuses malformed evidence without printing its contents", async (t) => {
   const directory = await temporaryDirectory(t, "qa-summary-");
   const evidenceDirectory = join(directory, "qa-matrix-evidence");
