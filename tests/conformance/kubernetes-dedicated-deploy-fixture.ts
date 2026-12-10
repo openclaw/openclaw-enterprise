@@ -30,6 +30,7 @@ import {
 
 const coreKinds = [
   "ConfigMap",
+  "LimitRange",
   "Secret",
   "Service",
   "ServiceAccount",
@@ -206,6 +207,7 @@ type FixtureClients = {
   networking: NamespacedClient<"NetworkPolicy">;
   objects: {
     read?: (object: FixtureObject) => Promise<FixtureObject>;
+    create?: (object: FixtureObject) => Promise<FixtureObject>;
     patch?: (object: FixtureObject) => Promise<FixtureObject>;
     delete?: (object: FixtureObject, ...args: unknown[]) => Promise<void>;
   };
@@ -657,6 +659,7 @@ export function createDedicatedDeployKubernetesFixture(
     save(value);
     return value;
   };
+  clients.objects.create = clients.objects.patch;
   clients.objects.delete = async (object, ...args) => {
     const options = asRecord(args.at(-1));
     remove(
@@ -678,6 +681,23 @@ export function createDedicatedDeployKubernetesFixture(
     }
     if (role === "agent" && sandboxDriver !== undefined) {
       return { items: state.providerPod === undefined ? [] : [structuredClone(state.providerPod)] };
+    }
+
+    // Do not invent a live credential reader before its Deployment exists.
+    const reader = [...objects.values()].some(({ kind, metadata, spec }) => {
+      if (kind !== "Deployment" || metadata.namespace !== requestedNamespace) {
+        return false;
+      }
+      const template = asRecord(asRecord(spec)?.template);
+      const selected = asRecord(asRecord(template?.metadata)?.labels);
+      return (
+        metadata.name.startsWith(`${role}-`) &&
+        (!labels["openclaw.dev/revision"] ||
+          selected?.["openclaw.dev/revision"] === labels["openclaw.dev/revision"])
+      );
+    });
+    if (!reader) {
+      return { items: [] };
     }
 
     const status: PodStatus = { phase: "Running", podIP: "10.42.0.12" };

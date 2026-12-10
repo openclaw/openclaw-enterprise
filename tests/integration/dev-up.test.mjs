@@ -1,10 +1,8 @@
-import { requireConfiguration } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { createRequire } from "node:module";
-import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { composeConfiguration } from "../helpers/compose.ts";
 import { startDevUpInstallationServer } from "../helpers/dev-up-installation.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
@@ -25,10 +23,6 @@ import {
 
 // dev-up's Kubernetes Compute lifecycle: authenticated startup, cleanup, rollback and the real
 // Go launcher's recovery. The Compose startup and preflight suites cover the Compose stack.
-
-const { loadYaml } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
-  "@kubernetes/client-node",
-);
 
 /** @typedef {NonNullable<Parameters<typeof prepareLifecycleCommands>[1]>} LifecycleScenario */
 
@@ -110,19 +104,28 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
     savedConfiguration.services.controller.ports[0].published,
     fixture.env.OPENCLAW_DEV_PORT,
   );
-  const config = await readFile(join(directory, "installation.yaml"), "utf8");
+  const installationPath = join(directory, "installation.yaml");
+  const config = await readFile(installationPath, "utf8");
   assert.match(config, /id: compute-kubernetes/);
   assert.match(
     config,
     /gateway: docker.io\/library\/openclaw-enterprise-runtime@sha256:[a-f0-9]{64}/,
   );
-  // A newly bootstrapped local installation must pass the real Compute startup
-  // contract while trusting only Pod loopback, never an assumed cluster CIDR.
-  const installation = loadYaml(config);
+  // Load the generated file as OCC does. Both Harnesses must support browsing
+  // their catalogs before the user connects an account.
+  const { installation, pluginDrivers } = await loadInstallationConfiguration({
+    mode: "development",
+    environment: { OCC_CONFIG_PATH: installationPath },
+  });
+  assert.equal(installation.occ.development, undefined);
   assert.equal(installation.presets.includeDefaults, true);
-  assert.equal(installation.drivers.plugin[0].id, "codex-plugin");
+  assert.deepEqual(
+    Object.fromEntries(
+      pluginDrivers.map((driver) => [driver.harnessId, driver.discoveryCredential]),
+    ),
+    { codex: "none", openclaw: "none" },
+  );
   const compute = installation.drivers.compute.configuration;
-  requireConfiguration(KubernetesComputeDriver, compute);
   assert.deepEqual(compute.network.gatewayTrustedProxyCidrs, ["127.0.0.1/32"]);
   // The API server's Pod proxy source, so Compute can read private status and a
   // dedicated Codex Gateway starts once on a first deploy.
@@ -233,26 +236,30 @@ for (const controlPlane of ["compose", "kubernetes"]) {
   }
 }
 
-test("Compose Kubernetes startup rejects missing Node before creating resources", async (t) => {
-  const fixture = await createFixture(t);
-  await prepareLifecycleCommands(fixture);
-  // Invoke the compiled CLI directly: a host may have the CLI and container
-  // tools installed without the Node runtime required by sandbox preparation.
-  const result = await runCommand(fixture.cli, ["dev", "up"], {
-    cwd: fixture.fixtureRepository,
-    env: {
-      ...fixture.env,
-      PATH: join(fixture.directory, "bin"),
-      OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
-      OCC_DEVELOPMENT_CONTROL_PLANE: "compose",
-      OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+test("Compose Kubernetes startup with Sandbox Driver none succeeds without Node on PATH", async (t) => {
+  const fixture = await kubernetesFixture(t);
+  await fixture.writeBrowserTlsDirectory();
+  // Invoke the compiled CLI directly with PATH restricted to the fake engine and
+  // cluster tools (no host node binary).
+  const result = await runCommand(
+    fixture.cli,
+    ["dev", "up", "--", "--env-file", fixture.emptyEnv],
+    {
+      cwd: fixture.fixtureRepository,
+      env: {
+        ...fixture.env,
+        PATH: join(fixture.directory, "bin"),
+        OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
+        OCC_DEVELOPMENT_CONTROL_PLANE: "compose",
+        OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+      },
+      timeout: 30_000,
     },
-    timeout: 30_000,
-  });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /node is required on PATH/);
-  assert.deepEqual(await readJsonLines(fixture.env.SAFETY_LOG), []);
-  await assert.rejects(stat(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY), { code: "ENOENT" });
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /node is required on PATH/);
+  const cleaned = await runDevDown(fixture.env);
+  assert.equal(cleaned.status, 0, cleaned.stderr);
 });
 
 test("Kubernetes dev-up forwards an explicit K3s image and startup timeout to k3d", async (t) => {

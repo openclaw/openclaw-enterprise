@@ -19,76 +19,56 @@ import (
 
 const (
 	agentSandboxControllerImage = "registry.k8s.io/agent-sandbox/agent-sandbox-controller:v0.5.2@sha256:dbbad861e6c2cc0df1f7ec37dd0e2827b3d2bc051eb45855e01f94e697440403"
-	openShellVersion            = "0.1.9"
-	openShellSourceSHA256       = "e92705150f012d8d0b080db9af3c2c38df3425782cc68355b9179342e59531ba"
+	openShellVersion            = "0.1.11"
+	openShellSourceSHA256       = "350edee6f3dcef4da264b3e71d95191264d9dc980d448a4e45d3fb4522983617"
 	agentSandboxManifestSHA256  = "230ee446d6035f631577e1c6b857f6973a8f09a0a853675d3cc34ebfe47abd6b"
 	openShellSourceArchiveURL   = "https://github.com/ai-openshell/openshell/archive/refs/tags/v" + openShellVersion + ".tar.gz"
 	agentSandboxManifestURL     = "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v0.5.2/sandbox.yaml"
 )
 
-func (r *runner) openShellCharts(ctx context.Context, root string) (string, string, error) {
-	gatewaySelected := r.env["OCC_DEVELOPMENT_OPENSHELL_HELM_CHART"]
-	workspaceSelected := r.env["OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART"]
-	if gatewaySelected != "" || workspaceSelected != "" {
-		if gatewaySelected == "" || workspaceSelected == "" {
-			return "", "", fmt.Errorf("both OpenShell development Helm charts must be selected together")
+func (r *runner) openShellChart(ctx context.Context, root string) (string, error) {
+	if selected := r.env["OCC_DEVELOPMENT_OPENSHELL_HELM_CHART"]; selected != "" {
+		if !filepath.IsAbs(selected) || filepath.Clean(selected) != selected {
+			return "", fmt.Errorf("OCC_DEVELOPMENT_OPENSHELL_HELM_CHART must be an absolute canonical path")
 		}
-		for _, selected := range []struct {
-			name string
-			path string
-		}{
-			{"OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", gatewaySelected},
-			{"OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART", workspaceSelected},
-		} {
-			if !filepath.IsAbs(selected.path) || filepath.Clean(selected.path) != selected.path {
-				return "", "", fmt.Errorf("%s must be an absolute canonical path", selected.name)
-			}
-			if _, err := os.Stat(selected.path); err != nil {
-				return "", "", fmt.Errorf("OpenShell Helm chart is unavailable: %w", err)
-			}
-			if _, err := r.output(ctx, "helm", "show", "chart", selected.path); err != nil {
-				return "", "", err
-			}
+		if _, err := os.Stat(selected); err != nil {
+			return "", fmt.Errorf("OpenShell Helm chart is unavailable: %w", err)
 		}
-		return gatewaySelected, workspaceSelected, nil
+		if _, err := r.output(ctx, "helm", "show", "chart", selected); err != nil {
+			return "", err
+		}
+		return selected, nil
 	}
 	sourceArchive := filepath.Join(root, "openshell-source.tar.gz")
 	if err := downloadVerified(ctx, openShellSourceArchiveURL, sourceArchive, openShellSourceSHA256); err != nil {
-		return "", "", err
+		return "", err
 	}
 	sourceRoot := filepath.Join(root, "source")
 	if err := os.Mkdir(sourceRoot, 0700); err != nil {
-		return "", "", err
+		return "", err
 	}
-	prefix := "openshell-" + openShellVersion + "/deploy/helm"
+	prefix := "openshell-" + openShellVersion + "/deploy/helm/openshell"
 	if err := extractArchiveSubtree(sourceArchive, sourceRoot, prefix); err != nil {
-		return "", "", err
+		return "", err
 	}
 	packageDirectory := filepath.Join(root, "chart")
 	if err := os.Mkdir(packageDirectory, 0700); err != nil {
-		return "", "", err
+		return "", err
 	}
-	charts := make([]string, 0, 2)
-	for _, name := range []string{"openshell", "openshell-workspace"} {
-		chartDirectory := filepath.Join(sourceRoot, filepath.FromSlash(prefix), name)
-		output, err := r.output(ctx, "helm", "package", chartDirectory, "--version", openShellVersion, "--app-version", openShellVersion, "--destination", packageDirectory)
-		if err != nil {
-			return "", "", err
-		}
-		fields := strings.Fields(string(output))
-		if len(fields) == 0 {
-			return "", "", fmt.Errorf("OpenShell Helm packaging returned no chart path")
-		}
-		chart := fields[len(fields)-1]
-		if !filepath.IsAbs(chart) {
-			chart = filepath.Join(packageDirectory, filepath.Base(chart))
-		}
-		if _, err := r.output(ctx, "helm", "show", "chart", chart); err != nil {
-			return "", "", err
-		}
-		charts = append(charts, chart)
+	chartDirectory := filepath.Join(sourceRoot, filepath.FromSlash(prefix))
+	output, err := r.output(ctx, "helm", "package", chartDirectory, "--version", openShellVersion, "--app-version", openShellVersion, "--destination", packageDirectory)
+	if err != nil {
+		return "", err
 	}
-	return charts[0], charts[1], nil
+	fields := strings.Fields(string(output))
+	if len(fields) == 0 {
+		return "", fmt.Errorf("OpenShell Helm packaging returned no chart path")
+	}
+	chart := filepath.Join(packageDirectory, filepath.Base(fields[len(fields)-1]))
+	if _, err := r.output(ctx, "helm", "show", "chart", chart); err != nil {
+		return "", err
+	}
+	return chart, nil
 }
 
 func (r *runner) agentSandboxManifest(ctx context.Context, root string) (string, manifestFailure, error) {

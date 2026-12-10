@@ -13,6 +13,7 @@
     "erasableSyntaxOnly": true
   },
   "files": [
+    "../check-specs.ts",
     "api-explorer.mts",
     "build.ts",
     "compute-matrix-browser.mts",

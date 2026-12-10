@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import type { Pool, PoolClient } from "pg";
 
 import { betterAuthIssuer, humanLoginConfiguration } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { initializeInstallationPresets } from "../../apps/controller/src/composition/installation-config.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
@@ -45,13 +46,13 @@ const authorityPermissions: readonly Permission[] = [
 const ordinaryPermissions: readonly Permission[] = [
   { resourceKind: "namespace", action: "read" },
   { resourceKind: "configuration", action: "read" },
-  { resourceKind: "secret", action: "read" },
-  { resourceKind: "secret", action: "operate" },
   { resourceKind: "agent", action: "read" },
   { resourceKind: "agent", action: "update" },
   { resourceKind: "agent", action: "deploy" },
 ];
 const ownerPermissions: readonly Permission[] = [
+  { resourceKind: "credential_source", action: "read" },
+  { resourceKind: "credential_source", action: "operate" },
   { resourceKind: "preset", action: "read" },
   { resourceKind: "preset", action: "update" },
   { resourceKind: "preset", action: "delete" },
@@ -248,17 +249,18 @@ async function createFixture(t: TestContext) {
     );
     await authentication.provisionPasswordAccount(prepared, seed, audit, external);
   };
-  const instanceId = await controller.activateTokenServiceInstance("durable-oauth", randomUUID());
+  const storeIdentity = randomUUID();
+  const instanceId = await controller.activateTokenServiceInstance("durable-oauth", storeIdentity);
   const tokenOwner = new OCCTokenServiceDriver(
     "durable-oauth",
     controller.installation.id,
-    secretDriver.privateSecrets,
+    secretDriver,
     instanceId,
     state,
     undefined,
     new OAuthAccountTokens(
       state,
-      secretDriver.privateSecrets,
+      secretDriver,
       controller.resolveConnectionClient.bind(controller),
     ),
   );
@@ -383,6 +385,7 @@ async function createFixture(t: TestContext) {
     return created.id;
   };
   const effects = async (action: string, resourceId: string) => {
+    await waitUntil("IAM audit delivery", () => state.auditDelivery.health().queuedEvents === 0);
     const result = await pool.query<{ count: number }>(
       "SELECT count(*)::integer AS count FROM occ.audit_events WHERE actor_id = $1 AND action = $2 AND resource_id = $3 AND outcome = 'success'",
       [actor.id, action, resourceId],
@@ -409,6 +412,7 @@ async function createFixture(t: TestContext) {
     iam,
     request,
     controllerWith,
+    storeIdentity,
     createApp,
     reset,
     withdraw,
@@ -456,7 +460,7 @@ test(
     );
 
     async function connection(namespaceId: string) {
-      const template = data<{ id: string; current: { version: string } }>(
+      const template = data<{ id: string; current: { redirectUri: string } }>(
         await f.inject("POST", "/connection-templates", {
           namespaceId,
           displayName: "Durable authority fixture",
@@ -476,6 +480,7 @@ test(
           issuer,
           displayName: "Durable public fixture",
           clientId: "durable-" + randomUUID(),
+          allowedTokenUrls: [tokenUrl],
           tokenEndpointAuthMethod: "none",
         }),
         201,
@@ -496,7 +501,8 @@ test(
         complete: () =>
           f.request(
             "GET",
-            "/oauth/callback?" +
+            new URL(template.current.redirectUri).pathname +
+              "?" +
               new URLSearchParams({ state, iss: issuer, code: "fixture-" + randomUUID() }),
           ),
       };
@@ -636,6 +642,10 @@ test(
         assert.equal(restored.statusCode, 201, restored.body);
         const disconnected = await f.request("DELETE", sourcePath);
         assert.equal(disconnected.statusCode, 204, disconnected.body);
+        await waitUntil(
+          "IAM audit delivery",
+          () => f.state.auditDelivery.health().queuedEvents === 0,
+        );
         const deletionAudit = await f.pool.query(
           `SELECT details->'removedAccessBindings' AS removed FROM occ.audit_events
            WHERE action='openclaw.credential_sources.delete' AND resource_id=$1 AND outcome='success'
@@ -677,6 +687,10 @@ test(
       assert.equal(failed.statusCode, 503, failed.body);
       assert.equal(refreshes, before + 1);
 
+      await waitUntil(
+        "IAM audit delivery",
+        () => f.state.auditDelivery.health().queuedEvents === 0,
+      );
       const audit = await f.pool.query(
         `SELECT actor_id, outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason_code
          FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2
@@ -765,6 +779,7 @@ test(
       const controller = f.controllerWith(
         policy(true),
         {
+          gatewayStartupSourceDelivery: (_, owner) => owner.implementation === "occ/token-service",
           backends: [
             {
               id: "durable-github",
@@ -775,6 +790,10 @@ test(
           ],
         },
         { policyMode: "built-in", policy: repo, backendId: "durable-github" },
+      );
+      await controller.activateTokenServiceInstance(
+        controller.selectedDriver("token_service").id,
+        f.storeIdentity,
       );
       const compute = repositoryCompute();
       controller.registerDriver(compute);
@@ -792,13 +811,14 @@ test(
         ),
         201,
       );
-      const secret = data<{ ref: { kind: "secret"; namespaceId: string; id: string } }>(
-        await f.inject(
+      const source = data<{ id: string }>(
+        await f.request(
           "POST",
-          `/namespaces/${namespaceId}/secrets`,
+          `/namespaces/${namespaceId}/credential-sources`,
           {
             name: "Durable repository model " + randomUUID(),
-            value: "fixture-model-" + randomUUID(),
+            type: "static",
+            secret: "fixture-model-" + randomUUID(),
           },
           app,
         ),
@@ -811,7 +831,8 @@ test(
           {
             name: "Durable repository approval",
             configurationId: configuration.id,
-            harnessAuth: { method: "api_key", source: secret.ref },
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+            credentialSources: [{ sourceId: source.id }],
             repositoryAccess: {
               defaultProfile: "git-write",
               repositories: [{ repositoryRef: "fixture-repository", profile: "git-read" }],
@@ -923,7 +944,7 @@ test(
           await f.request(
             "POST",
             `/namespaces/${namespaceId}/agents/${candidate.agent.id}/deploy`,
-            undefined,
+            { development: true },
             candidate.app,
           ),
           202,
@@ -963,6 +984,10 @@ test(
       const selected = presets.filter((preset) => preset.name === name);
       assert.equal(selected.length, expected);
       if (expected === 0) {
+        await waitUntil(
+          "IAM audit delivery",
+          () => f.state.auditDelivery.health().queuedEvents === 0,
+        );
         const result = await f.pool.query<{ count: number }>(
           "SELECT count(*)::integer AS count FROM occ.audit_events WHERE actor_id = $1 AND namespace_id = $2 AND action = 'openclaw.presets.create' AND outcome = 'success' AND details->>'source' = 'installation-defaults'",
           [f.actor.id, namespaceId],
@@ -1062,6 +1087,7 @@ test(
         200,
       );
       const before = await f.effects("openclaw.agents.update", candidate.agent.id);
+      assert.equal(before, 1);
       const disabled = await changeAccount(app, adminHeaders, f.actor.subject, "disable");
       data(disabled, 200);
       const response = await app.inject({

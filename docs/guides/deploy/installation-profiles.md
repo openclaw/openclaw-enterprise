@@ -1,29 +1,35 @@
 # Render installation profiles
 
-For a [custom production installation](production-installation.md), choose a
-profile and [render Helm values and Installation YAML](#render-files) from JSON.
+[Render Helm values and Installation YAML](#render-files) from JSON.
+The Embedded OpenClaw and plain Kubernetes Codex examples let Agent tools
+read model keys. Use test credentials and select
+[development mode](../../reference/agents/deployment.md#development-mode)
+on each deployment. The rendered Installation cannot opt in for an Agent.
+For [production](production-installation.md), use a Sandbox and isolate credentials.
+
 For OpenShell, use [Kubernetes setup](kubernetes-setup.md) or
 [EKS setup](eks-openshell-setup.md) and its first-Agent session.
 
-Profiles render configuration; they do not create clusters, Secrets, databases,
-DNS, certificates, hosted plugin
-credentials, ChatGPT service accounts, repository registries, or Slack consumers.
-Prepare [routing prerequisites](workspace-routing.md#requirements) before installation;
-rendering does not verify cluster readiness.
+Before installation, meet the [routing prerequisites](workspace-routing.md#requirements).
+Rendering neither checks cluster readiness nor provisions clusters, Secrets,
+databases, DNS, certificates, hosted plugin credentials, ChatGPT service
+accounts, repository registries or Slack consumers.
 
 ## Choose a profile
 
-Use `openclaw` for embedded OpenClaw Agents with the bundled OpenClaw
-PluginDriver. Operators select plugins manually or through the API. Embedded
-OpenClaw cannot enable external Slack channels; the Standard OpenClaw preset
-must leave channels disabled.
+All three profiles select OCC TokenService for Credential Sources.
+For new `stock-box` installations on EKS, see
+[Install OCE with Strands Box](strands-box-installation.md) for node preparation,
+guarded tenant transition, Agent verification and recovery.
 
-Use `codex` for dedicated Codex Agents with the bundled Codex PluginDriver.
-Hosted plugin discovery and runtime authentication accept a `codex_pat` token
-(a same-Namespace Secret or a PAT entered during Agent creation) or a Codex OAuth
-Source from ChatGPT sign-in. Sign-in requires a selected TokenService Driver
-that supports device authorization; the rendered profile selects only the Plugin
-Driver. Rendering supplies neither the credential nor a ready catalog.
+The `openclaw` and `codex` profiles select their bundled PluginDriver.
+
+- `openclaw` runs Embedded Agents. Select plugins manually or via the API.
+  Keep channels disabled in the Standard OpenClaw Preset.
+- `codex` runs Dedicated Agents. For hosted discovery, enroll an account
+  Source in the Agent Namespace. Direct startup takes a static API key or
+  Codex PAT Source. Managed OAuth needs a compatible Sandbox, Credential
+  Proxy and TokenService. See [Harness authentication](../../reference/agents.md#harness-authentication).
 
 Both profiles enable:
 
@@ -49,18 +55,16 @@ Memory requests reserve measured usage between turns. Limits cover measured peak
 | Codex Harness                   | `768Mi`  | `6Gi` | 0.45 to 0.57 GiB between turns, 1 GiB running a test suite, 1.9 GiB running `tsc`; lint, `tsc` and tests together were OOM-killed at `2Gi` and reached a `4Gi` limit                                                                                                        |
 | Container default               | `128Mi`  | `2Gi` | containers that set no resources                                                                                                                                                                                                                                            |
 
-Plan node memory per Agent: an embedded OpenClaw Agent reserves `2560Mi`, and a
-dedicated Codex Agent reserves `3328Mi`: `2560Mi` for its Gateway on the
-`runtime.gatewayNodeSelector` pool and `768Mi` for its Harness on the
-`runtime.nodeSelector` pool. With initial workspace files, the Harness Pod also
-runs a setup init container that requests `2560Mi`. Kubernetes reserves the
-larger init or app request, so the Agent reserves `5120Mi`. A Harness runs the
-Agent's shell commands, so builds and test suites in large repositories can need
-more than `6Gi`; raise `resources.agent.limits.memory` in the Installation for
-such workloads. Limits reserve no node memory, so Harnesses building at the
-same time on one node can together exhaust it, and the kubelet then evicts Pods
-using more than their requests first; size agents nodes for the turns
-you expect to run concurrently.
+Each embedded Agent reserves `2560Mi`. Dedicated Codex reserves `3328Mi` across
+the Gateway (`2560Mi` on `runtime.gatewayNodeSelector`) and Harness (`768Mi`
+on `runtime.nodeSelector`). Initial workspace files raise the total to `5120Mi`.
+Kubernetes reserves the larger of the init and app requests, so the Harness Pod
+reserves the setup init container's `2560Mi`.
+
+Size nodes for concurrent turns. For large builds or tests, raise
+`resources.agent.limits.memory` in the Installation if Harness shell commands
+need more than `6Gi`. Limits reserve no memory. Concurrent builds can exhaust
+a node, and kubelet evicts Pods exceeding their requests first.
 
 Denying the 11 bundled plugins an OpenAI-only Agent does not use
 (`plugins.deny`) saved only about 50 MiB. Profile input cannot change these values; for others, write the Installation from the production example (see
@@ -206,20 +210,23 @@ Rendering does not resolve provider addresses or create a provider allowlist.
 
 ### External sign-in and trusted proxies
 
-Activation of Google or OIDC sign-in is one-way, so keep the selected provider in
-later renders. `controlPlane.google: {}` uses the chart's Secret defaults.
-`controlPlane.oidc` requires `issuer`, `authorizationUrl`, `tokenUrl` and `jwksUrl`;
-see [OIDC setup](oidc-sign-in.md). Both require an HTTPS Console origin and the
-existing `recoveryUserId`. Google disables native access; OIDC supports it. To use host-only exchange,
-set `controlPlane.agentNativeAdminSessionMode: "host-only-exchange"` and use
-same-site HTTPS Console and Agent domains.
+Google and [OIDC](oidc-sign-in.md) require an HTTPS Console origin and the
+existing `controlPlane.recoveryUserId`. After activation, you can
+[remove an OIDC provider](oidc-operations.md#remove-an-oidc-provider)
+if another external provider remains configured. To remove the last provider,
+[return to password-only sign-in](auth-maintenance.md#deactivate-external-sign-in)
+with all writers stopped.
 
-For Keycloak, start with the [production profile example](oidc-keycloak.md#render-the-production-profile).
+- `controlPlane.google: {}` uses the default Secret. Google disables native access.
+- Put [OIDC settings](../../reference/settings/oidc.md#multiple-oidc-providers)
+  under `controlPlane.oidc` or `controlPlane.oidc.providers.<key>`. Each named
+  entry needs its own `secretName`. Set [enrollment](../../reference/authentication/team-enrollment.md)
+  per provider.
+- For host-only exchange, use OIDC without Google, same-site HTTPS Console and
+  Agent domains, and `controlPlane.agentNativeAdminSessionMode: "host-only-exchange"`.
 
-Use `controlPlane.oidc.enrollment` for the
-[enrollment policy](../../reference/authentication/team-enrollment.md), including
-admission, initial Role and Group selection. `controlPlane.github` is rejected;
-existing installations must follow the [upgrade instructions](oidc-upgrade.md).
+See the [Keycloak example](oidc-keycloak.md#render-the-production-profile).
+Replace retired `controlPlane.github` using the [upgrade instructions](oidc-upgrade.md).
 Follow [external sign-in activation](production-installation.md#enable-external-browser-sign-in)
 before enabling the provider. Confirm existing users' attachments before selecting
 `passwordSignIn: "recovery-only"`.
@@ -229,10 +236,11 @@ Behind an HTTP proxy, set `trustedProxy` using the
 Without it, preflight warns because the API cannot identify individual clients
 through a shared proxy address. A source-preserving load balancer needs no preset.
 
-Client-ID and client-secret Secret keys must differ; an omitted key counts as
-the chart default (`client-id` or `client-secret`).
-Each credential Secret is dedicated: `bootstrapCredentialsSecretName`, a sign-in
-`secretName` (default `occ-google-login` or `occ-oidc-login`),
+Each provider's `clientIdKey` and `clientSecretKey` must differ.
+They default to `client-id` and `client-secret` respectively.
+Each credential Secret is dedicated: `bootstrapCredentialsSecretName`, each sign-in
+`secretName` (defaults are `occ-google-login` for Google and `occ-oidc-login`
+for unnamed OIDC),
 `gatewayApiKeySecretName`, `databaseCa.secretName` (which may equal
 `repository.publicCaSecretName`), the ChatGPT admin Secret (with
 `codex.managedServiceAccounts`) and each repository Secret must differ from
@@ -242,7 +250,6 @@ short release names) and root CA (`occ-gateway-<hash>-root`) Secrets the chart
 generates, and, with `controlPlane.loggingCollector.enabled`, from
 `occ-otel-collector-config` and `occ-otel-collector-exporter`.
 
-`google` and `oidc` accept `secretName`, `clientIdKey`, and `clientSecretKey`. OIDC also accepts `tokenAuth`, `displayName` and `enrollment`.
 `trustedProxy` accepts `clientAddressHeader`, required for the `generic` preset.
 Preflight refuses `x-occ-client-ip`, `cookie`, `forwarded`, `authorization`, `host`,
 `origin`, and `x-api-key`; use a header that carries plain client addresses, such as
@@ -251,41 +258,51 @@ Each `google.allowedDomains` entry must be a lowercase DNS name of at most 253
 characters, such as `example.com`, and its last label must start with a letter.
 The chart and the API also refuse `example.123` and any longer name.
 
-If you opt in to repositories, add the broker inputs:
+For Dedicated Codex without a Sandbox, you can enable the GitHub App broker.
+[Prepare the registry and Secrets](../repository-credentials/installation.md#prepare-the-registry-and-protected-inputs),
+including the Worker’s custody key. Use your existing Backend ID and resource
+names if they differ from this example.
 
 ```json
 {
   "repository": {
     "enabled": true,
+    "authority": "prepared-git",
+    "preparedCustodySecretName": "occ-repository-custody",
     "image": "registry.example/openclaw-enterprise/repository-credentials@sha256:<64-hex>",
-    "backendId": "github-primary",
+    "backendId": "repository-backend",
     "registryConfigMapName": "occ-repository-registry-v1",
-    "serviceConfigSecretName": "occ-repository-service-config",
-    "appKeySecretName": "occ-repository-app-key",
+    "serviceConfigSecretName": "occ-repository-service",
+    "appKeySecretName": "occ-repository-app",
     "tlsSecretName": "occ-repository-tls",
-    "publicCaSecretName": "occ-repository-public-ca",
-    "serviceName": "git",
-    "upstreamCidrs": ["198.51.100.0/24"]
+    "publicCaSecretName": "occ-repository-ca",
+    "serviceName": "git"
   }
 }
 ```
 
-The repository registry ConfigMap and all four repository Secret names must be
+The registry ConfigMap name and all five Secret names must be
 Kubernetes DNS-subdomain resource names of at most 253 characters.
 
-`serviceName` is optional. When omitted, the renderer leaves it out of
-`values.yaml`: a new installation gets the chart's `git` Service, and a Helm
-upgrade fails until you set it. When upgrading an installation whose broker
-Service has another name, set `serviceName` to that current name so TLS and
-active repository sessions keep working, then switch it deliberately after
-sessions drain. A set name must be a DNS-1035 label of at most 63 characters:
-a lowercase letter, then lowercase letters, digits, or hyphens, ending in a
-letter or digit. The chart refuses any other spelling too.
+A fresh Helm install defaults to `git`. For a direct Helm upgrade with the
+broker enabled, set `repository.serviceName` in the profile or
+`repositoryCredentials.serviceName` in Helm. This includes first enablement
+after bootstrap. Use a DNS-1035 label of at most 63 characters. Start with a
+lowercase letter, use lowercase letters, digits or hyphens, and end with a
+letter or digit.
+
+For an [existing broker](../repository-credentials/installation.md#select-composition-and-network-access),
+keep the Service name, exact hostname, CA and certificate until sessions drain.
+The image upgrade helper carries both names forward. For direct Helm upgrades,
+keep any custom `repositoryCredentials.clusterDomain` and compare the rendered
+broker origin with the running one. If the hostname differs, set
+`repositoryCredentials.hostname` in Helm to the running hostname. The profile
+cannot set either field. A broker restart can interrupt sessions.
 
 ## Render files
 
-Run the renderer from the repository root with Node.js satisfying `engines.node` in the release checkout's `package.json`. With native
-admin, run `pnpm install` first: the public suffix check uses the API's list.
+Use Node.js matching `engines.node` in the release's `package.json`.
+Run `pnpm install` at the repository root before rendering any profile.
 
 ```sh
 node scripts/render-installation-profile.ts \
@@ -381,12 +398,8 @@ the install as ready:
   issuance as unverified until the admin credential flow is separately proven.
 - For repositories, create the registry ConfigMap after the first bootstrap
   creates Namespace IDs, then rerender with repository support enabled.
-  Preserve the existing installation's approved GitHub ranges in
-  `repository.upstreamCidrs`. For a new installation, obtain the current API and
-  Git IPv4 ranges from [GitHub Meta](https://api.github.com/meta), following the
-  [repository installation guide](../repository-credentials/installation.md).
-  Do not replace provider ranges with a snapshot of DNS answers: GitHub rotates
-  addresses within those ranges. Both profiles pass these CIDRs through unchanged.
+  If you restrict Worker egress, allow HTTPS to GitHub for Git and API requests
+  in your network policy. The renderer rejects `repository.upstreamCidrs`.
 
 ## Related
 

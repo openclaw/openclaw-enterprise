@@ -27,6 +27,9 @@ import {
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
+import { managedCredentialAliasesEnvironment } from "../../apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts";
+import { bundledExport } from "../fixtures/runtime-image-startup/bundled-codex.ts";
+import { gmailContainerArgs, gmailProbePath } from "../fixtures/runtime-image-startup/gmail.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { commandOutput, runDocker } from "../helpers/runtime-image-docker.ts";
 import {
@@ -44,7 +47,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 
 function slackInstall() {
-  const install = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const install = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install, "The runtime image tests require the managed Slack release");
   return install;
 }
@@ -53,10 +56,9 @@ const slack = slackInstall();
 type ManagedPackage = Pick<typeof slack, "packageName" | "slotId"> & {
   id?: string;
   releaseSha256?: string;
-} & (
-    | { kind: "cli"; toolNames?: never }
-    | { kind: "mcp"; toolNames?: readonly string[]; approvalToolNames?: readonly string[] }
-  );
+  toolNames?: readonly string[];
+  approvalToolNames?: readonly string[];
+};
 
 function decodedRecord(json: string): Record<string, unknown> {
   const value = asRecord(JSON.parse(json));
@@ -101,14 +103,12 @@ async function startGatewayWithSlack(t: TestContext, enabled: boolean, workspace
       "OPENCLAW_PLUGIN_RUNTIME_JSON=" + JSON.stringify({ manifest }),
       managedPackages(
         {
-          kind: "cli",
           id,
           packageName: managedGoogleInstall.packageName,
           slotId: "account",
           ...(enabled && { releaseSha256 }),
         },
         {
-          kind: "mcp",
           id: slack.id,
           packageName: slack.packageName,
           slotId: slack.slotId,
@@ -121,7 +121,12 @@ async function startGatewayWithSlack(t: TestContext, enabled: boolean, workspace
 
 // Run the production worker bootstrap with its packaged files and child environment. The child
 // inspects the installed plugin in place of enrolling; the model probe uses a fixture.
-function runManagedWorker(childArgs: string[], mounts: string[] = [], environment: string[] = []) {
+function runManagedWorker(
+  childArgs: string[],
+  mounts: string[] = [],
+  environment: string[] = [],
+  options: { nativeExec?: boolean } = {},
+) {
   const launch = `
 const cp = require("node:child_process"), realSpawn = cp.spawn;
 cp.spawnSync = () => ({status:0,stdout:JSON.stringify({auth:{probes:{results:[{provider:"openai",model:"openai/test",source:"env",status:"ok"}]}}})});
@@ -153,14 +158,19 @@ ${NATIVE_WORKER_ENTRYPOINT}`;
       "--entrypoint",
       "node",
       image,
-      // The default OpenShell policy permits image reads under /usr and /app. Exercise
-      // the bootstrap with those roots plus its writable fixture home under /tmp.
-      "--permission",
-      "--allow-fs-read=/usr",
-      "--allow-fs-read=/app",
-      "--allow-fs-read=/tmp",
-      "--allow-fs-write=/tmp",
-      "--allow-child-process",
+      // Most probes approximate the OpenShell filesystem policy with Node's permission
+      // flags. Native exec needs fsync, which Node disables in that mode. Run it with
+      // the production Node settings in the same offline, read-only container.
+      ...(options.nativeExec
+        ? []
+        : [
+            "--permission",
+            "--allow-fs-read=/usr",
+            "--allow-fs-read=/app",
+            "--allow-fs-read=/tmp",
+            "--allow-fs-write=/tmp",
+            "--allow-child-process",
+          ]),
       "-",
     ],
     {},
@@ -175,10 +185,30 @@ async function workerPackageDirectory(t: TestContext, prefix: string) {
   return directory;
 }
 
+// The enrollment fixture runs this in place of connect. Let the packaged exec tool
+// project the node-owned data into the command environment.
+const nativeExecProbe = `
+async function runTool(command) {
+  const assert = require("node:assert/strict");
+  const createTools = await (${bundledExport})("computer-runtime", "createWorkerPlacementTools");
+  const tools = createTools({
+    policy: {}, cwd: "/tmp", containmentRoot: "/tmp",
+    execAuthority: { host: "gateway", security: "full", ask: "off" },
+    agentId: "main", sessionId: "fixture", sessionKey: "agent:main:main", runId: "fixture",
+    nodeExecution: JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION),
+  });
+  const result = await tools.find(tool => tool.name === "exec").execute("status", {
+    command,
+  });
+  assert.equal(result.details.exitCode, 0);
+  return result.details.aggregated;
+}
+`;
+
 // Each case uses a private container and run-owned fixtures. Two run at a time.
 describe("runtime image native worker", { concurrency: 2 }, () => {
   test(
-    "the dedicated worker launches the pinned gog on PATH only for the selected release",
+    "the dedicated worker sends only its selected placeholder to fixture Gmail and leaves discovery anonymous",
     imageTestOptions,
     async () => {
       const releaseFile = new URL(
@@ -187,57 +217,112 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
       );
       const version = releaseVersion(decodedRecord(await readFile(releaseFile, "utf8")).version);
       const expected = managedGoogleInstall.releaseSha256;
-      // Exercise the production worker bootstrap in the real image. Substitute its model probe and
-      // enrollment peer; the child resolves and executes the installed binary with the actual launch env.
-      const probe = `const r = require("node:child_process").spawnSync("gog", ["--version"], {encoding:"utf8"});
-console.log(JSON.stringify({...(r.error ? {code:r.error.code} : {version:r.stdout.trim().split(" ")[0]}), markerVisible:process.env.GOG_ACCESS_TOKEN===undefined?undefined:"present"}));
-process.exit(r.error ? 0 : r.status);`;
-      const worker = (digest?: string, mounts: string[] = [], environment: string[] = []) =>
-        runManagedWorker(["-e", probe], mounts, [
-          ...environment,
-          ...(digest === undefined
-            ? []
-            : [
-                "OPENCLAW_MANAGED_PLUGIN_JSON=" +
-                  JSON.stringify({
-                    kind: "cli",
-                    packageName: managedGoogleInstall.packageName,
-                    slotId: "account",
-                    releaseSha256: digest,
-                  } satisfies ManagedPackage),
-              ]),
-        ]);
-      const marker =
-        "GOG_ACCESS_TOKEN=openshell:resolve:env:s" + "a".repeat(64) + "_GOG_ACCESS_TOKEN";
-      assert.deepEqual(decodedRecord((await worker(undefined, [], [marker])).stdout.trim()), {
+      const probe = `${nativeExecProbe}
+(async () => {
+  const assert = require("node:assert/strict");
+  assert.equal(process.env.GOG_ACCESS_TOKEN, undefined);
+  const version = require("node:child_process").spawnSync("gog", ["--version"], { encoding: "utf8" });
+  if (version.error) {
+    console.log(JSON.stringify({ code: version.error.code }));
+    return;
+  }
+  assert.equal(version.status, 0);
+  if (process.argv[1]) {
+    const { probeGmail } = await import(${JSON.stringify(gmailProbePath)});
+    await probeGmail(runTool, process.argv[1]);
+    console.log(JSON.stringify({ version: version.stdout.trim().split(" ")[0] }));
+    return;
+  }
+  async function hasToken(prefix) {
+    const output = await runTool(prefix + "gog --json --no-input auth status 2>/dev/null");
+    return JSON.parse(output).account.email === "access-token-user";
+  }
+  // Other commands must not receive a withdrawn account through stale worker data.
+  await runTool("node -e 'if (JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA).cliCredentialPlaceholders) process.exit(1)'");
+  console.log(JSON.stringify({
+    version: version.stdout.trim().split(" ")[0],
+    implicit: await hasToken(""),
+    explicit: await hasToken("/usr/local/lib/oce/openshell-direct-credentials.cjs "),
+  }));
+})().catch(error => { console.error(error); process.exitCode = 1; });`;
+      const worker = (
+        digest?: string,
+        mounts: string[] = [],
+        environment: string[] = [],
+        expectedHash?: string,
+      ) =>
+        runManagedWorker(
+          ["-e", probe, ...(expectedHash ? [expectedHash] : [])],
+          mounts,
+          [
+            ...environment,
+            ...(digest === undefined
+              ? []
+              : [
+                  "OPENCLAW_MANAGED_PLUGIN_JSON=" +
+                    JSON.stringify({
+                      packageName: managedGoogleInstall.packageName,
+                      slotId: "account",
+                      releaseSha256: digest,
+                    } satisfies ManagedPackage),
+                ]),
+          ],
+          { nativeExec: true },
+        );
+      const marker = (key: string) => "openshell:resolve:env:s" + "a".repeat(64) + "_" + key;
+      const binding = (key: string) =>
+        managedCredentialAliasesEnvironment + "=" + JSON.stringify({ GOG_ACCESS_TOKEN: key });
+      const native = "OCE_SOURCE_" + "A".repeat(24);
+      const occ = "GOG_ACCESS_TOKEN";
+      const inherited = "GOG_ACCESS_TOKEN=" + marker(occ);
+      assert.deepEqual(decodedRecord((await worker(undefined, [], [inherited])).stdout), {
         code: "ENOENT",
-        markerVisible: "present",
       });
-      assert.deepEqual(decodedRecord((await worker(expected)).stdout.trim()), {
-        version: "v" + version,
-      });
-      const bound = "OPENCLAW_MANAGED_CREDENTIAL_ENV=GOG_ACCESS_TOKEN";
-      assert.deepEqual(decodedRecord((await worker(expected, [], [marker])).stdout), {
-        version: "v" + version,
-        markerVisible: "present",
-      });
-      assert.deepEqual(decodedRecord((await worker(expected, [], [bound])).stdout), {
-        version: "v" + version,
-      });
-      assert.deepEqual(
-        decodedRecord((await worker(expected, [], ["GOG_ACCESS_TOKEN=raw"])).stdout),
-        {
-          version: "v" + version,
-        },
+      for (const key of [occ, native]) {
+        const result = await worker(
+          expected,
+          gmailContainerArgs,
+          [binding(key), "GOG_ACCESS_TOKEN=" + marker(key)],
+          createHash("sha256")
+            .update("Bearer " + marker(key))
+            .digest("hex"),
+        );
+        assert.deepEqual(decodedRecord(result.stdout), { version: "v" + version });
+      }
+      // Withdrawal keeps the CLI installed. Neither an inherited marker nor stale
+      // tool data can replace the projection. A separate direct grant still works
+      // when the user explicitly runs the direct credential helper.
+      const stale = {
+        cliCredentialPlaceholders: JSON.stringify({
+          GOG_ACCESS_TOKEN: { providerKey: occ, placeholder: marker(occ) },
+        }),
+      };
+      const withdrawn = await worker(
+        expected,
+        [],
+        [
+          inherited,
+          "OPENCLAW_NODE_WORKER_EXECUTION=" +
+            JSON.stringify({
+              toolData: {
+                ...stale,
+                directCredentialPlaceholders: JSON.stringify({ GOG_ACCESS_TOKEN: marker(native) }),
+              },
+            }),
+          "OPENCLAW_WORKER_TOOL_DATA=" + JSON.stringify(stale),
+        ],
       );
-      assert.deepEqual(decodedRecord((await worker(expected, [], [bound, marker])).stdout), {
+      assert.deepEqual(decodedRecord(withdrawn.stdout), {
         version: "v" + version,
-        markerVisible: "present",
+        implicit: false,
+        explicit: true,
       });
-      await assert.rejects(
-        worker(expected, [], [bound, "GOG_ACCESS_TOKEN=not-an-issued-placeholder"]),
-        (error) => /requires its issued credential placeholder/.test(dockerStderr(error)),
-      );
+      for (const value of ["raw", marker(occ), marker("OCE_SOURCE_" + "B".repeat(24))]) {
+        await assert.rejects(
+          worker(expected, [], [binding(native), "GOG_ACCESS_TOKEN=" + value]),
+          (error) => /requires its issued credential placeholder/.test(dockerStderr(error)),
+        );
+      }
       await assert.rejects(worker("0".repeat(64)), (error) =>
         /image integrity check: \/usr\/local\/lib\/oce\/plugin-catalog\/oce-google-workspace\/ai\.openclaw\.oce\/release\.json/.test(
           dockerStderr(error),
@@ -257,38 +342,93 @@ process.exit(r.error ? 0 : r.status);`;
   );
 
   test(
+    "the dedicated worker verifies the Microsoft Graph skill and supplies its placeholder only through the direct reader",
+    imageTestOptions,
+    async () => {
+      const graph = managedInstalls.find(
+        ({ packageName }) => packageName === "oce-microsoft-graph",
+      );
+      assert.ok(graph && "skill" in graph);
+      const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_OCE_SOURCE_" + "A".repeat(24);
+      const settings = managedPackages({
+        packageName: graph.packageName,
+        slotId: "account",
+        releaseSha256: graph.releaseSha256,
+      });
+      // A stale ambient value cannot replace the admitted worker tool data.
+      const execution = {
+        toolData: {
+          directCredentialPlaceholders: JSON.stringify({ MICROSOFT_GRAPH_TOKEN: marker }),
+        },
+      };
+      const probe = `${nativeExecProbe}
+require("node:assert/strict").equal(process.env.MICROSOFT_GRAPH_TOKEN, undefined);
+runTool("/usr/local/lib/oce/openshell-direct-credentials.cjs printenv MICROSOFT_GRAPH_TOKEN | sha256sum")
+  .then(output => console.log(output.split(" ")[0]));`;
+      const result = await runManagedWorker(
+        ["-e", probe],
+        [],
+        [
+          settings,
+          "MICROSOFT_GRAPH_TOKEN=stale",
+          "OPENCLAW_NODE_WORKER_EXECUTION=" + JSON.stringify(execution),
+        ],
+        { nativeExec: true },
+      );
+      assert.equal(
+        result.stdout.trim(),
+        createHash("sha256")
+          .update(marker + "\n")
+          .digest("hex"),
+      );
+
+      const instructions =
+        "/usr/local/lib/oce/plugin-catalog/" +
+        graph.packageName +
+        "/skills/" +
+        graph.skill +
+        "/SKILL.md";
+      const replacement = fileURLToPath(new URL("plugin.json", graph.directory));
+      await assert.rejects(
+        runManagedWorker(["-e", ""], ["-v", replacement + ":" + instructions + ":ro"], [settings]),
+        (error) => dockerStderr(error).includes("image integrity check: " + instructions),
+      );
+    },
+  );
+
+  test(
     "the dedicated worker loads a different CLI package with its declared credential slot",
     imageTestOptions,
     async (t) => {
       const directory = await workerPackageDirectory(t, "oce-managed-cli-");
       await mkdir(join(directory, "ai.openclaw.oce"));
-      const releaseMetadata = managedGoogleInstall.release;
-      const version = releaseVersion(releaseMetadata?.version);
-      const artifacts = asRecord(releaseMetadata?.artifacts);
-      assert.ok(artifacts, "Missing managed Google release artifacts");
       const runtimeDirectory = "/usr/local/lib/oce/plugins/documents";
       const executable = "documents";
+      const binary = join(directory, "bin", executable);
       await mkdir(join(directory, "bin"));
-      // Use the pinned executable bytes under a different command name and installation
-      // path. A bootstrap that hardcodes Google's location must not satisfy this case.
+      await mkdir(join(directory, "commands"));
+      // Give a second package the image's CLI launcher and printenv as its executable.
+      // Only the declared slot can supply the synthetic marker to that process.
       const source = (
         await runDocker(["create", "--network", "none", "--entrypoint", "true", image])
       ).stdout.trim();
       try {
+        await runDocker(["cp", source + ":/usr/bin/printenv", binary]);
         await runDocker([
           "cp",
-          source + ":" + managedGoogleInstall.binaryPath,
-          join(directory, "bin", executable),
+          source + ":/usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog",
+          join(directory, "commands", executable),
         ]);
       } finally {
         await runDocker(["rm", "-f", source]);
       }
+      const binarySha256 = createHash("sha256")
+        .update(await readFile(binary))
+        .digest("hex");
       const release = JSON.stringify({
-        capabilities: { gateway: [], harness: ["cli"] },
         runtimeDirectory,
         executable,
-        version,
-        artifacts,
+        artifacts: { "linux-amd64": { binarySha256 }, "linux-arm64": { binarySha256 } },
         credentials: {
           workspace: {
             delivery: { role: "harness", env: "DOCUMENTS_ACCESS_TOKEN", presentation: "bearer" },
@@ -299,7 +439,6 @@ process.exit(r.error ? 0 : r.status);`;
       const settings =
         "OPENCLAW_MANAGED_PLUGIN_JSON=" +
         JSON.stringify({
-          kind: "cli",
           packageName: "oce-documents-cli",
           slotId: "workspace",
           releaseSha256: createHash("sha256").update(release).digest("hex"),
@@ -308,9 +447,8 @@ process.exit(r.error ? 0 : r.status);`;
       const result = await runManagedWorker(
         [
           "-e",
-          `const r = require("node:child_process").spawnSync("documents", ["--version"], {encoding:"utf8"});
-console.log(JSON.stringify({version:r.stdout.trim().split(" ")[0], marker:process.env.DOCUMENTS_ACCESS_TOKEN}));
-process.exit(r.status);`,
+          `${nativeExecProbe}
+runTool("documents DOCUMENTS_ACCESS_TOKEN | sha256sum").then(output => console.log(output.split(" ")[0]));`,
         ],
         [
           "-v",
@@ -320,11 +458,19 @@ process.exit(r.status);`,
         ],
         [
           settings,
-          "OPENCLAW_MANAGED_CREDENTIAL_ENV=DOCUMENTS_ACCESS_TOKEN",
+          managedCredentialAliasesEnvironment +
+            "=" +
+            JSON.stringify({ DOCUMENTS_ACCESS_TOKEN: "DOCUMENTS_ACCESS_TOKEN" }),
           "DOCUMENTS_ACCESS_TOKEN=" + marker,
         ],
+        { nativeExec: true },
       );
-      assert.deepEqual(decodedRecord(result.stdout), { version: "v" + version, marker });
+      assert.equal(
+        result.stdout.trim(),
+        createHash("sha256")
+          .update(marker + "\n")
+          .digest("hex"),
+      );
     },
   );
 
@@ -339,7 +485,6 @@ process.exit(r.status);`,
       });
       const { packageName, slotId, releaseSha256 } = slack;
       const google: ManagedPackage = {
-        kind: "cli",
         packageName: managedGoogleInstall.packageName,
         slotId: "account",
         releaseSha256: managedGoogleInstall.releaseSha256,
@@ -348,7 +493,6 @@ process.exit(r.status);`,
         digest === undefined
           ? managedPackages(google)
           : managedPackages(google, {
-              kind: "mcp",
               packageName,
               slotId,
               releaseSha256: digest,
@@ -430,7 +574,6 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
       });
       const digest = (content: string) => createHash("sha256").update(content).digest("hex");
       const release = JSON.stringify({
-        capabilities: { gateway: [], harness: ["mcp"] },
         mcpServersSha256: digest(manifest),
         credentials: {
           workspace: {
@@ -453,14 +596,12 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
           [
             managedPackages(
               {
-                kind: "mcp",
                 packageName: slack.packageName,
                 slotId: slack.slotId,
                 releaseSha256: slack.releaseSha256,
                 toolNames: ["slack_search_public"],
               },
               {
-                kind: "mcp",
                 packageName: "oce-documents",
                 slotId: "workspace",
                 releaseSha256: digest(release),
@@ -556,7 +697,6 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
             ...(binding
               ? [
                   managedPackages({
-                    kind: "mcp",
                     id: slack.id,
                     packageName: slack.packageName,
                     slotId: slack.slotId,
@@ -775,7 +915,7 @@ ${AGENT_WITH_NODE_ENTRYPOINT}`;
         "apps/controller/src/drivers/compute/openclaw-config-issues.ts",
         "apps/controller/src/drivers/compute/runtime-startup.ts",
         "apps/controller/src/drivers/plugin/runtime-translator.ts",
-        "apps/controller/src/drivers/sandbox/openshell-plugin-runtime.ts",
+        "apps/controller/src/drivers/sandbox/openshell/plugin-runtime.ts",
         "packages/contracts/src/runtime-failure.ts",
         "tests/conformance/workspace-node-supervisor-cases.ts",
       ];

@@ -30,6 +30,61 @@ A deletion failure may carry a sanitized reason like a setup failure. Hooks cann
 change resource state. The worker retains original-actor authorization and
 records sanitized participant outcomes and the skip source with its lifecycle evidence.
 
+## Remember the cleanup owner
+
+A participant with a deletion hook can supply `cleanupIdentity(context)`.
+Return a stable, nonempty string that identifies the store and placement.
+This lookup must have no side effects. Exclude credentials and settings that
+can rotate in place. For a permanent refusal, return `failure: "permanent"`
+and a sanitized `reason`. OCC retries a failed lookup that throws.
+
+Before participants run, OCC saves a private fingerprint of the registration
+IDs and identities of participants that supply this hook. If an owner is
+missing, its identity changes or Compute loses its claim, cleanup stays pending.
+Retry with the recorded owner and placement. Neither cleanup exception above
+can release a Namespace with an outstanding recorded owner.
+
+For example, an OpenShell Workspace can outlive its last Source. With OpenShell
+TokenService, OCC checks the Gateway store ID during
+[Workspace cleanup](../credential-sources/openshell.md#workspace-cleanup).
+A Sandbox-only Backend can start its Gateway during setup, so OCC records the
+endpoint instead. That check cannot detect a different store at the same endpoint.
+
+## Interrupted Credential Client registration
+
+A TokenService with external object identities supplies `prepareClientSecret`
+and `recoverClientSecret` together. The former identifies the store before OCC
+reserves the Client. Registration writes to that store and returns a private
+receipt. A Driver with a stable address derived from the Client can omit both
+methods and the receipt. The bundled OCC Driver uses the stable address. The
+[OpenShell Driver](../credential-sources/openshell.md) pins the original
+Workspace and Secret IDs for confidential OAuth Clients and GitHub App Clients
+registered in a Namespace.
+
+Throw `ClientRegistrationRefusedError` from `registerClientSecret` only when
+the Driver knows no write could start. For example, a required Workspace read
+may fail before dispatch, or the store may conclusively refuse the write. OCC
+can then release the reservation. Once a write is possible, treat timeouts,
+transport failures and ambiguous responses as ordinary errors so recovery
+retains the reservation.
+
+For an unreferenced, unpublished reservation with a saved store, Namespace
+deletion can take over recovery. In `teardown` mode, remove only a verified
+orphan. Report a conflict if ownership differs. Return `pending` only if
+participant cleanup can safely proceed despite an outstanding write. In
+`confirm` mode, verify that the original store is gone and no write can
+recreate the secret. Even if OCC skips participant cleanup, this confirmation
+must succeed before Compute teardown. See
+[registration recovery](../connection-templates.md#recover-an-interrupted-client-registration).
+
+If the Driver finds an orphan in ordinary cleanup or teardown, return
+`{ observedRef }` before deleting it. OCC commits this identity on the hidden
+Client and calls recovery again with `backendRef`. Delete only the matching
+object. After a lost delete response, confirmed absence of that object can
+settle ordinary cleanup. Teardown still requires confirmation for the store.
+
+## Sandbox context
+
 Composition adapts Sandbox setup and cleanup using
 `ComputeDriver.resolveSandboxNamespaceContext`. This read-only resolver supplies
 the selected runtime client and backing namespace; logical `default` does not

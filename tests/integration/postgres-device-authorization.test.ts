@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
@@ -12,7 +12,8 @@ import { installSelectedSandboxDrivers } from "../../apps/controller/src/composi
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import {
   readProviderRequestBody,
@@ -121,7 +122,7 @@ test(
     const second = await createPostgresAgentApp(t, options);
     await first.controller.applyIAMConfiguration();
     const storeIdentity = randomUUID();
-    await secretDriver.privateSecrets.create(
+    await secretDriver.create(
       {
         installationId: first.controller.installation.id,
         id: `token-service-store-identity:${secretDriver.id}`,
@@ -145,13 +146,13 @@ test(
       const owner = new OCCTokenServiceDriver(
         "device-oauth-owner",
         controller.installation.id,
-        secretDriver.privateSecrets,
+        secretDriver,
         current,
         state,
         undefined,
         new OAuthAccountTokens(
           state,
-          secretDriver.privateSecrets,
+          secretDriver,
           controller.resolveConnectionClient.bind(controller),
           refreshCodexOAuthGrant,
         ),
@@ -168,8 +169,8 @@ test(
     const path = `/namespaces/${namespaceId}/agents/device-authorizations`;
     const staticTemplate = await first.inject("POST", "/connection-templates", {
       namespaceId,
-      displayName: "Static Bearer",
-      mode: "static_bearer",
+      displayName: "Static Template",
+      mode: "static",
       destinations: [{ method: "POST", host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(staticTemplate.statusCode, 201, staticTemplate.body);
@@ -207,6 +208,7 @@ test(
       issuer: consentIssuer,
       displayName: "Public test client",
       clientId: randomUUID(),
+      allowedTokenUrls: [consentIssuer + "/token"],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -222,7 +224,9 @@ test(
       assert.equal(Object.hasOwn(data, "credentialSourceId"), false);
       return {
         id: createHash("sha256").update(state).digest("hex"),
-        callback: `/oauth/callback?${new URLSearchParams({ state, error: "access_denied" })}`,
+        callback:
+          new URL(template.json().data.current.redirectUri).pathname +
+          `?${new URLSearchParams({ state, error: "access_denied" })}`,
       };
     }
     async function start() {
@@ -243,7 +247,8 @@ test(
       assert.equal(result.rowCount, 1);
       return result.rows[0];
     }
-    const privateCreates = t.mock.method(secretDriver.privateSecrets, "create");
+    const creates = t.mock.method(secretDriver, "create");
+    const privateCreates = () => creates.mock.callCount();
     const { id, userCode, verificationUrl } = await start();
     const pending = await row(id);
     assert.equal(pending.device_source_id, null, "pending login has no Source result");
@@ -256,8 +261,7 @@ test(
       0,
       "starting device login creates no Source",
     );
-    assert.equal(privateCreates.mock.callCount(), 0, "pending login creates no private custody");
-    assert.equal(secretDriver.calls.length, 0, "pending login creates no tenant Secret");
+    assert.equal(privateCreates(), 0, "pending login creates no private custody");
     assert.equal(
       pending.duplicated_source,
       false,
@@ -349,13 +353,7 @@ test(
     assert.equal(pending.contents.includes(userCode), false);
     assert.equal(pending.contents.includes(verificationUrl), false);
     assert.equal(pending.contents.includes("device-private-handle-"), false);
-    // A login is actor-owned transient state, not a Secret or an IAM grant target.
-    const authority = await first.pool.query(
-      `SELECT EXISTS (SELECT 1 FROM occ.secrets WHERE namespace_id = $1 AND id = $2) AS has_secret,
-              EXISTS (SELECT 1 FROM occ.iam_access_bindings WHERE resource_kind = 'secret' AND resource_id = $2) AS has_binding`,
-      [namespaceId, id],
-    );
-    assert.deepEqual(authority.rows, [{ has_secret: false, has_binding: false }]);
+    // Pending login IDs cannot receive Source grants.
     const pendingGrants = await first.pool.query(
       "SELECT 1 FROM occ.iam_access_bindings WHERE resource_kind='credential_source' AND namespace_id=$1",
       [namespaceId],
@@ -363,15 +361,15 @@ test(
     assert.equal(pendingGrants.rowCount, 0, "pending login creates no Source grant");
     const policy = `/namespaces/${namespaceId}/iam`;
     const role = await first.inject("POST", `${policy}/roles`, {
-      name: "Secret operator",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: "Source operator",
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
     assert.equal(role.statusCode, 201, role.body);
     const deniedBinding = await first.inject("POST", `${policy}/access-bindings`, {
       subjectKind: "identity",
       subjectId: first.principal.id,
       roleId: role.json().data.id,
-      resourceKind: "secret",
+      resourceKind: "credential_source",
       resourceId: id,
     });
     assert.equal(deniedBinding.statusCode, 400, deniedBinding.body);
@@ -483,13 +481,13 @@ test(
     assert.equal(abandonedRow.encrypted_challenge, null);
     const expired = await second.inject("POST", `${path}/${abandoned}/poll`, {});
     assert.equal(expired.statusCode, 409, expired.body);
-    assert.ok(privateCreates.mock.callCount() > 0, "successful OAuth grant enters private custody");
+    assert.ok(privateCreates() > 0, "successful OAuth grant enters private custody");
     const readyCustody = await first.state.read((view) =>
       view.oauthCredentials.findTokenCustody(namespaceId, ready.device_source_id),
     );
     assert.ok(readyCustody);
     assert.equal(
-      await secretDriver.privateSecrets.withValue(readyCustody.secret, async (value) =>
+      await secretDriver.withValue(readyCustody.secret, async (value) =>
         value.includes("CODE-12345"),
       ),
       false,
@@ -504,7 +502,7 @@ test(
     );
     assert.equal(deleted.statusCode, 204, deleted.body);
     await assert.rejects(
-      secretDriver.privateSecrets.withValue(readyCustody.secret, async () => true),
+      secretDriver.withValue(readyCustody.secret, async () => true),
       { message: /Secret does not exist\./u },
       "deleting a new OAuth Source removes its private grant from custody",
     );
@@ -543,7 +541,10 @@ test(
       ports: [{ from: 443, to: 443 }],
     };
     const installation = buildSandboxInstallation();
-    Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+    Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: "occ", configuration: {} },
+    });
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, { gatewayRouting });
     const runtime = await loadInstallationFile(t, installation, {
@@ -575,7 +576,7 @@ test(
       secretDriver,
       authSecret,
       controllerOptions: {
-        ...installationControllerOptions(runtime.installation),
+        ...installationControllerOptions(runtime),
         recordOperations: true,
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
         credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
@@ -640,7 +641,7 @@ test(
           [namespaceId, agent.id, agent.servicePrincipalId, sourceId],
         )
       ).rows[0];
-    // A single ceiling-qualified stock executable supplies the preset routes without a manual rule.
+    // The preset routes are admitted for every process in the Sandbox without a manual rule.
     assert.deepEqual(await admissionEffects(), { revisions: 0, source_grants: 0 });
     const deployed = await app.inject("POST", `${agentPath}/deploy`, {});
     assert.equal(deployed.statusCode, 202, deployed.body);
@@ -661,8 +662,11 @@ test(
     assert.ok(revision?.credentialDeployment);
     assert.deepEqual(revision.sandboxPolicy?.additions ?? [], []);
     assert.deepEqual(
-      revision.credentialDeployment.networkAccessPolicy.allowed,
       revision.credentialDeployment.injectionPolicies[0]?.allowedRequests,
+      revision.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
     );
     assert.deepEqual(
       revision.credentialDeployment.bindings.map(({ bindingRef, sourceRef, consumer }) => ({
@@ -678,19 +682,19 @@ test(
       ),
       [
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           [{ from: 443, to: 443 }],
           { type: "http", method: "POST", path: "/backend-api/codex/responses" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           [{ from: 443, to: 443 }],
           { type: "http", method: "GET", path: "/backend-api/wham/accounts/check" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           [{ from: 443, to: 443 }],
           { type: "http", method: "GET", path: "/backend-api/wham/config/bundle" },
@@ -719,10 +723,7 @@ test(
         ),
         custody,
       );
-      assert.equal(
-        await secretDriver.privateSecrets.withValue(custodySecret, async () => true),
-        true,
-      );
+      assert.equal(await secretDriver.withValue(custodySecret, async () => true), true);
     }
     await assertReferencedSourceRetained();
 

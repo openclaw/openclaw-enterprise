@@ -126,6 +126,35 @@ test(
       );
     });
 
+    await t.test(
+      "public Gateway peers and preview egress follow the enabled purposes",
+      async () => {
+        await access.setGatewayPurposes(["sandbox", "channels"]);
+        await access.verify({ source: "operator", allow: ["publicEnvoy"], deny: ["envoy"] });
+        // The API matches only the namespace and the foreign operator matches only
+        // the Pod labels. Neither may reach the public port.
+        for (const source of ["api", "foreign"]) {
+          await access.verify({ source, deny: ["publicEnvoy"] });
+        }
+        await access.verify({ source: "envoy", allow: ["gateway", "preview"] });
+
+        await access.setGatewayPurposes(["channels"]);
+        await access.verify({ source: "operator", allow: ["publicEnvoy"] });
+        await access.verify({ source: "envoy", allow: ["gateway"], deny: ["preview"] });
+
+        // Switching purposes restores preview egress without changing public peers.
+        await access.setGatewayPurposes(["sandbox"]);
+        await access.verify({ source: "operator", allow: ["publicEnvoy"] });
+        await access.verify({ source: "envoy", allow: ["gateway", "preview"] });
+
+        await access.setGatewayPurposes([]);
+        // The proxy can still reach its own listener after all external peers lose access.
+        await access.verify({ source: "operator", deny: ["publicEnvoy"], controlSource: "envoy" });
+        await access.verify({ source: "api", allow: ["envoy"] });
+        await access.verify({ source: "envoy", allow: ["gateway"], deny: ["preview"] });
+      },
+    );
+
     // Exercise the actual Compute-generated revision policy against the CNI.
     await access.installPublicReaderRevisions();
     await t.test("only the selected revision reaches the exact public reader peer", async () => {
@@ -158,7 +187,13 @@ test(
         // an unrestricted connection look like a successful renderer allowance. The
         // same-release initialization Pod must not inherit the API/worker grant.
         await runBounded(
-          ["ordinary", "foreignsupervisor", "supervisor1", "managementinitialization"],
+          [
+            "ordinary",
+            "tenantsupervisor",
+            "foreignsupervisor",
+            "supervisor1",
+            "managementinitialization",
+          ],
           probeConcurrency,
           (source) =>
             access.verify({
@@ -268,12 +303,21 @@ test(
           access.verify({ source, ...ports }),
         );
 
-        // A namespace that loses its tenant label must lose access even while its
-        // named policies and Pods still exist and source egress still permits 8080.
+        // Each ingress grant depends on its own namespace identity, not just Pod labels.
+        // Remove the Workspace label first and confirm the independent Gateway remains allowed.
+        await access.removeWorkspaceOwnership(0);
+        await access.verify({
+          source: "supervisor0",
+          deny: ["management"],
+          controlSource: "management",
+        });
+        await access.verify({ source: "gateway0", ...ports });
         await access.removeTenantOwnership(0);
-        await runBounded(["supervisor0", "gateway0"], probeConcurrency, (source) =>
-          access.verify({ source, deny: ["management"], controlSource: "management" }),
-        );
+        await access.verify({
+          source: "gateway0",
+          deny: ["management"],
+          controlSource: "management",
+        });
         // Uninstall consumes the policy sets recorded by both deployments.
         await access.removeRecordedServicePolicies();
       },

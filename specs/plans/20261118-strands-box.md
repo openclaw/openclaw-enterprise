@@ -5,7 +5,7 @@ rfc: ../rfcs/20261118-strands-box/index.md
 # Strands and Box protected execution
 
 - **ID:** RFC-20261118-strands-box
-- **Delivery status:** Planned
+- **Delivery status:** In progress
 - **Authority:** [RFC-20261118-strands-box](../rfcs/20261118-strands-box/index.md)
 - **Historical source baseline:** `962a41087083053b585b477d4791f8aded6a9f4e`
 
@@ -17,15 +17,32 @@ separately authorized replacement. Test expiry without renewal independently.
 
 ## Credential and execution boundary
 
+- **Startup dispatch (AC-2).** [#8214](https://github.com/openclaw/openclaw-enterprise/pull/8214)
+  adds a [Worker check](../../docs/reference/drivers/credential-proxy.md#startup-write-dispatch)
+  when each Driver starts its POST. After dispatch, separately order initial material delivery
+  and actual Box launch with admission of Stop or withdrawal. Test both orders for each event
+  against the [held startup requirements](../rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send).
+- **Withdrawal (part of [AC-5, step 3](../rfcs/20261118-strands-box/index.md#ac-5)).**
+  [#8169](https://github.com/openclaw/openclaw-enterprise/pull/8169) can queue
+  [retirement](../../docs/flows/strands-box-companion.md#credential-failure-and-retirement)
+  when a pending withdrawal blocks first activation or a credential check fails permanently.
+  A healthy running revision still needs [Stop](../../docs/reference/credential-sources/withdrawal.md).
+  Verify the [retirement transaction](../rfcs/20261118-strands-box/strands-box-held-launch.md#driver-owned-retirement-and-retained-status)
+  on an installed Agent, including concurrent Git removal. Confirm the runtime is gone before
+  counting withdrawal as complete.
 - **Dedicated model, merged.** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
   and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) run stock Box `v0.3.3` with
   a dedicated revision Secret, no Git, and no migration. ARM64 qualification on `v0.3.3` remains
   open.
-- **Managed model, proposed.** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
-  (`#7382`) binds one static OpenAI `CredentialSource` through `occ` TokenService. It adds
-  whole-Agent validation and stages activation.
-- **Combined grants, proposed here.** Extend staged activation to model, Git, and approved static
-  or OAuth API Sources. Add on-demand renewal for expiring tokens.
+- **Managed model, merged.** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
+  and [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382) let an operator grant a
+  dedicated Codex Agent one static OpenAI Source through TokenService.
+- **GitHub repository access, merged.** [#7744](https://github.com/openclaw/openclaw-enterprise/pull/7744)
+  adds opt-in Git and pull request creation. OCE can rotate the GitHub App token without
+  restarting Box. See the [managed Source and repository setup](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source).
+- **Direct API credentials, proposed separately.** [#7766](https://github.com/openclaw/openclaw-enterprise/pull/7766)
+  covers direct bindings to static and OAuth Sources. It is not a prerequisite for the model
+  and GitHub routes above.
 
 The [evidence summary](../rfcs/20261118-strands-box/index.md#delivery-and-verification) separates
 the earlier hosted draft PR from standalone renewal on Box `v0.3.3`. The earlier
@@ -91,3 +108,5 @@ inference as planned.
 - 2026-11-18 — Record the v1 decision and delivery order against the source baseline above.
 - 2026-11-19 — Select the direct native Box parent experiment and retain conditional descriptor-handoff requirements.
 - 2026-11-30 — Align with C6 native GitHub PR publication, `#7641` `subject: "agent"` + `0102`, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
+- 2026-12-02 — Record merged model and GitHub support and separate the direct API proposal.
+- 2026-12-07 07:08 — Track the two remaining AC-2 checks after dispatch. (authoring-run/ac4dd0e1-5899-4595-95a6-87bba0e61a60 - 40542e617100618b05c0052ba4c718082bb56959)

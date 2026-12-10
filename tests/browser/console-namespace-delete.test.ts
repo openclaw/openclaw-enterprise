@@ -185,6 +185,19 @@ test("Namespace deletion blockers name real Agent resources and keep cleanup nav
   await blocked.getByRole("button", { name: "View Agents", exact: true }).click();
   await page.locator(settledView).getByRole("link", { name: agent.name, exact: true }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("namespace"), namespace.id);
+
+  // The Agent's model Source is another real blocker. Its cleanup link opens the
+  // Credentials inventory for the same Namespace, both before and after Secret retirement.
+  await page.goto(`${fixture.origin}/console/namespaces?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Delete Occupied team", exact: true }).click();
+  await page.getByRole("button", { name: "Delete Namespace", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Namespace still contains resources", exact: true })
+    .getByRole("button", { name: "View credential sources", exact: true })
+    .click();
+  await page.getByRole("heading", { name: "Credentials", exact: true }).waitFor();
+  await page.getByRole("region", { name: "Credential Sources", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("namespace"), namespace.id);
 });
 
 test("a lost Namespace deletion response requires a status read without automatically replaying DELETE", async (t) => {
