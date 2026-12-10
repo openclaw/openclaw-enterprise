@@ -537,10 +537,16 @@ function repositoryEditor(
           help.textContent = "Saved access only. You can reduce or remove it.";
           return;
         }
+        const opensPullRequests = grant?.apiLimits?.pull_requests === "write";
         help.textContent = githubAccessSummary(grant?.access, {
           issues: permissions.issues === "write",
-          pullRequests: grant?.apiLimits?.pull_requests === "write" && pullRequests,
+          pullRequests: opensPullRequests && pullRequests,
         });
+        // Older Write grants are kept as saved. The change handler adds PR creation.
+        if (grant?.access === "write" && pullRequests && !opensPullRequests) {
+          help.textContent +=
+            " This Write grant does not include opening PRs. Choose Read, then Write, to add it.";
+        }
       }
       describeAccess();
       assignments.append(field({ label: name, control: level, help, className: "github-grant" }));

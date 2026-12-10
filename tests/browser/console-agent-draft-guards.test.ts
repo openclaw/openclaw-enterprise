@@ -2350,6 +2350,10 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await search.fill("site");
   await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
   assert.equal(await engineering.inputValue(), "write");
+  assert.equal(
+    await accessibleDescription(engineering),
+    "Read code, push changes, and create issues. This Write grant does not include opening PRs. Choose Read, then Write, to add it.",
+  );
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
   assert.equal(
