@@ -187,6 +187,12 @@ Native compilers retain enforcement and withdrawal.
 adds credentialed GET run, job and artifact families per verified repository.
 `githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
 and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
+`githubRepositoryWriteRequests` adds `POST`, `PATCH`, `PUT` and `DELETE` on
+`issues/**` beside issue creation, and on `pulls/**` beside pull request creation,
+once pull request creation and the reads cover every repository. OpenShell
+renders them on the read routes; Box guards them like reads. Migration 0139
+checks the caller, family, those routes and that rule. GitHub's permissions and branch protection limit
+merging, approving and deleting comments; GraphQL stays refused.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
@@ -405,10 +411,5 @@ and Pod generation without printing credentials.
 ## Changelog
 
 - 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
-- 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)
-
-- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
-
-- 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
 
 [Earlier changes](agent-repository-credentials/history.md)
