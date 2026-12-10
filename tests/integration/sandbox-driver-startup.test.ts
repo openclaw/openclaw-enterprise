@@ -39,7 +39,7 @@ import { harnessService, runtimeSandboxFixture } from "./sandbox-driver-startup-
 registerSandboxDriverStartupWiringCases();
 
 test(
-  "Managed Codex applies and withdraws its OpenAI route without Git or a separate Agent network grant",
+  "Managed Codex applies and withdraws its OpenAI route without a Git binding or a separate Agent network grant",
   verifyManagedCodexModelPolicy,
 );
 

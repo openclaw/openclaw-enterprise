@@ -69,8 +69,11 @@ import {
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import {
+  PUBLIC_GIT_READ_CEDAR_PREDICATES,
   STOCK_RESPONSES_MATCH,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
   stockModelDelivery,
+  strandsBoxPublicGitReadRule,
   validateStockRevision,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import {
@@ -88,6 +91,7 @@ import {
   validateConfiguration,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
+import { stockGitConfig } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
   boxWorkspaceProgram,
@@ -4108,4 +4112,347 @@ test("Strands Box renders Write as guarded issue and pull request write subtrees
     ...WRITE_TRAVERSAL_REFUSED,
   ]);
   expectCases(mixed, MIXED_WRITE_ADMITTED, MIXED_WRITE_REFUSED);
+});
+
+test("Strands Box public Git reads render Cedar predicates, scope managed gitconfig/destinations, and reject direct github.com conflicts", async (t) => {
+  const { staged, deployment, stagedOptions, route, sourceId } = await stagedStockFixture();
+  const githubOptions = {
+    ...stagedOptions,
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+        ],
+      },
+    },
+  };
+  const publicDefaults = {
+    [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
+  };
+  const modelWithPublicGit: Context = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      sandboxPolicy: {
+        ...staged.revision.sandboxPolicy!,
+        defaults: publicDefaults,
+      },
+    },
+  };
+
+  // Accepted with github.com:443; refused without github.com:443 or with tampered defaults.
+  validateStockRevision(modelWithPublicGit.revision, githubOptions);
+  assert.throws(
+    () => validateStockRevision(modelWithPublicGit.revision, stagedOptions),
+    /cannot preserve/,
+  );
+  assert.throws(
+    () =>
+      validateStockRevision(
+        {
+          ...modelWithPublicGit.revision,
+          sandboxPolicy: {
+            ...modelWithPublicGit.revision.sandboxPolicy!,
+            defaults: {
+              [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: {
+                ...strandsBoxPublicGitReadRule(),
+                extra: true,
+              },
+            },
+          },
+        },
+        githubOptions,
+      ),
+    /cannot preserve/,
+  );
+
+  // Older revision with defaults: {} is never retrofitted with public Git reads even when github.com:443 is configured.
+  const olderRendered = render(staged, githubOptions);
+  assert.equal(
+    olderRendered.data["policy.dw"]!.includes('context.input.host == "github.com"'),
+    false,
+  );
+  assert.equal(olderRendered.data["policy.dw"]!.includes('@id("admitted_tools")'), false);
+  assert.equal(olderRendered.data["box.toml"]!.includes('"/usr/bin/git"'), false);
+
+  // Model-only revision with oce-public-git-reads (no GitHub App binding):
+  // emits github.com:443 connect+request, admits /usr/bin/git without gh/curl/credsd/egress.github_git.
+  const publicOnly = render(modelWithPublicGit, githubOptions);
+  const publicPolicy = publicOnly.data["policy.dw"]!;
+  const publicToml = publicOnly.data["box.toml"]!;
+  assert.ok(
+    publicPolicy.includes('context.input.host == "github.com" && context.input.port == 443'),
+  );
+  // Written out so that a widened path pattern or a dropped guard fails here.
+  const guard =
+    '!(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*")';
+  for (const predicate of [
+    `context.input.method == "GET" && context.input.path like "/*/*/info/refs" && !(context.input.path like "/*/*/*/info/refs") && ${guard}`,
+    `context.input.method == "POST" && context.input.path like "/*/*/git-upload-pack" && !(context.input.path like "/*/*/*/git-upload-pack") && ${guard}`,
+  ]) {
+    assert.ok(publicPolicy.includes(predicate), `missing predicate: ${predicate}`);
+  }
+  assert.equal(publicPolicy.includes("git-receive-pack"), false);
+  // Box removes dot segments before policy; the guards left are contains-patterns
+  // and must not refuse a repository name with two dots.
+  const publicGuards = [
+    ...new Set(
+      [...publicPolicy.matchAll(/!\(context\.input\.path like "\*([^"*]+)\*"\)/gu)].map(
+        ([, fragment]) => fragment!,
+      ),
+    ),
+  ];
+  assert.deepEqual(publicGuards, ["%", ";", "//"]);
+  for (const path of ["/acme/repo..one/info/refs", "/acme/repo..one.git/git-upload-pack"]) {
+    assert.equal(
+      publicGuards.some((fragment) => path.includes(fragment)),
+      false,
+      path,
+    );
+  }
+  assert.ok(publicPolicy.includes('@id("admitted_tools")'));
+  assert.ok(publicPolicy.includes('context.input.program_path == "/usr/bin/git"'));
+  assert.equal(publicPolicy.includes('"/usr/local/bin/gh"'), false);
+  assert.equal(publicPolicy.includes('"/usr/bin/curl"'), false);
+  assert.equal(publicPolicy.includes('@id("oce_skills")'), false);
+  assert.equal(publicToml.includes("[egress.github_git]"), false);
+  assert.equal(publicToml.includes("OCE_GITHUB_GIT_AUTH"), false);
+  assert.equal(publicToml.includes("secret-sources = true"), false);
+  assert.ok(publicToml.includes('"/usr/bin/git"'));
+  assert.ok(publicToml.includes('"/usr/lib/git-core"'));
+  assert.ok(publicToml.includes('"/usr/share/git-core"'));
+  assert.ok(publicToml.includes('GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig"'));
+  assert.ok(publicToml.includes('GIT_TERMINAL_PROMPT = "0"'));
+  assert.equal(publicOnly.workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");
+  assert.equal(publicOnly.workload.environment.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(publicOnly.workload.managedGitRepositories, undefined);
+
+  // Managed repository (Write on acme/app) + oce-public-git-reads:
+  // keeps ONE connect + ONE request permit for github.com:443, keeps [egress.github_git]
+  // strictly scoped to acme/app.git, and scopes inner.mjs gitconfig to acme/app.git only.
+  const namespaceId = staged.revision.namespaceId;
+  const repoSourceId = "src-github-public-coexist";
+  const gitRequests = githubRepositoryGitRequests([{ repository: "acme/app", access: "write" }], {
+    subject: "agent",
+  });
+  const repoDeployment = {
+    ...deployment,
+    bindings: [
+      deployment.bindings[0]!,
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
+        consumer: { kind: "repository" as const },
+        projection: { environment: "GITHUB_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      {
+        bindingRef: "repository",
+        allowedRequests: gitRequests.map((req) => ({
+          ...req,
+          presentation: { header: "authorization" as const },
+        })),
+      },
+    ],
+    networkAccessPolicy: {
+      allowed: [{ ...route, subject: "agent" as const }, ...gitRequests],
+    },
+  };
+  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
+  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const mixedContext: Context = {
+    ...modelWithPublicGit,
+    revision: {
+      ...modelWithPublicGit.revision,
+      sandboxPolicy: {
+        ...modelWithPublicGit.revision.sandboxPolicy!,
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
+          [{ repository: "acme/app", access: "write" }],
+          [{ repository: "acme/app", access: "write" }],
+        )!,
+      },
+      credentialDeployment: repoDeployment,
+      credentialSources: [
+        { sourceId, sourceType: "static", tokenServiceInstanceId },
+        { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
+      ],
+      repositoryCredentials: {
+        authorization: "credential_source",
+        driver: { id: "repo", implementation: "github" },
+        bindings: [
+          {
+            backendId: "github-backend",
+            repositoryRef: "app",
+            profile: "github-repository",
+            grant: {
+              providerInstanceId: "github-provider",
+              repositoryId: "1001",
+              grantId: "grant-1",
+            },
+          },
+        ],
+      },
+    },
+  };
+  validateStockRevision(mixedContext.revision, githubOptions);
+  const mixed = render(mixedContext, githubOptions);
+  const mixedPolicy = mixed.data["policy.dw"]!;
+  const mixedToml = mixed.data["box.toml"]!;
+  assert.equal(
+    [...mixedPolicy.matchAll(/context\.input\.host == "github\.com"/gu)].length,
+    2,
+    "expected exactly 1 net:connect and 1 http:request permit for github.com:443",
+  );
+  assert.ok(
+    mixedPolicy.includes(
+      'context.input.method == "POST" && context.input.path == "/acme/app.git/git-receive-pack"',
+    ),
+  );
+  for (const predicate of PUBLIC_GIT_READ_CEDAR_PREDICATES) {
+    assert.ok(mixedPolicy.includes(predicate));
+  }
+  assert.ok(
+    mixedToml.includes(
+      'destinations = ["github.com:443/acme/app.git/info/refs","github.com:443/acme/app.git/git-upload-pack","github.com:443/acme/app.git/git-receive-pack"]',
+    ),
+  );
+  assert.deepEqual(mixed.workload.managedGitRepositories, ["acme/app"]);
+  // A repository revision saved without the default keeps the base workload.json.
+  const savedWithoutDefault = render(
+    {
+      ...mixedContext,
+      revision: {
+        ...mixedContext.revision,
+        sandboxPolicy: { ...mixedContext.revision.sandboxPolicy!, defaults: {} },
+      },
+    },
+    githubOptions,
+  );
+  assert.equal(Object.hasOwn(savedWithoutDefault.workload, "managedGitRepositories"), false);
+
+  // Feed the gitconfig inner.mjs writes to git's own URL matcher.
+  const tempDir = await mkdtemp(join(tmpdir(), "box-pubgit-"));
+  t.after(() => rm(tempDir, { recursive: true, force: true }));
+  const phantom = `strands_box_${"0".repeat(64)}`;
+  const header = `Authorization: Basic ${Buffer.from(`x-access-token:${phantom}`).toString("base64")}`;
+  const headerFor = async (config: string, url: string) => {
+    const file = join(tempDir, "gitconfig");
+    await writeFile(file, config);
+    const result = spawnSync(
+      "git",
+      ["config", "--file", file, "--get-urlmatch", "http.extraHeader", url],
+      { encoding: "utf8" },
+    );
+    return result.status === 0 ? result.stdout.trim() : undefined;
+  };
+  const scoped = stockGitConfig(phantom, mixed.workload.managedGitRepositories);
+  for (const url of [
+    "https://github.com/acme/app.git/info/refs",
+    "https://github.com/acme/app.git/",
+  ]) {
+    assert.equal(await headerFor(scoped, url), header, url);
+  }
+  for (const url of [
+    "https://github.com/octocat/Hello-World/info/refs",
+    "https://github.com/octocat/Hello-World.git/info/refs",
+    "https://github.com/acme/app/info/refs",
+    "https://github.com/Acme/App.git/info/refs",
+    "https://github.com/acme/app.git2/info/refs",
+  ]) {
+    assert.equal(await headerFor(scoped, url), undefined, url);
+  }
+  // Without the list (a revision saved without public reads), the header stays host-wide.
+  const hostWide = stockGitConfig(phantom, savedWithoutDefault.workload.managedGitRepositories);
+  assert.equal(
+    await headerFor(hostWide, "https://github.com/octocat/Hello-World.git/info/refs"),
+    header,
+  );
+  // Public reads alone carry no header.
+  assert.equal(
+    await headerFor(
+      stockGitConfig(undefined, publicOnly.workload.managedGitRepositories),
+      "https://github.com/octocat/Hello-World.git/info/refs",
+    ),
+    undefined,
+  );
+
+  // Direct API Source on github.com:443 conflicts with github-public-git default, but succeeds with [].
+  const directGitHubId = "cs_direct_github_1";
+  const directGitHubReq = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/custom/endpoint" },
+  };
+  const directGitHubPolicy = {
+    ...deployment,
+    bindings: [
+      deployment.bindings[0]!,
+      {
+        bindingRef: `credential_source:${directGitHubId}`,
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: directGitHubId },
+        consumer: { kind: "credential_source" as const, sourceId: directGitHubId },
+        projection: { environment: "CUSTOM_GH_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      {
+        bindingRef: `credential_source:${directGitHubId}`,
+        allowedRequests: [
+          { ...directGitHubReq, presentation: { header: "authorization" as const } },
+        ],
+      },
+    ],
+    networkAccessPolicy: {
+      allowed: [{ ...route, subject: "agent" as const }, directGitHubReq],
+    },
+  };
+  const driverSelection = {
+    authentication: { mode: "inCluster" as const },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  };
+  const enabledDriver = new StrandsBoxSandboxDriver(githubOptions, {
+    ...driverSelection,
+    managed: true,
+    id: staged.revision.sandboxDriverId!,
+  });
+  const enabledProxy = new StrandsBoxCredentialProxyDriver(enabledDriver);
+  const reasons: string[] = [];
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox: enabledDriver,
+      proxy: enabledProxy,
+      policy: directGitHubPolicy,
+      explain: (reason) => reasons.push(reason),
+    }),
+    false,
+  );
+  assert.equal(
+    reasons[0],
+    "On Strands Box, a Source Template destination on github.com:443 conflicts with public Git reads. Remove that destination, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
+  );
+  // The API cuts error messages at 256 characters (MESSAGE_CAP in apps/controller/src/http/errors.ts).
+  assert.ok(reasons[0]!.length <= 256, `${reasons[0]!.length} characters`);
+
+  const optedOutGitDriver = new StrandsBoxSandboxDriver(githubOptions, {
+    ...driverSelection,
+    managed: true,
+    id: staged.revision.sandboxDriverId!,
+    sandboxNetworkPolicyDefaults: [],
+  });
+  const optedOutGitProxy = new StrandsBoxCredentialProxyDriver(optedOutGitDriver);
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox: optedOutGitDriver,
+      proxy: optedOutGitProxy,
+      policy: directGitHubPolicy,
+    }),
+    true,
+  );
 });

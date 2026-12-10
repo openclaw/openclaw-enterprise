@@ -275,7 +275,7 @@ export function openShellRepositoryDeploymentPolicy(
   const snapshot = revision.sandboxPolicy;
   const deployment = revision.credentialDeployment;
   const repositoryRoutes = routes.filter(({ binding }) => binding.consumer.kind === "repository");
-  if (!snapshot || !deployment || repositoryRoutes.length === 0) {
+  if (!snapshot || !deployment?.bindings.some(({ consumer }) => consumer.kind === "repository")) {
     throw new Error("The admitted Repository policy is unavailable.");
   }
   const admittedNonRepoRoutes = compileOpenShellCredentialPolicy(

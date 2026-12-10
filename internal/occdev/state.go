@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -50,6 +51,10 @@ type developmentState struct {
 	OpenShellHostGatewayIP      string `json:"openShellHostGatewayIP,omitempty"`
 	SandboxNetworkPolicies      []any  `json:"sandboxNetworkPolicies,omitempty"`
 	SandboxNetworkPolicyCeiling []any  `json:"sandboxNetworkPolicyCeiling,omitempty"`
+
+	// A nil list inherits recommendations. An explicit empty list disables them.
+	SandboxNetworkPolicyDefaults networkPolicyDefaults `json:"sandboxNetworkPolicyDefaults,omitzero"`
+
 	// ImageRegistryContainer and ImageRegistryNetwork record a development
 	// image registry attached to the cluster network, from just before the
 	// connect until the disconnect, so occ dev down can detach it after a start
@@ -62,6 +67,20 @@ type developmentState struct {
 	// openShellExternal replaces the pinned in-cluster gateway with an operator's
 	// external gateway; it is transient and re-read from the environment on each start.
 	openShellExternal *externalOpenShell
+}
+
+type networkPolicyDefaults []string
+
+func (defaults *networkPolicyDefaults) UnmarshalJSON(data []byte) error {
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil {
+		return err
+	}
+	if names == nil || slices.Contains(names, "") {
+		return errors.New("sandboxNetworkPolicyDefaults must be a list of names")
+	}
+	*defaults = names
+	return nil
 }
 
 func (s *developmentState) composeCommand() []string {
