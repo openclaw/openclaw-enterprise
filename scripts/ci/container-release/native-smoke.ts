@@ -130,6 +130,7 @@ export async function smoke(directory: string | undefined, env: NodeJS.ProcessEn
           ...env,
           ...prepared?.env,
           OCC_TEST_IMAGE_TIMEOUT_MULTIPLIER: "1",
+          OCC_TEST_REQUIRE_GATEWAY_MEMORY_PEAK: env.IMAGE === "runtime" ? "1" : undefined,
           [env.IMAGE === "controller" ? "OCC_TEST_PRODUCTION_IMAGE" : "OCC_TEST_RUNTIME_IMAGE"]:
             loadedId,
         },

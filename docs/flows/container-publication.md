@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-12-04"
-last_updated_session: "authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/d82f7c71-b656-447f-87b6-20f4f34b6a80"
 ---
 
 # Container publication flow
@@ -180,27 +180,31 @@ workflow, run/attempt, CI, base, platform and digest. Receivers verify that iden
 and referenced OCI blobs, rejecting preexisting `platform.json`.
 `built-runtime-*` cannot qualify for publication. Controllers retain one-job build/smoke.
 
-`scripts/ci/container-release/native-smoke.ts:smoke` requires the selected native architecture.
-It binds the OCI export to the build digest, loads it with Skopeo, checks the
-loaded config and architecture, and runs startup tests by immutable image ID
-with native deadlines. For containerd, `scripts/upgrade-image-identity.py` exports
-and hash-verifies the manifest/config against the original OCI config, binding
-configuration and ordered layer diff IDs. The legacy store compares config IDs
-directly. Runtime startup rehashes each download client. The default Agent
-user runs the selected tools with fresh state and networking disabled. Smoke
-checks Rustup, compiles and runs Rust and Go programs, and evaluates JavaScript
-with Bun. Success writes `platform.json`, binding source, workflow, run/attempt,
-CI, image, base and platform digest. Failure blocks `platform-*` uploads.
-Recovery requires both runtime smoke jobs to pass.
+`scripts/ci/container-release/native-smoke.ts:smoke` checks the export digest,
+loads the image with Skopeo, checks its architecture and runs startup tests by
+immutable ID with native deadlines. Legacy stores allow direct config ID
+comparison. For containerd, `scripts/upgrade-image-identity.py` exports the loaded
+manifest and config, verifies their hashes and matches the original config,
+including ordered layer diff IDs.
 
-`.github/workflows/container-check.yml:jobs.assemble` downloads both qualified
-platform artifacts from this run/attempt. `scripts/ci/container-release/oci.ts:assemble`
-rejects receipt, platform, size or hash mismatches before linking blobs into one
-OCI layout. Descriptors retain media type, digest, size and platform, excluding
-exporter annotations such as timestamps and local names. Assembly writes the
-index and archive without rebuilding, then removes temporary layouts.
-`readArchivePlatforms` verifies exactly one AMD64 and one ARM64 Linux manifest
-with matching configs and digests. Assembly needs no registry access.
+Startup rehashes download clients. With fresh state and no network, the default
+Agent user runs selected tools (none by default) and checks that unselected
+tools are absent at their inventory paths.
+
+Native runtime smoke fails if the Gateway restart tests
+exceed the first-turn memory budget or cannot measure the peak in the expected
+cgroup. Ordinary local tests can skip unavailable readings. For earlier receipts,
+check both architectures’ logs. A skip leaves the budget unknown.
+
+Success writes `platform.json` with source, workflow, run, attempt, CI, image,
+base and platform digest. Failure blocks platform upload. Recovery requires both
+runtime smoke jobs to pass.
+
+`scripts/ci/container-release/oci.ts:assemble` verifies both platform receipts,
+sizes and hashes from this attempt. It links blobs, strips exporter annotations,
+writes the index and archive offline without rebuilding, then removes temporary
+layouts. `readArchivePlatforms` verifies one Linux manifest per architecture
+(AMD64 and ARM64), including configs and digests.
 
 `scripts/ci/prepare.ts:prepareRuntimeImageSmoke` imports the verified image into
 disposable k3d. It reuses the Images and Packaging lane's Codex seccomp derivation
@@ -303,6 +307,7 @@ owns package-write access and coordination.
 
 ## Changelog
 
+- 2026-12-08 04:45: Require a measured Gateway peak during native smoke. (authoring-run/d82f7c71-b656-447f-87b6-20f4f34b6a80 - d684b9f3b06b4bca1bc7b3ee8f0d9ee535f98af4)
 - 2026-12-04 22:37: Keep the pinned GitHub CLI download in the Agent runtime only. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
 

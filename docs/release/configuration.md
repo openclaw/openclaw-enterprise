@@ -36,6 +36,14 @@ fresh native runner with the same override. A standalone native check uses the
 selected source's checked-in CI base. The [CI Image Cache workflow](../../.github/workflows/ci-image-cache.yml)
 does not publish images.
 
+For native runtime smoke, including manual runs, select a runner where Docker
+exposes the Gateway container's own cgroup v2 at `/sys/fs/cgroup`. Inside the
+container, `memory.max` must match the configured Gateway limit and
+`memory.peak` must report a nonnegative integer byte count. If either check
+fails, correct the runner's cgroup configuration or change the affected
+architecture's runner override, then [rerun the full native check](containers.md#retain-native-export-evidence).
+A measured peak above budget requires investigating Gateway memory use.
+
 ## Publication configuration
 
 | Setting                                                 | Scope and use                                                                                                                                                          |

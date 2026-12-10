@@ -62,20 +62,26 @@ export async function gatewayMemoryPeak(containerName: string): Promise<GatewayM
   return { peakBytes: Number(peak) };
 }
 
-// Checks a peak from gatewayMemoryPeak against the first-turn budget in its own
-// subtest, which reports a host without memory.peak as skipped, not passed.
+// Native image qualification requires a reading. A local run can still exercise
+// restart on a host without memory.peak and report the unchecked budget.
 export async function assertGatewayFirstTurnMemory(
   t: TestContext,
   measurement: GatewayMemoryPeak,
 ): Promise<void> {
   await t.test("the Gateway's first turn stays within its memory budget", (subtest) => {
     if (measurement.unavailable !== undefined) {
-      subtest.skip(
-        `memory.peak is unavailable, so the budget is unchecked: ${measurement.unavailable}`,
-      );
+      const reason = `memory.peak is unavailable, so the budget is unchecked: ${measurement.unavailable}`;
+      if (process.env.OCC_TEST_REQUIRE_GATEWAY_MEMORY_PEAK === "1") {
+        assert.fail(reason);
+      }
+      subtest.skip(reason);
       return;
     }
     const { peakBytes } = measurement;
+    assert.ok(
+      Number.isSafeInteger(peakBytes) && peakBytes >= 0,
+      "memory.peak did not report a valid byte count, so the budget is unchecked.",
+    );
     assert.ok(
       peakBytes <= gatewayFirstTurnMemoryBudgetBytes,
       `the Gateway's memory.peak through its first turn is ${gibibytes(peakBytes)}, above its ` +
