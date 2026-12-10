@@ -1,4 +1,4 @@
-import { isLabelGlob, parseNumberPathTemplate } from "@openclaw-enterprise/contracts";
+import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { githubGitOperations } from "../../repo/github/access/registry.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
@@ -13,7 +13,10 @@ import {
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
-import { isGitHubApiReadRequest } from "../../repo/github/access/registry.ts";
+import {
+  isGitHubApiReadRequest,
+  isGitHubRepositoryWriteRequest,
+} from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
 
 // Box's Shell names a path under the operator home (/home/node) as ~/...
@@ -257,37 +260,7 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
-function cedarBalancedBinary(predicates: readonly string[], operator: "||" | "&&"): string {
-  if (predicates.length === 1) {
-    return predicates[0]!;
-  }
-  const mid = Math.floor(predicates.length / 2);
-  return `(${cedarBalancedBinary(predicates.slice(0, mid), operator)} ${operator} ${cedarBalancedBinary(predicates.slice(mid), operator)})`;
-}
-
 function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
-  const parsed = parseNumberPathTemplate(path);
-  if (parsed) {
-    const digits = cedarBalancedBinary(
-      ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(
-        (digit) =>
-          `context.input.path like ${JSON.stringify(`${parsed.before}/${digit}*${parsed.after}`)}`,
-      ),
-      "||",
-    );
-    const guards = cedarBalancedBinary(
-      [
-        `!(context.input.path like ${JSON.stringify(`${parsed.before}/*/*${parsed.after}`)})`,
-        '!(context.input.path like "*%*")',
-        '!(context.input.path like "*;*")',
-        '!(context.input.path like "*//*")',
-        `!(context.input.path like ${JSON.stringify(`${parsed.before}/*..*`)})`,
-        '!(context.input.path like "*/./*")',
-      ],
-      "&&",
-    );
-    return `(${digits} && ${guards})`;
-  }
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -301,15 +274,11 @@ function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
   }
   // Box forwards the canonical URI path. Exclude escapes and segments an origin
   // could normalize again across the repository boundary. Keep .diff and .patch.
-  // These forms match the read families, so this guard is the only rule that refuses them.
+  // These forms match the read and write families, so this guard is the only rule that refuses them.
   return `${family} && !(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like ${JSON.stringify(`${base}/*..*`)}) && !(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`;
 }
 
 export function boxDestinationPattern(host: string, port: number, path: string): string {
-  const parsed = parseNumberPathTemplate(path);
-  if (parsed) {
-    return parsed.before === "" ? `${host}:${port}` : `${host}:${port}${parsed.before}`;
-  }
   if (!path.endsWith("/**")) {
     return `${host}:${port}${path}`;
   }
@@ -517,10 +486,13 @@ export function compileStockRoutes(
   readonly expectedPhantomEnvs: readonly string[];
 } {
   const repository = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
-  const repositoryReads = policy.injectionPolicies
+  // Credentialed GitHub API families get the escape guard so no path leaves its family.
+  const guardedRequests = policy.injectionPolicies
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
-    .filter(isGitHubApiReadRequest);
+    .filter(
+      (request) => isGitHubApiReadRequest(request) || isGitHubRepositoryWriteRequest(request),
+    );
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
@@ -544,7 +516,7 @@ export function compileStockRoutes(
         method,
         path: req.path,
         guardRepositoryRead:
-          repositoryReads?.some((read) => isDeepStrictEqual(read, match)) ?? false,
+          guardedRequests?.some((guarded) => isDeepStrictEqual(guarded, match)) ?? false,
       });
     }
   }
@@ -611,7 +583,7 @@ export function compileStockRoutes(
           slot.host,
           slot.port,
           slot.requests,
-          !!repositoryReads?.length || slot.requests.some(({ path }) => path.includes("{number}")),
+          !!guardedRequests?.length,
         ).policy,
       );
       continue;
