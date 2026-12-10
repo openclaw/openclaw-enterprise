@@ -180,7 +180,25 @@ function inheritSubtreeRules(
   }
 }
 
-export function requestPaths(path: string): readonly string[] {
+/** Compile REST rule paths only. Endpoint selection uses a different glob engine. */
+export function requestPaths(
+  path: string | { readonly beforeNumber: string; readonly afterNumber: string },
+): readonly string[] {
+  if (typeof path !== "string") {
+    const { beforeNumber, afterNumber } = path;
+    if (
+      !afterNumber.startsWith("/") ||
+      !validRequestPath(beforeNumber + "/1" + afterNumber, false)
+    ) {
+      credentialPolicyFailure();
+    }
+    // One rule per width keeps the segment to 1–19 digits without leading zeros.
+    // A single * would also match nonnumeric identifiers.
+    return Array.from(
+      { length: 19 },
+      (_, index) => beforeNumber + "/[1-9]" + "[0-9]".repeat(index) + afterNumber,
+    );
+  }
   if (path === "/**") {
     return [path];
   }

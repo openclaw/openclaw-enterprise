@@ -19,7 +19,7 @@ import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/r
 import assert from "node:assert/strict";
 import { ComputeCleanupFailedError } from "../../apps/controller/src/drivers/compute/cleanup-failure.ts";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, matchesGlob } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
@@ -63,6 +63,7 @@ import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/san
 import {
   compileOpenShellCredentialPolicy,
   openShellProjectedCredentialProviderName,
+  requestPaths,
 } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   GrpcOpenShellGatewayClient,
@@ -72,7 +73,10 @@ import { OpenShellGatewayFailure } from "../../apps/controller/src/backends/open
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
-import { ANY_EXECUTABLE } from "../../packages/contracts/src/deployment-request-match.ts";
+import {
+  ANY_EXECUTABLE,
+  requestPolicyCovered,
+} from "../../packages/contracts/src/deployment-request-match.ts";
 import type {
   Backend,
   DeploymentCredentialBinding,
@@ -7185,6 +7189,34 @@ test("staged OpenShell Proxy preserves typed resolver authorization and authorit
   }
 });
 
+test("OpenShell REST rules can select one positive decimal segment without a subtree", () => {
+  const prefix = "/repos/acme/app/issues";
+  const paths = requestPaths({ beforeNumber: prefix, afterNumber: "/comments" });
+  assert.equal(paths.length, 19);
+  assert.equal(paths[0], prefix + "/[1-9]/comments");
+  assert.equal(paths[1], prefix + "/[1-9][0-9]/comments");
+  // Each glob admits exactly one width. Check adjacent writes and malformed numbers.
+  const matches = (path: string) => paths.some((pattern) => matchesGlob(path, pattern));
+  for (let width = 1; width <= 19; width++) {
+    assert.ok(matches(prefix + "/" + "9".repeat(width) + "/comments"));
+  }
+  for (const number of ["", "0", "01", "-1", "1a", "1/2", "%31", "1".repeat(20)]) {
+    assert.equal(matches(prefix + "/" + number + "/comments"), false, number);
+  }
+  assert.equal(matches(prefix + "/104/comments"), true);
+  assert.equal(matches(prefix + "/42/labels"), false);
+  assert.equal(matches(prefix + "/42/comments/1"), false);
+  assert.equal(matches("/repos/other/app/issues/42/comments"), false);
+  assert.throws(
+    () => requestPaths({ beforeNumber: prefix + "/**", afterNumber: "/comments" }),
+    OpenShellSandboxConfigurationFailure,
+  );
+  assert.throws(
+    () => requestPaths({ beforeNumber: prefix, afterNumber: "/**" }),
+    OpenShellSandboxConfigurationFailure,
+  );
+});
+
 test("OpenShell admits GitHub Actions downloads by default for actions:read, groups them into one GET-only rule, supports opt-out, and removes them on repository withdrawal", async (t) => {
   const f = await fixture(t);
   const makeSandbox = (deploymentNetworkGrants?: boolean) =>
@@ -7533,6 +7565,20 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
           presentation,
         }));
       assert.deepEqual(requests(wholeAgent), requests(os));
+      // A read grant covers discussion on issues and pull requests. The two
+      // collection POSTs must not authorize posting to either discussion.
+      const issues = "/repos/acme/app/issues";
+      const discussion = issues + "/42/comments";
+      for (const admitted of [os, wholeAgent]) {
+        const allows = (method: string) =>
+          admitted.credentialRequests.some(
+            ({ host, requestPolicy }) =>
+              host === "api.github.com" &&
+              requestPolicyCovered({ type: "http", method, path: discussion }, requestPolicy),
+          );
+        assert.equal(allows("GET"), true);
+        assert.equal(allows("POST"), false);
+      }
       const operations = wholeAgent.credentialRequests.map(
         ({ requestPolicy }) =>
           `${requestPolicy?.type === "http" ? requestPolicy.method : ""} ${requestPolicy?.path}`,
