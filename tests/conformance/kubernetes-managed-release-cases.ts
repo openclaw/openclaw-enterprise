@@ -89,6 +89,7 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
   const mcpMounts = await checkImportedSelection(createFixture, []);
   await checkImportedSelection(createFixture, [], "public");
+  await checkImportedSelection(createFixture, [], "public", "allow");
   const mixedMounts = await checkImportedSelection(
     createFixture,
     [
@@ -636,6 +637,7 @@ async function checkImportedSelection(
   createFixture: CreateFixture,
   skills: readonly ImportedPluginSkill[],
   access: "public" | "managed" | "both" = "managed",
+  update: "allow" | "ask" = "ask",
 ) {
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
   const docs = { name: "docs", url: "https://docs.example.test/mcp" };
@@ -660,7 +662,7 @@ async function checkImportedSelection(
         [server.name]: {
           ...(access === "public" ? { public: true } : { sourceId: pluginSourceId }),
           toolNames: tools,
-          tools: { inventory_update: { approval: "all_actions" } },
+          ...(update === "ask" && { tools: { inventory_update: { approval: "all_actions" } } }),
         },
         ...(access === "both" && { docs: { public: true, toolNames: ["search"] } }),
       },
@@ -738,6 +740,16 @@ async function checkImportedSelection(
   // There is no bundled catalog directory for this server.
   const launched = await runOpenClawRuntimeHelper(undefined, [], {
     workspaceNodeId: "inventory-worker",
+    // Public tools need the raw server/tool policy even without an approval prompt.
+    // Existing Slack approver overrides are independent of allow-only MCP access.
+    ...(update === "allow" && {
+      baseConfig: {
+        gateway: { port: 8080 },
+        channels: { slack: { enabled: true } },
+        approvals: { plugin: { slack: { plugins: { another: { approvers: [] } } } } },
+        plugins: { allow: [] },
+      },
+    }),
     files,
     env: {
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
@@ -748,10 +760,20 @@ async function checkImportedSelection(
   assert.deepEqual(policyConfiguration(config), {
     nodeId: "inventory-worker",
     servers: {
-      oce_mcp_inventory: { inventory_read: "allow", inventory_update: "ask" },
+      oce_mcp_inventory: { inventory_read: "allow", inventory_update: update },
       ...(access === "both" && { oce_mcp_docs: { search: "allow" } }),
     },
   });
+  if (update === "allow") {
+    assert.partialDeepStrictEqual(config, {
+      plugins: {
+        entries: { [policy]: { enabled: true } },
+        load: { paths: [policyRoot] },
+        allow: [policy],
+      },
+      gateway: { nodes: { commands: { allow: ["mcp.tools.call.v1"] } } },
+    });
+  }
   const extraDirs = asRecord(asRecord(config.skills)?.load)?.extraDirs;
   assert.deepEqual(extraDirs ?? [], skills.length ? ["/run/oce/imported-plugins/skills"] : []);
   return worker.workspaceMounts;
