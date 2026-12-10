@@ -6,24 +6,32 @@ withdrawal.
 
 ## Withdraw a source from an Agent
 
-To request withdrawal from the Agent's selected version, send
-`POST /namespaces/:namespaceId/agents/:agentId/credential-sources/:credentialSourceId/withdraw`.
-The caller needs `agent:operate`. The selected version must use the Source
-for Harness authentication, an explicit Source attachment, a Gateway binding,
-an upstream channel proxy or a selected Plugin. A Plugin selection needs no
-separate Agent attachment. OCC records the withdrawal before the Worker acts
-and returns `202` with state `pending`.
-Depending on the Driver, a credential already installed in the Sandbox can
-still authorize a new operation.
-A saved version with the source that is not yet selected gets its own
-withdrawal, so it never attaches the Source. A withdrawn required model fails
-that deployment with `CREDENTIAL_WITHDRAWN`. A pending optional Plugin withdrawal blocks activation; after confirmed revocation, retry or maintenance can configure the remaining bindings. The frozen Agent revision does not change. An earlier version
-that still runs because the selected version's deployment has not finished
-replacing it gets its own withdrawal too. A replay returns the
-same withdrawal and makes the caller its `requestedBy`. It queues another
-attempt only if none is queued or running; a queued attempt runs at once.
+Send
+`POST /namespaces/:namespaceId/agents/:agentId/credential-sources/:credentialSourceId/withdraw`
+with `agent:operate`. The selected Agent revision must use the Source for
+Harness authentication, an explicit attachment, a Gateway binding, an upstream
+channel proxy or a selected Plugin. Plugins need no separate attachment.
 
-For a Source bound to Gateway startup, withdrawal blocks another managed start of that revision, but cannot erase the running Gateway's environment or confirm revocation while its staged Secret may remain. The status stays `pending` with `CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`. Stop or retire the revision to remove its staged copy. If the Source is also used through Credential Proxy, the Worker withdraws that use separately and still waits for Gateway retirement before confirming the whole withdrawal. Once Stop clears the selected version, the status endpoint returns `404`; the revision's revocation record and audit event remain.
+OCC records new withdrawals as `pending` before the Worker acts. It also covers
+later revisions already admitted with that Source and predecessors that may
+still run with it. Installed credentials can still authorize requests.
+
+Check `revisionId` and `state` in the `202` response. It can report another
+revision's pending withdrawal. Repeating the request makes the caller
+`requestedBy` on pending withdrawals only. OCC expedites queued attempts and
+queues work only when none is outstanding. Revoked records stay unchanged.
+
+Withdrawal leaves the saved revision unchanged. The next attachment check
+refuses that Source. Deployments requiring the withdrawn model Source fail with
+`CREDENTIAL_WITHDRAWN`. A pending optional Plugin withdrawal blocks activation.
+After revocation, retry or maintenance can configure the remaining bindings.
+
+For Gateway startup bindings, withdrawal blocks another managed start of that
+revision. The running Gateway retains its environment. Stop or retire the
+revision to remove its staged Secret.
+The Worker withdraws any Credential Proxy use separately. Until Gateway retirement,
+withdrawal stays `pending` and can report
+`CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`.
 
 For an [upstream channel proxy](../agents/network-proxy.md), withdrawal blocks
 new delivery. If the revision enables a channel, withdrawal stays pending
@@ -33,16 +41,26 @@ Worker can confirm withdrawal without stopping the Agent.
 
 For [Strands Box](../drivers/strands-box.md#rotation-and-retirement-limits),
 withdrawing an optional GitHub App or direct API Source leaves the model
-eligible for OCE HTTP chat. A pending direct API withdrawal blocks new starts
-and causes the next refresh check to refuse delivery for every Source on that
-revision, even while the Worker is offline. The Worker cannot remove a single
-binding from the running Pod. Stop the Agent and confirm retirement to
-complete withdrawal.
+eligible for OCE HTTP chat. While direct API withdrawal is pending, the next
+start check fails. Refresh checks refuse delivery for every Source on that
+revision even with the Worker offline. Previously authorized starts or
+deliveries can finish.
+
+The Worker cannot remove one binding from a running Box Pod. It can
+[queue retirement](../../flows/strands-box-companion.md#credential-failure-and-retirement)
+after a terminal credential failure or when withdrawal blocks first activation.
+Stop affects the whole Agent. Coordinate with deployers.
+[Stop the Agent](../agents/deployment.md#stop-and-resume) only if that revision
+remains selected and no replacement is pending.
+Even after deployment failure, confirm removal of the Pod and credential copies.
+
+Without a selected revision, withdrawal status returns `404`. Ask an authorized
+operator to verify revocation in the stored record and audit event for that
+revision and Source.
 
 For a staged TokenService Source with OpenShell, the Worker rechecks the requester's exact `agent:operate`
 authority. Compute asks the selected native Credential Proxy to remove the binding from the saved
-Sandbox target. Sandbox removes the binding's injection rule and exclusive network access while preserving independent, non-overlapping credential-free grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the Provider and checks its native receipt. The Worker
-records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
+Sandbox target. Sandbox removes the binding's injection rule and exclusive network access. It preserves independent, non-overlapping credential-free grants and, for managed Git, the exact [public read rule](../repository-credentials/public-git-reads.md). Other overlaps prevent confirmation. Proxy detaches the Provider. The Worker records `revoked` when Proxy verifies a `REVOKED` receipt or independently confirms the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
 the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry.
 
 Withdrawal keeps the Source and its credential. Other Agents can continue using
@@ -179,49 +197,54 @@ Stock OpenShell addresses detach by Sandbox name. A replacement with the same na
 
 ## Remove Git write access from one Strands Box Agent
 
-For an Agent with a managed OpenAI Source, Stop and withdrawal both leave the
-saved repository selection intact. A new deployment can restore write access.
-Coordinate with other operators and pause automation so nobody else edits
-or deploys this Agent until you verify the replacement. Leave the shared
-GitHub App Source in place.
+With a managed OpenAI Source, Stop and withdrawal preserve the saved Git
+selection. Redeployment can restore writes. Pause automation and other edits
+or deployments until you verify the replacement. Leave shared Sources in
+place. Namespace grants remain. Shared tokens can stay valid. Box enforces
+read access even with a write-capable token.
 
-Box enforces the new selection. A read-only revision can receive the same
-write-capable token from the shared Source.
+**Before Stop**, check your [permissions](../cheatsheets/permissions.md).
+An Agent editor can remove all repositories and keep a Console-managed
+account. Clearing that assignment requires `installation:administer`.
 
 1. Run `occ --namespace NS agent get AGENT -o json`. Note the active revision,
-   Configuration ID, model Source and repository selection. If you get
-   `configurationReadError`, resolve it before you continue.
+   model Source and repository selection. Resolve any `configurationReadError`.
 2. Run `occ --namespace NS agent stop AGENT --if-active-revision OLD_REV`.
-   Stop interrupts chat. Wait until the Agent has no active revision and the
-   Worker has retired the old Pod and its credential copies. See
-   [Stop and resume](../agents/deployment.md#stop-and-resume).
-3. Save one of these updates as `patch.json`. Substitute the saved IDs.
-   `repositoryAccess` replaces the complete selection. To keep read access,
-   list every repository to keep and set its access to `read`.
+   [Stop](../agents/deployment.md#stop-and-resume) interrupts chat. Wait for
+   the revision to clear and the Worker to retire the Pod and credential copies.
+3. Read the Agent again. Copy `configurationId` and the full `repositoryAccess`
+   into `patch.json`. For a Console-managed account (`githubInstallationId`),
+   copy `repositoryAssignmentVersion` to the top-level
+   `expectedRepositoryAssignmentVersion`. Account removal requires this version.
 
-   ```json
-   {
-     "configurationId": "<cfg_id>",
-     "repositoryAccess": {
-       "defaultProfile": "github-repository",
-       "githubAppClientId": "<ccr_id>",
-       "repositories": [{ "repositoryRef": "<repository_ref>", "access": "read" }]
+   - **Keep read access.** Remove unwanted entries from `repositories`.
+     Keep at least one eligible entry.
+     Set each remaining `access` to `read`. Preserve other fields, including
+     `githubAppClientId`, `githubInstallationId`, `repository` and `review`
+     when present.
+   - **Keep the Console-managed account without Git.** Keep `githubAppClientId`
+     and `githubInstallationId`. Set `repositories` to `[]`. OCC checks the
+     model Source and adds no Git binding.
+   - **Remove Git and clear the assignment.** Omit `githubAppClientId` and
+     `githubInstallationId`. Use the current Configuration ID and assignment
+     version below. For a configured registry, also omit
+     `expectedRepositoryAssignmentVersion`.
+
+     ```json
+     {
+       "configurationId": "<cfg_id>",
+       "expectedRepositoryAssignmentVersion": "<saved_assignment_version>",
+       "repositoryAccess": { "defaultProfile": "github-repository", "repositories": [] }
      }
-   }
-   ```
+     ```
 
-   To remove Git access entirely, omit the Client and use an empty selection.
-
-   ```json
-   {
-     "configurationId": "<cfg_id>",
-     "repositoryAccess": { "defaultProfile": "github-repository", "repositories": [] }
-   }
-   ```
-
-4. Run `occ --namespace NS agent update AGENT --file patch.json`. Read the
-   saved Agent again. Check the full repository selection and the model Source
-   before you deploy. If either is wrong, leave the Agent stopped.
+4. Run `occ --namespace NS agent update AGENT --file patch.json`. On conflict,
+   stay stopped. Review the assignment. In the
+   [Console](../console/repository-access.md), reselect changed repositories
+   you want to keep and save with read access. Before retrying the CLI, rebuild the
+   patch from step 3 with the current selection and version, if present.
+   After saving, read the Agent again. Deploy only if the account,
+   repositories and model Source match your intent.
 5. Check the [Harness destination](../../guides/topics/agent-revisions.md#choose-a-harness-destination).
    Run `occ --namespace NS agent deploy AGENT` to use the Installation defaults.
    To keep the previous overrides, add `--retain-harness-overrides OLD_REV`.

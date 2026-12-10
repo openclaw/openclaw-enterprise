@@ -62,8 +62,9 @@ Gateway can select a same-name workspace skill over the imported skill.
 
 1. Open **Namespaces** and select **Import plugin** on the destination
    Namespace. You need `namespace:publish_plugins`. Choose a `.tar`, `.tgz`,
-   or `.tar.gz` package up to 16 MiB. Leave the marketplace entry blank for
-   a root plugin. For an entry whose files are in the archive, enter its name.
+   or `.tar.gz` package up to 16 MiB. For a root Agent Plugins, Claude or
+   Codex package, leave the marketplace entry blank. For a local entry in
+   the archive, enter its name.
 2. Select **Preview package**. Check the skill names, hosted MCP endpoints,
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
@@ -137,9 +138,8 @@ A real Slack MCP call using a static Source remains separately unverified.
   approver policy.
 - You need permission to read, update, and deploy the Agent, read its
   Configuration, and read the new Agent revision. Every Agent update, including
-  a plugin-only change, also needs `operate` on the Agent's Harness
-  authentication Secret or credential source and on each Secret its
-  Configuration binds; without them the update returns `403`. Agent revision `read` is
+  a plugin-only change, also needs `operate` on each Credential Source bound to the Agent or
+  its Configuration. Otherwise, the update returns `403`. Agent revision `read` is
   [bound per AgentRevision](../../reference/authorization.md#manage-namespace-policy), so a member with
   only exact grants cannot read the status of an Agent revision that did not exist
   when the grants were made; an administrator can check it or grant `read` on

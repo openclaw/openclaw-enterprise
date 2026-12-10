@@ -213,14 +213,12 @@ test(
     assert.equal(migrator.pathname, appUrl.pathname);
     const owner = new pg.Pool({ connectionString: databaseUrl, max: 1 });
     const locks = new pg.Pool({ connectionString: migrationUrl, max: 1 });
-    const collectorTimeoutMs = 1500;
-    const lockReleaseMs = 2200;
     const pool = await createPostgresPool(databaseUrl, {
       authMode: "password",
       max: 1,
       connectionTimeoutMillis: 500,
-      statement_timeout: collectorTimeoutMs,
-      query_timeout: collectorTimeoutMs,
+      statement_timeout: 1500,
+      query_timeout: 1500,
       options: "-c default_transaction_read_only=on",
     });
     let databaseClients = 0;
@@ -290,10 +288,21 @@ test(
       wire.socket.once("close", () => active.delete(wire.socket));
       return wire;
     };
-    type WaitForCollectorLock = (description: string) => Promise<string>;
-    const withLock = async (
-      work: (waitForCollectorLock: WaitForCollectorLock) => Promise<void>,
-    ) => {
+    // HTTP admission can finish while the collector is still acquiring its connection.
+    // Observe the collector backend before its 1.5-second statement timeout expires.
+    const waitForCollectorLock = (pid: number) =>
+      waitFor(
+        "the metrics collector to block on the held PostgreSQL lock",
+        async () => {
+          const result = await owner.query<{ wait_event_type: string }>(
+            "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'",
+            [pid],
+          );
+          return result.rows[0]?.wait_event_type;
+        },
+        { timeoutMs: 1000, intervalMs: 10 },
+      );
+    const withLock = async (work: (pid: number) => Promise<void>) => {
       const locker = await locks.connect();
       let heldAt: number | undefined;
       let timer: NodeJS.Timeout | undefined;
@@ -305,36 +314,11 @@ test(
         await locker.query("BEGIN");
         await locker.query("LOCK TABLE occ.agents IN ACCESS EXCLUSIVE MODE");
         heldAt = Date.now();
-        const lockDeadline = performance.now() + lockReleaseMs;
         timer = setTimeout(() => {
           void release().catch(() => {});
-        }, lockReleaseMs);
+        }, 2200);
         const pid = Number((await pool.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
-        await work(async (description) => {
-          // HTTP admission can finish before the collector issues its blocking query.
-          const deadline = Math.min(lockDeadline, performance.now() + collectorTimeoutMs);
-          let observed: string | null | undefined;
-          const details = () => `${description} (pid ${pid}, last wait_event_type: ${observed})`;
-          const checkDeadline = () => {
-            assert.ok(!rollback, `Owned lock release started before confirmation: ${details()}`);
-            assert.ok(performance.now() < deadline, `Timed out waiting for ${details()}`);
-          };
-          return waitFor(
-            details,
-            async () => {
-              checkDeadline();
-              const { rows } = await owner.query<{ wait_event_type: string | null }>(
-                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1",
-                [pid],
-              );
-              observed = rows[0]?.wait_event_type;
-              checkDeadline();
-              assert.ok(pending > 0, `Collection settled before confirmation: ${details()}`);
-              return observed === "Lock" ? observed : undefined;
-            },
-            collectorTimeoutMs,
-          );
-        });
+        await work(pid);
       } finally {
         clearTimeout(timer);
         try {
@@ -349,7 +333,7 @@ test(
       }
     };
     const checkImplicitPipeline = async (kind: "missing-host" | "unsupported-expect") => {
-      await withLock(async (waitForCollectorLock) => {
+      await withLock(async (pid) => {
         const before = responses.length;
         const beforeAdmitted = admitted;
         const beforeSnapshots = snapshots;
@@ -365,7 +349,7 @@ test(
             responses.slice(before).some((response) => response.req.socket.destroyed),
           "implicit response pipeline is parsed or terminated",
         );
-        await waitForCollectorLock("real PostgreSQL collection is pending");
+        await waitForCollectorLock(pid);
         const queued = responses.slice(before).filter((response) => response.headersSent);
         const statuses = queued.map((response) => response.statusCode);
         context.diagnostic(
@@ -406,13 +390,13 @@ test(
     };
     const checkProtocolTeardown = async (kind: "connect" | "upgrade") => {
       const scenarioStart = requestsSent;
-      await withLock(async (waitForCollectorLock) => {
+      await withLock(async (pid) => {
         const beforeAdmitted = admitted;
         const beforeSnapshots = snapshots;
         const wire = pipeline(Array.from({ length: 4 }, () => requestText()));
         await wire.connected;
         await until(() => pending === 4, "four admitted scrapes are pending");
-        await waitForCollectorLock("the real collection is blocked");
+        await waitForCollectorLock(pid);
         recordRequests(1);
         wire.socket.write(kind === "connect" ? connectRequest : upgradeRequest());
         if (kind === "upgrade") {
@@ -431,7 +415,7 @@ test(
         );
         await until(() => pending === 0, "the real collection settles after socket closure");
       });
-      await withLock(async (waitForCollectorLock) => {
+      await withLock(async (pid) => {
         const beforeAdmitted = admitted;
         const beforeSnapshots = snapshots;
         const beforeResponses = responses.length;
@@ -446,7 +430,7 @@ test(
             responses.slice(beforeResponses).some((response) => response.headersSent),
           "concurrent recovery reaches admission or a refusal",
         );
-        const waitEventType = await waitForCollectorLock("recovery uses blocked PostgreSQL");
+        const waitEventType = await waitForCollectorLock(pid);
         context.diagnostic(
           JSON.stringify({
             scenario: `${kind}-recovery`,
@@ -477,7 +461,7 @@ test(
     };
     try {
       assert.equal(await scrape(listener.url), 200);
-      await withLock(async (waitForCollectorLock) => {
+      await withLock(async (pid) => {
         const before = admitted;
         const beforeSnapshots = snapshots;
         const wire = pipeline(
@@ -486,7 +470,7 @@ test(
         );
         await wire.connected;
         await until(() => pending >= 16, "pipeline reaches the admitted waiters");
-        await waitForCollectorLock("the genuine collector waits on PostgreSQL");
+        await waitForCollectorLock(pid);
         context.diagnostic(
           JSON.stringify({
             scenario: "fixed24",

@@ -35,8 +35,8 @@ const agentId = id("agt");
 const configurationId = id("cfg");
 const revisionId = id("rev");
 const nativeBrowserOrigin = "https://agent-0123456789abcdef0123456789abcdef.agents.example.com";
-const secretRef = { kind: "secret", namespaceId, id: id("sec") };
-const harnessAuth = { method: "api_key", source: secretRef };
+const harnessAuth = { method: "credential_source", sourceId: id("cs") };
+const credentialSources = [{ sourceId: harnessAuth.sourceId }];
 
 export const configuration = {
   gateway: {
@@ -90,6 +90,7 @@ const agent = {
   servicePrincipalId: "principal-docs-agent",
   backendId: null,
   harnessAuth,
+  credentialSources,
   executionMode: "dedicated",
   gatewayManagedMode: true,
   desiredRuntimeState: "stopped",
@@ -109,6 +110,7 @@ const revision = {
   namespaceId,
   agentId,
   revision: 1,
+  development: true,
   configurationId,
   configurationKind: "agent",
   configurationGeneration: 1,
@@ -130,9 +132,9 @@ const revision = {
   },
   backendId: null,
   harnessAuth,
+  credentialSources,
   createdAt: time,
 };
-const secret = { id: secretRef.id, namespaceId, name: "model-api-key", ref: secretRef };
 const source = {
   id: id("cs"),
   namespaceId,
@@ -150,19 +152,19 @@ const codexAccountSource = {
 };
 const account = { id: id("sa"), namespaceId, name: "Model service account" };
 const role = {
-  id: "role-secret-operator",
+  id: "role-source-operator",
   namespaceId,
-  name: "Secret operator",
-  permissions: [{ action: "operate", resourceKind: "secret" }],
+  name: "Source operator",
+  permissions: [{ action: "operate", resourceKind: "credential_source" }],
 };
 const binding = {
-  id: "binding-agent-secret",
+  id: "binding-agent-source",
   namespaceId,
   subjectId: agent.servicePrincipalId,
   subjectKind: "identity",
   roleId: role.id,
-  resourceKind: "secret",
-  resourceId: secret.id,
+  resourceKind: "credential_source",
+  resourceId: source.id,
 };
 const principal = { id: agent.servicePrincipalId, namespaceId };
 const preset = {
@@ -226,6 +228,24 @@ const authAccount = {
   version: 1,
   disabled: false,
   methods: [{ methodId: "method-password", providerId: "credential", subject: userId }],
+};
+const scimStatus = {
+  lastOperation: "issue",
+  configured: true,
+  enabled: true,
+  version: 2,
+  sourceId: "directory",
+  providerId: "oidc:" + "a".repeat(64),
+  baseUrl: "https://control.example.com/scim/v2",
+  oidc: {
+    displayName: "Example identity provider",
+    issuer: "https://identity.example.com",
+    clientId: "example-client",
+    enrollment: { createAccount: true, assignGroups: true },
+  },
+  token: { active: true, generation: 1 },
+  capabilities: { users: true, groups: false },
+  availability: { available: true },
 };
 const sessionKey = "example-session-binding-not-a-credential";
 
@@ -369,7 +389,11 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  pluginId: "occ-plugin:microsoft-graph@1.0.1",
+  slotId: "account",
   auditEventId: linkedTurn.id,
+  ref: uuid,
+  projectionVersion: "6",
   end: "2026-10-01T12:00:00.000Z",
   callbackId: "pna_exsFLTf_QoGvUipvvQ",
   automationId: "cron-example",
@@ -388,13 +412,13 @@ export const parameterExamples = {
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
   expectedGeneration: "1",
+  development: "true",
   harnessOverrides: "{}",
   namespaceId,
   agentId,
   configurationId,
   revisionId,
   deploymentId: revisionId,
-  secretId: secret.id,
   sessionId: device.session.id,
   credentialSourceId: source.id,
   serviceAccountId: account.id,
@@ -403,6 +427,7 @@ export const parameterExamples = {
   bindingId: binding.id,
   servicePrincipalId: principal.id,
   userId,
+  providerKey: "okta",
   methodId: "method-password",
   keyId: "key-docs-automation",
   workId: provisioning.workId,
@@ -430,6 +455,15 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditCapturePolicy: {
+    enabled: true,
+    allowNamespaceOverride: true,
+    allowAuditDeletion: false,
+    contentRetentionDays: 7,
+    maxItemBytes: 65536,
+    capacityBytes: 10485760,
+  },
+  updateNamespaceAuditCapturePolicy: { enabled: false },
   createAgentAutomation: {
     name: "Morning report",
     enabled: true,
@@ -465,8 +499,9 @@ export const requestExamples = {
   updateGitHubAppInstallations: { version: uuid, installations: [installation] },
   updateGitHubAppRepositories: { version: uuid, changes: [repoGrant] },
   rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
-  deployAgent: {},
+  deployAgent: { development: true },
   deployAgentFirst: {
+    development: true,
     key: "review-1",
     expectedConfigurationId: configurationId,
     expectedGeneration: 1,
@@ -481,8 +516,9 @@ export const requestExamples = {
     modelProviderId: modelProvider.id,
     executionMode: "dedicated",
   },
-  updateAgent: { configurationId, executionMode: "dedicated", harnessAuth },
+  updateAgent: { configurationId, executionMode: "dedicated", harnessAuth, credentialSources },
   provisionAgent: {
+    development: true,
     name: agent.name,
     requestId: provisioning.requestId,
     configuration: { kind: "agent", values: configuration },
@@ -490,13 +526,12 @@ export const requestExamples = {
     harnessAuth,
   },
   validateAgentCreate: {
+    development: true,
     name: agent.name,
     configuration: { kind: "agent", values: configuration },
     executionMode: "dedicated",
     harnessAuth,
   },
-  createSecret: { name: secret.name, value: "replace-with-your-authorized-model-key" },
-  updateSecret: { value: "replace-with-your-rotated-model-key" },
   createCredentialSource: {
     name: source.name,
     type: source.type,
@@ -512,8 +547,8 @@ export const requestExamples = {
     subjectKind: "identity",
     subjectId: principal.id,
     roleId: role.id,
-    resourceKind: "secret",
-    resourceId: secret.id,
+    resourceKind: "credential_source",
+    resourceId: source.id,
   },
   createIAMServicePrincipal: {},
   createPreset: { name: preset.name, template: preset.template },
@@ -554,6 +589,13 @@ export const requestExamples = {
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
   removeAgentStandingApproval: { expectedGeneration: 1 },
+  enableScim: { expectedVersion: 0 },
+  enableScimGroups: { expectedVersion: 2 },
+  disableScimGroups: { expectedVersion: 3 },
+  issueScimToken: { expectedVersion: 1 },
+  rotateScimToken: { expectedVersion: 2 },
+  disableScim: { expectedVersion: 3 },
+  revokeScimToken: { expectedVersion: 2 },
   createAuthAccount: {
     email: "admin@example.com",
     name: "Documentation administrator",
@@ -565,6 +607,12 @@ export const requestExamples = {
   detachAuthMethod: { expectedVersion: 1 },
   attachGoogleIdentity: { expectedVersion: 1, subject: "123456789012345678901" },
   attachOidcIdentity: { expectedVersion: 1, subject: "provider-subject-docs-admin" },
+  attachNamedOidcIdentity: {
+    expectedVersion: 1,
+    subject: "provider-subject-docs-admin",
+    expectedIssuer: "https://idp.example.test/",
+    expectedClientId: "console",
+  },
   revokeAuthAccountSessions: { expectedVersion: 1 },
   replaceAuthRecovery: {
     expectedCurrentUserId: userId,
@@ -579,6 +627,7 @@ export const requestExamples = {
   },
   confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+  confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
 
 // Values below are data members. The generator adds the common meta envelope.
@@ -645,6 +694,71 @@ export const responseExamples = {
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  getInstallationAuditDeliveryHealth: {
+    scope: "controller_process",
+    writer: {
+      state: "healthy",
+      queuedEvents: 0,
+      queuedBytes: 0,
+      failedDeliveries: 0,
+      lostEvents: 0,
+      unconfirmedEvents: 0,
+      lostContentItems: 0,
+      unconfirmedContentItems: 0,
+    },
+  },
+  getInstallationAuditStorageStatus: {
+    scope: "installation_database",
+    metadata: {
+      auditEventsRelationBytes: 1048576,
+      descriptorsRelationBytes: 65536,
+      totalRelationBytes: 1114112,
+      maxBytes: 1073741824,
+      maxBytesSource: "default",
+      writerThresholdPercent: {
+        openShell: 75,
+        gatewayRuntime: 90,
+        descriptors: 90,
+        allEvents: 100,
+      },
+    },
+    protectedContent: {
+      usedBytes: 0,
+      policyCapacityBytes: null,
+      capacityState: "disabled",
+      capturePolicyVersion: "off",
+    },
+  },
+  getInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  getInstallationAuditCapturePolicy: {
+    version: "off",
+    policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
+  },
+  updateInstallationAuditCapturePolicy: {
+    version: uuid,
+    policy: requestExamples.updateInstallationAuditCapturePolicy,
+    updatedBy: id("prn"),
+    updatedAt: time,
+  },
+  getNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: null,
+    effective: {
+      version: uuid,
+      enabled: true,
+      contentRetentionDays: 7,
+      maxItemBytes: 65536,
+      capacityBytes: 10485760,
+    },
+  },
+  updateNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: { version: uuid, policy: { enabled: false }, updatedBy: id("prn"), updatedAt: time },
+    effective: { version: `${uuid}.${uuid}`, enabled: false },
+  },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationDeploymentInventory: {
     installationId: id("ins"),
@@ -697,6 +811,59 @@ export const responseExamples = {
   },
   deployAgent: revision,
   getAgentRevision: revision,
+  listDeletedAgents: {
+    agents: [
+      {
+        agentId,
+        namespaceId,
+        name: "Release analyst",
+        deletedByActorId: id("prn"),
+        deletedAt: time,
+        auditDisposition: "keep",
+        auditHistoryCoverage: "complete",
+      },
+    ],
+    nextCursor: null,
+  },
+  getDeletedAgent: {
+    agentId,
+    namespaceId,
+    name: "Release analyst",
+    deletedByActorId: id("prn"),
+    deletedAt: time,
+    auditDisposition: "keep",
+    auditHistoryCoverage: "complete",
+  },
+  requestAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: null,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: time,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditEventContent: {
+    descriptor: {
+      kind: "message_input",
+      status: "captured",
+      capturePolicyVersion: uuid,
+      ref: uuid,
+    },
+    mediaType: "text/plain",
+    content: "Summarize the release notes.",
+  },
   getAgentAuditEventMessage: {
     event: linkedTurn,
     message: { role: "user", text: "Summarize the release notes." },
@@ -745,6 +912,7 @@ export const responseExamples = {
       namespaceId,
       agentId,
       revision: 1,
+      development: revision.development,
       configurationId,
       configurationGeneration: 1,
       backendId: null,
@@ -837,10 +1005,7 @@ export const responseExamples = {
     delete: true,
     agents: { create: true },
     installation: { administer: true },
-    secrets: { create: true },
   },
-  getAgentSecretPermissions: { operateDenied: [], unreadableOperateDenied: 0 },
-  getNamespaceSecretPermissions: { operateDenied: [] },
   startAgentDeviceAuthorization: device,
   startSavedAgentDeviceAuthorization: device,
   pollAgentDeviceAuthorization: device,
@@ -900,20 +1065,6 @@ export const responseExamples = {
     workspaceId: "T0123456789",
     workspaceName: "Engineering",
   },
-  listSecrets: [secret],
-  createSecret: secret,
-  updateSecret: secret,
-  getSecret: {
-    ...secret,
-    consumers: {
-      agents: [agentId],
-      credentialSources: [],
-      provisioningRequests: [],
-      unreadable: 0,
-      truncated: false,
-    },
-    callerPermissions: { update: true, delete: true },
-  },
   listCredentialSources: [source, oauthSource],
   createCredentialSource: source,
   getCredentialSource: oauthSource,
@@ -939,6 +1090,52 @@ export const responseExamples = {
   updatePreset: preset,
   listBackends: [],
   getObservability: { url: null },
+  getScimConfiguration: scimStatus,
+  enableScimGroups: {
+    status: {
+      ...scimStatus,
+      version: 3,
+      lastOperation: "groups.enable",
+      capabilities: { users: true, groups: true },
+    },
+  },
+  disableScimGroups: { status: { ...scimStatus, version: 4, lastOperation: "groups.disable" } },
+  enableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "enable",
+      version: 1,
+      token: { active: false, generation: 0 },
+    },
+  },
+  issueScimToken: { status: scimStatus, bearer: "x".repeat(43) },
+  rotateScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "rotate",
+      version: 3,
+      token: { active: true, generation: 2 },
+    },
+    bearer: "y".repeat(43),
+  },
+  disableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "disable",
+      enabled: false,
+      version: 4,
+      token: { active: false, generation: 3 },
+    },
+  },
+  revokeScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "revoke",
+      enabled: true,
+      version: 3,
+      token: { active: false, generation: 2 },
+    },
+  },
   createAuthAccount: {
     id: userId,
     email: "admin@example.com",
@@ -951,13 +1148,22 @@ export const responseExamples = {
   detachAuthMethod: { userId },
   attachGoogleIdentity: { userId },
   attachOidcIdentity: { userId },
+  attachNamedOidcIdentity: { userId },
   revokeAuthAccountSessions: { userId },
   enrolAuthAccount: { userId, principalId: authAccount.principalId, version: 1, created: true },
   getAuthProviders: {
     google: false,
     oidc: false,
-    password: true,
-    sessionBinding: false,
+    oidcProviders: [
+      {
+        key: "okta",
+        route: "oidc/okta",
+        label: "Company SSO",
+        authorizationUrl: "https://idp.example.test/authorize",
+      },
+    ],
+    password: false,
+    sessionBinding: true,
   },
   getAuthSession: null,
   signInEmail: { authenticated: true },
@@ -986,8 +1192,13 @@ export const responseExamples = {
     attemptId: "example".padEnd(43, "0"),
     url: "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state",
   },
+  startNamedOidcSignIn: {
+    attemptId: "example".padEnd(43, "0"),
+    url: "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state",
+  },
   confirmGoogleSignIn: { sessionKey },
   confirmOidcSignIn: { sessionKey },
+  confirmNamedOidcSignIn: { sessionKey },
   resolveAgentNativeAdminReturn: { agentId, namespaceId },
 };
 

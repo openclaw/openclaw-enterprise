@@ -8,6 +8,38 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-07 10:46: Explain Git defaults and conflicts. (authoring-run/e3b358e2-f318-4587-a90f-7332928da4c9 - a8e6cf3eb5ea2a8f2768bdfeadf567059e1b54ea)
+
+- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
+
+- 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
+
+- 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
+
+- 2026-12-06 02:35: Document initial Git access and retained Read choices. (authoring-run/bb14e3cf-c6a3-46a3-8163-be76c59f1d08 - e4784800653d86cc1ae6fb2956154beac084d49f)
+
+- 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
+
+- 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
+
+- 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
+
+- 2026-12-04 15:18: Include Box in the GitHub read flow. (authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b - 01cea51b914cc79c5040b55ab726bc60474f6978)
+
+- 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
+
+- 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)
+
+- 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+
+- 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
+
+- 2026-12-03 17:00: Any Sandbox process may send Git requests.
+
+- 2026-12-03 00:06: Trace Box Git rotation, conflict retries and observed-version limits. (authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102 - df96cd9cae0f7573f404cbcadf24945373156e33)
+
+- 2026-12-01 02:27: Withdraw staged GitHub App access on downgrade or Client change, reuse only exact-set Sources, and recheck saved access at renewal. (authoring-run/2a01d657-6779-4c8c-a207-2b9d411282b3 - cbb614f1f3426efb9f59836c25d2d91fece877f5)
+
 - 2026-11-30 16:55: Remove compiled Git image approval. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - c9c04bee05fa664b44f3da1f5128bfda8624cde1)
 
 - 2026-11-26 14:13: Project the repository skill to Codex. (authoring-run/fd01c3e0-3bce-4cdd-aa5d-9f6d48f928f3 - 47627f96cdac8e6b6a0a24bae082e7da6c79491c)

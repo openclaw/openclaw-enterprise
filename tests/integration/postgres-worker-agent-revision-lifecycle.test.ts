@@ -16,7 +16,11 @@ import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import type { RevisionFixture, WorkerEvent } from "../helpers/postgres-worker-refused-candidate.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
-import { completion, expireWorkLease } from "../helpers/postgres-worker-revision-queue.ts";
+import {
+  completedPasses,
+  completion,
+  expireWorkLease,
+} from "../helpers/postgres-worker-revision-queue.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 type WorkStateRow = { state: ControllerWorkState; attempt_count: number };
@@ -101,13 +105,33 @@ revisionTest(
       `credentials:${owner.id}`,
     ]);
 
+    const deleted = await waitFor("deletion event and retained Agent", async () => {
+      const result = await fixture.observerPool.query(
+        `SELECT d.deleted_by_actor_id, d.audit_disposition, d.deleted_at,
+                e.details->>'deletedAt' AS recorded_at,
+                e.details->>'requestedByActorId' AS requester,
+                e.details->>'auditDisposition' AS disposition
+           FROM occ.deleted_agents d JOIN occ.audit_events e
+             ON e.resource_id = d.agent_id AND e.namespace_id = d.namespace_id
+          WHERE d.agent_id = $1 AND d.namespace_id = $2
+            AND e.action = 'agent.deletion.completed'`,
+        [owner.id, fixture.namespace.id],
+      );
+      return result.rows[0];
+    });
+    assert.equal(deleted.deleted_by_actor_id, fixture.actor.id);
+    assert.equal(deleted.requester, fixture.actor.id);
+    assert.equal(deleted.recorded_at, deleted.deleted_at.toISOString());
+    assert.equal(deleted.audit_disposition, "keep");
+    assert.equal(deleted.disposition, "keep");
+    await fixture.waitForAudit();
     const lifecycleAudit = await fixture.observerPool.query<LifecycleAuditRow, [string, string]>(
       `SELECT action, outcome, details->>'reasonCode' AS reason_code
        FROM occ.audit_events
        WHERE namespace_id = $1 AND resource_id = $2
          AND action IN (
            'openclaw.agents.lifecycle.stop',
-           'openclaw.agents.lifecycle.delete'
+           'agent.deletion.completed'
          )
        ORDER BY occurred_at`,
       [fixture.namespace.id, owner.id],
@@ -119,7 +143,7 @@ revisionTest(
         reason_code: "AGENT_STOPPED",
       },
       {
-        action: "openclaw.agents.lifecycle.delete",
+        action: "agent.deletion.completed",
         outcome: "success",
         reason_code: "AGENT_DELETED",
       },
@@ -220,6 +244,7 @@ revisionTest(
       ],
     );
 
+    await fixture.waitForAudit();
     const activation = await fixture.observerPool.query<{ resource_id: string }, [string]>(
       `SELECT resource_id
        FROM occ.audit_events
@@ -285,6 +310,7 @@ test(
       { action: "retire", revisionId: older.id },
     ]);
     assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, newer.id);
+    await fixture.waitForAudit();
     const superseded = await fixture.observerPool.query<
       LifecycleAuditRow & { active_revision_id: string | null },
       [string]
@@ -414,7 +440,7 @@ test(
     // Release the held Compute call before fixture teardown if a test assertion fails.
     context.after(release);
     const fixture = await setup(context);
-    const { candidate } = await fixture.admitInitialRevision("compute-preparation-shutdown");
+    const { owner, candidate } = await fixture.admitInitialRevision("compute-preparation-shutdown");
     await fixture.start(
       {
         ...fixture.compute,
@@ -475,12 +501,34 @@ test(
         { event: "worker.stopped", severity: "INFO" },
       ],
     );
-    // The work keeps its claim until the lease expires; then another worker resumes it.
-    const work = await fixture.observerPool.query<WorkStateRow, [string]>(
-      "SELECT state, attempt_count FROM occ.controller_work WHERE idempotency_key = $1",
+    const { rows } = await fixture.observerPool.query<
+      WorkStateRow & { claim_token: string | null }
+    >(
+      "SELECT state, attempt_count, claim_token FROM occ.controller_work WHERE idempotency_key = $1",
       [candidate.idempotencyKey],
     );
-    assert.deepEqual(work.rows, [{ state: "claimed", attempt_count: 1 }]);
+    assert.equal(rows.length, 1);
+    const [interrupted] = rows;
+    assert.ok(interrupted);
+    assert.equal(interrupted.state, "claimed");
+    assert.equal(interrupted.attempt_count, 1);
+    assert.ok(interrupted.claim_token);
+
+    // Let the replacement finish unrelated work before checking that it left the live claim alone.
+    const other = await fixture.admitInitialRevision("successor-progress");
+    await fixture.start(fixture.compute);
+    await fixture.work(other.candidate, "succeeded");
+    assert.notEqual((await fixture.currentAgent(owner))?.activeRevisionId, candidate.id);
+    const expired = await expireWorkLease(fixture.observerPool, {
+      key: candidate.idempotencyKey,
+      claimToken: interrupted.claim_token,
+    });
+    assert.equal(expired.rowCount, 1);
+
+    const recovered = await fixture.work(candidate, "succeeded");
+    assert.equal(recovered.attempt_count, 2);
+    assert.equal(recovered.claim_token, null);
+    assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, candidate.id);
   },
 );
 
@@ -492,13 +540,17 @@ revisionTest(
     // so the admission must be too. Ahead, the running revision would read as admitted after the
     // stop, which would finish STOP_SUPERSEDED and leave the runtime running (finding 1195).
     const stopped: string[] = [];
-    await fixture.start({
-      ...fixture.compute,
-      async stopRevision(revision) {
-        stopped.push(revision.id);
-        return fixture.compute.stopRevision(revision);
+    const events: WorkerEvent[] = [];
+    await fixture.start(
+      {
+        ...fixture.compute,
+        async stopRevision(revision) {
+          stopped.push(revision.id);
+          return fixture.compute.stopRevision(revision);
+        },
       },
-    });
+      { emit: (event) => events.push(event) },
+    );
     for (const [label, controllerSkewMs] of [
       ["ahead", 300_000],
       ["behind", -300_000],
@@ -522,6 +574,8 @@ revisionTest(
 
       const stop = await fixture.requestStop(owner);
       await fixture.work(stop, "succeeded");
+      await completedPasses(events, stop);
+      await fixture.waitForAudit();
       const audit = await fixture.observerPool.query<AuditReasonRow, [string, string]>(
         `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events
          WHERE namespace_id = $1 AND resource_id = $2 AND action = 'openclaw.agents.lifecycle.stop'`,
@@ -582,6 +636,7 @@ test(
       retirements === 1 ? true : undefined,
     );
     // Publishing success is not attributable until route publication and teardown have finished.
+    await fixture.waitForAudit();
     const prematureActivation = await fixture.observerPool.query<{ action: string }, [string]>(
       `SELECT action FROM occ.audit_events
        WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.activate'`,
@@ -633,6 +688,7 @@ test(
         claim_token: recovered.claimToken,
       },
     ]);
+    await fixture.waitForAudit();
     const staleCompletion = await fixture.observerPool.query<{ action: string }, [string]>(
       `SELECT action FROM occ.audit_events
        WHERE resource_id = $1
@@ -655,6 +711,7 @@ test(
         .length,
       2,
     );
+    await fixture.waitForAudit();
     const activation = await fixture.observerPool.query<{ action: string }, [string]>(
       `SELECT action FROM occ.audit_events
        WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.activate'`,

@@ -544,7 +544,7 @@ async function availablePorts() {
 
 export async function localFirstAgentStack(
   context,
-  { modelCredential, administratorPassword, nativeModelGrant } = {},
+  { modelCredential, administratorPassword } = {},
 ) {
   if (modelCredential !== undefined && modelCredential !== "openai") {
     throw new Error("Unsupported local first-Agent model credential selection.");
@@ -660,15 +660,6 @@ export async function localFirstAgentStack(
     );
     context.after(() => rm(policyFile, { force: true }));
     startupArguments.push("--sandbox-network-policy-file", policyFile);
-    if (nativeModelGrant) {
-      const ceilingFile = `${directory}-network-policy-ceiling.json`;
-      await writeFile(ceilingFile, JSON.stringify({ grants: [nativeModelGrant] }), {
-        mode: 0o600,
-        flag: "wx",
-      });
-      context.after(() => rm(ceilingFile, { force: true }));
-      startupArguments.push("--sandbox-network-policy-ceiling-file", ceilingFile);
-    }
   }
   const controllerImage = environment.OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE;
   if (controllerImage !== undefined) {

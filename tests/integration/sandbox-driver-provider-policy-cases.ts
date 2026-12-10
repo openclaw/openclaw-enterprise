@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import test from "node:test";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
@@ -13,8 +14,10 @@ import type {
 import type { AgentRevision, SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
+import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { verifyManagedMcpProjection } from "./sandbox-driver-managed-mcp-rules-cases.ts";
-import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
@@ -91,6 +94,59 @@ function admitSlackProvider(
 }
 
 export function registerManagedPluginPolicyCases(): void {
+  test("OpenShell launch and live updates keep public Git reads scoped to the admitted revision without an App", async () => {
+    const client = workspaceGatewayClient();
+    const options = openShellWorkspaceHarnessConfiguration();
+    const selection = { id: "openshell-sandbox", backend: backendFor(client) };
+    const enabled = new ManagedOpenShellSandbox(options, selection);
+    const disabled = new ManagedOpenShellSandbox(options, {
+      ...selection,
+      sandboxNetworkPolicyDefaults: [],
+    });
+    const {
+      context,
+      revision: fixture,
+      requirements,
+    } = runtimeSandboxFixture(enabled, {
+      harnessId: "openclaw",
+    });
+    const legacy = completeSandboxRevision(fixture);
+    const snapshot = enabled.admitNetworkPolicy([], 1);
+    const revision = { ...legacy, sandboxPolicy: snapshot };
+    const name = "oce-public-git-reads";
+    const launched = () => {
+      const [sandbox] = client.sandboxes.values();
+      return networkPolicies(observedRecord(sandbox?.spec?.policy, "launch policy"));
+    };
+    client.createSandbox = async (request) => {
+      const sandbox = storedSandbox(request, { resourceVersion: "1", serviceUrls: {} });
+      client.sandboxes.set(request.name, sandbox);
+      return sandbox;
+    };
+    await enabled.ensureNamespace(context);
+    const workerExecution = () =>
+      observedRecord([...client.sandboxes.values()][0]?.spec?.environment, "launch environment")
+        .OPENCLAW_NODE_WORKER_EXECUTION;
+    await enabled.provisionHarness({ ...context, revision: legacy, requirements });
+    assert.equal(launched()[name], undefined);
+    assert.equal(workerExecution(), undefined);
+    client.sandboxes.clear();
+
+    const provision = () => disabled.provisionHarness({ ...context, revision, requirements });
+    await provision();
+    assert.deepEqual(launched()[name], snapshot.defaults[name]);
+    assert.deepEqual(JSON.parse(String(workerExecution() ?? "null")), {
+      gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
+    });
+    const update = { snapshot, expectedProviderVersion: "1", operationId: "update" };
+    const writes: Record<string, unknown>[] = [];
+    client.updatePolicy = async ({ policy }) => {
+      writes.push(policy);
+    };
+    await disabled.applyNetworkPolicy({ ...context, revision }, update);
+    assert.deepEqual(networkPolicies(writes[0]!)[name], snapshot.defaults[name]);
+  });
+
   test("OpenShell refuses legacy CLI account delivery and policy changes on a retained Sandbox", async () => {
     const client = workspaceGatewayClient();
     const driver = openShellDriver(client);
@@ -132,6 +188,7 @@ export function registerManagedPluginPolicyCases(): void {
     // A retained Provider cannot acquire new network grants, even if the middleware is gone.
     const snapshot = driver.admitNetworkPolicy([], 1, {});
     const middleware: Record<string, unknown> = { "oce-plugin-requests": {} };
+    const policy = { network_policies: snapshot.defaults, network_middlewares: middleware };
     client.getSandbox = async ({ name, workspace }) =>
       storedSandbox(
         {
@@ -142,10 +199,11 @@ export function registerManagedPluginPolicyCases(): void {
             "openclaw.dev/namespace-id": revision.namespaceId,
             "openclaw.dev/agent-id": revision.agentId,
             "openclaw.dev/revision-id": revision.id,
+            "openclaw.dev/managed-policy-baseline-v1": openShellPolicyBaselineDigest(policy),
           },
           spec: {
             providers: [ref],
-            policy: { network_policies: snapshot.defaults, network_middlewares: middleware },
+            policy,
           },
         },
         { resourceVersion: "1" },
@@ -165,9 +223,9 @@ export function registerManagedPluginPolicyCases(): void {
     verifyManagedMcpProjection();
   });
 
-  test("OpenShell limits a Slack connection to the revision's exact MCP tools and recovers after detach", async () => {
+  test("OpenShell limits Slack to exact MCP tools and refuses live launch changes after detach", async () => {
     const managedSlackInstall = managedMcpInstalls.find(
-      ({ id }) => id === "occ-plugin:slack@1.0.0",
+      ({ id }) => id === "occ-plugin:slack@1.0.1",
     );
     assert.ok(managedSlackInstall);
     const client = workspaceGatewayClient();
@@ -319,11 +377,9 @@ export function registerManagedPluginPolicyCases(): void {
     await assert.rejects(provision, /overlaps the credentialed managed MCP endpoint/);
     broadenEffective = false;
 
-    // Keep the launch rule while reflecting OpenShell's independent provider detach.
+    // A detach does not authorize rewriting a running Sandbox's launch policy.
     requirements.credentialAttachments = [];
-    await assert.rejects(provision, /exact AgentRevision ownership and content/);
     const standing = getCreated();
-    observedRecord(slackEndpoint.mcp, "mcp")._strict_tool_names = "strict_tool_names";
     created = {
       ...standing,
       spec: {
@@ -331,11 +387,7 @@ export function registerManagedPluginPolicyCases(): void {
         providers: observedProviders(standing.spec).filter((name) => name !== ref),
       },
     };
-    await provision();
-    created = undefined;
-    await provision();
-    const { spec: detached } = getCreated();
-    assert.equal(networkPolicies(observedRecord(detached.policy, "policy"))[routeName], undefined);
-    assert.ok(!observedProviders(detached).includes(ref));
+    await assert.rejects(provision, /Stop the previous managed workload/);
+    assert.deepEqual(getCreated().spec.policy, standing.spec.policy);
   });
 }

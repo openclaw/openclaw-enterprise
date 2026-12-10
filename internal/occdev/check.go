@@ -2,7 +2,9 @@ package occdev
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -18,8 +20,14 @@ func Check(ctx context.Context, opts Options) error {
 	if selected := r.env["OCC_DEVELOPMENT_COMPUTE_DRIVER"]; selected != "" && selected != "kubernetes" {
 		return fmt.Errorf("occ dev check requires recorded Kubernetes Local Setup state")
 	}
-	directory, err := stateDirectory(r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"], opts.Repository, true)
+	stateSetting := r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"]
+	directory, err := stateDirectory(stateSetting, opts.Repository, true)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if path, pathErr := stateDirectoryPathFor(stateSetting, opts.Repository); pathErr == nil {
+				return fmt.Errorf("no recorded Kubernetes development state in %s (check the path and its parent before starting a new stack with occ dev up): %w", path, err)
+			}
+		}
 		return err
 	}
 	lock, err := lockState(directory)
@@ -29,10 +37,25 @@ func Check(ctx context.Context, opts Options) error {
 	defer lock.Close()
 	state, err := readState(directory)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("recorded Kubernetes development state in %s is incomplete (check OCC_DEVELOPMENT_STATE_DIRECTORY and inspect the directory before retrying): %w", directory, err)
+		}
 		return err
 	}
+	if state.Repository == "" {
+		if err := checkExistingStateAncestors(filepath.Dir(directory)); err != nil {
+			return err
+		}
+	}
 	if !sameCheckout(state.Repository, opts.Repository) {
-		return fmt.Errorf("Local Setup state belongs to another checkout; run occ dev check from its recorded repository")
+		switch {
+		case state.Repository == "":
+			return fmt.Errorf("Local Setup state belongs to a standalone stack, not checkout %s; run occ dev check outside a source checkout", opts.Repository)
+		case opts.Repository == "":
+			return fmt.Errorf("Local Setup state belongs to checkout %s, not a standalone stack; run occ dev check from %s", state.Repository, state.Repository)
+		default:
+			return fmt.Errorf("Local Setup state belongs to another checkout; run occ dev check from its recorded repository")
+		}
 	}
 	if state.SandboxDriver == "none" {
 		fmt.Fprintln(r.opts.Out, "No OpenShell provisioning dependency is configured; Agent and model readiness were not checked.")

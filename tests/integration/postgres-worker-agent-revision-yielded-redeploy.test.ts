@@ -42,22 +42,21 @@ import {
 const fixtures = createWorkerRevisionFixtures(import.meta.url);
 type RawFixture = Awaited<ReturnType<typeof fixtures.setup>>;
 type WorkIdentity = Awaited<ReturnType<RawFixture["requestStop"]>>;
-type Fixture = Omit<RawFixture, "compute" | "start"> & {
-  compute: ComputeDriver;
+type Fixture = Omit<RawFixture, "start"> & {
   start: (
     compute: ComputeDriver,
     options?: StrictWorkerRevisionStartOptions,
   ) => ReturnType<RawFixture["start"]>;
 };
-const setup = fixtures.setup as (
+const setup: (
   context: TestContext,
   options?: Parameters<typeof fixtures.setup>[1],
-) => Promise<Fixture>;
-const revisionTest = fixtures.revisionTest as (
+) => Promise<Fixture> = fixtures.setup;
+const revisionTest: (
   name: string,
   run: (fixture: Fixture, context: TestContext) => Promise<void>,
   options?: TestOptions,
-) => void;
+) => void = fixtures.revisionTest;
 after(fixtures.cleanup);
 
 function required<T>(value: T | null | undefined): T {
@@ -507,6 +506,7 @@ for (const failing of [false, true]) {
       if (failing) {
         return;
       }
+      await fixture.waitForAudit();
       const evidence = await fixture.observerPool.query<{ reason_code: string }>(
         `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events
        WHERE kind = 'mutation' AND action = 'reconcile' AND details->>'workId' = $1

@@ -53,13 +53,10 @@ interface WorkOutcomeEvent extends WorkEvent {
   outcome?: string;
 }
 
-export type WorkerEvent = Readonly<Record<string, unknown>> & {
-  event?: string;
-  workId?: string;
-  outcome?: string;
+export interface WorkerEvent extends WorkOutcomeEvent, Readonly<Record<string, unknown>> {
   code?: string;
   stopYields?: number;
-};
+}
 
 type WaitDescription = Parameters<typeof waitFor>[0];
 type WaitOptions = Parameters<typeof waitFor>[2];
