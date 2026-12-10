@@ -97,14 +97,13 @@ workspace access on your runtime.
 2. The form opens on **Basics** with **No Preset**. To start from the installed
    [`default-codex` copy](../../reference/presets.md#plain-console-default) in
    one action, select **Start with default Preset**. For another Preset, choose
-   it in **Preset**, fill its variables, and select **Use Preset**. The form
-   does not change until then, and **Create Agent**
-   waits: select **Use Preset**, or choose the earlier option again. If the form has
-   changes, confirm that the draft can be discarded. The form then holds the
-   rendered copy and shows a **From Preset** badge.
-   To create an Agent without a saved setup, keep **No Preset**.
-   If the console cannot read the Presets, **Preset** is disabled and the text
-   under it gives the reason.
+   it in **Preset**. Selecting it leaves the draft unchanged. Decide whether to
+   replace the draft before **Create Agent** or **Save service account token**.
+   To replace the draft, wait for the Preset to load, fill its variables and select
+   **Use Preset**. Confirm the discard if asked. Each tab then names the applied Preset.
+   To keep your edits, reselect the Preset in use. Choose **No Preset** only
+   if none is in use. You can still keep your draft if you return to the form
+   and the selected Preset no longer loads.
 3. Review each tab: the model, execution mode, authentication, and
    **Direct API credentials** on **Basics**,
    native Configuration JSON on **Configuration**, plugin selections on
@@ -121,7 +120,9 @@ workspace access on your runtime.
 
 Variables with defaults are prefilled and can be changed. A model password
 variable offers **Create new Secret** or **Use existing Secret** in the same
-Namespace. Enter a token only in new mode; it is stored when you create the Agent.
+Namespace. Enter a token only in new mode. The form stores it during creation
+unless you save it earlier. When available, **Save service account token**
+saves a Credential Source and locks **Preset**.
 Existing mode reuses the selected reference without reading credential bytes.
 
 Choosing another primary model keeps the ordered fallback list and saved options for

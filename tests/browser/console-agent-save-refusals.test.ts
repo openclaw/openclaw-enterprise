@@ -6,10 +6,13 @@ import type { Page } from "playwright";
 import type { AgentWire, NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
 import type { Restriction } from "../../packages/contracts/src/index.ts";
 
+import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { responseTo } from "./console-action-helpers.ts";
+import { refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   AGENT_READ,
   accessibleDescription,
@@ -18,6 +21,7 @@ import {
   detailUrl,
   expectReachableReason,
   fileBrowser,
+  hasFocus,
   holdRequests,
   login,
   nativeValues,
@@ -59,9 +63,6 @@ const browser = fileBrowser();
 // grant they need; Agent-side saves are disabled up front when the permission answer denies
 // Agent update.
 
-const AGENT_CONFIGURATION_READ_DENIED =
-  "Saving these settings needs read access to this Agent's Configuration, which your access does not include. Ask an Installation administrator for Configuration read on it.";
-
 // A member who can read the Namespace's Agents and Configurations but change nothing.
 const READER = "save-refusal-reader";
 function createReader(
@@ -78,7 +79,11 @@ async function readOnlyMember(t: TestContext, name: string, slack = false) {
     await fixture.bootstrap();
   }
   const namespace = prepared?.namespace ?? (await fixture.createNamespace(name, { ready: true }));
-  const harness = await fixture.createSecret(namespace.id, `${name} model key`, "hidden-model-key");
+  const harness = await fixture.createStaticSource(
+    namespace.id,
+    `${name} model credential`,
+    "synthetic-model-key",
+  );
   const app = prepared ? (await prepared.enroll(`${name} app token`, "xapp")).source : undefined;
   const bot = prepared ? (await prepared.enroll(`${name} bot token`, "xoxb")).source : undefined;
   const agent = await fixture.createAgent(
@@ -101,7 +106,8 @@ async function readOnlyMember(t: TestContext, name: string, slack = false) {
     }),
     {
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: harness.ref },
+      harnessAuth: { method: "credential_source", sourceId: harness.id },
+      credentialSources: [{ sourceId: harness.id }],
       secretBindings:
         app && bot
           ? {
@@ -116,7 +122,6 @@ async function readOnlyMember(t: TestContext, name: string, slack = false) {
     grantMember(fixture, READER, [
       ["read", "credential_source"],
       ["operate", "credential_source"],
-      ["operate", "secret"],
     ]);
   }
   const { page } = await newPage(t, fixture, { browser });
@@ -255,7 +260,7 @@ const agentSaves = (repositorySave?: string) => [
   // Without a save the plugin selections show as a read-only summary with no editor or Save
   // (finding 2455).
   { tab: "plugins", absentSave: "Save plugin selections" },
-  // The Channel Secrets card below saves the Configuration, not the Agent.
+  // The Channel credentials card below saves the Configuration, not the Agent.
   {
     tab: "credentials",
     save: "Save authentication source",
@@ -309,9 +314,9 @@ test("a member without Agent update sees the Agent-side saves and fields disable
 });
 
 // Each Agent update also checks operate on every source the Agent binds:
-// here the Harness authentication Secret. A member with Agent update
-// but no Secret operate was offered these saves, and each answered 403 (finding 2441).
-test("an Agent editor without operate on the bound Secrets sees the Agent-side saves disabled", async (t) => {
+// here the Harness authentication Source. A member with Agent update but no exact Source
+// operate must not be offered saves that the API will refuse (finding 2441).
+test("an Agent editor without operate on the bound Source sees the Agent-side saves disabled", async (t) => {
   const member = await readOnlyMember(t, "Agent Sources Off");
   grantMember(member.fixture, READER, [["update", "agent"]]);
   // As on Plugins, repository access reads as a summary with the note: no save could keep an
@@ -319,7 +324,7 @@ test("an Agent editor without operate on the bound Secrets sees the Agent-side s
   await assertAgentSavesDisabled(member, AGENT_SOURCES_DENIED, agentSaves());
   await member.page
     .getByText(
-      "The version draft selects no repositories. The Agent runs without repository access.",
+      "This draft selects no repositories. Network policy may still allow the Agent to clone and fetch public repositories.",
     )
     .waitFor();
   // The answer the page showed: Agent update, but not the bound sources.
@@ -333,39 +338,36 @@ test("an Agent editor without operate on the bound Secrets sees the Agent-side s
   assert.equal(answer.data.agentSourcesOperate, false);
 });
 
-// An Agent that uses a ServiceAccount for Harness authentication: each update also reads it. A
-// member with every operate grant but no read on that account was asked only for operate, which
-// an administrator could grant without effect (finding 2459). The note names both grants.
-// Each Agent update also needs Configuration read. When that read is the missing grant, the note
-// names it instead of source operate, which this member has. The permission answer is held until
-// the draft has read the Configuration, and the read is revoked meanwhile, so the real answer
-// arrives after the editors are drawn.
-test("an Agent editor whose Configuration read was revoked is told to ask for it", async (t) => {
+// Agent updates also authorize Configuration read. When that access is revoked after the
+// Credentials editor opens, the real save and Console feedback must identify that grant.
+test("saving authentication after Configuration read is revoked names the missing grant", async (t) => {
   const { fixture, namespace, agent, member, page } = await readOnlyMember(t, "Read Revoked");
   grantMember(fixture, READER, [
     ["update", "agent"],
-    ["operate", "secret"],
+    ["operate", "credential_source"],
   ]);
-  const answer = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    { once: true },
-  );
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
     member.credentials,
   );
-  await answer.requested;
   const save = page.getByRole("button", { name: "Save authentication source", exact: true });
-  await save.waitFor();
+  await waitForEnabled(save);
+  // The stale editor can still submit; the API, not the old permission answer, owns authorization.
   revokeMemberGrant(fixture, READER, ["read", "configuration"]);
-  answer.release();
-  await page.getByRole("status").filter({ hasText: AGENT_CONFIGURATION_READ_DENIED }).waitFor();
+  const path = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+  const refused = responseTo(page, "PATCH", path);
+  await save.click();
+  const response = await refused;
+  assert.equal(response.status(), 403);
+  assert.match((await response.json()).error.message, /Configuration read on Configuration/);
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Save was refused:.*Configuration read/ })
+    .waitFor();
   assert.equal(await page.getByRole("status").filter({ hasText: AGENT_SOURCES_DENIED }).count(), 0);
-  assert.equal(await save.isDisabled(), true);
+  await waitForEnabled(save);
 });
 
 test("a member without Agent update cannot edit repository access", async (t) => {
@@ -496,12 +498,12 @@ test("a granted Agent update enables the Agent-side save on the next draft refre
   grantMember(fixture, READER, [["update", "agent"]]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await note.waitFor({ state: "detached" });
-  // Each Agent update also checks operate on the Secrets the Agent and its Configuration bind,
+  // Each Agent update also checks operate on the Sources the Agent and its Configuration bind,
   // which this member lacks: the reread names that grant instead (finding 2441).
   const sourcesNote = page.getByRole("status").filter({ hasText: AGENT_SOURCES_DENIED });
   await sourcesNote.waitFor();
   assert.equal(await save.isDisabled(), true);
-  grantMember(fixture, READER, [["operate", "secret"]]);
+  grantMember(fixture, READER, [["operate", "credential_source"]]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await sourcesNote.waitFor({ state: "detached" });
   await page
@@ -519,7 +521,7 @@ test("a plugin edit kept across a revoked Agent update no longer holds Deploy", 
   grantMember(fixture, READER, [
     ["update", "agent"],
     ["deploy", "agent"],
-    ["operate", "secret"],
+    ["operate", "credential_source"],
   ]);
   await login(
     page,
@@ -562,6 +564,133 @@ test("a plugin edit kept across a revoked Agent update no longer holds Deploy", 
   assert.equal(await held.count(), 0);
   assert.equal(await blocked.count(), 0);
 });
+
+test("restored Plugin access uses the refreshed selections and approvers", (t) =>
+  checkRestoredPluginAccess(t, "dirty"));
+
+test("restored Plugin access uses the refreshed Agent after manual discard", (t) =>
+  checkRestoredPluginAccess(t, "discarded"));
+
+async function checkRestoredPluginAccess(t: TestContext, edit: "dirty" | "discarded") {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Plugin refresh");
+  const driver = new CodexPluginDriver();
+  fixture.controller.registerDriver(driver);
+  fixture.controller.selectDriver("plugin", driver.id);
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Plugin refresh Agent",
+    nativeValues("plugin-refresh", { harnessId: "codex" }),
+    { executionMode: "dedicated", harnessAuth: null },
+  );
+  const { page } = await newPage(t, fixture, { browser });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  const json = page.getByLabel("Plugin selections JSON", { exact: true });
+  const mode = page.getByLabel("Default plugin approvers mode", { exact: true });
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), "inherit");
+  assert.equal(await json.inputValue(), "{}");
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  const draft = JSON.stringify({ "codex-plugin:linear@openai-curated-remote": { enabled: true } });
+  await json.fill(draft);
+  await waitForEnabled(save);
+
+  // Another editor saves both settings. Refresh must still carry the local edit.
+  const id = "codex-plugin:calendar@openai-curated-remote";
+  const plugins = { [id]: { enabled: true } };
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins,
+    pluginApprovers: [],
+  });
+  const refreshed = responseTo(page, "GET", fixture.origin + path + "/plugins/capabilities");
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  assert.equal((await refreshed).status(), 200);
+  await mode.waitFor();
+  assert.equal(await json.inputValue(), draft);
+  assert.equal(await mode.inputValue(), "inherit");
+  await waitForEnabled(save);
+  if (edit === "discarded") {
+    // Discard must show the refreshed Agent before a permission change can reset the editor.
+    await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+    await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
+    assert.equal(await json.inputValue(), JSON.stringify(plugins, null, 2));
+    assert.equal(await mode.inputValue(), "none");
+    assert.equal(await save.isDisabled(), true);
+  }
+
+  const denied = restrict(fixture.policy, "update", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
+  // Refocus detaches the focused editor while the panel is inert. Moving to the
+  // navigation controls during that check cancels restoration, even after a subsequent blur.
+  if (!(await json.isVisible())) {
+    await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  }
+  await json.press("End");
+  assert.equal(await hasFocus(json), true);
+  await tagView(page);
+  await refocusHeld(t, page, async () => {
+    if (edit === "discarded") {
+      const menu = page.getByRole("button", { name: "Open navigation", exact: true });
+      const navigation = (await menu.isVisible())
+        ? menu
+        : page.getByRole("link", { name: "Agents", exact: true });
+      await navigation.focus();
+      assert.equal(await hasFocus(navigation), true);
+      await navigation.blur();
+    }
+  });
+  const panel = page.getByRole("tabpanel", { name: "Plugins", exact: true });
+  await panel.getByText(AGENT_UPDATE_DENIED, { exact: true }).waitFor();
+  if (edit === "discarded") {
+    assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  } else {
+    assert.equal(await hasFocus(page.getByRole("tab", { name: "Plugins", exact: true })), true);
+  }
+  assert.equal(await panel.locator("pre").textContent(), JSON.stringify(plugins, null, 2));
+  await panel
+    .getByText("Explicit empty list: no Slack user can approve plugins by default.")
+    .waitFor();
+  assert.equal(await save.count(), 0);
+
+  // A full reload here would hide a stale baseline in the retained editor.
+  liftRestriction(fixture.policy, denied);
+  await refocusHeld(t, page);
+  await mode.waitFor();
+  assert.equal(await viewTag(page), "kept");
+  assert.equal(await json.inputValue(), JSON.stringify(plugins, null, 2));
+  assert.equal(await mode.inputValue(), "none");
+  assert.equal(await save.isDisabled(), true);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+
+  const edited = { [id]: { enabled: false } };
+  if (!(await json.isVisible())) {
+    await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  }
+  await json.fill(JSON.stringify(edited));
+  // An unchanged grant must leave the new edit intact.
+  await refocusHeld(t, page);
+  assert.equal(await json.inputValue(), JSON.stringify(edited));
+  await waitForEnabled(save);
+  const saved = responseTo(page, "PATCH", fixture.origin + path);
+  await save.click();
+  assert.equal((await saved).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  const patches = pathRequests(requests, "PATCH", path);
+  assert.equal(patches.length, 1);
+  assert.deepEqual(patches[0]?.body, {
+    configurationId: agent.configurationId,
+    plugins: edited,
+    pluginApprovers: [],
+  });
+  const fresh = (await fixture.request("GET", path)).data;
+  assert.deepEqual(fresh.plugins, edited);
+  assert.deepEqual(fresh.pluginApprovers, []);
+}
 
 // A save first rereads what it saves. A 403 from that read is a missing read grant, not a
 // missing update grant (finding 1540). The read is revoked once the editor is ready.
@@ -609,7 +738,7 @@ for (const c of readRefusals) {
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
     const namespace = await fixture.createNamespace(`Read ${c.tab}`, { ready: true });
-    const secret = await fixture.createSecret(
+    const source = await fixture.createStaticSource(
       namespace.id,
       "Protected harness association",
       "synthetic-value",
@@ -621,7 +750,8 @@ for (const c of readRefusals) {
       nativeValues(marker),
       {
         executionMode: "dedicated",
-        harnessAuth: { method: "api_key", source: secret.ref },
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
       },
     );
     const { page } = await newPage(t, fixture, { browser });
@@ -655,11 +785,11 @@ for (const c of readRefusals) {
     // A truthful receipt survives, but the denied preflight must retire all protected editors.
     const absent = async () => {
       const html = await page.content();
-      for (const value of [secret.id, secret.name, marker, "edited after a revoke"]) {
+      for (const value of [source.id, source.name, marker, "edited after a revoke"]) {
         assert.equal(html.includes(value), false, value);
       }
       assert.equal(await page.getByLabel("Configuration JSON", { exact: true }).count(), 0);
-      assert.equal(await page.getByLabel("API key Secret", { exact: true }).count(), 0);
+      assert.equal(await page.getByLabel("Model credential", { exact: true }).count(), 0);
       if (c.tab === "credentials") {
         assert.equal(html.includes(agent.name), false);
         assert.equal(await page.getByRole("button", { name: "Deploy", exact: true }).count(), 0);
@@ -715,7 +845,7 @@ for (const c of readRefusals) {
       assert.ok(value.includes(marker));
       assert.equal(value.includes("edited after a revoke"), false);
     } else {
-      await page.getByLabel("API key Secret", { exact: true }).waitFor();
+      await page.getByLabel("Model credential", { exact: true }).waitFor();
     }
   });
 }

@@ -1,6 +1,10 @@
 import { asRecord } from "@openclaw-enterprise/utils";
 import { withTenantAccessHint } from "../drivers/compute/operation-context.ts";
-import type { ComputeDriver, SandboxDriver } from "@openclaw-enterprise/contracts";
+import type {
+  ComputeDriver,
+  NamespaceLifecycleHooks,
+  SandboxDriver,
+} from "@openclaw-enterprise/contracts";
 import {
   SandboxNamespaceRefusedError,
   SandboxNamespacePendingError,
@@ -27,6 +31,7 @@ export function sandboxNamespaceLifecycleBinding(
   compute: ComputeDriver,
   sandbox: SandboxDriver,
   owner: SandboxDriver | InstalledDriver = sandbox,
+  cleanupIdentity?: NamespaceLifecycleHooks["cleanupIdentity"],
 ): NamespaceLifecycleBinding {
   if (
     typeof compute.resolveSandboxNamespaceContext !== "function" ||
@@ -40,6 +45,10 @@ export function sandboxNamespaceLifecycleBinding(
   return {
     owner,
     hooks: {
+      ...(cleanupIdentity && {
+        cleanupIdentity: async ({ namespace, signal }) =>
+          cleanupIdentity(await resolve(namespace, signal)),
+      }),
       async ensureNamespace({ namespace, signal }) {
         try {
           await sandbox.ensureNamespace?.(await resolve(namespace, signal));

@@ -1,5 +1,6 @@
 import type {
   AgentPluginCredentialSlot,
+  Namespace,
   PluginCatalogEntry,
   PluginCatalogPage,
 } from "@openclaw-enterprise/contracts";
@@ -18,6 +19,7 @@ import { describeFailure, namespacePath } from "./list.mjs";
 
 export interface PluginDiscoveryContext {
   namespaceId: string;
+  namespace?: Namespace | undefined;
   installationAdmin?: boolean | null;
   // Discovery is a read-only POST. The view owner uses this flag when deciding whether to retain it.
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;

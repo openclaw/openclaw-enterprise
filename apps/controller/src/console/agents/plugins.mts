@@ -138,6 +138,7 @@ interface PluginEditorOptions {
   onReload(): void;
   savedNotice?: string;
   cancelAnnouncement(status: Element): void;
+  defaultsChanged(): boolean;
   confirmedSaveDenial(): boolean;
   followSaveAccess(apply: (access: PluginSaveAccess, missedRestriction: boolean) => void): void;
 }
@@ -237,6 +238,7 @@ export function renderAgentPlugins(
     onReload,
     savedNotice = "",
     cancelAnnouncement,
+    defaultsChanged,
     confirmedSaveDenial,
     followSaveAccess,
   }: PluginEditorOptions,
@@ -264,15 +266,16 @@ export function renderAgentPlugins(
   // This in-memory key is written only by the capture below.
   const retained = context.drafts.get("plugins") as PluginDraft | undefined;
   let initialText = retained?.initialText ?? JSON.stringify(agent.plugins ?? {}, null, 2);
-  const initialApprovers = retained ? retained.initialApprovers : agent.pluginApprovers;
+  let initialApprovers = retained ? retained.initialApprovers : agent.pluginApprovers;
   let pluginApprovers = retained ? retained.pluginApprovers : structuredClone(initialApprovers);
   const approversChanged = () =>
     JSON.stringify(pluginApprovers) !== JSON.stringify(initialApprovers);
-  const baseline = retained?.baseline ?? {
+  const savedBaseline = () => ({
     configurationId: agent.configurationId,
     plugins: agent.plugins ?? {},
     pluginApprovers: agent.pluginApprovers,
-  };
+  });
+  let baseline = retained?.baseline ?? savedBaseline();
   let pending = false;
   let outcomeUnknown = retained?.outcomeUnknown ?? false;
   let reloadRequired = retained?.reloadRequired ?? false;
@@ -286,7 +289,8 @@ export function renderAgentPlugins(
   input.value = retained?.text ?? initialText;
   const isDirty = () => input.value !== initialText || approversChanged();
   const needsReload = () => outcomeUnknown || reloadRequired;
-  const editingBlocked = () => Boolean(access?.reason) || pending || needsReload();
+  const editingBlocked = () =>
+    Boolean(access?.reason) || pending || needsReload() || defaultsChanged();
   let catalogCredential: PluginCapabilities["discoveryCredential"] | null = null;
   let catalogCapabilityChecked = false;
   let initialCapabilities: PluginCapabilities | undefined;
@@ -298,10 +302,7 @@ export function renderAgentPlugins(
   let openClawDriver = false;
   // Codex serves curated plugins only to ChatGPT logins; an API-key Agent gets each
   // selected plugin disabled at deployment with PLUGIN_AUTH_REQUIRED.
-  const apiKeyAuth = () =>
-    codex &&
-    (agent.harnessAuth?.method === "api_key" ||
-      initialCapabilities?.hostedCredential === "api_key");
+  const apiKeyAuth = () => codex && initialCapabilities?.hostedCredential === "api_key";
   const hasCodexAccount = () => initialCapabilities?.hostedCredential === "codex_account";
   const sourceNotice = statusBlock(
     "info",
@@ -559,6 +560,10 @@ export function renderAgentPlugins(
     tone: "primary",
   });
   function discardEdits() {
+    // Refresh can retain an edit from before the current Agent was loaded.
+    baseline = savedBaseline();
+    initialText = JSON.stringify(baseline.plugins, null, 2);
+    initialApprovers = baseline.pluginApprovers;
     input.value = initialText;
     pluginApprovers = structuredClone(initialApprovers);
     defaultApprovers.refreshValue();
@@ -679,18 +684,32 @@ export function renderAgentPlugins(
   // Only a settled refusal retires ordinary edits. A save still in flight can itself require
   // reconciliation, so check again when it settles.
   function settleEdits() {
-    if (access?.reason && !pending && !needsReload() && isDirty() && confirmedSaveDenial()) {
+    if (
+      access?.reason &&
+      !pending &&
+      !needsReload() &&
+      confirmedSaveDenial() &&
+      (isDirty() || !sameValue(baseline, savedBaseline()))
+    ) {
       discardEdits();
-    } else {
-      updateState();
+      return;
     }
+    updateState();
   }
 
   function updateState({ showUnsaved = false } = {}) {
     const dirty = isDirty();
+    // Undoing the last edit by hand can return to a value from before Refresh.
+    if (!dirty && !pending && !needsReload() && !sameValue(baseline, savedBaseline())) {
+      // Removing the last selection inside the picker must leave Reload reachable.
+      discovery.fields.retirePicker();
+      reloadRequired = true;
+    }
     renderPendingApprovers();
     onState({ dirty, saving: pending, outcomeUnknown, reloadRequired });
-    const recovering = needsReload();
+    // Changed defaults need a fresh Agent, but do not turn an access check into a save
+    // conflict or offer Reload while a write is outstanding.
+    const recovering = needsReload() || (!pending && defaultsChanged());
     setHidden(reload, !recovering);
     setHidden(actions, Boolean(access?.reason) && !recovering);
     if (access?.reason) {
@@ -711,6 +730,8 @@ export function renderAgentPlugins(
       );
     } else if (reloadRequired) {
       setText(feedback, "Plugin selections changed. Reload this Agent before saving again.");
+    } else if (recovering) {
+      setText(feedback, "Default plugin approvers changed. Reload plugin selections.");
     } else if (!dirty && !pending && !showingReceipt) {
       // A caller who may not save reads the selections; nothing addresses an editor.
       setText(feedback, access?.reason ? "" : "No plugin changes to save.");
@@ -787,7 +808,9 @@ export function renderAgentPlugins(
         return;
       }
       assertReadableConfiguration(freshAgent);
+      // Refocus may have observed newer defaults while this read was in flight.
       if (
+        defaultsChanged() ||
         !matchesAgent(freshAgent) ||
         !sameValue(freshAgent.plugins ?? {}, baseline.plugins) ||
         !sameValue(freshAgent.pluginApprovers, baseline.pluginApprovers)
@@ -980,13 +1003,16 @@ export function renderAgentPlugins(
     access = next;
     if (!next.reason) {
       // Regaining Agent update does not confirm access to earlier account choices.
-      if (shown !== editor || missedRestriction) {
+      const restoring = shown !== editor || missedRestriction;
+      if (restoring) {
         if (shown === editor) {
           retireAccountChoices();
         } else {
           discovery.update();
           show(editor);
         }
+      }
+      if (restoring || defaultsChanged()) {
         updateState();
       }
       if (!previous || previous.reason || missedRestriction) {

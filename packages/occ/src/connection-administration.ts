@@ -70,13 +70,12 @@ export interface OAuthIssuerOperations {
 async function effectiveConnectionTemplate(
   input: TemplateInput,
   discover: DiscoverMcp,
-  configured = true,
 ): Promise<ConnectionTemplateSettings> {
   if (input.mode === "static") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
   }
   const settings = {
-    configured,
+    configured: true,
     scopes: [...input.scopes],
     authorizationParameters: input.authorizationParameters ?? {},
   };
@@ -85,7 +84,7 @@ async function effectiveConnectionTemplate(
     values = {
       ...settings,
       mode: input.mode,
-      useSharedCallback: configured && input.useSharedCallback === true,
+      useSharedCallback: input.useSharedCallback === true,
       issuer: input.issuer,
       authorizationUrl: input.authorizationUrl,
       tokenUrl: input.tokenUrl,
@@ -125,7 +124,7 @@ async function effectiveConnectionTemplate(
     values = {
       ...settings,
       mode: input.mode,
-      useSharedCallback: configured && observed.authorizationResponseIssParameterSupported === true,
+      useSharedCallback: observed.authorizationResponseIssParameterSupported === true,
       issuer: observed.issuer,
       authorizationUrl: observed.authorizationUrl,
       tokenUrl: observed.tokenUrl,
@@ -213,12 +212,11 @@ export function createConnectionAdministration({
     principalId: string,
     input: CreateConnectionTemplateInput,
     discover: DiscoverMcp,
-    setup: "starter" | "configured",
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
   ): Promise<Readonly<ConnectionTemplate>> {
     await authorizeAdministration(principalId);
-    const values = await effectiveConnectionTemplate(input, discover, setup === "configured");
+    const values = await effectiveConnectionTemplate(input, discover);
     return transact(async (state) => {
       await authorizeAdministration(principalId);
       await lockTemplateScope(state, input.namespaceId);

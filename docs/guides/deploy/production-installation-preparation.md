@@ -20,6 +20,7 @@ or build these images for your registry:
 | Runtime    | [`deploy/runtime/Dockerfile`](../../../deploy/runtime/Dockerfile), assembling pinned OpenClaw source and Codex | Gateways and Agents (one image serves both) |
 
 Build the runtime and controller. For Git access, see [native Git setup](#build-a-controller-for-native-git).
+For a base other than Debian, see [image bases](image-bases.md).
 Authenticate with `docker login <registry-host>` and approved credentials; for
 private ECR, follow [ECR authentication](eks-openshell-setup.md#authenticate-the-image-builder-to-ecr).
 
@@ -94,8 +95,7 @@ fi
 Use the controller from the same release as the runtime. Native Git does not
 require a controller built with approved runtime image digests. Select a
 Dedicated Codex or OpenClaw Agent, configure the paired OpenShell Sandbox and
-Credential Proxy, and grant repository access through the Agent API. Dedicated
-OpenClaw requires service mode. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+Credential Proxy, and grant repository access through the Agent API. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 and [manual Git verification](../../testing/manual-tests.md).
 
 ### Build through a package registry mirror
@@ -188,8 +188,9 @@ Kubernetes older than 1.35 is unsupported; the API and worker emit
 ### Recommended: generate profile configuration
 
 Choose `openclaw` or `codex` from the [profile options](installation-profiles.md#choose-a-profile).
-Generation requires Node.js satisfying `engines.node` in the selected release checkout's `package.json` on the operator host (and `pnpm install` with
-native admin). Without Node.js on the operator host, use the manual YAML examples.
+Use Node.js matching `engines.node` in the selected release's `package.json`.
+Run `pnpm install` in the checkout root before rendering, even with native admin
+disabled. Without Node.js on the operator host, use the manual YAML examples.
 
 Create `$OCC_INPUT_DIRECTORY/profile-input.json` from the schema in
 [Render installation profiles](installation-profiles.md#prepare-inputs). Set
@@ -406,12 +407,13 @@ values. [Create the Secret after workspace setup](#prepare-workspace-access).
 Prepare these other Secret input files under `/secure/occ`, each holding one raw value
 without quotes or assignment.
 
-| File                  | Contents and source                                                                                                                                                                                                                       |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `occ-application-url` | PostgreSQL connection URL for the limited application role, used by bootstrap, the API, and the worker. Example shape: `postgresql://occ_app:<url-encoded-password>@<postgres-host>:5432/<database>`.                                     |
-| `occ-migration-url`   | URL for a separate schema-migration role on the same database. Example shape: `postgresql://occ_migrator:<url-encoded-password>@<postgres-host>:5432/<database>`. Obtain this credential separately; do not give it to the API or worker. |
-| `occ-database-ca.pem` | PostgreSQL root CA bundle for a database root missing from the base image trust store. Required only when `database.caSecretName` is set.                                                                                                 |
-| `occ-auth-secret`     | Random session-signing secret, separate from other credentials. Generate it once below and retain it across redeployments.                                                                                                                |
+| File                       | Contents and source                                                                                                                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `occ-application-url`      | PostgreSQL connection URL for the limited application role, used by bootstrap, the API, and the worker. Example shape: `postgresql://occ_app:<url-encoded-password>@<postgres-host>:5432/<database>`.                                        |
+| `occ-migration-url`        | URL for a separate schema-migration role on the same database. Example shape: `postgresql://occ_migrator:<url-encoded-password>@<postgres-host>:5432/<database>`. Obtain this credential separately; do not give it to the API or worker.    |
+| `occ-database-ca.pem`      | PostgreSQL root CA bundle for a database root missing from the base image trust store. Required only when `database.caSecretName` is set.                                                                                                    |
+| `occ-auth-secret`          | Random session-signing secret, separate from other credentials. Generate it once below and retain it across redeployments.                                                                                                                   |
+| `occ-audit-content-secret` | Optional dedicated secret for encrypting protected audit content (`controlPlaneAudit.contentEncryptionSecretName`). Recommended for production so rotating `occ-auth-secret` never invalidates retained content; omit only for simple demos. |
 
 In both database URLs, replace placeholders and preserve required TLS options. For managed PostgreSQL roots supplied through
 `database.caSecretName`, set `sslmode=verify-full` and `sslrootcert` to the

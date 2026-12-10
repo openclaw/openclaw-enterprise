@@ -27,6 +27,12 @@ type SavedBindings = {
   sources: Record<string, SecretBinding["source"]>;
 };
 
+type RetainedCheck = {
+  generation: number;
+  bound: boolean;
+  pending: SavedBindings | undefined;
+};
+
 const checking = "Checking access to the saved Credential Sources.";
 const retry =
   "Could not check access to the saved Credential Sources. Select Refresh to try again.";
@@ -42,11 +48,22 @@ function sourcesOf(configuration: Configuration): SavedBindings["sources"] {
 // Sources stay the same. A changed map gets a new identity, including a change back to A.
 export function trackSavedBindings(drafts: ConsolePageContext["drafts"], id?: string) {
   const key = `savedSources/${id}`;
-  let latest = id ? (drafts.get(key) as SavedBindings | undefined) : undefined;
+  const retained = id ? (drafts.get(key) as RetainedCheck | undefined) : undefined;
+  let latest = retained?.pending;
   let reason: string | undefined = latest ? checking : undefined;
-  const capture = () => (reason ? latest : undefined);
+  // Refresh can read permissions before the new draft. Keep the generation in this
+  // session even after a grant, but keep Source references only for unresolved checks.
+  const capture = (): RetainedCheck | undefined => {
+    if (!latest) {
+      return retained;
+    }
+    return {
+      generation: latest.generation,
+      bound: Object.keys(latest.sources).length > 0,
+      pending: reason ? latest : undefined,
+    };
+  };
   if (id) {
-    // Only an unresolved check needs to survive Refresh. It is never an unsaved edit.
     drafts.track(key, capture);
     drafts.unsavedWhen(key, () => false);
   }
@@ -73,11 +90,18 @@ export function trackSavedBindings(drafts: ConsolePageContext["drafts"], id?: st
         }
         return false;
       }
-      if (latest && unchanged) {
+      // An opening answer can describe an intervening Source even if the same
+      // Source is back by the time we read the changed draft.
+      const changedDraft =
+        from === "snapshot" &&
+        retained &&
+        generation !== retained.generation &&
+        (retained.bound || Object.keys(sources).length > 0);
+      if (latest && unchanged && !changedDraft) {
         latest.generation = generation;
         return true;
       }
-      const opening = !latest && from === "snapshot";
+      const opening = !latest && from === "snapshot" && !changedDraft;
       latest = { generation, sources };
       if (!opening) {
         explain(from === "preflight" ? retry : checking);
@@ -97,12 +121,14 @@ export function trackSavedBindings(drafts: ConsolePageContext["drafts"], id?: st
       displayed: Configuration | undefined,
       permissions: Permissions | null,
       current: boolean,
+      correlated = true,
     ) {
       if (!displayed || !latest || (reason && !current)) {
         return;
       }
       const denied = permissions?.configurationSecretsOperateDeniedBindings ?? [];
       if (
+        !correlated ||
         !Array.isArray(denied) ||
         denied.some((key) => !Object.hasOwn(displayed.secretBindings ?? {}, key)) ||
         (reason &&
@@ -141,7 +167,6 @@ export function agentBindingAccess(
   agent: Partial<Pick<Agent, "harnessAuth">>,
   checkingReason: string | undefined,
   temporary: boolean,
-  names: readonly string[],
   sourceIds: readonly string[],
 ) {
   const gap = agentSaveGap(permissions, agent);
@@ -149,21 +174,11 @@ export function agentBindingAccess(
     return { reason: checkingReason, temporary: true };
   }
   const denial = agentSaveDenial(permissions, agent);
-  if (gap !== "sources") {
-    return { reason: denial, temporary };
-  }
-  const listed =
-    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  const requirements = [
-    ...(names.length ? [`Secret operate on ${listed}`] : []),
-    ...(sourceIds.length ? [`Credential Source operate on ${sourceIds.join(", ")}`] : []),
-  ];
   return {
-    reason: requirements.length ? `${denial} Missing ${requirements.join(" and ")}.` : denial,
-    // A Harness Secret can block Agent settings without preventing Configuration edits.
-    settingsReason: names.length
-      ? "This control updates the Agent. Open Credentials to see which grants are missing."
-      : undefined,
+    reason:
+      gap === "sources" && sourceIds.length
+        ? `${denial} Missing Credential Source operate on ${sourceIds.join(", ")}.`
+        : denial,
     temporary,
   };
 }

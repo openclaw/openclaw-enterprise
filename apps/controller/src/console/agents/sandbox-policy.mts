@@ -258,7 +258,7 @@ function repositoryPolicySummary({
   }
   return grants.length
     ? "Saved repository policy: Restrict repository access"
-    : "Saved repository policy: Deny all repositories";
+    : "Saved repository policy: No grants";
 }
 
 const REPOSITORY_POLICY_NEW_AGENT =
@@ -1666,7 +1666,7 @@ export function renderAgentSandboxPolicy(
       } else {
         feedback.textContent = grants.length
           ? `Repository policy v${updated.version} saved.`
-          : `Repository policy v${updated.version} saved as deny all.`;
+          : `Repository policy v${updated.version} saved with no grants.`;
       }
       dialog.close();
       await loadPolicy();
@@ -2036,7 +2036,7 @@ export function renderAgentSandboxPolicy(
     }
 
     const withdrawing = !!saved?.length;
-    let actionLabel = "Deny all repositories";
+    let actionLabel = "Set an empty repository policy";
     if (resetting) {
       actionLabel = "Reset legacy repository policy";
     } else if (withdrawing) {
@@ -2066,8 +2066,8 @@ export function renderAgentSandboxPolicy(
             "p",
             {},
             resetting
-              ? "This removes the saved deny-all policy. To grant access, configure Git on the Agent draft and deploy a new version."
-              : "This saves a deny-all repository policy.",
+              ? "This removes the saved empty repository policy. To grant access, configure Git on the Agent draft and deploy a new version."
+              : "This saves a repository policy with no grants. Network policy may still allow public Git reads.",
           ),
           !resetting && policy.additions.length
             ? element("p", {}, "This also removes the saved ordinary network rules.")
@@ -2083,7 +2083,7 @@ export function renderAgentSandboxPolicy(
             policyPanel.querySelector<HTMLButtonElement>(`#${actionId}`)?.focus();
           }),
           button(
-            resetting ? "Reset policy" : "Save deny-all policy",
+            resetting ? "Reset policy" : "Save empty policy",
             () => {
               if (stillCurrent() && policyPanel.contains(review)) {
                 void mutate(
@@ -2094,7 +2094,7 @@ export function renderAgentSandboxPolicy(
                       error,
                       resetting
                         ? "resetting this Agent’s legacy repository policy"
-                        : "saving this Agent’s deny-all repository policy",
+                        : "saving this Agent’s empty repository policy",
                       POLICY_APPLY_GRANT,
                     ),
                 );
@@ -2631,7 +2631,7 @@ export function renderAgentSandboxPolicy(
     "The Console could not confirm the saved repository grants.",
   );
   const unconfirmedWithdrawal = new Error(
-    "The Console could not confirm the deny-all repository policy.",
+    "The Console could not confirm the empty repository policy.",
   );
   const unconfirmedRepositoryReset = new Error(
     "The Console could not confirm the legacy repository policy reset.",

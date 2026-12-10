@@ -16,7 +16,7 @@ import {
   IAMAccessBindingListResponse,
   InstallationResponse,
   NamespaceAgentCapabilitiesResponse,
-  SecretListResponse,
+  CredentialSourceListResponse,
   WORKSPACE_DEFAULTS_ID,
   type ConfigurationValues,
   type CreateAgentBody,
@@ -130,12 +130,12 @@ async function setup(
       AgentListResponse,
       "list Agents",
     ).data;
-  const listSecrets = async () =>
+  const listSources = async () =>
     fixture.fixtureResponse(
-      await fixture.request("GET", `/namespaces/${namespace.id}/secrets`),
+      await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`),
       200,
-      SecretListResponse,
-      "list Secrets",
+      CredentialSourceListResponse,
+      "list Sources",
     ).data;
   const mutationCount = () =>
     fixture.auditSink.events.filter((event) => event.kind === "mutation").length;
@@ -148,7 +148,7 @@ async function setup(
     create,
     configurationIds,
     listAgents,
-    listSecrets,
+    listSources,
     mutationCount,
   };
 }
@@ -190,10 +190,10 @@ test("Agent create preflight refuses what Agent create refuses, with its message
     workspaceError.message,
     "Configuration setting agents.entries must hold only main, or be omitted, for initial workspace files: only the main Agent reads them.",
   );
-  // The preflight wrote nothing: no Secret, Configuration or Agent, and no mutation audit row.
+  // The preflight wrote nothing: no Source, Configuration or Agent, and no mutation audit row.
   assert.deepEqual(await f.configurationIds(), configurationsBefore);
   assert.deepEqual(await f.listAgents(), []);
-  assert.deepEqual(await f.listSecrets(), []);
+  assert.deepEqual(await f.listSources(), []);
   assert.equal(f.mutationCount(), mutationsBefore);
   // Agent create gives each pair the same answer once its Configuration is saved.
   for (const [index, { values, fields }] of refusals.entries()) {
@@ -432,7 +432,7 @@ async function setupConfigurationAdmission(t: TestContext) {
     configurations: await f.configurationIds(),
     nativeDocuments: await nativeDocuments(),
     agents: await f.listAgents(),
-    secrets: await f.listSecrets(),
+    sources: await f.listSources(),
     accessBindings: f.fixtureResponse(
       await f.request("GET", `/namespaces/${f.namespace.id}/iam/access-bindings`),
       200,
