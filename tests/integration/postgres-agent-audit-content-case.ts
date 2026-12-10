@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import type { AgentAuditPage, AgentRevision } from "../../packages/contracts/src/index.ts";
 
+import Fastify from "../../apps/controller/node_modules/fastify/fastify.js";
+import { registerGatewayRuntimeAudit } from "../../apps/controller/src/http/runtime-audit.ts";
+import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { auditMessageRoute } from "../../apps/controller/src/gateway/audit-message-route.ts";
 import {
   createRuntimeAuditReplaySigner,
@@ -17,6 +20,186 @@ import type { CheckDisclosure } from "./postgres-agent-audit-disclosure-case.ts"
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
+
+async function classifierGateway(
+  t: TestContext,
+  app: Fixture["app"],
+  state: PostgresPlatformState,
+  revision: AgentRevision,
+) {
+  const { post, endpoint, ca } = await startListener(t, app);
+  const { token, grant } = credential(revision, "codex");
+  await state.registerGatewayRuntimeGrant(grant, {
+    endpoint,
+    replayVerifier: runtimeAuditReplayVerifier(token),
+  });
+  const sign = createRuntimeAuditReplaySigner(token);
+  return {
+    endpoint,
+    ca,
+    token,
+    async send(event: object) {
+      assert.equal(await post(event, token, "codex"), 204);
+    },
+    signedEvent(event: object) {
+      const fields = {
+        revisionId: revision.id,
+        source: "codex",
+        endpoint,
+        body: JSON.stringify(event),
+      };
+      return { version: 1, ...fields, ...sign(fields) };
+    },
+    async replay(event: object) {
+      assert.equal(await post(event, token, "codex", "/internal/runtime-audit/replay"), 204);
+    },
+  };
+}
+
+function classifierEvents(sessionId: string, turnId: string) {
+  const envelope = () => ({ eventId: randomUUID(), occurredAt: new Date().toISOString() });
+  const call = {
+    sessionId,
+    turnId,
+    observedBy: "runtime",
+    toolName: "exec",
+    toolCallId: randomUUID(),
+  };
+  const verdict = (scope: typeof call, approvalId: string, decision: "allow-once" | "deny") => ({
+    ...envelope(),
+    ...scope,
+    approvalId,
+    action: "openclaw.runtime.approval.resolved",
+    reviewerType: "auto",
+    decision,
+    reviewTrigger: "unavailable",
+  });
+  const reasonLink = (
+    scope: typeof call,
+    approvalId: string,
+    transcriptMessageId: string,
+    reviewStatus: "approved" | "denied" | "conflict",
+  ) => ({
+    ...envelope(),
+    ...scope,
+    approvalId,
+    transcriptMessageId,
+    contentKind: "classifierReason",
+    reviewStatus,
+    action: "openclaw.runtime.tool_content.linked",
+  });
+  return { envelope, call, verdict, reasonLink };
+}
+
+export async function checkHistoricalClassifierReads(
+  t: TestContext,
+  pool: Fixture["pool"],
+  namespaceId: string,
+  upgrade: () => Promise<void>,
+) {
+  const state = new PostgresPlatformState(pool);
+  const agent = await pool.query<{ id: string }>(
+    "SELECT id FROM occ.agents WHERE namespace_id=$1",
+    [namespaceId],
+  );
+  assert.equal(agent.rowCount, 1);
+  const agentId = agent.rows[0]!.id;
+  const [revision] = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
+  assert.ok(revision);
+  const app = Fastify();
+  registerGatewayRuntimeAudit(app, state);
+  t.after(() => app.close());
+  const { send, signedEvent, replay } = await classifierGateway(t, app, state, revision);
+  const { call, verdict, reasonLink } = classifierEvents(randomUUID(), randomUUID());
+  const earlier = "2020-01-01T00:00:00.000Z";
+  const pairTime = "2020-01-01T00:00:01.000Z";
+  const later = "2020-01-01T00:00:02.000Z";
+  const seed = async (conflict: "verdict" | "transcript" | "none") => {
+    const scope = { ...call, toolCallId: randomUUID() };
+    const approvalId = randomUUID();
+    const occurredAt = conflict === "none" ? later : pairTime;
+    const decision = { ...verdict(scope, approvalId, "deny"), occurredAt };
+    const link = { ...reasonLink(scope, approvalId, randomUUID(), "denied"), occurredAt };
+    await send(decision);
+    await send(link);
+    const saved = await pool.query<{ id: string }>(
+      "SELECT id FROM occ.audit_events WHERE resource_id=$1 AND details->>'approvalId'=$2 AND action=$3",
+      [agentId, approvalId, link.action],
+    );
+    assert.equal(saved.rowCount, 1);
+    // The contradictory evidence arrives last but expires first.
+    const old = { eventId: randomUUID(), occurredAt: earlier };
+    if (conflict === "verdict") {
+      await send({ ...decision, ...old, decision: "allow-once" });
+    } else if (conflict === "transcript") {
+      await send({ ...link, ...old, transcriptMessageId: randomUUID() });
+    }
+    const signed = [decision, link].map(signedEvent);
+    return { id: saved.rows[0]!.id, signed };
+  };
+
+  // All three reviews predate the trigger. Only the migration can record these conflicts.
+  const conflicting = await seed("verdict");
+  const transcript = await seed("transcript");
+  const clean = await seed("none");
+  const stored = async () =>
+    (
+      await pool.query<{ id: string }>(
+        "SELECT id FROM occ.audit_events WHERE resource_id=$1 AND occurred_at >= $2 ORDER BY id",
+        [agentId, pairTime],
+      )
+    ).rows;
+  const pairs = await stored();
+  assert.equal(pairs.length, 6);
+  await upgrade();
+
+  const checkVisibility = () =>
+    state.transact(async (unit) => {
+      const page = await state.listAgentAuditInTransaction(unit, namespaceId, agentId, {
+        start: earlier,
+        end: later,
+        limit: 10,
+      });
+      const links = page.filter(
+        (event) =>
+          event.event === "runtime_activity" &&
+          event.action === "openclaw.runtime.tool_content.linked",
+      );
+      assert.deepEqual(
+        links.map((event) => event.id),
+        [clean.id],
+      );
+      for (const { id } of [conflicting, transcript, clean]) {
+        const link = await state.findAgentAuditMessageLink(unit, namespaceId, agentId, id);
+        assert.equal(link?.id, id === clean.id ? clean.id : undefined);
+      }
+    });
+  await checkVisibility();
+  await pool.query(
+    `INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by)
+     SELECT id,$1,1,'fixture' FROM occ.installation`,
+    [randomUUID()],
+  );
+  const expire = async (count: number) => {
+    const result = await pool.query<{ n: number }>("SELECT occ.expire_audit_metadata($1) AS n", [
+      count,
+    ]);
+    assert.equal(result.rows[0]!.n, count);
+  };
+  await expire(2);
+  assert.deepEqual(await stored(), pairs);
+  await checkVisibility();
+
+  // The same signed pairs must stay hidden even after all their original rows are gone.
+  await expire(4);
+  assert.equal((await stored()).length, 2);
+  await checkVisibility();
+  for (const event of [...conflicting.signed, ...transcript.signed]) {
+    await replay(event);
+  }
+  assert.deepEqual(await stored(), pairs);
+  await checkVisibility();
+}
 
 export async function checkClassifierReads(
   t: TestContext,
@@ -57,12 +240,12 @@ export async function checkClassifierReads(
   assert.equal(active?.desiredRuntimeState, "running");
   assert.equal(active?.activeRevisionId, revision.id);
 
-  const { post, endpoint, ca } = await startListener(t, app);
-  const { grant, token } = credential(revision, "codex");
-  await state.registerGatewayRuntimeGrant(grant, {
-    endpoint,
-    replayVerifier: runtimeAuditReplayVerifier(token),
-  });
+  const { endpoint, ca, token, send, signedEvent, replay } = await classifierGateway(
+    t,
+    app,
+    state,
+    revision,
+  );
   const auditPath = `${agentPath}/audit-events`;
   const readPage = async (cursor?: string): Promise<AgentAuditPage> => {
     const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "?limit=100";
@@ -72,17 +255,7 @@ export async function checkClassifierReads(
   };
   const listIds = async () => new Set((await readAllAuditEvents(readPage)).map(({ id }) => id));
   const open = (id: string) => inject("GET", `${auditPath}/${id}/message`);
-  const send = async (event: object) => {
-    assert.equal(await post(event, token, "codex"), 204);
-  };
-  const envelope = () => ({ eventId: randomUUID(), occurredAt: new Date().toISOString() });
-  const call = {
-    sessionId,
-    turnId,
-    observedBy: "runtime",
-    toolName: "exec",
-    toolCallId: randomUUID(),
-  };
+  const { envelope, call, verdict, reasonLink } = classifierEvents(sessionId, turnId);
   const review = (id: string, rationale: string, status: "approved" | "denied" = "denied") => ({
     id,
     label: "Guardian",
@@ -100,29 +273,6 @@ export async function checkClassifierReads(
     toolName: extra?.toolName ?? "exec",
     __openclaw: { id: messageId, runId: turnId, ...(extra?.truncated ? { truncated: true } : {}) },
     details: { approvalReviews },
-  });
-  const verdict = (scope: typeof call, approvalId: string, decision: "allow-once" | "deny") => ({
-    ...envelope(),
-    ...scope,
-    approvalId,
-    action: "openclaw.runtime.approval.resolved",
-    reviewerType: "auto",
-    decision,
-    reviewTrigger: "unavailable",
-  });
-  const reasonLink = (
-    scope: typeof call,
-    approvalId: string,
-    transcriptMessageId: string,
-    reviewStatus: "approved" | "denied" | "conflict",
-  ) => ({
-    ...envelope(),
-    ...scope,
-    approvalId,
-    transcriptMessageId,
-    contentKind: "classifierReason",
-    reviewStatus,
-    action: "openclaw.runtime.tool_content.linked",
   });
   const argLink = (scope: typeof call, transcriptMessageId: string) => ({
     ...envelope(),
@@ -526,16 +676,7 @@ export async function checkClassifierReads(
       ...reasonLink(scope, approvalId, messageId, "denied"),
       occurredAt: "2020-01-01T00:00:00.003Z",
     };
-    const sign = createRuntimeAuditReplaySigner(token);
-    const signed = [decision, link].map((event) => {
-      const fields = {
-        revisionId: revision.id,
-        source: "codex",
-        endpoint,
-        body: JSON.stringify(event),
-      };
-      return { version: 1, ...fields, ...sign(fields) };
-    });
+    const signed = [decision, link].map(signedEvent);
     const ids = async () =>
       (
         await pool.query<{ id: string }>(
@@ -610,7 +751,7 @@ export async function checkClassifierReads(
     await expire(2);
     assert.deepEqual(await ids(), []);
     for (const event of signed) {
-      assert.equal(await post(event, token, "codex", "/internal/runtime-audit/replay"), 204);
+      await replay(event);
     }
     assert.deepEqual(await ids(), pair);
     assert.deepEqual(

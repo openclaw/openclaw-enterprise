@@ -9137,6 +9137,32 @@ test(
 );
 
 test(
+  "Audit retention upgrade keeps conflicting review reasons hidden through expiry and replay",
+  requiresHistoryPostgres,
+  async (context) => {
+    const { checkHistoricalClassifierReads } =
+      await import("./postgres-agent-audit-content-case.ts");
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "audit_reviews", { prefix: 138 });
+    const namespaceId = await seedCanonicalData(db, {
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const receipts = await historyReceipts(db.migrator);
+    await withPool(db.applicationUrl, async (pool) => {
+      await checkHistoricalClassifierReads(context, pool, namespaceId, async () => {
+        assert.deepEqual(await runHistoryMigration(db, "production"), {
+          ok: true,
+          history: "preAuditMetadataRetention",
+        });
+        await assertCompletedHistory(db, receipts);
+      });
+    });
+  },
+);
+
+test(
   "Audit retention preserves populated history and restores ordinary writes after compaction",
   requiresHistoryPostgres,
   async (context) => {
