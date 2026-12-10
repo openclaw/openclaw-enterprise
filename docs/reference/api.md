@@ -4440,6 +4440,7 @@ Start consent for a reusable account in this Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `connectionTemplateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `expectedTemplateVersion` | `integer` | No | minimum: 1 |
 | `oauthClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `selectedScopes` | `array<string>` | No | unique items: true |
 
@@ -7548,7 +7549,7 @@ Example request
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
-| `data.credentialSlots[].recipient` | `object or object` | No | — |
+| `data.credentialSlots[].recipient` | `object or object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
 | `data.credentialSlots[].sources` | `array<object>` | Yes | — |
@@ -10874,7 +10875,7 @@ Example request
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
-| `data.credentialSlots[].recipient` | `object or object` | No | — |
+| `data.credentialSlots[].recipient` | `object or object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
 | `data.credentialSlots[].sources` | `array<object>` | Yes | — |
@@ -10979,7 +10980,7 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.credentialSlots[].issuers` | `array<string>` | No | — |
 | `data.credentialSlots[].label` | `string` | Yes | — |
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
-| `data.credentialSlots[].recipient` | `object or object` | No | — |
+| `data.credentialSlots[].recipient` | `object or object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
 | `data.credentialSlots[].serverUrl` | `string` | No | — |
 | `data.credentialSlots[].sources` | `array<object>` | Yes | — |

@@ -39,6 +39,44 @@ Give the selecting operator exact Source `read` and `operate`. The deployer
 and Agent service principal need exact Source `operate`; Native IAM can grant
 the Agent access transactionally when saving an eligible selection.
 
+## Connect an Outlook inbox
+
+This example limits **Microsoft Graph** to inbox reads. For other resources,
+[choose the Graph paths and delegated scopes](../../../apps/controller/plugins/oce-microsoft-graph/README.md#choose-the-access-for-this-account)
+for the Agent's task.
+
+Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
+`443` for `/**` in the Installation network ceiling. Any process in the
+Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#microsoft-graph-requests).
+
+1. Create a [manual OAuth Template](../../reference/connection-templates.md#create-a-template).
+   For a personal Microsoft account, use these URLs. For work or school accounts,
+   replace `consumers` with `organizations` in all three URLs. Use `common`
+   in all three if your Microsoft Entra app accepts both account types.
+
+   | Setting           | Personal Microsoft account                                          |
+   | ----------------- | ------------------------------------------------------------------- |
+   | Issuer URL        | `https://login.microsoftonline.com/consumers/v2.0`                  |
+   | Authorization URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` |
+   | Token URL         | `https://login.microsoftonline.com/consumers/oauth2/v2.0/token`     |
+
+2. Under **Scope selection**, choose **Use fixed scopes**. In **Requested scopes**,
+   enter `https://graph.microsoft.com/Mail.Read offline_access`. The manual Template
+   requests both scopes whenever someone connects an account. If you select
+   **Choose when connecting**, enter both in **Additional scopes** when you connect.
+3. Under **API destinations**, allow only `GET` to `graph.microsoft.com` on port
+   `443` at `/v1.0/me/mailFolders/inbox/messages/**`. The suffix allows reads
+   by ID and access to descendants, including attachments. For the collection
+   alone, omit `/**`. Leave **Use shared callback URL** off and save the Template.
+4. Copy the saved [Callback URL](../../reference/connection-templates.md#register-the-callback)
+   into the Entra app as a **Web** redirect URI. Check that the app supports
+   the account type and has delegated Microsoft Graph `Mail.Read` permission.
+   In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
+   Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
+5. [Select Microsoft Graph and connect the account](#select-a-plugin-and-account).
+   After deployment, ask for the subjects of the five most recent inbox messages.
+   To check reads by ID, ask the Agent to summarize one of them.
+
 <a id="1-add-a-cli-plugin-google-workspace"></a>
 <a id="account-and-request-guard-prerequisites"></a>
 <a id="configure-the-plugin-in-the-console"></a>
@@ -47,7 +85,7 @@ the Agent access transactionally when saving an eligible selection.
 ## Select a Plugin and account
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**. The same picker is available when creating an Agent.
-2. Add **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
+2. Add **Microsoft Graph** for mail, calendar and other Graph operations, **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
 3. Select a compatible Source in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete sign-in. For a static bearer, select an existing Source.
 4. For an unchanged, saved Plugin, **Connect and attach** can grant the Agent access immediately. For a new or edited Plugin, save the selection or create the Agent to grant access. The selected Source is included in deployment admission. You do not need a separate Agent credential attachment.
 
@@ -84,7 +122,7 @@ The worker advertises the selected names. With a compatible Credential Proxy and
 ## Update a Plugin after a package refresh
 
 OCE publishes changed release bytes under a new package version, such as
-`occ-plugin:google@1.1.0`. A saved Agent selection keeps the versioned ID it
+`occ-plugin:google@1.1.1`. A saved Agent selection keeps the versioned ID it
 was saved with, so it no longer resolves after a package refresh.
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**.
