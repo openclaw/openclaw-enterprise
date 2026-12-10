@@ -6,7 +6,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { listManagedMcpToolNames } from "../connections/mcp-tool-discovery.ts";
+import { listMcpToolNames } from "../connections/mcp-tool-discovery.ts";
 import type { createPluginMarketplace } from "../plugin-marketplace.ts";
 import { jsonPointer } from "./error-details.ts";
 import { cappedPath, failure } from "./errors.ts";
@@ -64,8 +64,7 @@ export function isPluginReleaseUpload(operation: OccApiRoute): boolean {
 export interface DiscoveryHandlersDeps {
   readonly marketplace: ReturnType<typeof createPluginMarketplace>;
   readonly getManagedMcpDiscoveryTransport: () =>
-    | Pick<NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>, "resolveHost" | "fetch">
-    | undefined;
+    Pick<NonNullable<Parameters<typeof listMcpToolNames>[3]>, "resolveHost" | "fetch"> | undefined;
   readonly event: CreateAuditEvent;
 }
 
@@ -81,13 +80,13 @@ export interface DiscoveryHandlerInput {
 }
 
 export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
-  const readManagedMcpToolNames = (
+  const readMcpToolNames = (
     endpoint: string,
     accessToken: string | null,
     signal?: AbortSignal,
-    guard?: Parameters<typeof listManagedMcpToolNames>[3],
+    guard?: Parameters<typeof listMcpToolNames>[3],
   ) =>
-    listManagedMcpToolNames(endpoint, accessToken, signal, {
+    listMcpToolNames(endpoint, accessToken, signal, {
       ...deps.getManagedMcpDiscoveryTransport(),
       ...guard,
     });
@@ -209,7 +208,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
               namespaceId,
               body as DiscoverAgentPluginDetailsBody,
               pluginDiscoveryRequestSignal(reply),
-              readManagedMcpToolNames,
+              readMcpToolNames,
             );
       reply.header("cache-control", "no-store");
       reply.send({ data: result, meta: { requestId: request.id } });
@@ -254,7 +253,7 @@ export function createDiscoveryHandlers(deps: DiscoveryHandlersDeps) {
         params.agentId as string,
         body as DiscoverSavedAgentPluginDetailsBody,
         pluginDiscoveryRequestSignal(reply),
-        readManagedMcpToolNames,
+        readMcpToolNames,
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: plugin, meta: { requestId: request.id } });

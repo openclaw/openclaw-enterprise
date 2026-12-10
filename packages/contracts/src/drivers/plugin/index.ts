@@ -62,11 +62,11 @@ export interface PluginDriver extends Driver {
       readonly pluginId: string;
       readonly selection: PluginDesiredState[string];
     }): Readonly<Record<string, Readonly<Record<string, string>>>>;
-    /** Returns a reviewed MCP discovery target only for a compatible slot and source. */
+    /** Return a reviewed endpoint for the slot. A null Source requests anonymous discovery. */
     mcpToolDiscovery?(
       pluginId: string,
       slotId: string,
-      source: StoredCredentialSource,
+      source: StoredCredentialSource | null,
       template?: ConnectionTemplateVersion,
       release?: PluginConnectionRelease,
     ): { readonly endpoint: string } | undefined;
