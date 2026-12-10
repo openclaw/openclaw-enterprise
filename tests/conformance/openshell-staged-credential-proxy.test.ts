@@ -8172,7 +8172,7 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
   }
 
   // OpenShell proxy policy compiles checks/statuses routes for /** with HEAD denied,
-  // and refuses POST/PATCH/DELETE or partial check-runs without commits.
+  // and refuses POST/PATCH/DELETE.
   const checksPerms = { metadata: "read", contents: "read", checks: "read", statuses: "read" };
   const checksReg = makeRegistry(checksPerms);
   const checksBinding = resolveGitHubRepositoryBinding(checksReg, {
@@ -8331,31 +8331,4 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
       );
     }
   }
-  // Partial check-runs without commits is rejected.
-  const partialDeployment: RevisionDeployment = {
-    ...deployment,
-    injectionPolicies: deployment.injectionPolicies.map((entry) =>
-      entry.bindingRef === "repository"
-        ? {
-            ...entry,
-            allowedRequests: entry.allowedRequests.filter(
-              (req) => req.requestPolicy?.path !== "/repos/acme/app/commits/**",
-            ),
-          }
-        : entry,
-    ),
-  };
-  const partialCompiled = compileOpenShellCredentialPolicy(
-    partialDeployment,
-    snapshot.defaults,
-    false,
-  );
-  assert.throws(
-    () =>
-      narrowOpenShellRepositoryRoutes(
-        { ...revision, credentialDeployment: partialDeployment },
-        partialCompiled.credentialRoutes,
-      ),
-    /admitted repository credential policy is unsupported/,
-  );
 });

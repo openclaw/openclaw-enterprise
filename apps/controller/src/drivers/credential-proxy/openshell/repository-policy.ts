@@ -151,30 +151,21 @@ export function narrowOpenShellRepositoryRoutes(
       ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
     );
   }
-  const checkStatuses = grants.flatMap(({ repository, apiLimits }) => {
-    if (apiLimits?.default === "none") {
-      return [];
-    }
-    const all = githubCheckStatusReadRequests(
-      repository,
-      { binary: ANY_EXECUTABLE },
-      { checks: true, statuses: true },
-    );
-    const matched = all.filter((request) =>
-      admitted.some(
-        (allowed) => isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
-      ),
-    );
-    if (!matched.length) {
-      return [];
-    }
-    const hasChecks = matched.some(
-      ({ requestPolicy }) =>
-        requestPolicy?.path.endsWith("/check-runs/**") ||
-        requestPolicy?.path.endsWith("/check-suites/**"),
-    );
-    return hasChecks ? all : [all[0]!];
-  });
+  // Render checks and statuses reads as admitted, as for Actions; SQL checked each request.
+  const checkStatuses = grants.flatMap(({ repository, apiLimits }) =>
+    apiLimits?.default === "none"
+      ? []
+      : githubCheckStatusReadRequests(
+          repository,
+          { binary: ANY_EXECUTABLE },
+          { checks: true, statuses: true },
+        ).filter((request) =>
+          admitted.some(
+            (allowed) =>
+              isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
+          ),
+        ),
+  );
   const actions = grants.flatMap(({ repository, apiLimits }) =>
     apiLimits?.default === "none"
       ? []
