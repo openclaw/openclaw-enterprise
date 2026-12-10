@@ -47,6 +47,12 @@ preserves the previous failure count.
 
 ## Change metadata retention
 
+Upgrade every API replica before setting a finite period. If a finite policy
+already exists, suspend audit reads until every replica enforces withholding.
+An older reader can expose a tool review explanation after contradictory
+evidence expires, even if you return to indefinite retention. Avoid rolling
+back to that reader.
+
 1. Read [audit retention policy](../../reference/api.md#get-installationauditretentionpolicy).
    Metadata defaults to indefinite retention. Read the current
    `metadata.version` and confirm your Installation's evidence requirements
@@ -71,6 +77,11 @@ OCC expires metadata in batches of up to 100 events. An event with unexpired
 protected content stays until that content expires. Use the separate capture
 policy for new encrypted content. Accepted Agent purges follow their own
 permission and lifecycle.
+
+OCC keeps the Namespace and Agent IDs and a digest identifying each conflicting
+automatic review until an authorized Agent audit purge. This prevents replay
+from restoring the explanation. These records contain no explanation and sit
+outside the metadata budget. OCC cannot recover conflicts erased before upgrade.
 
 ## Recover capacity after expiry or purge
 

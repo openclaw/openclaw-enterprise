@@ -1320,6 +1320,7 @@ async function assertCompletedHistory(
       ["occ.expire_audit_metadata(integer)", true],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
+      ["occ.guard_audit_review_withholding()", false],
       ["occ.guard_scim_user_binding()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
