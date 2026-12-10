@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:net";
 import test from "node:test";
+import { waitForKubectlForwardPort } from "../helpers/kubectl-forward-port.ts";
 import { ownPortForward } from "../helpers/port-forward-cleanup.ts";
 
 // These are inert local processes, not kubectl or a Kubernetes installation.
@@ -118,9 +120,50 @@ test(
     child.once("close", () => {
       observedClose = true;
     });
-    await owner.close();
+    await Promise.all([
+      assert.rejects(waitForKubectlForwardPort(child), /Cannot launch.*ENOENT/),
+      owner.close(),
+    ]);
     assert.equal((owner.error as NodeJS.ErrnoException)?.code, "ENOENT");
     assert.equal(observedClose, true);
     await owner.close();
+  },
+);
+
+test(
+  "forwarder readiness uses only a complete loopback announcement on stdout",
+  { timeout: 5_000 },
+  async (t) => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"]);
+    t.after(ownPortForward(child).close);
+    const ready = waitForKubectlForwardPort(child);
+    child.stdin.write("Forwarding from 0.0.0.0:4000 -> 8080\nForwarding from 127.0.0.1:43");
+    await once(child.stdout, "data");
+    child.stdin.write("21 -> 8080\n");
+    assert.equal(await ready, 4321);
+  },
+);
+
+test(
+  "OpenShell port-forward rejects incomplete output even when another listener accepts",
+  { timeout: 5_000 },
+  async (t) => {
+    const server = createServer((socket) => socket.end());
+    t.after(() => server.close());
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+
+    // Neither stderr nor an unfinished stdout line establishes ownership of this port.
+    const child = spawn(process.execPath, [
+      "-e",
+      `process.stdin.resume();
+       console.error("Forwarding from 127.0.0.1:${address.port} -> 8080");
+       process.stdout.end("Forwarding from 127.0.0.1:${address.port} -> 8080");`,
+    ]);
+    t.after(ownPortForward(child).close);
+    await assert.rejects(waitForKubectlForwardPort(child), /output ended before readiness/);
+    assert.equal(child.exitCode, null);
   },
 );
