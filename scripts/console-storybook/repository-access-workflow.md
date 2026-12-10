@@ -28,11 +28,12 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    the Console explains the limit of 16 installations and the fixed token URLs.
    **Register a configured GitHub App with OpenShell** also limits GitHub Clients
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
-5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
-   **Website** label and Read-only selection. Remove and reselect the repository.
-   Check that the selected path remains `acme/site`. Add `acme/docs` and choose
-   **Read/write Git** for both. Check the warning about different pull request
-   permissions. Choose **Read-only Git** for both and check that the warning clears.
+5. In **Pages / Create Agent / Assigned GitHub repositories**, check that
+   **Website** selects `acme/site` with **Read/write Git**. Add `acme/docs`.
+   It also starts with **Read/write Git**. Check the warning about different
+   pull request permissions. Choose **Read-only Git** for both and check that
+   the warning clears. Remove `acme/site` and select **Undo**. Uncheck and
+   recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
 
@@ -85,6 +86,21 @@ Select **Reload draft** and confirm that only `acme/docs` is selected. Select
 **Website** (`acme/site`) again, choose **Read-only Git** if needed, then
 select **Save repository access**. Confirm **Repository access saved.** and both
 selections. The preview simulates the API and keeps its state in memory.
+
+## Review GitHub choices after a refused save
+
+Open **Pages / Agent detail / Review GitHub choices after a refused save**
+(`pages-agent-detail--repository-approval-conflict`). Select **Website**
+(`acme/site`) and **Save repository access**. The preview refuses the first
+save without reporting an assignment change. Check that **Website** stays
+selected and the message explains that **Cancel** discards your edits. The
+message should omit the preview's simulated error text.
+
+Select **Cancel**. The account stays assigned and the **Website** checkbox
+clears. In the preview frame, check that `window.__consoleStory.requests`
+shows only one Agent PATCH. Select **Website** again and save. Check for
+**Repository access saved.** The preview keeps the same choices. The browser
+test changes the approval through the Controller.
 
 ## Repository profiles
 
@@ -192,7 +208,7 @@ These checks change the unsaved selection. They do not save the form, create an
 Agent, or grant runtime repository access.
 
 Reset the story. Choose **Service Accounts** under **Authentication method**
-and leave **Service account token Secret** empty. Enter `gpt-4.1` as the model ID.
+and leave **Model credential** empty. Enter `gpt-4.1` as the model ID.
 Under **Default repository access**, tab to **Contributor** and press Enter.
 Focus and selection stay on **Contributor**. Use the arrow keys to select
 **Read-only** and then **Contributor** again. Press Enter on **Customize access**

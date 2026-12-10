@@ -17,8 +17,10 @@ export interface ImportedMcpServer {
   readonly bearerEnv?: string;
 }
 
+type PluginPackageFormat = "agent-plugins" | "claude" | "codex";
+
 export interface InspectedPluginPackage {
-  readonly format: "agent-plugins" | "claude";
+  readonly format: PluginPackageFormat;
   readonly name: string;
   readonly version?: string;
   readonly description?: string;

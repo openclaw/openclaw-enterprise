@@ -1,5 +1,14 @@
 # Set up managed channel egress
 
+**Check controller security before running the installer.** This helper requires
+Envoy Gateway 1.6.7, which is affected by a
+[privilege escalation advisory](https://github.com/envoyproxy/gateway/security/advisories/GHSA-gmx8-fhfh-mgjx).
+In `ControllerNamespace` mode, anyone who can create both `Gateway` and
+`EnvoyProxy` objects can gain cluster-wide Secret access. Do not run this
+installer on a cluster where untrusted users can obtain those permissions.
+The helper cannot validate a patched controller. For the Argo CD example,
+leave channels disabled and follow the [routing requirements](workspace-routing.md#requirements).
+
 Prepare Envoy dependencies before installing the OCE chart with channels enabled.
 Install Bash, Python 3, Helm, kubectl, jq, and **yq v4** on the operator host before running
 the setup command. Use the [local tools procedure](local-kubernetes-tools.md)

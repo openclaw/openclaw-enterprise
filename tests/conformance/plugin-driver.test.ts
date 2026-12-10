@@ -108,7 +108,7 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
-    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.0.0");
+    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.0");
   assert.ok(slot);
   const source = {
     kind: "credential_source",
@@ -175,7 +175,7 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
 
 test("released Google and Slack slots accept authorized typed Template Sources without inspecting credential material", async () => {
   const driver = new OCCPluginDriver();
-  const googleId = "occ-plugin:google@1.0.0";
+  const googleId = "occ-plugin:google@1.1.0";
   const slackId = "occ-plugin:slack@1.0.0";
   const createdAt = "2026-11-24T00:00:00.000Z";
   const id = (prefix: string) => `${prefix}_${randomUUID()}`;
@@ -479,7 +479,7 @@ test("Slack describes only the selected account at its single default projection
 test("managed Plugin placement requires staged credential delivery for every bound Plugin", () => {
   const driver = new OCCPluginDriver();
   const slots = driver.credentials.choices([]);
-  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.0.0")!;
+  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.0")!;
   const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.0")!;
   const selection = (slot: typeof google) => ({
     enabled: true,

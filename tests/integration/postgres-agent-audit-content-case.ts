@@ -9,15 +9,21 @@ import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import type { CheckDisclosure } from "./postgres-agent-audit-disclosure-case.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
 export async function checkClassifierReads(
   t: TestContext,
-  fixture: Pick<Fixture, "app" | "state" | "computeDriver" | "controller" | "inject" | "pool">,
+  fixture: Pick<
+    Fixture,
+    "principal" | "app" | "state" | "computeDriver" | "controller" | "inject" | "pool"
+  >,
   agentPath: string,
   gatewayKey: string,
+  checkDisclosure: CheckDisclosure,
+  revokeContent: () => Promise<number>,
 ) {
   const { controller, computeDriver, inject, state, app, pool } = fixture;
   const sessionId = randomUUID();
@@ -32,7 +38,7 @@ export async function checkClassifierReads(
   controller.selectDriver("compute", serving.id);
 
   // Deploy a fresh Codex revision and make only that revision active before reading its transcript.
-  const deployed = await inject("POST", `${agentPath}/deploy`);
+  const deployed = await inject("POST", `${agentPath}/deploy`, { development: true });
   assert.equal(deployed.statusCode, 202, deployed.body);
   const revision: AgentRevision = deployed.json().data;
   const active = await state.transact((unit) =>
@@ -250,6 +256,10 @@ export async function checkClassifierReads(
   assert.deepEqual(transcript.fetched, [resultId, privateId]);
   assert.deepEqual(transcript.paths, [auditMessageRoute(revision), auditMessageRoute(revision)]);
 
+  await waitUntil(
+    "all three disclosure decisions to settle",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   const disclosureRows = await pool.query(
     `SELECT details FROM occ.audit_events WHERE action='openclaw.audit.agent.message.read'
        AND details->'__occAuditMetadata'->>'requestId' = ANY($1::text[])`,
@@ -391,6 +401,58 @@ export async function checkClassifierReads(
     const okUser = await open(turnEventId);
     assert.equal(okUser.statusCode, 200, okUser.body);
     assert.deepEqual(okUser.json().data.message, { role: "user", text: "hello analyst" });
+    // Keep three links within one millisecond in an isolated historical window. Only
+    // the last lacks the revision needed for projection. The second page must reject
+    // even that invalid lookahead before disclosing its otherwise valid first event.
+    // IDs sort in the opposite order so rounding the timestamps cannot preserve the page.
+    const newest = "aud_00000000-0000-4000-8000-000000000001";
+    const middle = "aud_00000000-0000-4000-8000-000000000002";
+    const invalid = "aud_00000000-0000-4000-8000-000000000003";
+    const inserted = await pool.query(
+      `INSERT INTO occ.audit_events
+         (id, occurred_at, kind, actor_id, action, namespace_id, resource_kind, resource_id, outcome, details)
+       SELECT copy.id, copy.at::timestamptz, kind, actor_id, action, namespace_id, resource_kind,
+              resource_id, outcome, CASE WHEN copy.invalid THEN details - 'agentRevisionId' ELSE details END
+       FROM occ.audit_events
+       CROSS JOIN (VALUES ($2::text, '2020-01-02T00:00:00.000003Z', false),
+                          ($3::text, '2020-01-02T00:00:00.000002Z', false),
+                          ($4::text, '2020-01-02T00:00:00.000001Z', true)) AS copy(id, at, invalid)
+       WHERE audit_events.id = $1`,
+      [turnEventId, newest, middle, invalid],
+    );
+    assert.equal(inserted.rowCount, 3);
+    const first = await inject("GET", `${auditPath}?end=2020-01-02T00:00:00.001Z&limit=1`);
+    assert.equal(first.statusCode, 200, first.body);
+    const page: AgentAuditPage = first.json().data;
+    assert.equal(page.events.length, 1);
+    assert.equal(page.events[0]?.id, newest);
+    assert.equal(page.events[0]?.occurredAt, "2020-01-02T00:00:00.000003Z");
+    const linked = await open(newest);
+    assert.equal(linked.statusCode, 200, linked.body);
+    assert.deepEqual(linked.json().data.event, page.events[0]);
+    assert.deepEqual(linked.json().data.message, { role: "user", text: "hello analyst" });
+    assert.equal((await open(middle)).statusCode, 200);
+    assert.ok(page.nextCursor);
+    const before = transcript.fetched.length;
+    const blocked = await inject(
+      "GET",
+      `${auditPath}?cursor=${encodeURIComponent(page.nextCursor)}`,
+    );
+    const invalidLink = await open(invalid);
+    for (const refusal of [blocked, invalidLink]) {
+      assert.equal(refusal.statusCode, 503, refusal.body);
+      assert.equal(refusal.json().data, undefined);
+      assert.ok(refusal.json().meta.requestId);
+      const disclosures = await pool.query(
+        `SELECT id FROM occ.audit_events WHERE kind = 'access'
+           AND action IN ('openclaw.audit.agent.read', 'openclaw.audit.agent.message.read')
+           AND details->'__occAuditMetadata'->>'requestId' = $1`,
+        [refusal.json().meta.requestId],
+      );
+      assert.equal(disclosures.rowCount, 0);
+    }
+    assert.equal(transcript.fetched.length, before);
+
     transcript.messages.set(userMsgId, {
       role: "user",
       content: "truncated user prompt",
@@ -567,4 +629,138 @@ export async function checkClassifierReads(
   );
   await hiddenWithoutLookup(replayEntry.reviewId, 2);
   await producer.close();
+
+  const auditEventId = permitted.json().data.event.id as string;
+  const { expectDenied, strict, receipts } = await checkDisclosure(t, {
+    namespaceId: revision.namespaceId,
+    agentId: revision.agentId,
+    path: `${auditPath}/${auditEventId}/message`,
+    action: "openclaw.audit.agent.message.read",
+    permission: "read_audit_content",
+    details: { auditEventId },
+    data: { message: { role: "toolResult", classifierReason: approved } },
+    privateText: approved,
+    gateway: { key: gatewayKey, driver: serving },
+  });
+
+  {
+    // Make this the oldest event in the disposable ledger. Keep the same producer,
+    // ID, revision, timestamp and turn even when the linked message changes.
+    const turn = {
+      action: "openclaw.runtime.turn.started",
+      eventId: randomUUID(),
+      occurredAt: "2020-01-01T00:00:00.000Z",
+      sessionId,
+      turnId: randomUUID(),
+      messageLink: "linked",
+    };
+    const saveMessage = async () => {
+      const messageId = randomUUID();
+      transcript.messages.set(messageId, {
+        role: "user",
+        content: `private text ${messageId}`,
+        __openclaw: { id: messageId, runId: turn.turnId },
+      });
+      await send({ ...turn, messageId });
+      return messageId;
+    };
+    await saveMessage();
+    const link = await pool.query<{ id: string }>(
+      "SELECT id FROM occ.audit_events WHERE resource_id = $1 AND details->>'turnId' = $2",
+      [revision.agentId, turn.turnId],
+    );
+    assert.equal(link.rowCount, 1);
+    const id = link.rows[0]!.id;
+    for (const [mode, reader] of [
+      ["best effort", app],
+      ["strict", strict],
+    ] as const) {
+      await t.test(
+        `${mode} withholds a message when retention frees its event ID during lookup`,
+        async () => {
+          const read = () => inject("GET", `${auditPath}/${id}/message`, undefined, reader);
+          const before = await read();
+          assert.equal(before.statusCode, 200, before.body);
+          const oldText: string = before.json().data.message.text;
+          assert.match(oldText, /^private text /);
+
+          const requested = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          transcript.setMessageHandler(async ({ messageId }) => {
+            assert.ok(messageId);
+            requested.resolve();
+            await release.promise;
+            return { ok: true, message: transcript.messages.get(messageId) };
+          });
+          const pending = read();
+          let replacement: string;
+          try {
+            await Promise.race([
+              requested.promise,
+              pending.then(() => assert.fail("Expected Gateway lookup")),
+            ]);
+            // Only the maintenance function may delete ledger events. Remove the
+            // temporary policy before submitting the replacement to the real listener.
+            const version = randomUUID();
+            await pool.query(
+              `INSERT INTO occ.audit_metadata_retention_policy
+               (installation_id, version, retention_days, updated_by)
+             SELECT id, $1, 1, $2 FROM occ.installation`,
+              [version, fixture.principal.id],
+            );
+            try {
+              await pool.query("SELECT occ.expire_audit_metadata(1)");
+              assert.equal(
+                (await pool.query("SELECT id FROM occ.audit_events WHERE id = $1", [id])).rowCount,
+                0,
+              );
+            } finally {
+              await pool.query(
+                "DELETE FROM occ.audit_metadata_retention_policy WHERE version = $1",
+                [version],
+              );
+            }
+            replacement = await saveMessage();
+          } finally {
+            release.resolve();
+            await pending;
+          }
+          const refused = await pending;
+          const current = await read();
+          assert.equal(current.statusCode, 200, current.body);
+          assert.equal(current.json().data.event.id, id);
+          assert.equal(current.json().data.event.details.messageId, replacement);
+          assert.equal(current.json().data.message.text, `private text ${replacement}`);
+
+          // Wait for the later successful disclosure so the queue has also
+          // processed any earlier disclosure from the same reader.
+          assert.ok(refused.json().meta.requestId);
+          assert.ok(current.json().meta.requestId);
+          await waitUntil(
+            "replacement disclosure",
+            async () => (await receipts(current)).length === 1,
+          );
+          assert.deepEqual(
+            {
+              status: refused.statusCode,
+              returnedData: refused.json().data !== undefined,
+              leakedText: refused.body.includes(oldText),
+              receipts: (await receipts(refused)).length,
+            },
+            { status: 404, returnedData: false, leakedText: false, receipts: 0 },
+          );
+        },
+      );
+    }
+  }
+
+  // Revoke while the Gateway has the request. OCC must release the first
+  // transaction for the revocation and recheck both grants before disclosure.
+  let revocationStatus: number | undefined;
+  transcript.setMessageHandler(async () => {
+    revocationStatus = await revokeContent();
+    return { ok: true, message: transcript.messages.get(resultId) };
+  });
+  await expectDenied();
+  assert.equal(revocationStatus, 204);
 }
