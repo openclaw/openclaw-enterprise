@@ -4,10 +4,8 @@ Select the controller and runtime with matching `stable` or `latest` tags, then 
 checkout and chart that match those images. This procedure works for
 [local setup](../quickstart.md#optional-use-matching-published-images) and
 [production installation](production-installation.md#use-published-images).
-Run it before generating Installation configuration. For an existing
-Dedicated OpenClaw Agent in managed OpenShell, check the
-[retained Sandbox policy](../../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
-before changing images.
+Run it before generating Installation configuration. Changing images does
+not change a [retained OpenShell Sandbox's filesystem policy](../../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
 You need Bash, Docker, Git, jq, and an existing repository checkout. The published
 GHCR packages are public. The deployment tools use immutable image references

@@ -134,13 +134,9 @@ Runtime Provider updates delete obsolete keys and preserve unchanged empty
 fields. A changed field must have a nonempty value because OpenShell treats an
 empty update as deletion.
 
-A retained Sandbox has a fixed filesystem policy. OCE refuses to replace
-that policy on redeployment. A Pod restart cannot upgrade a Dedicated
-OpenClaw Sandbox that grants writes under `/opt/oce/managed`. Before
-changing the Installation, back up the workspace and other user files while
-the Agent is running. Create a new Agent with the current image and policy.
-Restore and verify the files and test a model turn before retiring the
-original Agent. The new Agent has its own identity and storage.
+A retained Sandbox has a fixed filesystem policy. Neither redeployment nor
+Pod replacement changes it. A Dedicated OpenClaw Agent whose Sandbox grants
+writes under `/opt/oce/managed` needs a new Sandbox for the current layout.
 
 For Dedicated OpenClaw, each new Pod gets a launcher home at
 `/run/oce/managed/private/home`, a `tmp` directory inside the home and a
