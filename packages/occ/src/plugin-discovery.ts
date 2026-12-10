@@ -53,9 +53,22 @@ import type { PluginReleaseSummary } from "./ports/plugin-releases.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { exactAgent, exactNamespace } from "./resource-scope.ts";
 
-export type PluginDiscoveryCredential = {
+type PluginDiscoveryCredential = {
   readonly credentialSource?: CredentialSourceReference;
 };
+
+export type PluginCatalogInput = PluginDiscoveryCredential & {
+  readonly catalog?: "namespace";
+  readonly cursor?: string;
+  readonly q?: string;
+};
+
+export type PluginDetailsInput = PluginDiscoveryCredential & {
+  readonly pluginId: string;
+  readonly managedConnection?: McpDiscoveryConnection;
+};
+
+type DiscoveryContext = { readonly agentId: string } | { readonly harnessId: string };
 
 export type McpToolReader = (
   endpoint: string,
@@ -234,71 +247,128 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   }
 
   // An explicit Namespace request never consults the native catalog or resolves model credentials.
-  async function namespaceImports(
-    state: PlatformReadView,
+  async function withImportTarget<T>(
     principalId: string,
     namespaceId: string,
-    driver: PluginDriver,
-    harness: PluginHarness,
-    q?: string,
-  ): Promise<PluginCatalogPage> {
-    if (harness.mode !== "dedicated" || !driver.inspectPackage) {
-      throw new ConfigurationHarnessError(
-        "The separate Namespace plugin catalog requires a dedicated Agent.",
-      );
+    context: DiscoveryContext,
+    use: (target: PluginTarget) => Promise<T>,
+  ): Promise<T> {
+    if ("agentId" in context) {
+      return withSavedPluginTarget(principalId, namespaceId, context.agentId, use, "namespace");
     }
-    await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
-    const releases = await state.pluginReleases.list(namespaceId, {
-      codexCompatibleOnly: harness.id === "codex",
-    });
-    const plugins = importedCatalogEntries(releases, q, harness.id === "codex");
-    if (plugins.length) {
-      dependencies.validatePluginPlacement(
-        driver,
-        Object.fromEntries(plugins.map(({ id }) => [id, { enabled: true }])),
-        harness,
-      );
-    }
-    const credentialSlots = await readableCredentialSlots(
-      state,
-      principalId,
-      namespaceId,
-      driver,
-      releases,
+    await authorize(principalId, "create", { kind: "agent", id: namespaceId, namespaceId });
+    return read(async (state) =>
+      use({
+        state,
+        namespace: await exactNamespace(state, namespaceId),
+        driver: namespaceImportDriver(),
+        harness: { id: context.harnessId, mode: "dedicated" },
+      }),
     );
-    return { plugins, nextCursor: null, credentialSlots };
   }
 
-  async function importedDetails(
-    state: PlatformReadView,
+  function discoverNamespacePlugins(
     principalId: string,
     namespaceId: string,
-    driver: PluginDriver,
-    harness: PluginHarness,
-    pluginId: string,
-  ) {
-    await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
-    if (harness.mode !== "dedicated" || !driver.inspectPackage) {
-      throw new NotImplementedError(
-        "agent_plugins.saved_discovery",
-        "Imported plugins require a dedicated Agent.",
+    context: DiscoveryContext,
+    input: PluginCatalogInput,
+  ): Promise<PluginCatalogPage> {
+    return withImportTarget(
+      principalId,
+      namespaceId,
+      context,
+      async ({ state, driver, harness }) => {
+        if (input.credentialSource !== undefined || input.cursor !== undefined) {
+          throw new ConfigurationHarnessError(
+            "The separate Namespace plugin catalog does not accept credentials or pagination cursors.",
+          );
+        }
+        if (harness.mode !== "dedicated" || !driver.inspectPackage) {
+          throw new ConfigurationHarnessError(
+            "The separate Namespace plugin catalog requires a dedicated Agent.",
+          );
+        }
+        await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
+        const releases = await state.pluginReleases.list(namespaceId, {
+          codexCompatibleOnly: harness.id === "codex",
+        });
+        const plugins = importedCatalogEntries(releases, input.q, harness.id === "codex");
+        if (plugins.length) {
+          dependencies.validatePluginPlacement(
+            driver,
+            Object.fromEntries(plugins.map(({ id }) => [id, { enabled: true }])),
+            harness,
+          );
+        }
+        const credentialSlots = await readableCredentialSlots(
+          state,
+          principalId,
+          namespaceId,
+          driver,
+          releases,
+        );
+        return { plugins, nextCursor: null, credentialSlots };
+      },
+    );
+  }
+
+  async function discoverNamespacePluginDetails(
+    principalId: string,
+    namespaceId: string,
+    context: DiscoveryContext,
+    input: PluginDetailsInput,
+    signal?: AbortSignal,
+    readMcpTools?: McpToolReader,
+  ): Promise<PluginCatalogEntry> {
+    if (input.managedConnection) {
+      if (!readMcpTools || input.credentialSource) {
+        throw new NotImplementedError("agent_plugins.discovery", "MCP discovery is unavailable.");
+      }
+      return discoverMcpTools(
+        principalId,
+        namespaceId,
+        context,
+        input.pluginId,
+        input.managedConnection,
+        readMcpTools,
+        signal,
       );
     }
-    const digest = importedPluginDigest(pluginId);
-    const release = digest && (await state.pluginReleases.find(namespaceId, digest));
-    if (
-      !release ||
-      release.digest !== digest ||
-      (harness.id === "codex" && !supportsCodexPluginImport(release))
-    ) {
-      throw new PluginPolicyValidationError(
-        "unknownPlugin",
-        driver.id,
-        pluginId,
-      ).withoutRequestPath();
-    }
-    dependencies.validatePluginPlacement(driver, { [pluginId]: { enabled: true } }, harness);
-    return importedCatalogEntry(release, harness.id !== "codex" || release.skills.length > 0);
+    const { pluginId } = input;
+    return withImportTarget(
+      principalId,
+      namespaceId,
+      context,
+      async ({ state, driver, harness }) => {
+        if (input.credentialSource) {
+          throw new ConfigurationHarnessError(
+            "Imported releases do not accept discovery credentials.",
+          );
+        }
+        await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
+        if (harness.mode !== "dedicated" || !driver.inspectPackage) {
+          throw new NotImplementedError(
+            "agent_plugins.saved_discovery",
+            "Imported plugins require a dedicated Agent.",
+          );
+        }
+        const digest = importedPluginDigest(pluginId);
+        const release = digest && (await state.pluginReleases.find(namespaceId, digest));
+        if (
+          !release ||
+          release.digest !== digest ||
+          (harness.id === "codex" && !supportsCodexPluginImport(release))
+        ) {
+          throw new PluginPolicyValidationError(
+            "unknownPlugin",
+            driver.id,
+            pluginId,
+          ).withoutRequestPath();
+        }
+        dependencies.validatePluginPlacement(driver, { [pluginId]: { enabled: true } }, harness);
+        return importedCatalogEntry(release, harness.id !== "codex" || release.skills.length > 0);
+      },
+    );
   }
 
   async function namespacePluginCatalog(
@@ -342,32 +412,16 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   async function discoverAgentPlugins(
     principalId: string,
     namespaceId: string,
-    input: PluginDiscoveryCredential & {
-      readonly harnessId: string;
-      readonly catalog?: "namespace";
-      readonly cursor?: string;
-      readonly q?: string;
-    },
+    input: PluginCatalogInput & { readonly harnessId: string },
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
     if (input.catalog === "namespace") {
-      await authorize(principalId, "create", { kind: "agent", id: namespaceId, namespaceId });
-      if (input.credentialSource !== undefined || input.cursor !== undefined) {
-        throw new ConfigurationHarnessError(
-          "The separate Namespace plugin catalog does not accept credentials or pagination cursors.",
-        );
-      }
-      return read(async (state) => {
-        await exactNamespace(state, namespaceId);
-        return namespaceImports(
-          state,
-          principalId,
-          namespaceId,
-          namespaceImportDriver(),
-          { id: input.harnessId, mode: "dedicated" },
-          input.q,
-        );
-      });
+      return discoverNamespacePlugins(
+        principalId,
+        namespaceId,
+        { harnessId: input.harnessId },
+        input,
+      );
     }
     const page = await withNamespacePluginCredential(
       principalId,
@@ -429,49 +483,21 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   async function discoverAgentPluginDetails(
     principalId: string,
     namespaceId: string,
-    input: PluginDiscoveryCredential & {
-      readonly harnessId: string;
-      readonly pluginId: string;
-      readonly managedConnection?: McpDiscoveryConnection;
-    },
+    input: PluginDetailsInput & { readonly harnessId: string },
     signal?: AbortSignal,
     readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
     if (
-      input.harnessId === "codex" &&
-      importedPluginDigest(input.pluginId) &&
-      !input.managedConnection
+      input.managedConnection ||
+      (input.harnessId === "codex" && importedPluginDigest(input.pluginId))
     ) {
-      await authorize(principalId, "create", { kind: "agent", id: namespaceId, namespaceId });
-      if (input.credentialSource) {
-        throw new ConfigurationHarnessError(
-          "Imported releases do not accept discovery credentials.",
-        );
-      }
-      return read(async (state) => {
-        await exactNamespace(state, namespaceId);
-        return importedDetails(
-          state,
-          principalId,
-          namespaceId,
-          namespaceImportDriver(),
-          { id: input.harnessId, mode: "dedicated" },
-          input.pluginId,
-        );
-      });
-    }
-    if (input.managedConnection) {
-      if (!readMcpTools || input.credentialSource) {
-        throw new NotImplementedError("agent_plugins.discovery", "MCP discovery is unavailable.");
-      }
-      return discoverMcpTools(
+      return discoverNamespacePluginDetails(
         principalId,
         namespaceId,
         { harnessId: input.harnessId },
-        input.pluginId,
-        input.managedConnection,
-        readMcpTools,
+        input,
         signal,
+        readMcpTools,
       );
     }
     return withNamespacePluginCredential(principalId, namespaceId, input, signal, (driver) => {
@@ -901,29 +927,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     principalId: string,
     namespaceId: string,
     agentId: string,
-    input: {
-      readonly catalog?: "namespace";
-      readonly cursor?: string;
-      readonly q?: string;
-      readonly credentialSource?: CredentialSourceReference;
-    },
+    input: PluginCatalogInput,
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
     if (input.catalog === "namespace") {
-      return withSavedPluginTarget(
-        principalId,
-        namespaceId,
-        agentId,
-        async ({ state, driver, harness }) => {
-          if (input.credentialSource !== undefined || input.cursor !== undefined) {
-            throw new ConfigurationHarnessError(
-              "The separate Namespace plugin catalog does not accept credentials or pagination cursors.",
-            );
-          }
-          return namespaceImports(state, principalId, namespaceId, driver, harness, input.q);
-        },
-        "namespace",
-      );
+      return discoverNamespacePlugins(principalId, namespaceId, { agentId }, input);
     }
     const {
       value: page,
@@ -982,41 +990,18 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     principalId: string,
     namespaceId: string,
     agentId: string,
-    input: {
-      readonly pluginId: string;
-      readonly credentialSource?: CredentialSourceReference;
-      readonly managedConnection?: McpDiscoveryConnection;
-    },
+    input: PluginDetailsInput,
     signal?: AbortSignal,
     readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
-    if (input.managedConnection) {
-      if (!readMcpTools || input.credentialSource) {
-        throw new NotImplementedError("agent_plugins.discovery", "MCP discovery is unavailable.");
-      }
-      return discoverMcpTools(
+    if (input.managedConnection || importedPluginDigest(input.pluginId)) {
+      return discoverNamespacePluginDetails(
         principalId,
         namespaceId,
         { agentId },
-        input.pluginId,
-        input.managedConnection,
-        readMcpTools,
+        input,
         signal,
-      );
-    }
-    if (importedPluginDigest(input.pluginId)) {
-      if (input.credentialSource) {
-        throw new ConfigurationHarnessError(
-          "Imported releases do not accept discovery credentials.",
-        );
-      }
-      return withSavedPluginTarget(
-        principalId,
-        namespaceId,
-        agentId,
-        ({ state, driver, harness }) =>
-          importedDetails(state, principalId, namespaceId, driver, harness, input.pluginId),
-        "namespace",
+        readMcpTools,
       );
     }
     const {
@@ -1141,7 +1126,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   async function discoverMcpTools(
     principalId: string,
     namespaceId: string,
-    context: { readonly agentId: string } | { readonly harnessId: string },
+    context: DiscoveryContext,
     pluginId: string,
     connection: McpDiscoveryConnection,
     readTools: McpToolReader,
