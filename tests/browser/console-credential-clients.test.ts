@@ -771,7 +771,7 @@ test("a manual OAuth template with methods on only some destinations reads as no
 
   await row.getByRole("button", { name: "Edit Partial API" }).click();
   await dialog(page, "Edit connection template")
-    .getByText(/Direct access needs at least one method on every destination\.$/)
+    .getByText(/without a plugin, select at least one method on every destination\.$/)
     .waitFor({ state: "attached" });
 });
 
