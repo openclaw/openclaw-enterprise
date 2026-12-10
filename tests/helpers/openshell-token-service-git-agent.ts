@@ -579,6 +579,13 @@ export async function verifyNativeGitAgent(
   }
   const requested = process.env[`${selection}_PUBLIC_REPOSITORY`] ?? defaultPublicRepository;
   const publicRepository = requested === "off" ? undefined : requested;
+  const publicReadDecisions: readonly ((line: OpenShellSandboxLogLine) => boolean)[] =
+    publicRepository
+      ? [
+          (line) => discoveryAllowed(line, publicRepository, ""),
+          (line) => discoveryAllowed(line, publicRepository),
+        ]
+      : [];
   if (!publicMetadata && publicRepository !== undefined) {
     assert.ok(
       publicRepository.includes("/") &&
@@ -598,12 +605,9 @@ export async function verifyNativeGitAgent(
     assert.equal(modelOnly.revision.repositoryCredentials?.bindings.length ?? 0, 0);
     await expectNativeDecisions(
       modelOnly,
-      [
-        (line) =>
-          publicRepository
-            ? discoveryAllowed(line, publicRepository)
-            : gitBlocked(line, defaultPublicRepository),
-      ],
+      publicRepository
+        ? publicReadDecisions
+        : [(line) => gitBlocked(line, defaultPublicRepository)],
       () =>
         runInHarness(
           modelOnly,
@@ -942,10 +946,10 @@ export async function verifyNativeGitAgent(
     );
   }
   const scripts = gitReadScripts(url, `https://github.com/${deniedName}.git`, publicRepository);
-  function discoveryAllowed(line: OpenShellSandboxLogLine, repository: string) {
+  function discoveryAllowed(line: OpenShellSandboxLogLine, repository: string, suffix = ".git") {
     return (
       line.message.startsWith("HTTP:GET [INFO] ALLOWED ") &&
-      line.message.includes(`GET https://github.com/${repository}.git/info/refs`)
+      line.message.includes(`GET https://github.com/${repository}${suffix}/info/refs`)
     );
   }
   function gitBlocked(line: OpenShellSandboxLogLine, repository: string) {
@@ -969,6 +973,7 @@ export async function verifyNativeGitAgent(
           line.message.includes(`POST https://${host}/v1/responses `),
         (line) => discoveryAllowed(line, allowedName),
         omittedDecision,
+        ...publicReadDecisions,
       ],
       () =>
         runInHarness(
@@ -1042,7 +1047,7 @@ export async function verifyNativeGitAgent(
     return;
   }
   assert.ok(tcpProbe);
-  await expectNativeDecisions(reader, [omittedDecision], () =>
+  await expectNativeDecisions(reader, [omittedDecision, ...publicReadDecisions], () =>
     runInHarness(reader, scripts.reader),
   );
   await tcpProbe.verify((script) => runInHarness(reader, script));
@@ -1083,7 +1088,10 @@ export async function verifyNativeGitAgent(
   if (publicRepository) {
     await expectNativeDecisions(
       contributor,
-      [(line) => discoveryDenied(line, "git-receive-pack", publicRepository)],
+      [
+        ...publicReadDecisions,
+        (line) => discoveryDenied(line, "git-receive-pack", publicRepository),
+      ],
       () => runInHarness(contributor, scripts.contributor),
     );
   } else {
@@ -1143,6 +1151,7 @@ export async function verifyNativeGitAgent(
       [
         (line) =>
           publicRepository ? discoveryAllowed(line, allowedName) : gitBlocked(line, allowedName),
+        ...publicReadDecisions,
       ],
       () => runInHarness(reader, scripts.withdrawn),
     );
