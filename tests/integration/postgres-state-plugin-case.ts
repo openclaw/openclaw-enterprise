@@ -9,6 +9,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorker } from "../../apps/controller/src/worker.ts";
 import type { PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import {
   adminEmail,
   createDurableController,
@@ -152,6 +153,10 @@ export async function persistPluginState(context: TestContext): Promise<void> {
   assert.deepEqual(storedSelection.rows[0]?.plugin_approvers, []);
   const stateBeforeFailure = await state.read((view) =>
     view.agents.findAgent(namespace.id, agent.id),
+  );
+  await waitUntil(
+    "prior plugin setup audit delivery",
+    () => state.auditDelivery.health().queuedEvents === 0,
   );
   const auditBeforeFailure = await pool.query<{ count: number }>(
     "SELECT count(*)::integer AS count FROM occ.audit_events",

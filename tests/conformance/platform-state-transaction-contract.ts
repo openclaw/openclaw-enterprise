@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { waitUntil } from "../helpers/wait-for.ts";
 import type {
   PlatformOperation,
   PlatformStateStore,
@@ -683,6 +684,11 @@ export async function verifyPlatformStateTransactions(
     assert.equal(await state.namespaces.findNamespace(rejectedNamespace.id), undefined);
   });
 
+  await waitUntil("seeded audit delivery", async () =>
+    (await store.transact((transaction) => transaction.audit.list())).some(
+      ({ id }) => id === audit.id,
+    ),
+  );
   await store.transact(async (transaction) => {
     assert.ok((await transaction.audit.list()).some(({ id }) => id === audit.id));
     assert.ok(!(await transaction.audit.list()).some(({ id }) => id === rejectedAudit.id));

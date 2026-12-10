@@ -1109,12 +1109,14 @@ for (const [shape, options] of Object.entries(olderShapes)) {
       assert.deepEqual([...driver.harnesses], []);
       const active = await activeRevisionId(fixture, owner);
       assert.equal(active, null);
-      await fixture.waitForAudit();
-      const superseded = await fixture.observerPool.query<{ successor: string | null }>(
-        `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
-        [older.id],
-      );
+      const superseded = await waitFor("superseded revision audit", async () => {
+        const result = await fixture.observerPool.query<{ successor: string | null }>(
+          `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
+           WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
+          [older.id],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      });
       assert.deepEqual(superseded.rows, [{ successor: newer.id }]);
       // The Versions list shows the older version superseded (neutral in the console), not a
       // deadline failure that points at logs it never had.

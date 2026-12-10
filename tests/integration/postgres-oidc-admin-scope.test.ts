@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import type { AuditEvent } from "../../packages/contracts/src/index.ts";
 import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import {
   assertConsoleSignIn,
@@ -181,6 +182,11 @@ test(
       (await state.transact((unit) => unit.audit.list())).filter(
         (event) => event.kind === "authorization_denial" && actions.includes(event.action),
       );
+    const waitForCoverageDenials = (actions: string[], count: number) =>
+      waitFor(`coverage denials for ${actions.join(", ")}`, async () => {
+        const events = await coverageDenials(actions);
+        return events.length >= count ? events : undefined;
+      });
     const assertCoverageDenials = (events: readonly AuditEvent[], count: number) => {
       assert.equal(events.length, count);
       for (const denied of events) {
@@ -193,7 +199,10 @@ test(
       }
     };
     assertCoverageDenials(
-      await coverageDenials(["openclaw.auth.accounts.oidc", "openclaw.auth.accounts.revoke"]),
+      await waitForCoverageDenials(
+        ["openclaw.auth.accounts.oidc", "openclaw.auth.accounts.revoke"],
+        2,
+      ),
       2,
     );
 
@@ -239,7 +248,7 @@ test(
     assertApiError(taken, 403, "FORBIDDEN");
     assert.equal(await recoveryHolder(), admin.id);
     // A refused move is audited against the current holder, whose grants were not covered.
-    assertCoverageDenials(await coverageDenials(["openclaw.auth.recovery.replace"]), 1);
+    assertCoverageDenials(await waitForCoverageDenials(["openclaw.auth.recovery.replace"], 1), 1);
     // The version read before the OIDC attach is stale, so the API refuses the change.
     const stale = await changeAccount(
       app,
@@ -429,7 +438,14 @@ async function assertAccountMutationFence(
     "a waiting mutation cannot act with stale target-grant coverage",
   );
   assert.deepEqual(after, before, "refusal preserves account version, methods and enabled state");
-  const events = await state.transact((unit) => unit.audit.list());
+  const events = await waitFor("fenced account mutation denial audit", async () => {
+    const current = await state.transact((unit) => unit.audit.list());
+    return current.some(
+      (event) => event.kind === "authorization_denial" && event.details?.userId === member.id,
+    )
+      ? current
+      : undefined;
+  });
   const denied = events.filter(
     (event) => event.kind === "authorization_denial" && event.details?.userId === member.id,
   );
@@ -447,4 +463,10 @@ async function assertAccountMutationFence(
   });
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
   assert.equal((await readAccount(app, adminHeaders, member.id)).disabled, true);
+  await waitUntil("allowed account disable audit", async () =>
+    (await state.transact((unit) => unit.audit.list())).some(
+      (event) =>
+        event.action === "authentication.account.disable" && event.details?.userId === member.id,
+    ),
+  );
 }

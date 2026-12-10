@@ -546,12 +546,17 @@ for (const failing of [false, true]) {
       if (failing) {
         return;
       }
-      const evidence = await fixture.observerPool.query<{ reason_code: string }>(
-        `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events
-       WHERE kind = 'mutation' AND action = 'reconcile' AND details->>'workId' = $1
-       ORDER BY occurred_at, id`,
-        [replacement.idempotencyKey],
-      );
+      const evidence = await waitFor("yielded redeploy audit records", async () => {
+        const result = await fixture.observerPool.query<{ reason_code: string }>(
+          `SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events
+         WHERE kind = 'mutation' AND action = 'reconcile' AND details->>'workId' = $1
+         ORDER BY occurred_at, id`,
+          [replacement.idempotencyKey],
+        );
+        return result.rows.filter(({ reason_code: code }) => code.endsWith("_YIELDED")).length >= 2
+          ? result
+          : undefined;
+      });
       assert.deepEqual(
         evidence.rows
           .map(({ reason_code: code }) => code)

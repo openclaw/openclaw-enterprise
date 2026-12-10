@@ -467,10 +467,12 @@ test(
       // at enqueue in this request's async context, before delivery outlives the response.
       const signInDenials = new AsyncLocalStorage<string[]>();
       const enqueue = BackgroundAuditDelivery.prototype.enqueue;
+      const deliveries = new Set<BackgroundAuditDelivery>();
       t.mock.method(
         BackgroundAuditDelivery.prototype,
         "enqueue",
         function (this: BackgroundAuditDelivery, ...args: Parameters<typeof enqueue>) {
+          deliveries.add(this);
           const [event] = args;
           if (event.action === "authentication.login" && event.outcome === "denied") {
             signInDenials.getStore()?.push(event.id);
@@ -478,6 +480,10 @@ test(
           return enqueue.apply(this, args);
         },
       );
+      const drainAudits = () =>
+        waitUntil("background audit delivery", () =>
+          [...deliveries].every((delivery) => delivery.health().queuedEvents === 0),
+        );
       const signInFormerHolder = async (serving: SignInApp) => {
         const denialIds: string[] = [];
         const result = await signInDenials.run(denialIds, () =>
@@ -586,10 +592,12 @@ test(
           { fresh: 429, former: 429, holder: 200 },
           "the peer reserves the durable successor after its email budget is spent",
         );
+        await drainAudits();
       });
 
       await t.test("a password verified before replacement cannot commit afterward", async () => {
         await moveTo(admin);
+        await drainAudits();
         const body = await replacementBody(second, admin.id);
         const before = await effects(admin.id);
         const gate = pauses.next();
@@ -608,6 +616,7 @@ test(
 
       await t.test("a queued replacement commits before the waiting session decision", async () => {
         await moveTo(admin);
+        await drainAudits();
         const body = await replacementBody(second, admin.id);
         const before = await effects(admin.id);
         const gate = pauses.next();
@@ -651,6 +660,7 @@ test(
 
       await t.test("a session committed before replacement remains usable", async () => {
         await moveTo(admin);
+        await drainAudits();
         const body = await replacementBody(second, admin.id);
         const before = await effects(admin.id);
         const pending: Promise<unknown>[] = [];
@@ -704,6 +714,7 @@ test(
 
       await t.test("recovery-lock timeout is unavailable rather than bad credentials", async () => {
         await moveTo(admin);
+        await drainAudits();
         const before = await effects(admin.id);
         const pending: Promise<unknown>[] = [];
         const holder = await pool.connect();
@@ -740,6 +751,7 @@ test(
         "an uncertain denial audit still spends the former holder's budget",
         async () => {
           await moveTo(admin);
+          await drainAudits();
           const body = await replacementBody(second, admin.id);
           const before = await effects(admin.id);
           // Match the real audit INSERT so earlier reads and the refused session's
@@ -805,6 +817,7 @@ test(
 
       await t.test("a lost session COMMIT acknowledgement releases no credentials", async () => {
         await moveTo(admin);
+        await drainAudits();
         const before = await effects(admin.id);
         const idsBefore = await pool.query<{ session_id: string }>(
           "SELECT session_id FROM occ.human_authentication_sessions WHERE user_id = $1",
@@ -851,6 +864,7 @@ test(
         "a lost replacement COMMIT acknowledgement does not replay the move",
         async () => {
           const original = await moveTo(admin);
+          await drainAudits();
           const body = await replacementBody(second, admin.id);
           const before = (await state.transact((unit) => unit.audit.list())).filter(
             ({ action }) => action === "authentication.recovery.replace",
