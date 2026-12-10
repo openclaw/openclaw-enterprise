@@ -66,6 +66,7 @@ spec:
       {{- else }}
       automountServiceAccountToken: true
       {{- end }}
+      enableServiceLinks: false
       securityContext:
         {{- include "openclaw.podSecurity" $ | nindent 8 }}
       {{- with $.Values.controlPlane.nodeSelector }}

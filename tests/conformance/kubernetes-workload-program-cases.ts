@@ -140,6 +140,7 @@ export function checkRuntimeProgramComments() {
     const sent = withoutLineComments(program);
     assert.doesNotMatch(sent, /^[ \t]*\/\//m, name);
     assert.equal(code(sent), code(program), name);
+    assert.equal(code(withoutLineComments(program, true)), code(program), name);
     const [, ...pieces] = nodeProgramArguments(program);
     assert.equal(inflateRawSync(Buffer.from(pieces.join(""), "base64")).toString("utf8"), sent);
   }
@@ -169,6 +170,7 @@ export function checkRuntimeProgramComments() {
     "/*\n// kept */\nrun();\n",
   ]) {
     assert.equal(withoutLineComments(program), program);
+    assert.equal(withoutLineComments(program, true), program);
   }
   const sourceWithComments = "// gone\n  // gone\nrun(); // kept\n";
   const stripped = "run(); // kept\n";

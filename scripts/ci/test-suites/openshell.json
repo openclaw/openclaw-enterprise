@@ -32,6 +32,7 @@
   "files": [
     {
       "path": "tests/integration/openshell-withdrawal-real.test.ts",
+      "needsBrowser": false,
       "expectedTests": ["OpenShell credential withdrawal revokes live model access"],
       "requiredEnv": [
         "OCC_TEST_KUBERNETES_KUBECONFIG",
@@ -48,6 +49,7 @@
     },
     {
       "path": "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
+      "needsBrowser": false,
       "env": { "OCC_TEST_OPENSHELL_HARNESS": "openclaw" },
       "expectedTests": [
         "OpenShell optional Slack withdrawal preserves model, Google, independent policy, and Source custody"
@@ -73,6 +75,7 @@
     },
     {
       "path": "tests/integration/openshell-upstream-real.test.ts",
+      "needsBrowser": false,
       "expectedTests": ["OpenShell model and tool upstream outages fail closed"],
       "requiredEnv": [
         "OCC_TEST_KUBERNETES_KUBECONFIG",
@@ -89,6 +92,7 @@
     },
     {
       "path": "tests/integration/local-first-agent-openshell-real.test.mjs",
+      "needsBrowser": false,
       "optionalEnv": ["OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE"],
       "expectedTests": [
         "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
@@ -105,6 +109,7 @@
     },
     {
       "path": "tests/integration/openshell-gateway-tool-policy-real.test.ts",
+      "needsBrowser": false,
       "expectedTests": [
         "OpenShell dedicated Agents enforce Gateway tool policy during normal work"
       ],
@@ -123,6 +128,7 @@
     },
     {
       "path": "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
+      "needsBrowser": false,
       "expectedTests": ["Managed OpenShell refuses operator scratch PVCs before Agent deployment"],
       "requiredEnv": [
         "CODEX_ACCESS_TOKEN",
@@ -139,6 +145,7 @@
     },
     {
       "path": "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
+      "needsBrowser": false,
       "expectedTests": [
         "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
         "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution"
@@ -146,6 +153,7 @@
     },
     {
       "path": "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
+      "needsBrowser": false,
       "expectedTests": [
         "bootstrap reconciles managed OpenShell Workspaces before any Agent, then runs Agents in both Namespaces"
       ],

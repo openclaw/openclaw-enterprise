@@ -1148,7 +1148,7 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
-    "occ-plugin:google@1.1.0": { enabled: true },
+    "occ-plugin:google@1.1.2": { enabled: true },
   });
 });
 
@@ -3493,7 +3493,7 @@ test("A fixed model Source Preset uses the draft path after selecting a Slack Pl
   const created = (await createdReply(fixture, reply, AgentResponse)).data;
   assert.deepEqual(created.harnessAuth, harnessAuth);
   assert.ok(isRecord(created.plugins));
-  const plugin = created.plugins["occ-plugin:slack@1.0.0"];
+  const plugin = created.plugins["occ-plugin:slack@1.0.1"];
   assert.ok(isRecord(plugin));
   assert.ok(isRecord(plugin.driverPolicy));
   assert.deepEqual(plugin.driverPolicy.credentials, { account: account.id });
