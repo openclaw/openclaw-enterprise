@@ -795,7 +795,7 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     "namespace-a",
     ["writable"],
     false,
-    true,
+    ["actions"],
   );
   assert.deepEqual(actionsScope.permissions, { ...writableScope.permissions, actions: "read" });
 
@@ -891,65 +891,17 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
   );
 });
 
-test("githubCheckStatusReadRequests and Source scope cover checks and statuses reads", () => {
-  const openShellChecks = githubCheckStatusReadRequests(
-    "Acme/Service",
-    { binary: "/**" },
-    { checks: true, statuses: false },
-  );
-  assert.deepEqual(
-    openShellChecks.map((r) => [r.binary, r.requestPolicy?.method, r.requestPolicy?.path]),
-    [
-      ["/**", "GET", "/repos/acme/service/commits/**"],
-      ["/**", "GET", "/repos/acme/service/check-runs/**"],
-      ["/**", "GET", "/repos/acme/service/check-suites/**"],
-    ],
-  );
-  // Both checks and statuses deduplicate /commits/**.
-  assert.deepEqual(
-    githubCheckStatusReadRequests(
-      "acme/service",
-      { binary: "/**" },
-      { checks: true, statuses: true },
-    ),
-    openShellChecks,
-  );
-  const boxStatuses = githubCheckStatusReadRequests(
+test("checks and statuses recognizer and renewal Source scope", () => {
+  // Admission and rendering on both Sandboxes are in the OpenShell staged proxy scenario table.
+  for (const request of githubCheckStatusReadRequests(
     "acme/service",
     { subject: "agent" },
-    { checks: false, statuses: true },
-  );
-  assert.deepEqual(boxStatuses, [
-    {
-      subject: "agent",
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: "/repos/acme/service/commits/**" },
-    },
-  ]);
-  assert.deepEqual(
-    githubCheckStatusReadRequests(
-      "acme/service",
-      { binary: "/**" },
-      { checks: false, statuses: false },
-    ),
-    [],
-  );
-
-  for (const request of [...openShellChecks, ...boxStatuses]) {
+    { checks: true, statuses: true },
+  )) {
     assert.equal(isGitHubCheckStatusReadRequest(request), true);
   }
   for (const method of ["POST", "PATCH", "DELETE", "PUT", "HEAD"] as const) {
     for (const resource of ["commits", "check-runs", "check-suites"] as const) {
-      assert.equal(
-        isGitHubCheckStatusReadRequest({
-          binary: "/**",
-          host: "api.github.com",
-          ports: [{ from: 443, to: 443 }],
-          requestPolicy: { type: "http", method, path: `/repos/acme/service/${resource}/**` },
-        }),
-        false,
-      );
       assert.equal(
         isGitHubCheckStatusReadRequest({
           subject: "agent",
@@ -1030,24 +982,62 @@ test("githubCheckStatusReadRequests and Source scope cover checks and statuses r
     metadata: "read",
   });
   assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, true, false)
-      .permissions,
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, ["checks"]).permissions,
     { checks: "read", contents: "read", metadata: "read" },
   );
   assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, false, true)
-      .permissions,
-    { contents: "read", metadata: "read", statuses: "read" },
-  );
-  assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, false, true, true)
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["app"], false, ["checks", "statuses"])
       .permissions,
     { checks: "read", contents: "read", metadata: "read", statuses: "read" },
   );
   assert.deepEqual(
-    admitGitHubAppSourceScope(enrollment, "namespace-a", ["none"], false, false, true, true)
+    admitGitHubAppSourceScope(enrollment, "namespace-a", ["none"], false, ["checks", "statuses"])
       .permissions,
     { contents: "read", metadata: "read" },
+  );
+
+  // Different live maps keep only reads common to all members. Actions stays out, as on main.
+  const ciReads = { metadata: "read", actions: "read", checks: "read", statuses: "read" };
+  const mixed = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github-backend",
+      providerInstanceId: "github-provider",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 600,
+      repositories: (["read", "write"] as const).map((contents, index) => ({
+        repositoryRef: contents,
+        repositoryId: String(34570 + index),
+        repository: `acme/${contents}`,
+        namespaces: [
+          {
+            namespaceId: "namespace-a",
+            profiles: ["github-repository"],
+            permissions: { ...ciReads, contents },
+            nativeGit: "v1",
+          },
+        ],
+      })),
+    },
+    undefined,
+    { live: true },
+  );
+  assert.deepEqual(
+    admitGitHubAppSourceScope(
+      {
+        registry: mixed,
+        repositoryNetworkPolicyCeiling: [
+          { repository: "acme/read", access: "read" as const },
+          { repository: "acme/write", access: "read" as const },
+        ],
+      },
+      "namespace-a",
+      ["read", "write"],
+      false,
+      ["actions", "checks", "statuses"],
+    ).permissions,
+    { checks: "read", contents: "read", metadata: "read", statuses: "read" },
   );
 });
 

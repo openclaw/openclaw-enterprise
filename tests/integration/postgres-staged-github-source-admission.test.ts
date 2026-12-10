@@ -262,6 +262,7 @@ function openShellGitCase(mode: "configured" | "live") {
         { metadata: "read", contents: "read", actions: "read" },
         { metadata: "read", contents: "read", checks: "read" },
         { metadata: "read", contents: "read", statuses: "read" },
+        { metadata: "read", contents: "read", checks: "read", statuses: "read" },
         {
           metadata: "read",
           contents: "write",
@@ -1905,6 +1906,30 @@ function openShellGitCase(mode: "configured" | "live") {
             "Issue creation requires Issues write on the exact repositories of the GitHub App Source",
         },
       );
+      Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
+      Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
+
+      // 4) The editor never shows checks or statuses, so gaining them must not make a saved
+      // review stale: options fetched before the approval includes them still save and deploy.
+      await approveInstallations();
+      const beforeCheckStatus = await offered();
+      github.installations[0]!.permissions.checks = "read";
+      github.installations[0]!.permissions.statuses = "read";
+      await approveInstallations();
+      const savedBefore = await create(beforeCheckStatus(["read", "read"]));
+      assert.equal(savedBefore.statusCode, 201, savedBefore.body);
+      const savedBeforeDeploy = await request(
+        "POST",
+        `${base}/agents/${savedBefore.json().data.id}/deploy`,
+        {},
+      );
+      assert.equal(savedBeforeDeploy.statusCode, 202, savedBeforeDeploy.body);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+        checks: "read",
+        statuses: "read",
+      });
       Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
       Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
       return;

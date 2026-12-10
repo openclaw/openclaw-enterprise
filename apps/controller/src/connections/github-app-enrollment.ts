@@ -16,6 +16,7 @@ import {
 import {
   matchesConfiguredGitHubRepository,
   resolveGitHubRepositorySourceScope,
+  type GitHubApiReadPermission,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 
@@ -144,9 +145,7 @@ export function admitGitHubAppSourceScope(
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
   deployment = false,
-  actionsDownloads = false,
-  checksReads = false,
-  statusesReads = false,
+  apiReads: readonly GitHubApiReadPermission[] = [],
 ): GitHubAppRepositorySelection {
   let approved: ReturnType<typeof resolveGitHubRepositorySourceScope>;
   try {
@@ -155,9 +154,7 @@ export function admitGitHubAppSourceScope(
       namespaceId,
       selection,
       deployment,
-      actionsDownloads,
-      checksReads,
-      statusesReads,
+      apiReads,
     );
   } catch {
     throw new TokenServiceSourceInputError(
@@ -218,9 +215,11 @@ function checkedGitHubScope(
       ((config.registry.repositoryReads === true && scope.permissions.issues !== "write") ||
         (scope.permissions.contents === "write" && scope.permissions.issues === "write")),
     // A saved Source without Actions, checks, or statuses keeps that narrower scope during renewal.
-    deployment && scope.permissions.actions === "read",
-    deployment && scope.permissions.checks === "read",
-    deployment && scope.permissions.statuses === "read",
+    deployment
+      ? (["actions", "checks", "statuses"] as const).filter(
+          (key) => scope.permissions[key] === "read",
+        )
+      : [],
   );
   if (
     approved.appId !== scope.appId ||
