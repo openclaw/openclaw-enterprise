@@ -15,7 +15,7 @@ Extend [Namespace plugin imports](20261105-dedicated-openclaw-plugin-import.md) 
 OCC checks access to the pinned release in the Agent's Namespace. When the release declares no bearer placeholder, the Driver can mark the server's slot with `publicAccess: true`. This tells the Console which choices to offer. Only the server can determine whether it accepts anonymous calls.
 
 - Omit the server to leave it disconnected.
-- Set `public: true` and list the allowed tool names to connect without credentials. The owner supplies the names directly. OCC need not contact the server to discover them.
+- Set `public: true` and list the allowed tool names to connect without credentials. When the owner selects **Load tools**, OCC calls `tools/list` on the published endpoint without credentials. The owner chooses which tools to enable. Listing tools grants no access.
 - Select a matching Credential Source and allowed tools for managed access. Failure to resolve a Source or deliver credentials must stop deployment. Never retry anonymously.
 
 Reject ambiguous selections, empty tool lists and unsupported per-tool approval overrides. Recheck the pinned server declaration during deployment. A failed public request must never trigger use of an account. The Agent's existing network policy still governs access.
