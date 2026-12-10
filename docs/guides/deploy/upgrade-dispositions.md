@@ -57,6 +57,27 @@ Agents deployed after the upgrade.
 | Native-admin pod-local edits and broker sessions       | Recreate or discard                                 | Pod-local changes and in-memory sessions disappear when the owning Pod restarts. Managed Configurations and PVC data persist.                                                                                                                                                                                                  | Move intended configuration into a managed resource before rollout. Worker maintenance replaces a broker session that the service recorded as disposed, which recreates the dedicated Codex Pod; inspect other lost sessions and retained cleanup obligations.                                                                                                                                                                                                                                                                                                                                               |
 | Long-lived local profile state                         | Preserve and reconcile manually                     | Compose files, bind mounts, kubeconfig, cluster name, image tags, private state files, and named volumes sit outside the release image.                                                                                                                                                                                        | Update every image consumer, retain PostgreSQL and k3d volumes, add new mounted files explicitly, and verify rendered Compose and Helm configuration before recreating only affected services. A custom retained topology needs its own procedure.                                                                                                                                                                                                                                                                                                                                                           |
 
+## Check a fresh Strands Box workspace
+
+Before scheduling downtime, rehearse the target controller with the exact
+Gateway and companion images you plan to keep. In an isolated installation,
+create a new Agent with [initial workspace files](../../reference/agents/workspace-files.md#initial-contents-at-creation).
+Put a distinctive line in `USER.md`. Confirm the first deployment succeeds,
+then reload the file and check the line. Restarting an existing Agent can
+skip the OpenClaw version and template checks when its workspace already
+has a matching setup marker.
+
+If setup fails, keep the working controller and image pair together.
+On [stock EKS](../integrations/build-strands-box-companion.md#plan-eks-maintenance),
+stop if either image needs replacing.
+
+For managed Agents with Git access, also check the
+[repository restart assessment](../../reference/repository-credentials/worker-replacement.md).
+Even with unchanged image digests, Kubernetes Compute can reject a saved
+revision if the controller changes the startup or workspace setup code.
+Plan to [retire affected revisions with the original API and Worker](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+and deploy new revisions from reviewed drafts.
+
 ## Compare Gateway schema versions
 
 Before scheduling downtime, [select matching image pairs](published-images.md#pull-a-matching-pair)

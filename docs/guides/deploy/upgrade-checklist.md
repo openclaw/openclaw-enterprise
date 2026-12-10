@@ -45,6 +45,7 @@ have no supported in-place upgrade command.
       runtime. The controller image supplies Pod specs such as those in
       `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts`.
       Existing Agents get changes when the controller renders their Pods again.
+- [ ] For stock Box, [check a fresh workspace](upgrade-dispositions.md#check-a-fresh-strands-box-workspace).
 - [ ] Upgrade the controller first if it supports the deployed runtime.
       Otherwise, follow the release-specific sequence.
 - [ ] [Check operator access](#check-operator-access) while the incumbent serves traffic.
