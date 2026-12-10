@@ -141,6 +141,13 @@ func TestGenerateBundleRejectsInvalidInputs(t *testing.T) {
 		}},
 		{"empty hostnames", "gateway", []Leaf{{Prefix: "gateway", Hostnames: nil}}},
 		{"empty hostname entry", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{""}}}},
+		{"whitespace hostname entry", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"   "}}}},
+		{"leading whitespace hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{" *.example.test"}}}},
+		{"trailing whitespace hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"example.test "}}}},
+		{"interior whitespace wildcard", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"*. example.test"}}}},
+		{"control character hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"example.test\n"}}}},
+		{"degenerate wildcard hostname", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"*."}}}},
+		{"degenerate wildcard with whitespace", "gateway", []Leaf{{Prefix: "gateway", Hostnames: []string{"*. "}}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,6 +155,27 @@ func TestGenerateBundleRejectsInvalidInputs(t *testing.T) {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestSerialIsPositiveRFC5280Range(t *testing.T) {
+	maxSerial := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
+	// All-zero entropy must still map to 1 (never 0) per RFC 5280 §4.1.2.2.
+	minSerial, err := serialFrom(bytes.NewReader(make([]byte, 32)))
+	if err != nil {
+		t.Fatalf("serialFrom(zeros): %v", err)
+	}
+	if minSerial.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("serialFrom(zeros) = %s, want 1", minSerial)
+	}
+	for range 16 {
+		n, err := serial()
+		if err != nil {
+			t.Fatalf("serial(): %v", err)
+		}
+		if n.Sign() <= 0 || n.Cmp(maxSerial) > 0 {
+			t.Fatalf("serial() = %s, want value in [1, 2^128-1]", n)
+		}
 	}
 }
 

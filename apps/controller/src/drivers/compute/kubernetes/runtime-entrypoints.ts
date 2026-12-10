@@ -10,7 +10,11 @@ import {
   unverifiableStateLockLine,
 } from "../embedded-gateway-owner.ts";
 import { OPENCLAW_CONFIG_ISSUE_HELPER } from "../openclaw-config-issues.ts";
-import { compactNodeChildArguments, nodeProgramArguments } from "../node-program.ts";
+import {
+  compactNodeChildArguments,
+  nodeProgramArguments,
+  withoutLineComments,
+} from "../node-program.ts";
 import {
   HARNESS_EGRESS_ENROLLMENT_HELPER,
   HARNESS_NATIVE_GIT_ENROLLMENT_HELPER,
@@ -6086,18 +6090,27 @@ export const LEGACY_COMPUTE_CODEX_ENTRYPOINTS = Object.freeze({
 
 let patEntrypoint: string | undefined;
 const explicitProxyLaunches = new Map<string, string>();
-let compactPatLaunch: string | undefined;
-let compactProviderLaunch: string | undefined;
-let compactProtectedLaunch: string | undefined;
+// The child programs vary only by fixed launch options. Reuse their compressed
+// arguments across both supervisor versions without caching any Agent data.
+const compactWorkspaceChildren = new Map<string, string[]>();
 
-function compactWorkspaceNodeLaunch(child: string): string {
-  return agentWithNodeEntrypoint(compactNodeChildArguments(child));
+function compactWorkspaceNodeLaunch(child: string, seedWorkspace = false): string {
+  // The staged OpenShell supervisor embeds the managed bootstrap twice. Only
+  // compact new launches further, since existing Sandboxes retain the old bytes.
+  const program = seedWorkspace ? withoutLineComments(child, true) : child;
+  let args = compactWorkspaceChildren.get(program);
+  if (!args) {
+    args = compactNodeChildArguments(program);
+    compactWorkspaceChildren.set(program, args);
+  }
+  return agentWithNodeEntrypoint(args, false, "combined", seedWorkspace);
 }
 
 export interface CodexLaunch {
   readonly providerOwned: boolean;
   readonly protected: boolean;
   readonly openShellProgram?: "pat" | "ordinary" | "account";
+  readonly seedWorkspace?: boolean;
   readonly withNode?: boolean;
   readonly workspaceSetup?: boolean;
   readonly nativeGit?: boolean;
@@ -6120,6 +6133,7 @@ export function codexLaunchEntrypoint(
     providerOwned,
     protected: protectedLaunch,
     openShellProgram,
+    seedWorkspace,
     withNode,
     workspaceSetup,
     strandsBox,
@@ -6129,6 +6143,8 @@ export function codexLaunchEntrypoint(
   }: CodexLaunch = { providerOwned: false, protected: false },
 ): string {
   const directShell = Boolean(directCredentialShellEnv);
+  // Initial files already passed the native initializer before this supervisor starts.
+  const seed = Boolean(seedWorkspace && !workspaceSetup);
   if (nativeGit) {
     if (!providerOwned || !protectedLaunch || openShellProgram !== "ordinary") {
       throw new Error("A repository network policy requires a protected OpenShell Codex launch.");
@@ -6139,7 +6155,7 @@ export function codexLaunchEntrypoint(
       nativeGit,
       directCredentialShellEnv: directShell,
     });
-    return withNode ? compactWorkspaceNodeLaunch(child) : child;
+    return withNode ? compactWorkspaceNodeLaunch(child, seed) : child;
   }
   if (!providerOwned) {
     if (protectedLaunch) {
@@ -6168,18 +6184,13 @@ export function codexLaunchEntrypoint(
     return program;
   }
   if (!protectedLaunch && openShellProgram === "pat") {
-    if (directShell) {
+    if (directShell || withNode) {
       const child = agentRuntimeEntrypoint({
         withNode: Boolean(withNode),
         patRecovery: true,
-        directCredentialShellEnv: true,
+        directCredentialShellEnv: directShell,
       });
-      return withNode ? compactWorkspaceNodeLaunch(child) : child;
-    }
-    if (withNode) {
-      return (compactPatLaunch ??= compactWorkspaceNodeLaunch(
-        agentRuntimeEntrypoint({ withNode: true, patRecovery: true }),
-      ));
+      return withNode ? compactWorkspaceNodeLaunch(child, seed) : child;
     }
     return (patEntrypoint ??= agentRuntimeEntrypoint({ patRecovery: true }));
   }
@@ -6193,7 +6204,7 @@ export function codexLaunchEntrypoint(
     if (!withNode) {
       return child;
     }
-    return compactWorkspaceNodeLaunch(child);
+    return compactWorkspaceNodeLaunch(child, seed);
   }
   if (!withNode) {
     if (strandsBox && !protectedLaunch) {
@@ -6207,20 +6218,15 @@ export function codexLaunchEntrypoint(
     }
     return protectedLaunch ? PROTECTED_CODEX_RUNTIME_ENTRYPOINT : AGENT_RUNTIME_ENTRYPOINT;
   }
-  if (workspaceSetup && openShellProgram !== undefined) {
-    if (directShell) {
-      return compactWorkspaceNodeLaunch(
-        agentRuntimeEntrypoint({
-          withNode: true,
-          protected: protectedLaunch,
-          directCredentialShellEnv: true,
-        }),
-      );
-    }
-    if (protectedLaunch) {
-      return (compactProtectedLaunch ??= compactWorkspaceNodeLaunch(protectedProviderCodexChild));
-    }
-    return (compactProviderLaunch ??= compactWorkspaceNodeLaunch(providerCodexChild));
+  if ((workspaceSetup || seed) && openShellProgram !== undefined) {
+    return compactWorkspaceNodeLaunch(
+      agentRuntimeEntrypoint({
+        withNode: true,
+        protected: protectedLaunch,
+        directCredentialShellEnv: directShell,
+      }),
+      seed,
+    );
   }
   if (strandsBox) {
     const args = protectedLaunch ? protectedProviderCodexArguments : providerCodexArguments;

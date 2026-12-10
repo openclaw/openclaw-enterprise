@@ -262,6 +262,20 @@ function matchesDispatcher(user: unknown, actorId: number, actor: string) {
   return typeof login === "string" && login.toLowerCase() === actor.toLowerCase();
 }
 
+function transportFailure(error: unknown) {
+  // Fetch wraps network failures in TypeError. Never copy a cause or its message into a step name.
+  switch (error instanceof TypeError && optionalField(error.cause, "code")) {
+    case "ECONNRESET":
+      return "transport-connection-reset";
+    case "UND_ERR_CONNECT_TIMEOUT":
+      return "transport-connect-timeout";
+    case "CERT_HAS_EXPIRED":
+      return "transport-certificate-expired";
+    default:
+      return "transport";
+  }
+}
+
 async function fetchGithubJson(
   { repository, token, path }: GithubRequest,
   progress: Progress,
@@ -275,7 +289,10 @@ async function fetchGithubJson(
     "User-Agent": "openclaw-enterprise-full-integration",
   };
   let retried = false;
-  function recordFailure(reason: "transport" | "body" | `http-${number | "other"}`) {
+  function recordFailure(
+    reason: "transport" | "body" | `http-${number | "other"}`,
+    error?: unknown,
+  ) {
     // Several reads share one admission stage. Only fixed labels can enter the public step name.
     let resource = "";
     if (path.startsWith("/actions/artifacts?")) {
@@ -283,11 +300,12 @@ async function fetchGithubJson(
     } else if (path.startsWith("/actions/runs/")) {
       resource = path.includes("/jobs?") ? "jobs-" : "attempt-";
     }
-    progress.readFailure = resource + (retried ? "retry-" : "") + reason;
+    const detail = reason === "transport" ? transportFailure(error) : reason;
+    progress.readFailure = resource + (retried ? "retry-" : "") + detail;
   }
 
   let response = await fetch(url, { headers }).catch((error: unknown) => {
-    recordFailure("transport");
+    recordFailure("transport", error);
     throw error;
   });
   // Spend the retry on at most one GET across all reads in this preflight.
@@ -302,10 +320,12 @@ async function fetchGithubJson(
     // A broken or stalled error body must not delay the replacement GET.
     void response.body?.cancel().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 250));
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => {
-      recordFailure("transport");
-      throw new Error("GitHub API retry failed.");
-    });
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(
+      (error: unknown) => {
+        recordFailure("transport", error);
+        throw new Error("GitHub API retry failed.");
+      },
+    );
   }
   if (!response.ok) {
     const status = [401, 403, 404, 429, 500, 502, 503, 504].includes(response.status)

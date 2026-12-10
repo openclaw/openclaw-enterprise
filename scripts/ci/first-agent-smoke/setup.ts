@@ -497,6 +497,7 @@ async function ensureLocalRuntimeAuditSecrets(
   const directory = await mkdtemp(join(tmpdir(), "occ-runtime-audit-tls-"));
   const opensslOptions: RunOptions = {
     timeout: minute,
+    ...(options?.env ? { env: options.env } : {}),
     ...(options?.signal ? { signal: options.signal } : {}),
   };
   try {
