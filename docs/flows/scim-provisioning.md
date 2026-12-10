@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-10 11:11"
-last_updated_session: "authoring-run/d595c9e1-7943-43e4-8261-9248eef17e52"
+updated: "2026-12-10 19:02"
+last_updated_session: "authoring-run/206770e4-b662-47a1-8688-cf06a0ef3442"
 ---
 
 # SCIM provisioning flow
@@ -165,8 +165,10 @@ the audit event lists only the Groups the account joined.
 
 On Group deletion, `PostgresScimGroups.change` removes the directory
 memberships while the native group ID is still available.
-`migrations/0135_scim_directory.sql:apply_scim_group_membership_delta`
-removes the corresponding native memberships. The same transaction retires
+`migrations/0141_scim_membership_removal.sql:apply_scim_group_membership_delta`
+resolves the native group and principal IDs together before deleting the
+matching memberships. This avoids scanning the entire native group for
+each member after an empty sync. The same transaction retires
 the directory Group, detaches the native group and records the audit event.
 The native group and its role bindings remain. Existing sessions use the
 updated policy on their next request.
@@ -199,6 +201,7 @@ updated policy on their next request.
 
 ## Changelog
 
+- 2026-12-10 19:02: Trace native membership removal for large Groups. (authoring-run/206770e4-b662-47a1-8688-cf06a0ef3442 - e2d7f633bb820a491e1ec7db604842f96ea81e81)
 - 2026-12-10 11:11: Trace direct User references and membership removal on Group deletion. (authoring-run/d595c9e1-7943-43e4-8261-9248eef17e52 - 70ec881ad3e9d74c6852df2003ee071a9fc0f098)
 - 2026-12-09 00:40: Describe how first sync coordinates local grants and how account creation records them. (authoring-run/96ab06a8-bafa-4d1d-82fc-3a8b75a268a6 - fa45c7a5cf70cb734d9f9eaaa982ec3ded76fe50)
 - 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)

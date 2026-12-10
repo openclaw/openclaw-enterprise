@@ -1926,6 +1926,7 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3895,6 +3896,7 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preScimMembershipRemoval"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6812,6 +6814,7 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6995,6 +6998,7 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preScimMembershipRemoval"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7737,11 +7741,12 @@ test(
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
       [137, "preOptionalGoogleTemplate"],
+      [138, "preScimMembershipRemoval"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
         if (history === "preOptionalGoogleTemplate") {
-          // This suffix has no DDL. Exhaust the ledger sequence to fail its receipt insert.
+          // The first pending migration has no DDL. Exhaust the ledger sequence to fail its receipt insert.
           const templates = async () =>
             (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
           const existing = await templates();
@@ -7935,6 +7940,9 @@ test(
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
           ) THEN RETURN; END IF;`;
+        } else if (history === "preScimMembershipRemoval") {
+          // A failed replacement must restore the previous membership trigger function.
+          rollbackEvent = "ddl_command_end";
         } else if (history === "preScimGroupOwnership") {
           // Abort the last guard so a failed upgrade cannot leave only one side protected.
           rollbackEvent = "ddl_command_end";
