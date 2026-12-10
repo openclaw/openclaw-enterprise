@@ -7,7 +7,7 @@ import type {
 import { createRuntimeLogCursorCodec, type OpenClawController } from "@openclaw-enterprise/occ";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
-import { relayAgentChat } from "./agent-chat.ts";
+import { relayAgentChat, type ChatRelayInterruption } from "./agent-chat.ts";
 import { dependencyUnavailable, failure } from "./errors.ts";
 import {
   isRuntimeLogDownload,
@@ -35,6 +35,10 @@ export interface RuntimeHandlersDeps {
     track(work: (abort: AbortController) => Promise<void>): Promise<void>;
   };
   readonly markChatCheckUnavailable: (request: FastifyRequest) => void;
+  readonly onChatInterrupted?: (
+    request: FastifyRequest,
+    interruption: ChatRelayInterruption,
+  ) => void;
   readonly logRequestAuditFailure: (
     request: FastifyRequest,
     operation: { readonly operationId: string },
@@ -107,6 +111,7 @@ export function createRuntimeHandlers(deps: RuntimeHandlersDeps) {
         permissionCheckUnavailable: () => deps.markChatCheckUnavailable(request),
         auditFailure: (error) =>
           deps.logRequestAuditFailure(request, operation, operation.action, error),
+        onInterrupted: (interruption) => deps.onChatInterrupted?.(request, interruption),
         reauthenticate: async () => {
           await deps.admit(request, operation);
           await deps.resolveIdentity(request, operation);

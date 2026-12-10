@@ -70,10 +70,14 @@ removes the original store. Register again only after the reservation clears.
 ## Create a template
 
 Open **Credentials → Connection templates → Create connection template**.
-**Template availability** starts with the current readable Namespace. If there
-is none, choose availability. Choose **Installation-wide** to share across
-Namespaces. The authentication method (**Static Template** or **OAuth**) and
-availability are fixed after creation.
+The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
+The Console offers plugin examples only when you open the editor from
+[plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
+
+Review the settings before saving. **Template availability** starts with
+the current readable Namespace. If there is none, choose availability.
+Choose **Installation-wide** to share across Namespaces. The authentication
+method (**Static Template** or **OAuth**) and availability are fixed after creation.
 
 Select **Static Template** for a credential an operator supplies and replaces.
 Enter the **Template name** and add each allowed **Method**, **Host**, **Port**
@@ -81,14 +85,16 @@ and **Path** under **API destinations**. A terminal `/**` includes the path
 subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
-Each Installation starts with a **Google OAuth** starter and no registered Client.
-OCC does not contact Google during setup. Choose **Edit Google OAuth**, review the
-provider settings and expand **API destinations**. For example, Calendar and
-Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
-`/drive/**`. Save the full settings before connecting an account. Google
-connections request offline access for refresh after consent.
+New Installations start without a Google Template. To create one, use the
+[Google Workspace example](../guides/console/secrets.md#register-a-google-oauth-client).
+Existing Templates and connections keep their settings.
 
-In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Leaving all methods unchecked on a row allows every method the plugin declares for that destination, including writes. Attaching a credential without a plugin requires explicit methods on every row. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
+For manual OAuth, select methods under **API destinations**. Leaving a row
+unchecked allows every method the plugin declares for that path, including
+writes. Direct attachment requires methods on every row. The catalog shows
+the selected methods, **Plugin-only** when all rows omit methods, or
+**Not direct** when only some rows specify methods. For `github.com` or
+`api.github.com`, the editor recommends GitHub App Repository Access.
 
 For manual OAuth, **Scope selection** controls each new connection.
 
@@ -125,13 +131,15 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   explicit method list; Templates without `methods` remain Plugin-only.
   Only manual settings accept `useSharedCallback`. It defaults to `false`.
   Check [the provider requirements](#register-the-callback) before enabling it.
-- With `mode: mcp_discovery`, preview metadata with
-  `POST /connection-templates/discover`. Send the MCP server URL. When the
-  resource advertises several issuers, select one and repeat discovery. Review
-  the protected resource, capabilities and scopes. Save the server URL,
-  selected issuer and allowed scopes. OCC repeats discovery, verifies the
-  issuer's endpoints and records the issuer, resource and exact server URL.
-  Register the Client separately even if discovery reports a registration endpoint.
+- With `mode: mcp_discovery`, send the server URL to `POST /connection-templates/discover`.
+  For multiple issuers, select one and repeat discovery. Review the resource,
+  capabilities and scopes. Discovery treats `https://id.example.org` and
+  `https://id.example.org/` alike. Tenant paths must match exactly.
+  The issuer and MCP server URL cannot contain a query. OCC preserves queries
+  on the OAuth resource identifier and provider endpoints.
+  Save the server URL, returned `issuer` and allowed scopes. OCC repeats
+  discovery and checks the exact issuer and endpoints. Register the Client
+  separately even if discovery returns a registration endpoint.
 
 OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
 route, OCC adds an explicit HEAD denial and checks the effective policy. You can
@@ -168,9 +176,8 @@ each URL the Client uses. If the provider allows only one, use separate Clients.
 If the URL is missing, check the Template catalog.
 
 - **Setup required** means the current version needs provider settings
-  (`current.configured: false`). Review and save the full settings. This
-  applies to starters and Templates that predate callback configuration. A
-  rename alone leaves setup incomplete.
+  (`current.configured: false`). Review and save the full settings. A rename
+  alone leaves setup incomplete.
 - **Public origin required** means `current.configured` is true. Ask the
   Installation operator to set the [public origin](settings/production.md#required-production-controller-environment)
   (`OCC_AUTH_BASE_URL` in production), then reopen the Template.

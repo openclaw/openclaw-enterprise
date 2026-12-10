@@ -422,13 +422,16 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
   const templates = connect.getByRole("combobox", { name: "Connection template for probe" });
   await templates.waitFor();
   assert.deepEqual(
-    await templates
-      .locator("option")
-      .evaluateAll((options: HTMLOptionElement[]) =>
-        options.map((option) => option.value).filter(Boolean),
-      ),
+    await templates.locator('optgroup[label="Existing templates"] option').allTextContents(),
     ["reports"],
   );
+  await templates.selectOption({ label: "Discover from MCP" });
+  const editor = page.getByRole("dialog", { name: "Create connection template" });
+  assert.equal(
+    await editor.getByLabel("MCP server URL").inputValue(),
+    "https://reports.example.com/mcp",
+  );
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   await connect.getByRole("button", { name: "Cancel", exact: true }).click();
   await account.selectOption(sourceId);
   // Simulate only the provider's tool list. The controller still owns publication,
@@ -6257,7 +6260,9 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
   const picker = connect.getByRole("combobox", { name: /Connection template/ });
   async function availableTemplates() {
     await picker.waitFor();
-    return (await picker.locator('option:not([value=""])').allTextContents()).sort();
+    return (
+      await picker.locator('optgroup[label="Existing templates"] option').allTextContents()
+    ).sort();
   }
   assert.deepEqual(await availableTemplates(), ["Personal", "Tenant inbox"]);
   await picker.selectOption({ label: "Tenant inbox" });
@@ -6285,4 +6290,20 @@ test("Microsoft Graph offers tenant-specific Templates that permit a Graph reque
   await connect.getByText(/Refresh the templates and try again/).waitFor();
   await connect.getByRole("button", { name: "Refresh templates" }).click();
   assert.deepEqual(await availableTemplates(), ["Personal"]);
+
+  // Creating a second account setup must preserve the unsaved plugin selection.
+  const editor = page.getByRole("dialog", { name: "Create connection template" });
+  await picker.selectOption({ label: "Create manually" });
+  assert.equal(await editor.getByLabel("Issuer URL", { exact: true }).inputValue(), "");
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await picker.selectOption({ label: "Microsoft Graph — Work or school" });
+  assert.equal(
+    await editor.getByLabel("Issuer URL", { exact: true }).inputValue(),
+    settings("organizations").issuer,
+  );
+  await editor.getByLabel("Template name").fill("Office mail");
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  await connect.getByText(/No eligible OAuth client.*Office mail/).waitFor();
+  assert.equal(await picker.locator("option:checked").textContent(), "Office mail");
+  assert.deepEqual(await availableTemplates(), ["Office mail", "Personal"]);
 });

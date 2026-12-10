@@ -289,6 +289,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 136 && completedCount > 136) {
     return "preGitHubWriteSubtrees";
   }
+  if (count === 137 && completedCount > 137) {
+    return "preOptionalGoogleTemplate";
+  }
   if (count === completedCount) {
     return "completed";
   }

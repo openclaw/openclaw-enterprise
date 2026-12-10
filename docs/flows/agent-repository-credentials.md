@@ -121,6 +121,9 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
+It reports `githubSelection.issueCreation` from the permissions in the review
+hash. The Console includes `apiLimits.pull_requests: write` when an admin
+selects Write and the App permits it. Unedited grants keep their saved limits.
 New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
 The Console and OCC require matching token permissions.
 If preflight finds a changed assignment, the Console offers **Reload draft**.
@@ -408,10 +411,5 @@ and Pod generation without printing credentials.
 ## Changelog
 
 - 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
-- 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)
-
-- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
-
-- 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
 
 [Earlier changes](agent-repository-credentials/history.md)
