@@ -38,8 +38,13 @@ import {
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import {
   KubernetesComputeDriver,
+  type KubernetesComputeDriverOptions,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  decodeReplacementRuntime,
+  encodeReplacementRuntime,
+} from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import {
   OpenShellCredentialDeliveryRefusedError,
@@ -3212,7 +3217,10 @@ test("staged OpenShell Proxy removes the last target binding and its delivery co
   assert.equal(f.state.updates.length, 0);
 });
 
-test("Kubernetes Stop detaches native Git and model Providers from a retained managed Sandbox", async (t) => {
+async function kubernetesRepositoryFixture(
+  t: TestContext,
+  images?: KubernetesComputeDriverOptions["images"],
+) {
   const kubernetesNamespace = kubernetesNamespaceName(namespace.id);
   const f = await fixture(t, kubernetesNamespace);
   const sandboxOptions = openShellWorkspaceHarnessConfiguration();
@@ -3240,6 +3248,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   );
   const compute = new KubernetesComputeDriver(
     routedOptions({
+      ...(images && { images }),
       runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
       servicePrincipalCredentials: { mode: "disabled" },
     }),
@@ -3330,6 +3339,59 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     },
   };
   assert.ok(isNativeStagedRepositoryRevision(revision));
+  return { kubernetesNamespace, f, sandbox, proxy, compute, git, baseline, revision };
+}
+
+test("Kubernetes validates retained v1 and fresh v2 OpenShell repository snapshots before activation", async (t) => {
+  const { compute, revision } = await kubernetesRepositoryFixture(t, {
+    gateway: "example.test/gateway@sha256:" + "1".repeat(64),
+    agent: "example.test/agent@sha256:" + "2".repeat(64),
+    requireImmutableDigest: true,
+  });
+  const managed = { ...revision, gatewayManagedMode: true };
+  const admission = compute.admitRevision(managed);
+  assert.ok(admission);
+  assert.match(admission, /openshell-codex-launch:v2:/);
+  const admitted = { ...managed.compute, admission };
+  const runtimeInputs = compute.snapshotRuntimeInputs({ ...managed, compute: admitted });
+  assert.ok(runtimeInputs);
+  const fresh = { ...managed, compute: { ...admitted, runtimeInputs } };
+
+  // c368099a admitted this same fixture with the v1 launch marker and compatibility digest.
+  const runtime = decodeReplacementRuntime(runtimeInputs);
+  assert.ok(runtime);
+  const retained = {
+    ...managed,
+    compute: {
+      ...admitted,
+      admission: admission.replace("openshell-codex-launch:v2:", "openshell-codex-launch:v1:"),
+      runtimeInputs: encodeReplacementRuntime({
+        ...runtime,
+        compatibility: "c00a89c3f1ae0b66a32a901800e75626654066ffd20fbe0178d8185e82a3076d",
+      }),
+    },
+  };
+
+  // Omit the activation callback to stop after validation, before any Kubernetes work.
+  const activationRequired = /The staged credential revision cannot be activated/;
+  await assert.rejects(compute.prepareRevision(fresh), activationRequired);
+  await assert.rejects(compute.prepareRevision(retained), activationRequired);
+
+  // A retry must still verify its own snapshot. New admissions must always select v2.
+  await assert.rejects(
+    compute.prepareRevision({ ...retained, compute: { ...retained.compute, runtimeInputs } }),
+    /admitted repository runtime images or policy no longer match/,
+  );
+  assert.equal(compute.admitRevision(retained), admission);
+  assert.throws(
+    () => compute.snapshotRuntimeInputs(retained),
+    /requires an admitted staged Repository runtime/,
+  );
+});
+
+test("Kubernetes Stop detaches native Git and model Providers from a retained managed Sandbox", async (t) => {
+  const { kubernetesNamespace, f, sandbox, proxy, compute, git, baseline, revision } =
+    await kubernetesRepositoryFixture(t);
   Object.assign(revision.compute, { admission: compute.admitRevision(revision) });
   const context = { ...f.context, revision };
   const target = f.sandbox;
