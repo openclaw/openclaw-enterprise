@@ -22,18 +22,23 @@ import {
 import {
   githubRepositoryGitRequests,
   githubIssueCreationRequest,
+  githubIssueNumberedWriteRequests,
   githubPullRequestCreationRequest,
+  githubPullRequestNumberedWriteRequests,
   githubRepositoryReadRequests,
   githubActionsReadRequests,
   githubCheckStatusReadRequests,
   isGitHubActionsReadRequest,
   isGitHubCheckStatusReadRequest,
   isGitHubIssueCreationRequest,
+  isGitHubIssueNumberedWriteRequest,
+  isGitHubPullRequestNumberedWriteRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialMethodLimits,
+  openShellEndpointPath,
   requestPaths,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
@@ -113,22 +118,38 @@ export function narrowOpenShellRepositoryRoutes(
       return [];
     }
     // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
-    const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
-    const allowed = admitted.find((saved) =>
-      isDeepStrictEqual(currentRepositoryRequest(saved), request),
+    const create = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
+    const allowedCreate = admitted.find((saved) =>
+      isDeepStrictEqual(currentRepositoryRequest(saved), create),
     );
-    return allowed ? [allowed] : [];
+    const numbered = githubPullRequestNumberedWriteRequests(repository, {
+      binary: ANY_EXECUTABLE,
+    });
+    const hasNumbered = numbered.some((request) =>
+      admitted.some(
+        (allowed) =>
+          isGitHubPullRequestNumberedWriteRequest(allowed) && isDeepStrictEqual(request, allowed),
+      ),
+    );
+    return [...(allowedCreate ? [allowedCreate] : []), ...(hasNumbered ? numbered : [])];
   });
   const git = openShellRepositoryCredentialRequests(grants);
+  const issuesEligible = grants.every(
+    ({ access, apiLimits }) =>
+      limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
+  );
+  const hasIssueCreate = admitted.some(isGitHubIssueCreationRequest);
+  const hasIssueNumbered = admitted.some(isGitHubIssueNumberedWriteRequest);
   const issues =
-    admitted.some(isGitHubIssueCreationRequest) &&
-    grants.every(
-      ({ access, apiLimits }) =>
-        limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
-    )
-      ? grants.map(({ repository }) =>
-          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
-        )
+    issuesEligible && (hasIssueCreate || hasIssueNumbered)
+      ? grants.flatMap(({ repository }) => [
+          ...(hasIssueCreate
+            ? [githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE })]
+            : []),
+          ...(hasIssueNumbered
+            ? githubIssueNumberedWriteRequests(repository, { binary: ANY_EXECUTABLE })
+            : []),
+        ])
       : [];
   const reads: DeploymentRequestMatch[] = [];
   if (admitted.some(isGitHubRepositoryReadRequest)) {
@@ -213,10 +234,15 @@ export function narrowOpenShellRepositoryRoutes(
         route.host === host &&
         route.port === 443 &&
         route.endpointPath === route.path &&
-        pathCovered(route.path, requestPolicy.path),
+        (openShellEndpointPath(requestPolicy.path) === route.path ||
+          pathCovered(route.path, requestPolicy.path)),
     );
     if (
-      expectedApi.some(({ requestPolicy }) => requestPolicy?.path === route.path) &&
+      expectedApi.some(
+        ({ requestPolicy }) =>
+          requestPolicy?.type === "http" &&
+          openShellEndpointPath(requestPolicy.path) === route.path,
+      ) &&
       isDeepStrictEqual(
         route.rules,
         expectedApi.flatMap(({ requestPolicy }) =>

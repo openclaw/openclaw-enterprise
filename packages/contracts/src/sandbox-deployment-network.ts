@@ -1,5 +1,5 @@
 import { hostPatternsMayOverlap } from "./host-pattern.ts";
-import { intersectPorts, pathCovered } from "./deployment-request-match.ts";
+import { intersectPorts, requestPathsOverlap } from "./deployment-request-match.ts";
 import { validRequestPath } from "./request-path.ts";
 import type { CredentialInjectionPolicy } from "./credential-deployment.ts";
 import { isIP } from "node:net";
@@ -99,8 +99,7 @@ export function deploymentNetworkDisjointFromCredentials(
         credentialPath === undefined ||
         !validRequestPath(requestPath, true) ||
         !validRequestPath(credentialPath, true) ||
-        pathCovered(requestPath, credentialPath) ||
-        pathCovered(credentialPath, requestPath)
+        requestPathsOverlap(requestPath, credentialPath)
       ) {
         return false;
       }

@@ -819,7 +819,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const work = await state.read((view) => view.operations.findWork(key));
         return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
       });
-    const request = (host: string, method: "GET" | "POST", path: string) => ({
+    const request = (host: string, method: "GET" | "POST" | "PATCH" | "DELETE", path: string) => ({
       subject: "agent",
       host,
       ports: [{ from: 443, to: 443 }],
@@ -1418,10 +1418,53 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
       ...(!reader ? [request("github.com", "POST", `${gitPath}/git-receive-pack`)] : []),
       ...(api && !reader
-        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)]
+        ? [
+            request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`),
+            request("api.github.com", "PATCH", `/repos/${fixtureRepository}/pulls/{number}`),
+            request(
+              "api.github.com",
+              "POST",
+              `/repos/${fixtureRepository}/pulls/{number}/requested_reviewers`,
+            ),
+            request(
+              "api.github.com",
+              "DELETE",
+              `/repos/${fixtureRepository}/pulls/{number}/requested_reviewers`,
+            ),
+            request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls/{number}/reviews`),
+            request(
+              "api.github.com",
+              "POST",
+              `/repos/${fixtureRepository}/pulls/{number}/comments`,
+            ),
+          ]
         : []),
       ...(api && !reader && scenario.kind === "discovery"
-        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`)]
+        ? [
+            request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`),
+            request(
+              "api.github.com",
+              "POST",
+              `/repos/${fixtureRepository}/issues/{number}/comments`,
+            ),
+            request("api.github.com", "PATCH", `/repos/${fixtureRepository}/issues/{number}`),
+            request("api.github.com", "POST", `/repos/${fixtureRepository}/issues/{number}/labels`),
+            request(
+              "api.github.com",
+              "DELETE",
+              `/repos/${fixtureRepository}/issues/{number}/labels`,
+            ),
+            request(
+              "api.github.com",
+              "POST",
+              `/repos/${fixtureRepository}/issues/{number}/assignees`,
+            ),
+            request(
+              "api.github.com",
+              "DELETE",
+              `/repos/${fixtureRepository}/issues/{number}/assignees`,
+            ),
+          ]
         : []),
       ...(api && scenario.kind === "discovery" && !checksReader
         ? [

@@ -404,6 +404,8 @@ import {
 import {
   githubPullRequestCreationRequest,
   isGitHubIssueCreationRequest,
+  isGitHubIssueNumberedWriteRequest,
+  isGitHubPullRequestNumberedWriteRequest,
   isGitHubActionsReadRequest,
   isGitHubCheckStatusReadRequest,
   isGitHubRepositoryReadRequest,
@@ -15329,6 +15331,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           injection?.allowedRequests.some(
             (rule) =>
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
+              isGitHubIssueNumberedWriteRequest(injectionRequestMatch(rule)) ||
+              isGitHubPullRequestNumberedWriteRequest(injectionRequestMatch(rule)) ||
               isGitHubCheckStatusReadRequest(injectionRequestMatch(rule)) ||
               isGitHubActionsReadRequest(injectionRequestMatch(rule)) ||
               isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),

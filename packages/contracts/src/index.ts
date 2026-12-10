@@ -2123,8 +2123,17 @@ export type {
   DeploymentPolicyValidationContext,
   NetworkPolicyCapabilities,
 } from "./deployment-policy.ts";
-export { pathCovered } from "./deployment-request-match.ts";
-export { validRequestPath } from "./request-path.ts";
+export {
+  pathCovered,
+  requestPathsOverlap,
+  requestPolicyCovered,
+} from "./deployment-request-match.ts";
+export {
+  parseNumberPathTemplate,
+  POSITIVE_DECIMAL_SEGMENT,
+  validRequestPath,
+  type NumberPathTemplate,
+} from "./request-path.ts";
 
 export { bindingUsesHeader, isNativeStagedRepositoryRevision } from "./credential-deployment.ts";
 export type {

@@ -5,8 +5,10 @@ import {
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   isStandardHttpMethod,
+  parseNumberPathTemplate,
   validateInjectionRules,
   pathCovered,
+  requestPathsOverlap,
   validRequestPath,
   type DeploymentCredentialBinding,
   type DeploymentPolicy,
@@ -108,13 +110,18 @@ export function credentialPolicyFailure(): never {
   );
 }
 
-/** Only exact and terminal subtree selectors can establish that Source routes are disjoint. */
+/** Keep {number} templates on their family subtree endpoint, disjoint from parent metadata. */
+export function openShellEndpointPath(path: string): string {
+  const parsed = parseNumberPathTemplate(path);
+  return parsed ? `${parsed.before}/**` : path;
+}
+
+/** Only exact, terminal subtree, and {number} selectors can establish that Source routes are disjoint. */
 export function openShellCredentialPathsOverlap(left: string, right: string): boolean {
   return (
     !validRequestPath(left, true) ||
     !validRequestPath(right, true) ||
-    pathCovered(right, left) ||
-    pathCovered(left, right)
+    requestPathsOverlap(openShellEndpointPath(left), openShellEndpointPath(right))
   );
 }
 
@@ -155,6 +162,7 @@ function inheritSubtreeRules(
     readonly provider?: string;
     readonly rules: { allow: { method: string; path: string } }[];
   }[],
+  ruleSources?: WeakMap<{ allow: { method: string; path: string } }, string>,
 ): void {
   for (const route of routes) {
     for (const ancestor of routes) {
@@ -167,6 +175,10 @@ function inheritSubtreeRules(
         pathCovered(route.path, ancestor.path)
       ) {
         for (const rule of ancestor.rules) {
+          const sourcePath = ruleSources?.get(rule);
+          if (sourcePath !== undefined && !pathCovered(route.path, sourcePath)) {
+            continue;
+          }
           if (
             !route.rules.some(
               ({ allow }) => allow.method === rule.allow.method && allow.path === rule.allow.path,
@@ -181,6 +193,13 @@ function inheritSubtreeRules(
 }
 
 export function requestPaths(path: string): readonly string[] {
+  const parsed = parseNumberPathTemplate(path);
+  if (parsed) {
+    return Array.from(
+      { length: 19 },
+      (_, index) => `${parsed.before}/[1-9]${"[0-9]".repeat(index)}${parsed.after}`,
+    );
+  }
   if (path === "/**") {
     return [path];
   }
@@ -330,6 +349,7 @@ export function compileOpenShellCredentialPolicy(
   }
   const environments = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
+  const restRuleSources = new WeakMap<RestRule, string>();
   for (const network of policy.networkAccessPolicy.allowed) {
     requireExecutable(network);
     if (network.requestPolicy !== undefined) {
@@ -442,6 +462,7 @@ export function compileOpenShellCredentialPolicy(
       ) {
         credentialPolicyFailure();
       }
+      const endpointPath = protocol === "rest" ? openShellEndpointPath(path) : path;
       for (const route of routes.values()) {
         if (
           hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&
@@ -454,7 +475,7 @@ export function compileOpenShellCredentialPolicy(
             route.binding.bindingRef === binding.bindingRef &&
             route.protocol === protocol
           ) &&
-          openShellCredentialPathsOverlap(route.path, path)
+          openShellCredentialPathsOverlap(route.path, endpointPath)
         ) {
           // OpenShell's Source resolver distinguishes endpoint paths, but not HTTP methods or executables.
           credentialPolicyFailure();
@@ -465,7 +486,7 @@ export function compileOpenShellCredentialPolicy(
         request.binary,
         request.host.toLowerCase(),
         port,
-        path,
+        endpointPath,
         protocol,
       ]);
       let route = routes.get(key);
@@ -476,7 +497,7 @@ export function compileOpenShellCredentialPolicy(
           binary: request.binary,
           host: request.host,
           port,
-          path,
+          path: endpointPath,
         };
         route =
           protocol === "rest"
@@ -494,7 +515,9 @@ export function compileOpenShellCredentialPolicy(
           if (
             !route.rules.some(({ allow }) => allow.method === method && allow.path === allowedPath)
           ) {
-            route.rules.push({ allow: { method, path: allowedPath } });
+            const restRule: RestRule = { allow: { method, path: allowedPath } };
+            restRuleSources.set(restRule, path);
+            route.rules.push(restRule);
           }
         }
       } else if (checked.protocol === "mcp") {
@@ -516,6 +539,7 @@ export function compileOpenShellCredentialPolicy(
       (route): route is Extract<MutableCredentialRoute, { protocol: "rest" }> =>
         route.protocol === "rest",
     ),
+    restRuleSources,
   );
   const publicRoutes = openShellPublicRoutes(policy, credentialRoutes);
   const stagedRoutes = [...credentialRoutes, ...publicRoutes];

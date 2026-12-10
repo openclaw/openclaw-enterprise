@@ -824,6 +824,101 @@ export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): b
   );
 }
 
+type GitHubWholeWorkloadCaller =
+  | { readonly binary: "/**"; readonly subject?: never }
+  | { readonly subject: "agent"; readonly binary?: never };
+
+const GITHUB_ISSUE_NUMBERED_WRITE_OPERATIONS = [
+  { method: "POST", suffix: "/comments" },
+  { method: "PATCH", suffix: "" },
+  { method: "POST", suffix: "/labels" },
+  { method: "DELETE", suffix: "/labels" },
+  { method: "POST", suffix: "/assignees" },
+  { method: "DELETE", suffix: "/assignees" },
+] as const;
+
+const GITHUB_PULL_REQUEST_NUMBERED_WRITE_OPERATIONS = [
+  { method: "PATCH", suffix: "" },
+  { method: "POST", suffix: "/requested_reviewers" },
+  { method: "DELETE", suffix: "/requested_reviewers" },
+  { method: "POST", suffix: "/reviews" },
+  { method: "POST", suffix: "/comments" },
+] as const;
+
+/** Issue commenting and triage routes admitted under write + issues: write. */
+export function githubIssueNumberedWriteRequests(
+  repository: string,
+  caller: GitHubWholeWorkloadCaller,
+): readonly DeploymentRequestMatch[] {
+  const normalized = canonicalRepositorySlug(repository);
+  return GITHUB_ISSUE_NUMBERED_WRITE_OPERATIONS.map(({ method, suffix }) => ({
+    ...caller,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http",
+      method,
+      path: `/repos/${normalized}/issues/{number}${suffix}`,
+    },
+  }));
+}
+
+export function isGitHubIssueNumberedWriteRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\/issues\/\{number\}(?:\/(?:comments|labels|assignees))?$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  const repository = match?.[1];
+  const caller: GitHubWholeWorkloadCaller =
+    request.subject === "agent" ? { subject: "agent" } : { binary: "/**" };
+  return (
+    repository !== undefined &&
+    !repository.endsWith(".git") &&
+    githubIssueNumberedWriteRequests(repository, caller).some((expected) =>
+      isDeepStrictEqual(request, expected),
+    )
+  );
+}
+
+/** Pull request edit, reviewer, review submission, and inline reply routes under write + pull_requests: write. */
+export function githubPullRequestNumberedWriteRequests(
+  repository: string,
+  caller: GitHubWholeWorkloadCaller,
+): readonly DeploymentRequestMatch[] {
+  const normalized = canonicalRepositorySlug(repository);
+  return GITHUB_PULL_REQUEST_NUMBERED_WRITE_OPERATIONS.map(({ method, suffix }) => ({
+    ...caller,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http",
+      method,
+      path: `/repos/${normalized}/pulls/{number}${suffix}`,
+    },
+  }));
+}
+
+export function isGitHubPullRequestNumberedWriteRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\/pulls\/\{number\}(?:\/(?:requested_reviewers|reviews|comments))?$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  const repository = match?.[1];
+  const caller: GitHubWholeWorkloadCaller =
+    request.subject === "agent" ? { subject: "agent" } : { binary: "/**" };
+  return (
+    repository !== undefined &&
+    !repository.endsWith(".git") &&
+    githubPullRequestNumberedWriteRequests(repository, caller).some((expected) =>
+      isDeepStrictEqual(request, expected),
+    )
+  );
+}
+
 function registryGrantId(
   registry: GitHubRepositoryRegistry,
   fields: Readonly<Record<string, unknown>>,

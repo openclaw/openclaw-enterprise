@@ -3,12 +3,23 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { chmod, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentRevision, RepositoryRevisionState } from "@openclaw-enterprise/contracts";
+import {
+  pathCovered,
+  requestPathsOverlap,
+  requestPolicyCovered,
+  validRequestPath,
+  type AgentRevision,
+  type RepositoryRevisionState,
+} from "../../packages/contracts/src/index.ts";
 import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.mjs";
 import {
   allowsGitHubRepositoryNetworkGrant,
   githubCheckStatusReadRequests,
+  githubIssueNumberedWriteRequests,
+  githubPullRequestNumberedWriteRequests,
   isGitHubCheckStatusReadRequest,
+  isGitHubIssueNumberedWriteRequest,
+  isGitHubPullRequestNumberedWriteRequest,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
   createGitHubRepositoryDeliveryResolver,
@@ -1038,4 +1049,148 @@ test("githubCheckStatusReadRequests and Source scope cover checks and statuses r
       .permissions,
     { contents: "read", metadata: "read" },
   );
+});
+
+test("single-{number} request path contracts and GitHub numbered write ACL helpers", () => {
+  for (const valid of [
+    "/repos/acme/app/issues/{number}",
+    "/repos/acme/app/issues/{number}/comments",
+    "/repos/acme/app/pulls/{number}/requested_reviewers",
+    "/{number}",
+    "/{number}/comments",
+  ]) {
+    assert.equal(validRequestPath(valid, true), true, valid);
+    assert.equal(validRequestPath(valid, false), false, `exact path must reject ${valid}`);
+  }
+  for (const invalid of [
+    "/repos/acme/app/issues/{number}/comments/{number}",
+    "/repos/acme/app/issues/{number}/**",
+    "/repos/acme/app/issues/{number}/comments/**",
+    "/repos/acme/app/issues/{id}",
+    "/repos/acme/app/issues/{}",
+    "/repos/acme/app/issues/{number}x",
+    "/repos/acme/app/issues/x{number}",
+    "/repos/acme/app/issues/%7Bnumber%7D",
+    "//repos/acme/app/issues/{number}",
+    "repos/acme/app/issues/{number}",
+    "/repos/acme/app/issues/{number}/../pulls",
+  ]) {
+    assert.equal(validRequestPath(invalid, true), false, `must reject ${invalid}`);
+  }
+
+  const commentTemplate = "/repos/acme/app/issues/{number}/comments";
+  const editTemplate = "/repos/acme/app/issues/{number}";
+  assert.equal(pathCovered("/repos/acme/app/issues/1/comments", commentTemplate), true);
+  assert.equal(
+    pathCovered("/repos/acme/app/issues/9999999999999999999/comments", commentTemplate),
+    true,
+  );
+  assert.equal(pathCovered(commentTemplate, commentTemplate), true);
+  assert.equal(pathCovered(commentTemplate, "/repos/acme/app/issues/**"), true);
+  assert.equal(pathCovered("/repos/acme/app/issues/42", editTemplate), true);
+
+  for (const rejected of [
+    "/repos/acme/app/issues/0/comments",
+    "/repos/acme/app/issues/01/comments",
+    "/repos/acme/app/issues/-1/comments",
+    "/repos/acme/app/issues/1a/comments",
+    "/repos/acme/app/issues/1/2/comments",
+    "/repos/acme/app/issues/10000000000000000000/comments",
+    "/repos/acme/app/issues/%31/comments",
+    "/repos/acme/app/issues//comments",
+    "/repos/acme/app/issues/comments",
+    "/repos/acme/app/issues/42",
+    "/repos/acme/app/issues/42/comments/extra",
+  ]) {
+    assert.equal(pathCovered(rejected, commentTemplate), false, `must not cover ${rejected}`);
+  }
+  assert.equal(pathCovered("/repos/acme/app/issues/42/comments", editTemplate), false);
+  assert.equal(pathCovered("/repos/acme/app/issues/42/", editTemplate), false);
+
+  // GET /issues/** must never cover POST /issues/{number}/comments.
+  assert.equal(
+    requestPolicyCovered(
+      { type: "http", method: "POST", path: commentTemplate },
+      { type: "http", method: "GET", path: "/repos/acme/app/issues/**" },
+    ),
+    false,
+  );
+  assert.equal(
+    requestPolicyCovered(
+      { type: "http", method: "POST", path: "/repos/acme/app/issues/42/comments" },
+      { type: "http", method: "POST", path: commentTemplate },
+    ),
+    true,
+  );
+  assert.equal(
+    requestPolicyCovered(
+      { type: "http", method: "POST", path: "/repos/acme/app/issues/0/comments" },
+      { type: "http", method: "POST", path: commentTemplate },
+    ),
+    false,
+  );
+
+  // Overlap checks handle template-vs-template and template-vs-subtree soundly.
+  assert.equal(requestPathsOverlap("/a/{number}/1", "/a/1/{number}"), true);
+  assert.equal(requestPathsOverlap(commentTemplate, editTemplate), false);
+  assert.equal(requestPathsOverlap(commentTemplate, "/repos/acme/app"), false);
+  assert.equal(requestPathsOverlap(editTemplate, "/repos/acme/app/issues/42/**"), true);
+  assert.equal(requestPathsOverlap(editTemplate, "/repos/acme/app/issues/0/**"), false);
+
+  for (const caller of [{ binary: "/**" }, { subject: "agent" }] as const) {
+    const issueWrites = githubIssueNumberedWriteRequests("Acme/App", caller);
+    assert.deepEqual(
+      issueWrites.map((r) => `${r.requestPolicy?.method} ${r.requestPolicy?.path}`),
+      [
+        "POST /repos/acme/app/issues/{number}/comments",
+        "PATCH /repos/acme/app/issues/{number}",
+        "POST /repos/acme/app/issues/{number}/labels",
+        "DELETE /repos/acme/app/issues/{number}/labels",
+        "POST /repos/acme/app/issues/{number}/assignees",
+        "DELETE /repos/acme/app/issues/{number}/assignees",
+      ],
+    );
+    for (const req of issueWrites) {
+      assert.equal(isGitHubIssueNumberedWriteRequest(req), true);
+      assert.equal(isGitHubPullRequestNumberedWriteRequest(req), false);
+    }
+
+    const prWrites = githubPullRequestNumberedWriteRequests("Acme/App", caller);
+    assert.deepEqual(
+      prWrites.map((r) => `${r.requestPolicy?.method} ${r.requestPolicy?.path}`),
+      [
+        "PATCH /repos/acme/app/pulls/{number}",
+        "POST /repos/acme/app/pulls/{number}/requested_reviewers",
+        "DELETE /repos/acme/app/pulls/{number}/requested_reviewers",
+        "POST /repos/acme/app/pulls/{number}/reviews",
+        "POST /repos/acme/app/pulls/{number}/comments",
+      ],
+    );
+    for (const req of prWrites) {
+      assert.equal(isGitHubPullRequestNumberedWriteRequest(req), true);
+      assert.equal(isGitHubIssueNumberedWriteRequest(req), false);
+    }
+
+    // Intentionally deferred / disallowed routes must be rejected.
+    for (const [method, path] of [
+      ["PUT", "/repos/acme/app/pulls/{number}/merge"],
+      ["DELETE", "/repos/acme/app/issues/{number}"],
+      ["DELETE", "/repos/acme/app/pulls/{number}"],
+      ["PATCH", "/repos/acme/app/issues/{number}/comments"],
+      ["DELETE", "/repos/acme/app/issues/{number}/comments"],
+      ["DELETE", "/repos/acme/app/pulls/{number}/reviews"],
+      ["GET", "/repos/acme/app/issues/{number}/comments"],
+      ["POST", "/repos/Acme/App/issues/{number}/comments"],
+      ["POST", "/repos/acme/app.git/issues/{number}/comments"],
+    ] as const) {
+      const candidate = {
+        ...caller,
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http" as const, method, path },
+      };
+      assert.equal(isGitHubIssueNumberedWriteRequest(candidate), false, `${method} ${path}`);
+      assert.equal(isGitHubPullRequestNumberedWriteRequest(candidate), false, `${method} ${path}`);
+    }
+  }
 });

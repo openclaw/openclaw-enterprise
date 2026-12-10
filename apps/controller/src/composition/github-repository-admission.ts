@@ -26,7 +26,9 @@ import {
   githubCheckStatusReadRequests,
   githubRepositoryGitRequests,
   githubPullRequestCreationRequest,
+  githubPullRequestNumberedWriteRequests,
   githubIssueCreationRequest,
+  githubIssueNumberedWriteRequests,
   githubRepositoryMetadataRequest,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
@@ -411,12 +413,14 @@ export function admitGitHubRepositoryCredentials(
     const downloads = scope.downloads;
     const apiRequests = api
       ? [
-          ...eligibility.pullRequestRepositories.map((repository) =>
+          ...eligibility.pullRequestRepositories.flatMap((repository) => [
             githubPullRequestCreationRequest(repository, api.publication),
-          ),
-          ...eligibility.issueRepositories.map((repository) =>
+            ...githubPullRequestNumberedWriteRequests(repository, api.read),
+          ]),
+          ...eligibility.issueRepositories.flatMap((repository) => [
             githubIssueCreationRequest(repository, api.read),
-          ),
+            ...githubIssueNumberedWriteRequests(repository, api.read),
+          ]),
           ...eligibility.reads.map(({ host, ports, requestPolicy }) => ({
             ...api.read,
             host,

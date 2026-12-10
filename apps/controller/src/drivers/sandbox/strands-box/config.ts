@@ -1,4 +1,4 @@
-import { isLabelGlob } from "@openclaw-enterprise/contracts";
+import { isLabelGlob, parseNumberPathTemplate } from "@openclaw-enterprise/contracts";
 import { githubGitOperations } from "../../repo/github/access/registry.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
@@ -261,7 +261,37 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
+function cedarBalancedBinary(predicates: readonly string[], operator: "||" | "&&"): string {
+  if (predicates.length === 1) {
+    return predicates[0]!;
+  }
+  const mid = Math.floor(predicates.length / 2);
+  return `(${cedarBalancedBinary(predicates.slice(0, mid), operator)} ${operator} ${cedarBalancedBinary(predicates.slice(mid), operator)})`;
+}
+
 function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
+  const parsed = parseNumberPathTemplate(path);
+  if (parsed) {
+    const digits = cedarBalancedBinary(
+      ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(
+        (digit) =>
+          `context.input.path like ${JSON.stringify(`${parsed.before}/${digit}*${parsed.after}`)}`,
+      ),
+      "||",
+    );
+    const guards = cedarBalancedBinary(
+      [
+        `!(context.input.path like ${JSON.stringify(`${parsed.before}/*/*${parsed.after}`)})`,
+        '!(context.input.path like "*%*")',
+        '!(context.input.path like "*;*")',
+        '!(context.input.path like "*//*")',
+        `!(context.input.path like ${JSON.stringify(`${parsed.before}/*..*`)})`,
+        '!(context.input.path like "*/./*")',
+      ],
+      "&&",
+    );
+    return `(${digits} && ${guards})`;
+  }
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -280,6 +310,10 @@ function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
 }
 
 export function boxDestinationPattern(host: string, port: number, path: string): string {
+  const parsed = parseNumberPathTemplate(path);
+  if (parsed) {
+    return parsed.before === "" ? `${host}:${port}` : `${host}:${port}${parsed.before}`;
+  }
   if (!path.endsWith("/**")) {
     return `${host}:${port}${path}`;
   }
@@ -586,7 +620,7 @@ export function compileStockRoutes(
           slot.host,
           slot.port,
           slot.requests,
-          !!repositoryReads?.length,
+          !!repositoryReads?.length || slot.requests.some(({ path }) => path.includes("{number}")),
         ).policy,
       );
       continue;

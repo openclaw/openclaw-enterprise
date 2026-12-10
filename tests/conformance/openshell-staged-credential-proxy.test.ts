@@ -32,7 +32,9 @@ import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src
 import {
   githubCredentialRule,
   githubIssueCreationRequest,
+  githubIssueNumberedWriteRequests,
   githubPullRequestCreationRequest,
+  githubPullRequestNumberedWriteRequests,
   resolveGitHubRepositoryBinding,
   validateGitHubRepositoryRegistry,
   type GitHubRepositoryRegistry,
@@ -8357,5 +8359,440 @@ test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenS
         partialCompiled.credentialRoutes,
       ),
     /admitted repository credential policy is unsupported/,
+  );
+});
+
+test("OpenShell admits and compiles single-{number} GitHub issue and PR write ACLs on family subtrees", async (t) => {
+  const f = await fixture(t);
+  const openShellSandbox = openShellAdmissionSandbox();
+  const strandsBoxOptions = boxSelection(kubernetesNamespaceName(namespace.id), "amd64");
+  const strandsSandbox = new StrandsBoxSandboxDriver(
+    {
+      ...strandsBoxOptions,
+      policy: {
+        network: {
+          egressMode: "public-https-443",
+          endpoints: [
+            { host: "api.openai.com", ports: [443] },
+            { host: "github.com", ports: [443] },
+            { host: "api.github.com", ports: [443] },
+          ],
+        },
+      },
+    },
+    {
+      managed: true,
+      id: "strands-numbered-writes",
+      authentication: { mode: "inCluster" },
+      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      routing: gatewayRouting,
+    },
+  );
+  const makeRegistry = (
+    permissions: Record<string, string>,
+    apiLimits?: {
+      default?: "none";
+      issues?: "none" | "read" | "write";
+      pull_requests?: "none" | "read" | "write";
+    },
+  ) =>
+    validateGitHubRepositoryRegistry(
+      {
+        version: 1,
+        backendId: "github-backend",
+        providerInstanceId: "github-client",
+        appId: "99001",
+        githubInstallationId: "77001",
+        maximumDurationSeconds: 600,
+        repositories: [
+          {
+            repositoryRef: "1001",
+            repositoryId: "1001",
+            repository: "acme/app",
+            namespaces: [
+              {
+                namespaceId: namespace.id,
+                profiles: ["github-repository"],
+                nativeGit: "v1",
+                permissions,
+                ...(apiLimits && { apiLimits }),
+              },
+            ],
+          },
+        ],
+      },
+      undefined,
+      { live: true, repositoryReads: true },
+    );
+  const fullPerms = {
+    metadata: "read",
+    contents: "write",
+    issues: "write",
+    pull_requests: "write",
+  };
+  const registry = makeRegistry(fullPerms);
+  const binding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId: namespace.id,
+    repositoryRef: "1001",
+    profile: "github-repository",
+  });
+  const makeSource = (permissions: Record<string, string>) => ({
+    id: "src-numbered-writes",
+    namespaceId: namespace.id,
+    name: "GitHub Numbered Writes",
+    type: "github-app-installation" as const,
+    state: "ready" as const,
+    ownerCapability: "token_service" as const,
+    credentialClientId: "github-client",
+    tokenServiceInstanceId: "ts-1",
+    scope: {
+      appId: "99001",
+      installationId: "77001",
+      repositories: [{ repositoryId: "1001", repository: "acme/app" }],
+      permissions,
+    },
+    version: "v1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const grants = [{ repository: "acme/app", access: "write" as const }];
+  const input = {
+    namespaceId: namespace.id,
+    source: makeSource(fullPerms),
+    bindings: [binding],
+    grants,
+    ceiling: grants,
+  };
+  const osAdmitted = admitGitHubRepositoryCredentials(registry, {
+    ...input,
+    sandbox: openShellSandbox,
+  });
+  const boxAdmitted = admitGitHubRepositoryCredentials(registry, {
+    ...input,
+    sandbox: strandsSandbox,
+  });
+  assert.ok(osAdmitted && boxAdmitted);
+  // Both OpenShell and Strands Box admit the exact same canonical RequestPolicy entries.
+  assert.deepEqual(
+    osAdmitted.credentialRequests.map(({ host, ports, requestPolicy, presentation }) => ({
+      host,
+      ports,
+      requestPolicy,
+      presentation,
+    })),
+    boxAdmitted.credentialRequests.map(({ host, ports, requestPolicy, presentation }) => ({
+      host,
+      ports,
+      requestPolicy,
+      presentation,
+    })),
+  );
+  const expectedOps = [
+    "POST /repos/acme/app/pulls",
+    "PATCH /repos/acme/app/pulls/{number}",
+    "POST /repos/acme/app/pulls/{number}/requested_reviewers",
+    "DELETE /repos/acme/app/pulls/{number}/requested_reviewers",
+    "POST /repos/acme/app/pulls/{number}/reviews",
+    "POST /repos/acme/app/pulls/{number}/comments",
+    "POST /repos/acme/app/issues",
+    "POST /repos/acme/app/issues/{number}/comments",
+    "PATCH /repos/acme/app/issues/{number}",
+    "POST /repos/acme/app/issues/{number}/labels",
+    "DELETE /repos/acme/app/issues/{number}/labels",
+    "POST /repos/acme/app/issues/{number}/assignees",
+    "DELETE /repos/acme/app/issues/{number}/assignees",
+  ];
+  const ops = osAdmitted.credentialRequests.map(
+    ({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`,
+  );
+  for (const op of expectedOps) {
+    assert.ok(ops.includes(op), op);
+  }
+  assert.ok(!ops.some((op) => op.includes("/merge")));
+
+  // apiLimits.issues = "read" withholds all issue writes while keeping PR writes.
+  const prOnlyReg = makeRegistry(fullPerms, { issues: "read", pull_requests: "write" });
+  const prOnlyBinding = resolveGitHubRepositoryBinding(prOnlyReg, {
+    namespaceId: namespace.id,
+    repositoryRef: "1001",
+    profile: "github-repository",
+  });
+  const prOnlyAdmitted = admitGitHubRepositoryCredentials(prOnlyReg, {
+    ...input,
+    source: makeSource({ ...fullPerms, issues: "read" }),
+    bindings: [prOnlyBinding],
+    sandbox: openShellSandbox,
+  });
+  assert.ok(prOnlyAdmitted);
+  assert.ok(
+    prOnlyAdmitted.credentialRequests.some(
+      ({ requestPolicy }) => requestPolicy?.path === "/repos/acme/app/pulls/{number}/reviews",
+    ),
+  );
+  assert.ok(
+    !prOnlyAdmitted.credentialRequests.some(({ requestPolicy }) =>
+      requestPolicy?.path?.startsWith("/repos/acme/app/issues/{number}"),
+    ),
+  );
+
+  // Compile + narrow + deploy on OpenShell alongside GET /issues/**, GET /pulls/**, and public metadata.
+  const snapshot = openShellSandbox.admitNetworkPolicy([], 1);
+  type RevisionDeployment = NonNullable<AgentRevision["credentialDeployment"]>;
+  const modelReq = {
+    binary: ANY_EXECUTABLE,
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/responses" },
+  };
+  const deployment: RevisionDeployment = {
+    driver: {
+      id: openShellSandbox.id,
+      implementation: "openshell",
+      configurationId: "a".repeat(64),
+    },
+    proxyDriverId: openShellSandbox.id,
+    networkAccessPolicy: {
+      allowed: [
+        modelReq,
+        ...osAdmitted.credentialRequests.map(injectionRequestMatch),
+        ...osAdmitted.publicNetworkRequests,
+      ],
+    },
+    bindings: [
+      {
+        bindingRef: "model",
+        sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: "src-model" },
+        consumer: { kind: "model", providerId: "openai" },
+        projection: { environment: "OPENAI_API_KEY" },
+      },
+      {
+        bindingRef: "repository",
+        sourceRef: {
+          kind: "credential_source",
+          namespaceId: namespace.id,
+          id: "src-numbered-writes",
+        },
+        consumer: { kind: "repository" },
+        projection: { environment: "GITHUB_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      {
+        bindingRef: "model",
+        allowedRequests: [{ ...modelReq, presentation: { header: "authorization" } }],
+      },
+      { bindingRef: "repository", allowedRequests: [...osAdmitted.credentialRequests] },
+    ],
+  };
+  const revision: AgentRevision = {
+    ...f.context.revision,
+    id: "rev-numbered-writes-os",
+    agentId: "agent-numbered-writes-os",
+    namespaceId: namespace.id,
+    sandboxDriverId: openShellSandbox.id,
+    sandboxPolicy: {
+      ...snapshot,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
+    },
+    credentialDeployment: deployment,
+    repositoryCredentials: {
+      authorization: "credential_source",
+      driver: { id: "repo", implementation: "github" },
+      bindings: [binding],
+    },
+  };
+  const compiled = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, false);
+  const narrowed = narrowOpenShellRepositoryRoutes(revision, compiled.credentialRoutes);
+  const deployed = openShellRepositoryDeploymentPolicy(
+    revision,
+    { network_policies: structuredClone(snapshot.defaults) },
+    narrowed,
+    false,
+  );
+  const combinedNetworks = record(deployed.combined.network_policies);
+  const endpointsByPath = new Map<string, Wire>();
+  for (const raw of Object.values(combinedNetworks)) {
+    const rule = record(raw);
+    for (const ep of (rule.endpoints as Wire[] | undefined) ?? []) {
+      if (ep.host === "api.github.com" && typeof ep.path === "string") {
+        endpointsByPath.set(ep.path, ep);
+      }
+    }
+  }
+  // Family subtree endpoints hold the 19-width globs + GET reads, disjoint from public metadata /repos/acme/app.
+  assert.ok(endpointsByPath.has("/repos/acme/app"));
+  const issuesSubtree = endpointsByPath.get("/repos/acme/app/issues/**");
+  const pullsSubtree = endpointsByPath.get("/repos/acme/app/pulls/**");
+  const issuesExact = endpointsByPath.get("/repos/acme/app/issues");
+  const pullsExact = endpointsByPath.get("/repos/acme/app/pulls");
+  assert.ok(issuesSubtree && pullsSubtree && issuesExact && pullsExact);
+
+  const issuesRules = issuesSubtree.rules as { allow: { method: string; path: string } }[];
+  const pullsRules = pullsSubtree.rules as { allow: { method: string; path: string } }[];
+  // 6 numbered issue writes * 19 width globs + 2 GET rules = 116.
+  assert.equal(issuesRules.length, 6 * 19 + 2);
+  // 5 numbered PR writes * 19 width globs + 2 GET rules = 97.
+  assert.equal(pullsRules.length, 5 * 19 + 2);
+  // Exact create endpoints inherit only GET rules, never unreachable numbered globs.
+  assert.equal((issuesExact.rules as unknown[]).length, 3);
+  assert.equal((pullsExact.rules as unknown[]).length, 3);
+
+  // Glob matcher verification: simulate OpenShell glob matching against the compiled rules.
+  const globToRegex = (glob: string) =>
+    new RegExp(
+      `^${glob
+        .replace(/[.+^${}()|\\]/gu, "\\$&")
+        .replace(/\*\*/gu, ".*")
+        .replace(/(?<!\.)\*/gu, "[^/]*")}$`,
+      "u",
+    );
+  const matchesEndpoint = (
+    rules: readonly { allow: { method: string; path: string } }[],
+    method: string,
+    wirePath: string,
+  ) => rules.some(({ allow }) => allow.method === method && globToRegex(allow.path).test(wirePath));
+
+  assert.equal(matchesEndpoint(issuesRules, "POST", "/repos/acme/app/issues/1/comments"), true);
+  assert.equal(
+    matchesEndpoint(issuesRules, "POST", "/repos/acme/app/issues/9999999999999999999/comments"),
+    true,
+  );
+  assert.equal(matchesEndpoint(issuesRules, "PATCH", "/repos/acme/app/issues/42"), true);
+  assert.equal(matchesEndpoint(issuesRules, "DELETE", "/repos/acme/app/issues/42/labels"), true);
+  assert.equal(matchesEndpoint(pullsRules, "POST", "/repos/acme/app/pulls/7/reviews"), true);
+  assert.equal(matchesEndpoint(pullsRules, "POST", "/repos/acme/app/pulls/7/comments"), true);
+  assert.equal(matchesEndpoint(pullsRules, "PATCH", "/repos/acme/app/pulls/7"), true);
+  assert.equal(
+    matchesEndpoint(pullsRules, "DELETE", "/repos/acme/app/pulls/7/requested_reviewers"),
+    true,
+  );
+
+  for (const [rules, method, badPath] of [
+    [issuesRules, "POST", "/repos/acme/app/issues/0/comments"],
+    [issuesRules, "POST", "/repos/acme/app/issues/01/comments"],
+    [issuesRules, "POST", "/repos/acme/app/issues/1a/comments"],
+    [issuesRules, "POST", "/repos/acme/app/issues/10000000000000000000/comments"],
+    [issuesRules, "POST", "/repos/acme/app/issues/42/comments/extra"],
+    [issuesRules, "DELETE", "/repos/acme/app/issues/42"],
+    [issuesRules, "PATCH", "/repos/acme/app/issues/42/comments"],
+    [pullsRules, "PUT", "/repos/acme/app/pulls/42/merge"],
+    [pullsRules, "DELETE", "/repos/acme/app/pulls/42"],
+    [pullsRules, "DELETE", "/repos/acme/app/pulls/42/reviews"],
+  ] as const) {
+    assert.equal(
+      matchesEndpoint(rules, method, badPath),
+      false,
+      `must reject ${method} ${badPath}`,
+    );
+  }
+
+  // Disallowed routes and partial sets are rejected by narrowOpenShellRepositoryRoutes.
+  for (const [method, path] of [
+    ["PUT", "/repos/acme/app/pulls/{number}/merge"],
+    ["DELETE", "/repos/acme/app/issues/{number}"],
+  ] as const) {
+    const badReq = {
+      binary: ANY_EXECUTABLE,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method, path },
+      presentation: { header: "authorization" as const },
+    };
+    const badDeployment: RevisionDeployment = {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [...deployment.networkAccessPolicy.allowed, injectionRequestMatch(badReq)],
+      },
+      injectionPolicies: deployment.injectionPolicies.map((entry) =>
+        entry.bindingRef === "repository"
+          ? { ...entry, allowedRequests: [...entry.allowedRequests, badReq] }
+          : entry,
+      ),
+    };
+    const badCompiled = compileOpenShellCredentialPolicy(badDeployment, snapshot.defaults, false);
+    assert.throws(
+      () =>
+        narrowOpenShellRepositoryRoutes(
+          { ...revision, credentialDeployment: badDeployment },
+          badCompiled.credentialRoutes,
+        ),
+      /admitted repository credential policy is unsupported/,
+    );
+  }
+
+  // Partial numbered PR write set (missing /reviews) is rejected.
+  const partialPrDeployment: RevisionDeployment = {
+    ...deployment,
+    networkAccessPolicy: {
+      allowed: deployment.networkAccessPolicy.allowed.filter(
+        (req) => req.requestPolicy?.path !== "/repos/acme/app/pulls/{number}/reviews",
+      ),
+    },
+    injectionPolicies: deployment.injectionPolicies.map((entry) =>
+      entry.bindingRef === "repository"
+        ? {
+            ...entry,
+            allowedRequests: entry.allowedRequests.filter(
+              (req) => req.requestPolicy?.path !== "/repos/acme/app/pulls/{number}/reviews",
+            ),
+          }
+        : entry,
+    ),
+  };
+  const partialPrCompiled = compileOpenShellCredentialPolicy(
+    partialPrDeployment,
+    snapshot.defaults,
+    false,
+  );
+  assert.throws(
+    () =>
+      narrowOpenShellRepositoryRoutes(
+        { ...revision, credentialDeployment: partialPrDeployment },
+        partialPrCompiled.credentialRoutes,
+      ),
+    /admitted repository credential policy is unsupported/,
+  );
+
+  // Also verify standalone numbered writes without GET reads compile cleanly on family subtrees.
+  const writeOnlyRequests = [
+    ...openShellRepositoryCredentialRequests(grants),
+    githubPullRequestCreationRequest("acme/app", { binary: ANY_EXECUTABLE }),
+    ...githubPullRequestNumberedWriteRequests("acme/app", { binary: ANY_EXECUTABLE }),
+    githubIssueCreationRequest("acme/app", { binary: ANY_EXECUTABLE }),
+    ...githubIssueNumberedWriteRequests("acme/app", { binary: ANY_EXECUTABLE }),
+  ].map(githubCredentialRule);
+  const writeOnlyDeployment: RevisionDeployment = {
+    ...deployment,
+    networkAccessPolicy: {
+      allowed: [
+        modelReq,
+        ...writeOnlyRequests.map(injectionRequestMatch),
+        ...osAdmitted.publicNetworkRequests,
+      ],
+    },
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      { bindingRef: "repository", allowedRequests: writeOnlyRequests },
+    ],
+  };
+  const writeOnlyCompiled = compileOpenShellCredentialPolicy(
+    writeOnlyDeployment,
+    snapshot.defaults,
+    false,
+  );
+  const writeOnlyNarrowed = narrowOpenShellRepositoryRoutes(
+    { ...revision, credentialDeployment: writeOnlyDeployment },
+    writeOnlyCompiled.credentialRoutes,
+  );
+  assert.ok(
+    writeOnlyNarrowed.some(
+      (route) =>
+        route.endpointPath === "/repos/acme/app/issues/**" && route.rules.length === 6 * 19,
+    ),
+  );
+  assert.ok(
+    writeOnlyNarrowed.some(
+      (route) => route.endpointPath === "/repos/acme/app/pulls/**" && route.rules.length === 5 * 19,
+    ),
   );
 });

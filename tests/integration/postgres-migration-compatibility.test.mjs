@@ -1924,6 +1924,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubNumberedWriteAcls"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3891,6 +3892,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubNumberedWriteAcls"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6802,6 +6804,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubNumberedWriteAcls"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6983,6 +6986,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubNumberedWriteAcls"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7723,6 +7727,7 @@ test(
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubNumberedWriteAcls"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7767,6 +7772,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],
                 [134, "CREATE FUNCTION"],
                 [133, "CREATE TRIGGER"],
@@ -7848,7 +7854,8 @@ test(
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (
           history === "preGitHubActionsRepositoryReads" ||
-          history === "preGitHubChecksAndStatusesReads"
+          history === "preGitHubChecksAndStatusesReads" ||
+          history === "preGitHubNumberedWriteAcls"
         ) {
           // Fail the final authority guard replacement after the request validator changed.
           rollbackEvent = "ddl_command_end";

@@ -33,7 +33,10 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  githubPullRequestCreationRequest,
+  githubPullRequestNumberedWriteRequests,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -1796,15 +1799,23 @@ function openShellGitCase(mode: "configured" | "live") {
         bothRevision.credentialDeployment.injectionPolicies
           .find(({ bindingRef }) => bindingRef === "repository")!
           .allowedRequests.filter(({ host }) => host === "api.github.com")
-          .map(({ requestPolicy }) => requestPolicy?.path)
+          .map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`)
           .sort(),
         repositories
-          .flatMap(({ repository }) => [
-            `/repos/${repository.toLowerCase()}/pulls`,
-            ...["commits", "check-runs", "check-suites"].map(
-              (resource) => `/repos/${repository.toLowerCase()}/${resource}/**`,
-            ),
-          ])
+          .flatMap(({ repository }) => {
+            const slug = repository.toLowerCase();
+            return [
+              `POST /repos/${slug}/pulls`,
+              `PATCH /repos/${slug}/pulls/{number}`,
+              `POST /repos/${slug}/pulls/{number}/requested_reviewers`,
+              `DELETE /repos/${slug}/pulls/{number}/requested_reviewers`,
+              `POST /repos/${slug}/pulls/{number}/reviews`,
+              `POST /repos/${slug}/pulls/{number}/comments`,
+              ...["commits", "check-runs", "check-suites"].map(
+                (resource) => `GET /repos/${slug}/${resource}/**`,
+              ),
+            ];
+          })
           .sort(),
       );
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
@@ -1814,6 +1825,86 @@ function openShellGitCase(mode: "configured" | "live") {
         checks: "read",
         statuses: "read",
       });
+      // DB shape + standalone + trigger guards for single-{number} write ACLs.
+      const shapeCheck = await pool.query(
+        `SELECT
+          occ.deployment_request_matches_have_valid_shape('[{"binary":"/**","host":"api.github.com","ports":[{"from":443,"to":443}],"requestPolicy":{"type":"http","method":"POST","path":"/repos/acme/app/issues/{number}/comments"}}]'::jsonb) AS valid_single,
+          occ.deployment_request_matches_have_valid_shape('[{"binary":"/**","host":"api.github.com","ports":[{"from":443,"to":443}],"requestPolicy":{"type":"http","method":"POST","path":"/repos/acme/app/issues/{number}/comments/{number}"}}]'::jsonb) AS dup_number,
+          occ.deployment_request_matches_have_valid_shape('[{"binary":"/**","host":"api.github.com","ports":[{"from":443,"to":443}],"requestPolicy":{"type":"http","method":"POST","path":"/repos/acme/app/issues/{number}/**"}}]'::jsonb) AS number_subtree,
+          occ.deployment_request_matches_have_valid_shape('[{"binary":"/**","host":"api.github.com","ports":[{"from":443,"to":443}],"requestPolicy":{"type":"http","method":"POST","path":"/repos/acme/app/issues/{id}"}}]'::jsonb) AS bad_brace`,
+      );
+      assert.deepEqual(shapeCheck.rows[0], {
+        valid_single: true,
+        dup_number: false,
+        number_subtree: false,
+        bad_brace: false,
+      });
+      const bothSpec = (
+        await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
+          bothRevision.id,
+        ])
+      ).rows[0].admitted_spec;
+      // Disallowed PUT .../merge and DELETE /issues/{number} are rejected by standalone_credential_deployment_is_valid.
+      for (const [method, suffix] of [
+        ["PUT", "pulls/{number}/merge"],
+        ["DELETE", "issues/{number}"],
+      ] as const) {
+        const badSpec = structuredClone(bothSpec);
+        const badReq = {
+          binary: "/**",
+          host: "api.github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: {
+            type: "http",
+            method,
+            path: `/repos/${repositories[0]!.repository.toLowerCase()}/${suffix}`,
+          },
+        };
+        badSpec.credential_deployment.networkAccessPolicy.allowed.push(badReq);
+        badSpec.credential_deployment.injectionPolicies
+          .find((p: { bindingRef: string }) => p.bindingRef === "repository")
+          .allowedRequests.push({ ...badReq, presentation: { header: "authorization" } });
+        const valid = await pool.query(
+          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS ok",
+          [JSON.stringify(badSpec), namespaceId],
+        );
+        assert.equal(valid.rows[0].ok, false, `SQL must reject ${method} /${suffix}`);
+      }
+      // Injecting an issue numbered write onto a revision whose Source lacks issues:write is rejected by guard_github_revision_identity.
+      const tamperedIssueSpec = structuredClone(bothSpec);
+      const injectedIssueComment = {
+        binary: "/**",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http",
+          method: "POST",
+          path: `/repos/${repositories[0]!.repository.toLowerCase()}/issues/{number}/comments`,
+        },
+      };
+      tamperedIssueSpec.credential_deployment.networkAccessPolicy.allowed.push(
+        injectedIssueComment,
+      );
+      tamperedIssueSpec.credential_deployment.injectionPolicies
+        .find((p: { bindingRef: string }) => p.bindingRef === "repository")
+        .allowedRequests.push({
+          ...injectedIssueComment,
+          presentation: { header: "authorization" },
+        });
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), bothRevision.id, JSON.stringify(tamperedIssueSpec)],
+        ),
+        {
+          code: "23514",
+          message:
+            "Issue creation requires Issues write on the exact repositories of the GitHub App Source",
+        },
+      );
       Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
       Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
       return;
@@ -2305,7 +2396,10 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(deployedPolicy);
       const publication = grants
         .filter((g) => g.access === "write")
-        .map((g) => githubPullRequestCreationRequest(g.repository, { binary: ANY_EXECUTABLE }));
+        .flatMap((g) => [
+          githubPullRequestCreationRequest(g.repository, { binary: ANY_EXECUTABLE }),
+          ...githubPullRequestNumberedWriteRequests(g.repository, { binary: ANY_EXECUTABLE }),
+        ]);
       const repositoryInjection = deployedPolicy.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
       );
@@ -3799,10 +3893,11 @@ function openShellGitCase(mode: "configured" | "live") {
           currentRepoInjection.allowedRequests
             .filter(({ host }) => host === "api.github.com")
             .map(({ binary }) => binary),
-          [ANY_EXECUTABLE],
+          Array(6).fill(ANY_EXECUTABLE),
         );
 
-        // Before the upgrades, Git named five executables and pull request creation named gh.
+        // Before the upgrades, Git named five executables, pull request creation named gh,
+        // and single-{number} write routes did not exist yet.
         const expandLegacyGitRules = <
           T extends {
             host: string;
@@ -3816,12 +3911,14 @@ function openShellGitCase(mode: "configured" | "live") {
           rules.flatMap((rule) =>
             rule.host === "github.com" && rule.binary === ANY_EXECUTABLE
               ? retainedGitExecutables.map((binary) => ({ ...rule, binary }))
-              : rule.host === "api.github.com" &&
-                  rule.binary === ANY_EXECUTABLE &&
-                  rule.requestPolicy?.method === "POST" &&
-                  rule.requestPolicy.path?.endsWith("/pulls")
-                ? [{ ...rule, binary: pullRequestBinary }]
-                : [rule],
+              : rule.host === "api.github.com" && rule.requestPolicy?.path?.includes("{number}")
+                ? []
+                : rule.host === "api.github.com" &&
+                    rule.binary === ANY_EXECUTABLE &&
+                    rule.requestPolicy?.method === "POST" &&
+                    rule.requestPolicy.path?.endsWith("/pulls")
+                  ? [{ ...rule, binary: pullRequestBinary }]
+                  : [rule],
           );
         const legacyDeployment = (pullRequestBinary?: string) => ({
           ...currentPolicy,
@@ -4110,6 +4207,9 @@ function openShellGitCase(mode: "configured" | "live") {
     const secondRepository = repositories[1]!;
     const scopedPublication = [
       githubPullRequestCreationRequest(secondRepository.repository, { binary: ANY_EXECUTABLE }),
+      ...githubPullRequestNumberedWriteRequests(secondRepository.repository, {
+        binary: ANY_EXECUTABLE,
+      }),
     ];
     assert.deepEqual(
       scopedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),

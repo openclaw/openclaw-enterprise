@@ -1,7 +1,10 @@
 import {
   githubRepositoryGitRequests,
   githubRepositoryMetadataRequest,
+  githubIssueCreationRequest,
+  githubIssueNumberedWriteRequests,
   githubPullRequestCreationRequest,
+  githubPullRequestNumberedWriteRequests,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -3933,5 +3936,250 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
         `must reject ${method} /repos/acme/app/${resource}/**`,
       );
     }
+  }
+});
+
+test("Strands Box compiles single-{number} GitHub write ACLs with bounded Cedar depth, exact guards, and collapsed prefixes", () => {
+  const endpoints = [
+    { host: "api.openai.com", ports: [443] },
+    { host: "github.com", ports: [443] },
+    { host: "api.github.com", ports: [443] },
+  ];
+  const gitMatches = githubRepositoryGitRequests([{ repository: "acme/app", access: "write" }], {
+    subject: "agent",
+  }).map((req) => ({ ...req, presentation: { header: "authorization" as const } }));
+  const writeMatches = [
+    githubPullRequestCreationRequest("acme/app", { subject: "agent" }),
+    ...githubPullRequestNumberedWriteRequests("acme/app", { subject: "agent" }),
+    githubIssueCreationRequest("acme/app", { subject: "agent" }),
+    ...githubIssueNumberedWriteRequests("acme/app", { subject: "agent" }),
+  ].map((req) => ({ ...req, presentation: { header: "authorization" as const } }));
+  const readMatches = ["/repos/acme/app/issues/**", "/repos/acme/app/pulls/**"].map((path) => ({
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path },
+    presentation: { header: "authorization" as const },
+  }));
+  const metadata = githubRepositoryMetadataRequest("acme/app", { subject: "agent" });
+
+  const makePolicy = (repoRequests: readonly CredentialInjectionRule[]): DeploymentPolicy => ({
+    networkAccessPolicy: {
+      allowed: [
+        STOCK_RESPONSES_MATCH,
+        ...gitMatches.map(injectionRequestMatch),
+        ...repoRequests.map(injectionRequestMatch),
+        metadata,
+      ],
+    },
+    bindings: [
+      {
+        bindingRef: "model",
+        sourceRef: { kind: "credential_source", namespaceId: "ns-nw", id: "src-model-nw" },
+        consumer: { kind: "model", providerId: "openai" },
+        projection: { environment: "OPENAI_API_KEY" },
+      },
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source", namespaceId: "ns-nw", id: "src-repo-nw" },
+        consumer: { kind: "repository" },
+        projection: { environment: "GITHUB_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      {
+        bindingRef: "model",
+        allowedRequests: [{ ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } }],
+      },
+      {
+        bindingRef: "repository",
+        allowedRequests: [...gitMatches, ...repoRequests],
+      },
+    ],
+  });
+
+  const policy = makePolicy([...writeMatches, ...readMatches]);
+  assert.equal(supportsStockPolicy(policy, { egressMode: "pinned-endpoints", endpoints }), true);
+  assert.equal(supportsStockPolicy(policy, { egressMode: "public-https-443", endpoints }), true);
+
+  // box.toml collapses all /issues/* and /pulls/* writes & reads onto two clean prefixes,
+  // disjoint from public metadata /repos/acme/app.
+  const destinations = httpDestinations([...writeMatches, ...readMatches]);
+  assert.deepEqual(destinations, [
+    "api.github.com:443/repos/acme/app/pulls",
+    "api.github.com:443/repos/acme/app/issues",
+  ]);
+  const compiled = compileStockRoutes(policy);
+  assert.ok(compiled.routes[0]!.egress.includes('"api.github.com:443/repos/acme/app/issues"'));
+  assert.ok(compiled.routes[0]!.egress.includes('"api.github.com:443/repos/acme/app/pulls"'));
+  assert.ok(!compiled.routes[0]!.egress.includes("{number}"));
+
+  // Evaluate the rendered api.github.com http:request when-clause directly using Cedar like semantics.
+  const cedar = compileStockPolicy(policy);
+  const apiPermit = cedar
+    .split("@id")
+    .find((block) => block.includes("http:request") && block.includes('"api.github.com"'));
+  assert.ok(apiPermit);
+  const whenBody = /when \{([\s\S]*?)\};/u.exec(apiPermit)?.[1]?.trim();
+  assert.ok(whenBody);
+
+  // Verify expression parenthesis/nesting depth stays well under Dogwood's 32-level cap even at 16 repos.
+  const maxParenDepth = (expr: string): number => {
+    let depth = 0;
+    let best = 0;
+    let inString = false;
+    for (let i = 0; i < expr.length; i += 1) {
+      const ch = expr[i]!;
+      if (ch === '"' && expr[i - 1] !== "\\") {
+        inString = !inString;
+      } else if (!inString) {
+        if (ch === "(") {
+          depth += 1;
+          best = Math.max(best, depth);
+        } else if (ch === ")") {
+          depth -= 1;
+        }
+      }
+    }
+    return best;
+  };
+  assert.ok(maxParenDepth(whenBody) < 20, `depth was ${maxParenDepth(whenBody)}`);
+
+  // Check 16-repo multi-repository Cedar depth stays well under 32.
+  const multiRepoGrants = Array.from({ length: 16 }, (_, i) => ({
+    repository: `acme/repo${i + 1}`,
+    access: "write" as const,
+  }));
+  const multiRepoGit = githubRepositoryGitRequests(multiRepoGrants, { subject: "agent" }).map(
+    (req) => ({ ...req, presentation: { header: "authorization" as const } }),
+  );
+  const multiRepoApi = multiRepoGrants.flatMap(({ repository }) =>
+    [
+      githubPullRequestCreationRequest(repository, { subject: "agent" }),
+      ...githubPullRequestNumberedWriteRequests(repository, { subject: "agent" }),
+      githubIssueCreationRequest(repository, { subject: "agent" }),
+      ...githubIssueNumberedWriteRequests(repository, { subject: "agent" }),
+      {
+        subject: "agent" as const,
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http" as const,
+          method: "GET" as const,
+          path: `/repos/${repository}/issues/**`,
+        },
+      },
+      {
+        subject: "agent" as const,
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http" as const,
+          method: "GET" as const,
+          path: `/repos/${repository}/pulls/**`,
+        },
+      },
+    ].map((req) => ({ ...req, presentation: { header: "authorization" as const } })),
+  );
+  const multiCedar = compileStockPolicy({
+    ...policy,
+    networkAccessPolicy: {
+      allowed: [
+        STOCK_RESPONSES_MATCH,
+        ...multiRepoGit.map(injectionRequestMatch),
+        ...multiRepoApi.map(injectionRequestMatch),
+      ],
+    },
+    injectionPolicies: [
+      policy.injectionPolicies[0]!,
+      { bindingRef: "repository", allowedRequests: [...multiRepoGit, ...multiRepoApi] },
+    ],
+  });
+  const multiWhen = /when \{([\s\S]*?)\};/u.exec(
+    multiCedar
+      .split("@id")
+      .find((block) => block.includes("http:request") && block.includes('"api.github.com"')) ?? "",
+  )?.[1];
+  assert.ok(multiWhen);
+  assert.ok(maxParenDepth(multiWhen) < 24, `16-repo depth was ${maxParenDepth(multiWhen)}`);
+
+  // Exact Cedar predicate evaluator for `==`, `like`, `&&`, `||`, `!`.
+  const cedarLike = (value: string, pattern: string): boolean => {
+    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, ".*");
+    return new RegExp(`^${escaped}$`, "su").test(value);
+  };
+  const evalWhen = (method: string, path: string): boolean => {
+    const js = whenBody
+      .replace(/context\.input\.host == "([^"]+)"/gu, (_, h) => String(h === "api.github.com"))
+      .replace(/context\.input\.port == (\d+)/gu, (_, p) => String(Number(p) === 443))
+      .replace(/context\.input\.intercepted/gu, "true")
+      .replace(/context\.input\.method == "([^"]+)"/gu, (_, m) => String(m === method))
+      .replace(/context\.input\.path == "([^"]+)"/gu, (_, p) => String(p === path))
+      .replace(/context\.input\.path like "([^"]+)"/gu, (_, pat) => String(cedarLike(path, pat)));
+    assert.match(js, /^[truefals&|!() ]+$/u, `unexpected token in eval expression: ${js}`);
+    return Boolean(new Function(`return (${js});`)());
+  };
+
+  for (const [method, path] of [
+    ["POST", "/repos/acme/app/issues/1/comments"],
+    ["POST", "/repos/acme/app/issues/42/comments"],
+    ["PATCH", "/repos/acme/app/issues/9"],
+    ["POST", "/repos/acme/app/issues/123/labels"],
+    ["DELETE", "/repos/acme/app/issues/123/labels"],
+    ["POST", "/repos/acme/app/issues/123/assignees"],
+    ["DELETE", "/repos/acme/app/issues/123/assignees"],
+    ["PATCH", "/repos/acme/app/pulls/5"],
+    ["POST", "/repos/acme/app/pulls/5/requested_reviewers"],
+    ["DELETE", "/repos/acme/app/pulls/5/requested_reviewers"],
+    ["POST", "/repos/acme/app/pulls/5/reviews"],
+    ["POST", "/repos/acme/app/pulls/5/comments"],
+    ["GET", "/repos/acme/app"],
+  ] as const) {
+    assert.equal(evalWhen(method, path), true, `Cedar must allow ${method} ${path}`);
+  }
+  for (const [method, path] of [
+    ["POST", "/repos/acme/app/issues/0/comments"],
+    ["POST", "/repos/acme/app/issues/01/comments"],
+    ["POST", "/repos/acme/app/issues/-1/comments"],
+    ["POST", "/repos/acme/app/issues/42/foo/comments"],
+    ["POST", "/repos/acme/app/issues/42/comments/extra"],
+    ["PATCH", "/repos/acme/app/issues/42/comments"],
+    ["PATCH", "/repos/acme/app/issues/42/"],
+    ["DELETE", "/repos/acme/app/issues/42"],
+    ["POST", "/repos/acme/app/issues/42%2f../comments"],
+    ["POST", "/repos/acme/app/issues/42;foo/comments"],
+    ["POST", "/repos/acme/app/issues/42//comments"],
+    ["POST", "/repos/acme/app/issues/42..1/comments"],
+    ["POST", "/repos/acme/app/issues/42/./comments"],
+    ["PUT", "/repos/acme/app/pulls/5/merge"],
+    ["DELETE", "/repos/acme/app/pulls/5"],
+    ["DELETE", "/repos/acme/app/pulls/5/reviews"],
+    ["DELETE", "/repos/acme/app/pulls/5/comments"],
+  ] as const) {
+    assert.equal(evalWhen(method, path), false, `Cedar must deny ${method} ${path}`);
+  }
+
+  // supportsStockPolicy rejects disallowed numbered write routes.
+  for (const [method, path] of [
+    ["PUT", "/repos/acme/app/pulls/{number}/merge"],
+    ["DELETE", "/repos/acme/app/issues/{number}"],
+    ["DELETE", "/repos/acme/app/pulls/{number}"],
+    ["DELETE", "/repos/acme/app/pulls/{number}/reviews"],
+    ["PATCH", "/repos/acme/app/issues/{number}/comments"],
+  ] as const) {
+    const badPolicy = makePolicy([
+      {
+        subject: "agent",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method, path },
+        presentation: { header: "authorization" },
+      },
+    ]);
+    assert.equal(
+      supportsStockPolicy(badPolicy, { egressMode: "public-https-443", endpoints }),
+      false,
+      `must reject ${method} ${path}`,
+    );
   }
 });
