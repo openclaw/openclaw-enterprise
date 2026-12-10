@@ -151,6 +151,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (context.revision.harness.id === "openclaw") {
       // Node initializes this cache before the Harness bootstrap runs.
       environment.NODE_COMPILE_CACHE = `${RUNTIME_ROOT}/node-compile-cache`;
+      environment.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS = '["/sandbox"]';
     }
     for (const directory of context.requirements.retainedDirectories) {
       if (
