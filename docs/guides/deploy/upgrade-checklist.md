@@ -9,35 +9,38 @@ have no supported in-place upgrade command.
 
 - [ ] Record candidate OCE and upstream OpenClaw commits, Codex version,
       image references and immutable controller and runtime digests.
-      Verify the build used clean source with the required changes.
+      Verify builds used clean source with required changes.
 - [ ] Diff the deployed and candidate source for database migrations, Helm
       templates, Installation schema, bundled Presets, Driver settings, runtime
       dependencies, and required Kubernetes assets.
 - [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
       if you set `backend.openshell.operatorSecretName`.
 - [ ] Review [public Git reads](../../reference/repository-credentials/public-git-reads.md)
-      for OpenShell. Operator `github.com:443` rules stay intact. An Agent `github.com:443` grant
-      or direct Template fails its next deployment: remove or narrow it, or opt out.
-      OpenClaw needs the matching runtime image.
-      To opt out, freeze deployments, upgrade the controller, then
-      [apply](production-installation-changes.md) top-level `sandboxNetworkPolicyDefaults: []` first.
+      for OpenShell and Strands Box. Operator `github.com:443` rules stay intact.
+      Agent `github.com:443` grants or direct Templates fail on next deploy:
+      remove, narrow, or opt out. OpenClaw needs the matching runtime image.
+      Managed Strands Box with `github.com:443` needs the matching Box runtime
+      image rolled with or before the controller so public clones do not send
+      managed Git headers. To opt out, freeze deployments, upgrade the
+      controller, then [apply](production-installation-changes.md) top-level
+      `sandboxNetworkPolicyDefaults: []` first.
 - [ ] Verify the image ships every `/app/deploy/presets/` file in `presets.files`.
-      Missing files block preflight. Remove those entries and restart separately
-      before upgrading. Saved Presets remain.
+      Missing files block preflight; remove them and restart separately before
+      upgrading (saved Presets remain).
 - [ ] On a single-cluster install, run
       `kubectl get namespaces -l openclaw.dev/gateway-namespace -L openclaw.dev/namespace`.
-      Releases with the shared tenant namespace refuse to start while a row has
-      an empty `NAMESPACE` column (a
+      Shared-tenant releases refuse startup while a row has an empty
+      `NAMESPACE` column (a
       [split-layout tenant](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations));
-      the image helper's preflight stops before quiescence.
+      preflight stops before quiescence.
 - [ ] Check [OIDC settings](../../reference/settings/oidc.md#startup-checks-for-both-configurations)
-      even for one existing provider. [Rehearse before maintenance](oidc-operations.md#check-settings-before-an-image-upgrade).
-      The API Job checks sign-in settings, including Secret values.
+      even for one provider. [Rehearse before maintenance](oidc-operations.md#check-settings-before-an-image-upgrade);
+      the API Job checks sign-in settings and Secret values.
 - [ ] Before maintenance, render the candidate chart with live values
       (`helm template --is-upgrade`) and
       [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
       [Check OIDC values for dollar signs](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
-      The image helper renders again and runs startup preflight before Stop.
+      The helper renders again and runs preflight before Stop.
 - [ ] Classify the release as controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker
       can still restart existing Agent Pods once and interrupt repository-bound

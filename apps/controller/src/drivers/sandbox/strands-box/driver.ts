@@ -315,7 +315,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           )
         ) {
           throw new Error(
-            "Staged Box requires its admitted empty network baseline for repository grants.",
+            "Staged Box requires its admitted network baseline for repository grants.",
           );
         }
         return network.defaults;

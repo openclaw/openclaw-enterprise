@@ -1,7 +1,7 @@
 # Public Git reads
 
-By default, any OpenShell Sandbox process can clone and fetch public GitHub
-dependencies over HTTPS without an App. Use a `.git` URL for
+By default, any process in an OpenShell or eligible Strands Box Sandbox can
+clone and fetch public GitHub dependencies over HTTPS without an App. Use a `.git` URL for
 [managed private access](access-levels.md#native-git-delivery). The public rule
 does not grant push, API, LFS object, release archive or gist access. GitHub
 decides what anonymous callers can read. Callers can supply their own

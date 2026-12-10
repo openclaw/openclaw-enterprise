@@ -9,9 +9,9 @@ prepared broker are outside Credential Design 1.0.
 
 ## Public Git reads
 
-OpenShell allows [public Git reads](public-git-reads.md) by default. They are
-independent of these access levels, and a repository limit of `none` does not
-block them.
+OpenShell and eligible Strands Box Sandboxes allow [public Git reads](public-git-reads.md)
+by default. They are independent of these access levels, and a repository limit
+of `none` does not block them.
 
 ## Console-managed access
 
