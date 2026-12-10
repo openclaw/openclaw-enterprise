@@ -139,6 +139,33 @@ Deployment rechecks the scope and enforcing Driver identities before saving
 the revision. Git uses a repository-scoped HTTPS credential helper with
 OpenShell's placeholder.
 
+#### Strands Box public reads
+
+On Strands Box, `apps/controller/src/drivers/sandbox/strands-box/driver.ts:publicGitReadsEnabled`
+requires the managed stock launcher and `github.com:443` in
+`policy.network.endpoints`; `[]` or a missing endpoint freezes `{}`.
+`strands-box/model.ts:validateStockRevision` accepts only `{}` or the exact
+`oce-public-git-reads` marker, and refuses a direct Credential Source on
+`github.com:443` while the marker is set. `strands-box/config.ts:compileStockRoutes`
+adds the two `PUBLIC_GIT_READ_CEDAR_PREDICATES` to the `github.com:443` request
+permit and admits `/usr/bin/git`. `strands-box/resources.ts:strandsBoxResources`
+lists the selected repositories in `workload.json`;
+`deploy/runtime/strands-box/stock-guard.mjs:stockGitConfig` scopes the Git
+header to them. Box attaches the token only under `[egress.github_git]`
+destinations. Box admits the same clone and fetch paths as OpenShell, with
+these differences:
+
+- Box does not judge the query string, so anonymous push discovery and the
+  dumb protocol reach GitHub, which refuses them. `HEAD` is not admitted.
+- Only managed stock Box Installations with `github.com:443` in
+  `policy.network.endpoints` get the default; omission skips the rest and
+  pinning `[github-public-git]` fails startup.
+- While the default is on, deployment refuses a direct Credential Source on
+  `github.com:443`. Move the Source off that host and port, or set
+  `sandboxNetworkPolicyDefaults: []`.
+- Each revision freezes the default. Opting out or withdrawing takes effect on
+  the next revision; retire older revisions to remove the rule.
+
 ### 2. Freeze deployment or enqueue live application
 
 `packages/occ/src/sandbox-policy.ts:admitDeploymentSnapshot` freezes Driver
@@ -284,6 +311,7 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
+- 2026-12-10: Trace Strands Box public Git reads.
 - 2026-12-10: Trace OpenShell public Git defaults, OpenClaw worker CA trust, and managed baseline checks.
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 

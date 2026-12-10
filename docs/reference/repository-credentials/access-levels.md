@@ -9,18 +9,22 @@ prepared broker are outside Credential Design 1.0.
 
 ## Public Git reads
 
-By default, any OpenShell Sandbox process — and any managed stock Strands Box process whose Installation lists `github.com:443` in `policy.network.endpoints` — can clone and fetch public GitHub
-dependencies over HTTPS without an App. Use a `.git` URL for managed private
-access. The public rule grants neither push nor API access. GitHub decides
-what anonymous callers can read. Callers can supply their own credentials.
-Withdrawing managed access leaves public reads intact (on Strands Box, on the replacement revision after Pod retirement).
+By default, OpenShell Sandboxes and eligible Strands Box revisions can clone
+and fetch public GitHub dependencies over HTTPS without an App. Use a `.git`
+URL for managed private access. The public rule grants neither push nor API
+access. GitHub decides what anonymous callers can read. Callers can supply
+their own credentials. Withdrawing managed access leaves public reads intact.
 
 For selected repositories only, set Installation `sandboxNetworkPolicyDefaults: []`,
 check other grants and retire older revisions. This preserves operator rules.
-Omission skips OpenShell conflicts with `oce-public-git-reads` or `github.com:443`
-(including numeric destinations) and skips Strands Box Installations without `github.com:443`.
-Pinning `[github-public-git]` rejects conflicts or missing Strands Box prerequisites.
-Remove local `source-control` passthrough to combine public and managed Git on OpenShell.
+On OpenShell, omission skips conflicts with `oce-public-git-reads` or
+`github.com:443` (including numeric destinations); pinning `[github-public-git]`
+rejects them. Remove local `source-control` passthrough to combine public and
+managed Git.
+
+On Strands Box, only managed stock Installations with `github.com:443` in
+`policy.network.endpoints` are eligible. See
+[how Box differs](../../flows/agent-sandbox-policy.md#strands-box-public-reads).
 
 ## Console-managed access
 
