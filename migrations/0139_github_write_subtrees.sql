@@ -175,10 +175,15 @@ BEGIN
                       '/repositories/' || (b #>> '{grant,repositoryId}') || '/issues/**',
                       '/repositories/' || (b #>> '{grant,repositoryId}') || '/pulls/**'))
                   OR (COALESCE(value #>> '{apiLimits,default}', 'read') <> 'none'
-                    AND requested #>> '{requestPolicy,path}' IN (
+                    AND (requested #>> '{requestPolicy,path}' IN (
                       '/repos/' || (value->>'repository') || '/commits/**',
                       '/repos/' || (value->>'repository') || '/check-runs/**',
-                      '/repos/' || (value->>'repository') || '/check-suites/**'))))
+                      '/repos/' || (value->>'repository') || '/check-suites/**')
+                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(spec #> '{repository_credentials,bindings}') b
+                        WHERE requested #>> '{requestPolicy,path}' IN (
+                          '/repositories/' || (b #>> '{grant,repositoryId}') || '/commits/**',
+                          '/repositories/' || (b #>> '{grant,repositoryId}') || '/check-runs/**',
+                          '/repositories/' || (b #>> '{grant,repositoryId}') || '/check-suites/**'))))))
               OR (requested #>> '{requestPolicy,method}' = 'GET'
                 AND ((policy #>> '{driver,implementation}' = 'openshell'
                     AND requested->>'binary' = '/usr/local/bin/gh')
