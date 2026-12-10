@@ -21,6 +21,7 @@
     "tests/integration/postgres-platform-state.test.ts",
     "tests/integration/postgres-deployment-inventory.test.ts",
     "tests/integration/postgres-permission-advice.test.ts",
+    "tests/integration/postgres-worker-iam-read-snapshot.test.ts",
     "tests/integration/postgres-oidc-recovery-replacement.test.ts",
     "tests/integration/postgres-production-wireup.test.ts",
     "tests/integration/compute-singleton-worker-postgres.test.ts",
@@ -142,6 +143,12 @@
     {
       "path": "tests/integration/postgres-permission-advice.test.ts",
       "expectedTests": ["Agent permission advice loads the IAM policy once for all its probes"]
+    },
+    {
+      "path": "tests/integration/postgres-worker-iam-read-snapshot.test.ts",
+      "expectedTests": [
+        "worker revision authorization and staged credential deployment share one IAM read snapshot"
+      ]
     },
     {
       "path": "tests/integration/postgres-platform-state.test.ts",
