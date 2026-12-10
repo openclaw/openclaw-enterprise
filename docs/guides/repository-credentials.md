@@ -75,12 +75,14 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    select pull request creation if the Agent needs to open pull requests. Select
    **Save repository access**. This changes grants through this Client and
    GitHub account only.
-3. As an Installation administrator, open **Repositories** on a new or existing
-   Agent draft. Choose the account and Client. To let an editor pick repositories
-   later, check **Assign this account to the Agent** and save the draft. This
-   assignment alone grants no access through that account.
-4. Select repositories by name or ask the authorized editor to select them.
-   Check each [selection](../reference/console/repository-access.md) before saving.
+3. With Agent `create` or `update` permission, open **Repositories** on a new
+   or existing Agent draft and choose a Client and GitHub account granted to the
+   Namespace. To save the account before choosing repositories, check **Assign
+   this account to the Agent** and save the draft. This assignment alone grants
+   no access through that account. (Configured repository policy still requires
+   `installation:administer` to assign or change a Client.)
+4. Select repositories by name and check each
+   [selection](../reference/console/repository-access.md) before saving.
    New selections start at **Read/write Git** when available.
    Use one account and the same access for every selection. Choose **Read-only Git**
    for read access. For **Read/write Git**, every repository must grant the

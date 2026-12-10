@@ -7,8 +7,11 @@ checks, and recovery after a failed or rejected save.
 ## Discover and select repositories
 
 With [Console-managed GitHub access](../../guides/repository-credentials.md#assign-repositories),
-an Installation administrator assigns the Client and GitHub account first.
-An Agent editor can then choose repositories within the Namespace assignments.
+an Installation administrator approves GitHub accounts and grants repositories to
+the Namespace. An Agent editor with Agent create or update permission can then
+assign, change, or clear a granted account and choose repositories within the
+Namespace grants. With configured repository policy, assigning or changing the
+GitHub App Client still requires Installation administer.
 
 New selections start with **Read/write Git** where allowed and **Read-only Git**
 otherwise. Before saving, check the access level for each repository under
@@ -28,7 +31,7 @@ before a repository Save or Clear. If the preflight finds a change, the Console
 offers **Reload draft** without sending an update. Otherwise it sends the saved
 assignment version. If the assignment version changes before an authorized save
 completes, the server returns `409 RESOURCE_CONFLICT`. This includes another
-editor saving the same removal or an administrator reassigning the same account.
+editor saving the same removal or reassigning the account.
 Select **Reload draft**, review the current assignment and approved choices, then
 decide what to save or clear.
 

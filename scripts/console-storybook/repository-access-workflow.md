@@ -36,6 +36,18 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    recheck **Website**. Both actions should keep `acme/site` at **Read-only Git**.
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
+6. In **Pages / Create Agent / Assigned GitHub repositories for a member**
+   (`createAssignedGitHubMember`), check the delegated Agent-editor persona
+   without Installation administer (`GET /installation` returns `403` and
+   `installation.administer` is `false`). Confirm that **GitHub account and
+   Client** is enabled with `acme` selected and **Assign this account to the
+   Agent…** is visible and enabled. Check **Assign this account to the Agent…**
+   to save the account alone, or leave it unchecked, select **Website**
+   (`acme/site`), choose **Read-only Git**, and select **Save Agent draft**.
+   Inspect `window.__consoleStory.requests` to confirm `POST /namespaces/…/agents`
+   runs without reading the Installation Client catalog. Compare with **GitHub
+   repository Client selection for a member**, where configured policy still
+   requires an Installation administrator.
 
 ## Retry after removing the last GitHub repository
 

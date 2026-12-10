@@ -18,37 +18,35 @@ repository limit.
 Without a [configured registry](../backends.md#github-repository-credentials),
 an Installation administrator approves GitHub installations per Client (listing
 accounts or repositories grants no access) and grants each Namespace Read or
-Write through that Client and account. Write can include pull request creation
-when allowed. Changing a grant leaves other Clients alone.
+Write per Client and account. Write can include pull request creation when
+allowed; grant changes stay scoped to that Client.
 
 <a id="issue-creation" class="anchor-alias"></a>
-On a Console-managed account using OCC TokenService, **Read/write Git** also
-allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
-Issues write, every repository on the token has Write, and the runtime supports
-it (Box must allow `api.github.com:443`). GitHub handles the whole issue,
-including parent links, with no separate picker switch. If available
-permissions change, review the selection before deploying, even for Read;
-renewal cannot add issue access to a running revision.
+With Console-managed OCC TokenService, **Read/write Git** also allows filing
+issues (`POST /repos/{owner}/{repo}/issues`) when the App has Issues write,
+every token repository has Write, and the runtime supports it (Box needs
+`api.github.com:443`). GitHub handles the full issue, including parent links,
+with no separate switch. Review permission changes before deploying, even for
+Read; renewal cannot add issue access to a running revision.
 
 <a id="writing-issues-and-pull-requests"></a>
-Then **Write** admits every REST write under `/repos/{owner}/{repo}/issues/**`,
-and `/pulls/**` beside pull request creation, including merging. Both need pull
-request creation on every repository and the [reads below](#reading-private-issues-and-pull-requests).
+Then **Write** admits all REST writes under `/repos/{owner}/{repo}/issues/**`
+and `/pulls/**` beside pull request creation, including merging, when every
+repository allows pull request creation and [reads below](#reading-private-issues-and-pull-requests).
 Branch protection, not OCE, limits them.
 
-OCC requires complete GitHub lists: the App's installations and each
-installation's repositories each cap at 100 pages of 20 entries; longer lists
-fail even on a first-page match. Deployment checks the selected installation's
-full repository list.
+OCC requires complete GitHub lists: installations and each installation's
+repositories cap at 100 pages of 20 entries; longer lists fail even on a
+first-page match. Deployment checks the selected installation's full list.
 
-Assign at most 1,000 repositories per Namespace for a Client and GitHub account.
-An Agent editor assigns the Agent one Client and GitHub account through which
-the Namespace holds a grant; Client and Source administration stays with the administrator.
-An editor can select up to 16 eligible repositories by name. Use one Git access
-level for the revision. With Write, the pull request permission must also match.
-GitHub applies token permissions across the whole set.
-OCC checks the saved IDs, names and permissions on use. Review changed choices
-again, even for a same-named replacement repository.
+Assign at most 1,000 repositories per Namespace per Client and GitHub account.
+An Agent editor (`agent:create` or `update`) can assign, change, or clear one
+granted Client and account; Client administration and Namespace grants require
+`installation:administer`, and Source operations use separate `credential_source`
+permissions. An editor selects up to 16 eligible repositories by name at one Git
+access level (with matching pull request permissions for Write). GitHub applies
+token permissions across the set. OCC checks saved IDs, names, and permissions on
+use; review changes even for a same-named replacement repository.
 
 For manual GitHub Source enrollment, supply the Client, installation ID and
 repository IDs. OCC checks that policy stays current during enrollment.

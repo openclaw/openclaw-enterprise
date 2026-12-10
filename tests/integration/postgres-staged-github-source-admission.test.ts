@@ -1811,8 +1811,9 @@ function openShellGitCase(mode: "configured" | "live") {
           credentialSources: [{ sourceId: model.id }],
           repositoryAccess,
         });
-      // Neither another installation nor another Namespace's Client is offered or saved,
-      // and the refusal comes before any GitHub token.
+      // Neither another installation, another Namespace's Client, nor an approved account
+      // through a usable Client whose grant is scoped to another Namespace is offered or
+      // saved, and every refusal comes before any GitHub token.
       const freshPreview = await request(
         "POST",
         "/credential-clients/github-app/preview",
@@ -1828,12 +1829,50 @@ function openShellGitCase(mode: "configured" | "live") {
         installations: freshPreview.json().data.installations,
       });
       assert.equal(foreignLive.statusCode, 201, foreignLive.body);
+      const otherGranted = await request("POST", "/credential-clients", {
+        ...credentials,
+        kind: "github-app",
+        displayName: "Shared Client granted elsewhere",
+        registrationId: randomUUID(),
+        installations: freshPreview.json().data.installations,
+      });
+      assert.equal(otherGranted.statusCode, 201, otherGranted.body);
+      const otherGrantedClientId: string = otherGranted.json().data.id;
+      const otherGrantedPath = `/credential-clients/${otherGrantedClientId}/github-app/installations/${fixtureInstallationId}/repositories`;
+      const otherGrantedList = await request("GET", otherGrantedPath);
+      assert.equal(otherGrantedList.statusCode, 200, otherGrantedList.body);
+      const otherGrantedSave = await request("PUT", otherGrantedPath, {
+        version: otherGrantedList.json().data.version,
+        changes: [
+          {
+            repository: repositories[0]!.repository,
+            repositoryId: repositories[0]!.repositoryId,
+            namespaces: [{ namespaceId: otherNamespaceId, access: "read" }],
+          },
+        ],
+      });
+      assert.equal(otherGrantedSave.statusCode, 200, otherGrantedSave.body);
       const readChoice = await editorChoice("read");
       const tokensBeforeRefusals = github.issuesOfTokens.length;
+      const editorAccountsAfterExtra = await asEditor("GET", `${base}/agents/repository-options`);
+      assert.equal(editorAccountsAfterExtra.statusCode, 200, editorAccountsAfterExtra.body);
+      assert.deepEqual(
+        (
+          editorAccountsAfterExtra.json() as RepositoryOptionListResponse
+        ).meta.githubInstallations?.map(({ githubAppClientId, githubInstallationId }) => ({
+          githubAppClientId,
+          githubInstallationId,
+        })),
+        [pair],
+      );
       for (const unrelated of [
         { ...pair, githubInstallationId: "999" },
         {
           githubAppClientId: foreignLive.json().data.id,
+          githubInstallationId: fixtureInstallationId,
+        },
+        {
+          githubAppClientId: otherGrantedClientId,
           githubInstallationId: fixtureInstallationId,
         },
       ]) {
@@ -1898,6 +1937,8 @@ function openShellGitCase(mode: "configured" | "live") {
         const denied = await asEditor(method, url, payload);
         assert.equal(denied.statusCode, 403, `${method} ${url}: ${denied.body}`);
       }
+      // Restore Write + PR creation grants for the later checks/statuses write scenario.
+      await change("write", "both");
 
       // Even after the installation loses Issues read, the original version can clear the peer.
       assert.equal((await clear(version)).statusCode, 200);

@@ -1972,6 +1972,25 @@ export const createAgentProvisioningScenarios = {
     description:
       "Website (acme/site) starts with Read/write Git. Add acme/docs to see why the two repositories cannot share a token at that level. Only acme/docs allows opening pull requests. Choose Read-only Git for both to clear the warning.",
   },
+  createAssignedGitHubMember: {
+    group: "Pages/Create Agent",
+    name: "Assigned GitHub repositories for a member",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
+    oauthCatalog: "discovery-agent",
+    observabilityDenied: true,
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    actions: [...provisionableForm, { selector: "#github-installation", value: "0" }],
+    description:
+      "An Agent editor without Installation administer can select a GitHub account granted to the Namespace, keep the account assigned without repositories, or select approved repositories and save the draft. Contrast with GitHub repository Client selection for a member under configured policy.",
+    steps: [
+      "Confirm GET /installation was refused while GitHub account and Client stays enabled with acme selected.",
+      "Confirm Assign this account to the Agent is visible and enabled. Check it to save the account alone, or select Website (acme/site) and choose Read-only Git.",
+      "Select Save Agent draft. Inspect window.__consoleStory.requests for POST /namespaces/…/agents carrying the assigned account and no Client catalog request.",
+    ],
+    gap: "Simulated Console proof. Controller authorization, Namespace grant enforcement, and PostgreSQL persistence are covered by the API and browser tests.",
+  },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
     name: "GitHub repository access",
