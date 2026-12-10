@@ -29,7 +29,7 @@ Start with Microsoft Entra ID and Azure Databricks Codex Responses.
 
 **Real credentials remain blocked.** OpenShell v0.1.11 permits [plaintext substitution](../../../docs/reference/credential-sources/managed-static.md)
 and [fallback expiry](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-credential-issuer/src/refresh/minter.rs#L686-L734).
-Use synthetic credentials until AC-4 receives approval. Require AC-4 before production.
+Require approval for AC-4 and a pass before production.
 
 <a id="scope"></a>
 <a id="goals"></a>
@@ -38,12 +38,11 @@ Use synthetic credentials until AC-4 receives approval. Require AC-4 before prod
 
 ## Proposal
 
-Installation administrators approve each combination explicitly. Changing how
-a Client authenticates grants no additional scope or network access.
+Administrators approve each combination. Changing authentication grants no additional access.
 
-- **Issuer.** TokenService maintainers review each issuer profile in code.
-  It canonicalizes issuer identity and fixes the HTTPS endpoint, allowed
-  authentication methods and grant encoding.
+- **Issuer.** OCE owns the reviewed profiles. Each implementation validates
+  the application identity and fixes the HTTPS endpoint, methods and grant encoding.
+  A compatible issuer needs a profile and tests, no new Driver or database migration.
   `entra-public-cloud` requires a tenant UUID and [posts](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
   `grant_type=client_credentials` to
   `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`.
@@ -75,7 +74,8 @@ and restrict [model access](https://learn.microsoft.com/en-us/azure/databricks/a
 [Registration](../../../docs/reference/api.md) returns metadata only. Never export credentials to callers or workloads. Keep other [deletion rules](../../../docs/reference/credential-sources.md).
 
 - `POST /credential-clients` adds Namespace-only kind `oauth2-client-credentials`.
-  Reject callbacks, consent, other grants and reuse of interactive Clients.
+  Set `issuerProfile.kind` to `entra-public-cloud` and supply `issuerProfile.tenantId`,
+  `clientId` and a write-only `clientSecret`. Reject callbacks, consent and interactive Clients.
 - `POST /namespaces/{namespaceId}/credential-sources` accepts this type, name,
   Client reference, approved scope and Template. Exclude Embedded Agents,
   Plugins, environment bindings and general REST access.
@@ -88,12 +88,11 @@ and restrict [model access](https://learn.microsoft.com/en-us/azure/databricks/a
 ### IAM
 
 OpenClaw Control Plane (OCC) requires [`installation:administer`](../../../docs/reference/cheatsheets/permissions.md)
-for Client registration and grant approval, plus Namespace `credential_source:create`
-for enrollment. Check before effects and under lock before readiness.
+to register Clients and approve grants. Enrollment also needs Namespace
+`credential_source:create`. Check before effects and under lock before readiness.
 
-Deployment requires Agent permissions and exact `credential_source:operate`
-for deployer and Agent. Neither gains Client authority. Deployer revocation
-affects future operations.
+Deployment requires Agent permissions. Both deployer and Agent need exact
+`credential_source:operate`. Neither gains Client authority. Deployer revocation affects future operations.
 
 [Individual withdrawal](../../../docs/reference/credential-sources/withdrawal.md) requires `agent:operate`.
 **Proposed for human review.** Exact `credential_source:delete` alone authorizes
@@ -103,8 +102,9 @@ recorded attachments, including concurrent ones. Preserve Agent settings.
 
 ### Database entities
 
-[Constraints](../../../packages/occ/src/state/postgres-schema.ts) bind actor, Namespace, principal, Client, canonical issuer,
-profile, authentication, scope and Template version per immutable generation.
+Canonical `(issuer, clientId)` identifies one inference principal across Namespaces.
+A profile alias cannot register it twice. [Constraints](../../../packages/occ/src/state/postgres-schema.ts) bind the actor, Namespace,
+Client, profile, authentication, scope and Template version per generation.
 Retirement atomically blocks bindings and launches and invalidates pending work.
 Retain records through cleanup and reference removal.
 
@@ -115,10 +115,9 @@ Restrict Gateway administration. Before creating the profile and empty Provider,
 record distinct request IDs, generation, [TokenService instance and store](../20261124-credential-design-1-0/token-service-instance-and-updates.md),
 Backend and exclusive Workspace ID.
 
-Keep enrollment pending until OpenShell matches both objects to those requests
-in that Workspace. Verify profile name, `resource_version` and empty Provider.
-Never adopt, delete or retry by name or label alone. Persist profile version
-and Provider ID before the [adapter](../../../apps/controller/src/backends/openshell/gateway-client.ts) configures `oauth2_client_credentials`.
+Stay pending until OpenShell matches both creations to those requests and Workspace.
+Never adopt, delete or retry by name or label alone. Verify the empty Provider.
+Save its ID, profile name and `resource_version` before the [adapter](../../../apps/controller/src/backends/openshell/gateway-client.ts) configures `oauth2_client_credentials`.
 
 <a id="references"></a>
 
@@ -151,13 +150,13 @@ Revoke upstream separately. Issued tokens may outlive retirement.
 
 ## Simplifications
 
-Reuse OpenShell renewal. Static tokens require manual replacement.
-OpenShell cannot prove which secret minted a token. For rotation, replace
-principal, Client and Source. Stop and redeploy affected Agents on fresh revisions before retirement.
+Reuse OpenShell renewal. It cannot prove which secret minted a token.
+Rotate by replacing principal, Client and Source. Stop and redeploy affected
+Agents on fresh revisions before retirement.
 
 <a id="unresolved-questions"></a>
 
-TokenService and Proxy maintainers set lifetime and skew limits in the implementation plan.
+TokenService and Proxy owners set lifetime and skew limits.
 Upgrade readers and schema before writers. Drain grants before downgrade.
 Never fall back to another issuer, static token or login.
 
@@ -166,14 +165,13 @@ Never fall back to another issuer, static token or login.
 All remain unverified. AC-1–AC-3 require synthetic credentials, Fastify,
 PostgreSQL, installed OpenShell and controlled TLS receivers.
 
-- **AC-1 · Continuity.** Interrupt enrollment after Provider creation before ID
-  persistence. Recover only the original, leaving replacements pending.
-  Verify turns and renewal through expiry and restart without redeployment.
+- **AC-1 · Continuity.** Lose the Provider creation reply. Recover only the original.
+  Test turns and renewal through expiry and restart without redeployment.
 - **AC-2 · Isolation.** Add a test-only issuer with a fixed endpoint, [`client_secret_basic`](https://www.rfc-editor.org/rfc/rfc6749#section-2.3.1)
-  and `inference.read`. Use the same client ID in both profiles. Through the
-  same workflow, verify each issuer gets only its secret and each target only
-  its renewed token. Swap issuers, endpoints, scopes and targets. Remove
-  permissions individually across Namespaces. Confirm zero unauthorized releases, including consent reuse,
+  and `inference.read`. Reuse one client ID across issuers. Each issuer must receive
+  only its secret and each target only its renewed token. Swap issuers, endpoints,
+  scopes and targets. Remove permissions individually across Namespaces.
+  Verify no unauthorized release on consent reuse,
   stale grants, wrong tenants, workspaces or routes, redirects, plaintext on 443, bad
   certificates, missing expiry, late renewal and offline expiry.
 - **AC-3 · Withdrawal.** Withdraw one Agent while another continues. Each `409`
@@ -182,8 +180,7 @@ PostgreSQL, installed OpenShell and controlled TLS receivers.
   Spare unrelated Agents, grants and replacements.
 - **AC-4 · Provider.** After AC-1–AC-3 pass on qualified releases, obtain live approval.
   Verify [Codex Responses](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/coding-agent-codex#configure-models-manually)
-  accepts Entra tokens across renewal. Confirm streaming, a tool round trip,
-  team attribution and denial of an unapproved model.
+  with Entra across renewal, streaming, a tool round trip, team attribution and model denial.
 
 Audit actor, Agent, revision, generation and outcome. Check workloads, OCC
 storage, responses and telemetry for leaks.
