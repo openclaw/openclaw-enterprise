@@ -6,7 +6,8 @@ import type {
 } from "@openclaw-enterprise/audit";
 import type { AuditCaptureObserver, CaptureItem } from "../audit-capture-observer.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
-import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import type { IdentityLookup, PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import type { NativeIAMAuthorizationScope } from "@openclaw-enterprise/iam";
 import { postgresEgressSendReceipts } from "./egress-send-receipts.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
@@ -53,6 +54,8 @@ import {
   insertIAMState,
   addLocalGroupMemberships,
   insertNativeIAMPrincipal,
+  readNativeIAMAuthorizationState,
+  readNativeIAMIdentityLookupState,
   readNativeIAMState,
   type PersistedNativeIAMPrincipalSeed,
   type PersistedNativeIAMState,
@@ -212,6 +215,7 @@ interface TransactionContext {
   readonly bindAuthDatabase: () => Promise<SchemaAuthBoundaryV1>;
   installation: Readonly<Installation> | undefined;
   installationLoaded: boolean;
+  installationInFlight: Promise<Readonly<Installation> | undefined> | undefined;
   /** A READ ONLY REPEATABLE READ unit: every statement sees one snapshot and nothing writes. */
   readonly readOnly: boolean;
   /** Statements issued on this unit so far, counted when each is issued. */
@@ -221,6 +225,12 @@ interface TransactionContext {
   readonly auditEvents: AuditEvent[];
   auditBytes: number;
   readonly auditDrops: Map<string, number>;
+  /** In-flight full policy load for concurrent read-only callers sharing one unit. */
+  nativeIAMInFlight: Promise<PersistedNativeIAMState> | undefined;
+  /** Strictly separate scoped slices cached within this read-only unit. */
+  scopedIAM: Map<string, PersistedNativeIAMState> | undefined;
+  /** In-flight scoped policy loads for concurrent read-only callers sharing one unit. */
+  scopedIAMInFlight: Map<string, Promise<PersistedNativeIAMState>> | undefined;
 }
 
 type TransactionWork<T> =
@@ -429,6 +439,70 @@ export class PostgresPlatformState implements PlatformStateStore {
     return context.lifetime.run(() =>
       readNativeIAMState(context, () => this.currentInstallation(context), installationId),
     );
+  }
+
+  async loadNativeIAMIdentityLookupState(
+    input: IdentityLookup,
+    installationId?: string,
+  ): Promise<PersistedNativeIAMState> {
+    const current = this.currentTransaction.getStore();
+    if (current !== undefined) {
+      return current.lifetime.run(() =>
+        readNativeIAMIdentityLookupState(
+          current,
+          () => this.currentInstallation(current),
+          input,
+          installationId,
+        ),
+      );
+    }
+    return this.execute({
+      mode: "read-context",
+      work: async (context) => {
+        const installation = await this.currentInstallation(context);
+        if (installation === undefined && this.bootstrapNativeIAM !== undefined) {
+          return this.bootstrapNativeIAM;
+        }
+        return readNativeIAMIdentityLookupState(
+          context,
+          () => this.currentInstallation(context),
+          input,
+          installationId,
+        );
+      },
+    });
+  }
+
+  async loadNativeIAMAuthorizationState(
+    scope: NativeIAMAuthorizationScope,
+    installationId?: string,
+  ): Promise<PersistedNativeIAMState> {
+    const current = this.currentTransaction.getStore();
+    if (current !== undefined) {
+      return current.lifetime.run(() =>
+        readNativeIAMAuthorizationState(
+          current,
+          () => this.currentInstallation(current),
+          scope,
+          installationId,
+        ),
+      );
+    }
+    return this.execute({
+      mode: "read-context",
+      work: async (context) => {
+        const installation = await this.currentInstallation(context);
+        if (installation === undefined && this.bootstrapNativeIAM !== undefined) {
+          return this.bootstrapNativeIAM;
+        }
+        return readNativeIAMAuthorizationState(
+          context,
+          () => this.currentInstallation(context),
+          scope,
+          installationId,
+        );
+      },
+    });
   }
 
   async seedNativeIAM(state: PersistedNativeIAMState): Promise<void> {
@@ -1164,12 +1238,16 @@ export class PostgresPlatformState implements PlatformStateStore {
         },
         installation: undefined,
         installationLoaded: false,
+        installationInFlight: undefined,
         readOnly: transaction.mode === "read" || transaction.mode === "read-context",
         statements: 0,
         nativeIAM: undefined,
         auditEvents: [],
         auditBytes: 0,
         auditDrops: new Map(),
+        nativeIAMInFlight: undefined,
+        scopedIAM: undefined,
+        scopedIAMInFlight: undefined,
       };
       stagedAuditEvents = context.auditEvents;
       stagedAuditDrops = context.auditDrops;
@@ -1288,7 +1366,13 @@ export class PostgresPlatformState implements PlatformStateStore {
   private async currentInstallation(
     context: TransactionContext,
   ): Promise<Readonly<Installation> | undefined> {
-    if (!context.installationLoaded) {
+    if (context.installationLoaded) {
+      return context.installation;
+    }
+    if (context.installationInFlight !== undefined) {
+      return context.installationInFlight;
+    }
+    const load = (async () => {
       const candidates = decodeQueryRows(
         await context.client.query(
           "SELECT id, name, created_at FROM occ.installation ORDER BY id LIMIT 2",
@@ -1301,8 +1385,14 @@ export class PostgresPlatformState implements PlatformStateStore {
         candidates[0] === undefined ? undefined : installationFromRow(candidates[0]);
       context.installationLoaded = true;
       this.knownInstallationId = context.installation?.id;
-    }
-    return context.installation;
+      return context.installation;
+    })().finally(() => {
+      if (context.installationInFlight === load) {
+        context.installationInFlight = undefined;
+      }
+    });
+    context.installationInFlight = load;
+    return load;
   }
 
   private async requireInitialized(context: TransactionContext): Promise<Readonly<Installation>> {

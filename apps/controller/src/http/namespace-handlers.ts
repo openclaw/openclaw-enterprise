@@ -57,14 +57,6 @@ export function createNamespaceHandlers(deps: NamespaceHandlersDeps) {
       return true;
     }
 
-    if (operation.operationId === "listNamespaces") {
-      reply.send({
-        data: await controller.listNamespaces(context.actorId),
-        meta: { requestId: request.id },
-      });
-      return true;
-    }
-
     return false;
   }
 
@@ -76,20 +68,6 @@ export function createNamespaceHandlers(deps: NamespaceHandlersDeps) {
     reply,
     namespaceId,
   }: NamespaceScopedInput): Promise<boolean> {
-    if (operation.operationId === "getNamespace") {
-      const namespace = await controller.getNamespace(context.actorId, namespaceId);
-      deps.setAuditReadTarget(request, {
-        kind: "namespace",
-        id: namespace.id,
-        namespaceId: namespace.id,
-      });
-      reply.send({
-        data: namespace,
-        meta: { requestId: request.id },
-      });
-      return true;
-    }
-
     if (operation.operationId === "getNamespaceAgentCapabilities") {
       reply.send({
         data: {

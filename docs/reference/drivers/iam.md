@@ -182,16 +182,20 @@ sequenceDiagram
 
 ### Native IAM behavior
 
-Native IAM loads stored policy for each lookup and decision. It can reuse the
-validated index for an immutable PostgreSQL State snapshot within one unit of
-work. Later units see committed changes, including revocations, without a restart.
+Native IAM loads stored policy per PostgreSQL State unit of work: on **read-only**
+units, identity lookup and authorization load and validate only the caller's scoped
+IAM policy slice per distinct lookup or authorization domain (caching and
+deduplicating concurrent loads within that unit), while grant-coverage checks and
+**writable** transactions read and validate the full Installation snapshot. Later
+units see committed changes, including revocations, without a restart.
 
 For grant coverage only, Agent `administer` covers `read_logs` at the same or
 a narrower target scope. The reverse does not apply.
 
-Lookup returns `undefined` for invalid scope or policy and for absent or ambiguous
-matches. Authorization denies invalid requests or policy, unknown identities,
-cross-Namespace use of scoped identities and missing grants. Storage errors propagate.
+Lookup returns `undefined` for invalid scope or policy within the loaded slice and
+for absent or ambiguous matches. Authorization denies invalid requests or policy
+within the loaded slice, unknown identities, cross-Namespace use of scoped
+identities and missing grants. Storage errors propagate.
 
 ## Configuration
 
@@ -212,8 +216,10 @@ configuration after changes. There are no per-resource IAM Driver settings.
 
 The operator must review installed code. It runs with control-plane authority.
 OCC supplies `platformState` to the factory. Tenants and YAML cannot supply it.
-Installed Drivers must call `platformState.loadNativeIAMState()` for each lookup
-and authorization decision. Startup checks the selected identity and required
+Installed Drivers must read current policy through `platformState`'s native IAM
+loader methods (`loadNativeIAMIdentityLookupState()`,
+`loadNativeIAMAuthorizationState()`, and `loadNativeIAMState()`) rather than
+caching policy across units. Startup checks the selected identity and required
 methods but cannot prove that the package honors stored policy. OCC has no
 fallback authorization provider.
 

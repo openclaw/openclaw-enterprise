@@ -85,7 +85,10 @@ import { MAX_JSON_BODY_DEPTH, tooDeepFailure, tooDeepJsonPath } from "./http/jso
 import { createNamespaceHandlers } from "./http/namespace-handlers.ts";
 import { createNativeAdminAccess } from "./http/native-admin.ts";
 import type { OpenShellRuntimeAuditOptions } from "./http/openshell-runtime-audit.ts";
-import { createOperationDispatcher } from "./http/operation-dispatch.ts";
+import {
+  createOperationDispatcher,
+  isPureDbReadContextOperation,
+} from "./http/operation-dispatch.ts";
 import { routePermissionMetadata, type RequiredPermission } from "./http/permission-metadata.ts";
 import { presetHandlers } from "./http/presets.ts";
 import {
@@ -573,7 +576,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     markChatCheckUnavailable: requestAudit.markChatCheckUnavailable,
     logRequestAuditFailure: requestAudit.logRequestAuditFailure,
     admit: requestAdmission.admit,
-    resolveIdentity: requestAdmission.resolveIdentity,
+    resolveIdentityReadOnly: requestAdmission.resolveIdentityReadOnly,
+    finishResolveIdentity: requestAdmission.finishResolveIdentity,
     event: requestAudit.event,
   });
 
@@ -677,6 +681,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     getController: () => controller,
     getContext: requestAdmission.getContext,
+    resolveIdentityReadOnly: requestAdmission.resolveIdentityReadOnly,
+    finishResolveIdentity: requestAdmission.finishResolveIdentity,
     getAdmission: requestAdmission.getAdmission,
     callerMay: requestAdmission.callerMay,
     callerDecision: requestAdmission.callerDecision,
@@ -796,7 +802,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             throw unstorable;
           }
         },
-        ...(authorizesBeforeBody(operation) || isPluginReleaseUpload(operation)
+        ...(authorizesBeforeBody(operation) ||
+        isPluginReleaseUpload(operation) ||
+        (requestAudit.requestAuditSink === undefined &&
+          (operation.operationId === "chatWithAgent" ||
+            isPureDbReadContextOperation(operation.operationId)))
           ? {}
           : {
               preHandler: async (request: FastifyRequest) =>

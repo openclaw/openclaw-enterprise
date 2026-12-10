@@ -36,6 +36,7 @@
     "tests/integration/postgres-worker-stale-claim.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
+    "tests/integration/postgres-scoped-iam.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
@@ -668,6 +669,14 @@
       "path": "tests/integration/postgres-timeout-caps.test.ts",
       "expectedTests": [
         "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-scoped-iam.test.ts",
+      "expectedTests": [
+        "scoped IAM SQL matches full loadNativeIAMState across point, list, randomized matrix, own-write, and validation boundaries",
+        "controller list routes and closed read contexts enforce scoped bounds on PostgreSQL",
+        "PostgreSQL HTTP GETs and streamed/non-streamed chat release connections, enforce fresh revocation, preserve durable audit ON/OFF, and hold AC-4 inventory invariance"
       ]
     }
   ]

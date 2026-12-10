@@ -1031,6 +1031,9 @@
       "path": "tests/integration/agent-http-chat.test.ts"
     },
     {
+      "path": "tests/integration/read-context-and-agent-lookup.test.ts"
+    },
+    {
       "path": "tests/integration/channel-egress-upgrade.test.ts"
     }
   ]

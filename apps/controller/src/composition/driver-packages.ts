@@ -394,7 +394,12 @@ export function createExternalDriver<Capability extends ExternalDriverCapability
   capability: Capability,
   platformState?: NativeIAMStateStore,
 ): DriverByCapability[Capability] {
-  if (capability === "iam" && typeof platformState?.loadNativeIAMState !== "function") {
+  if (
+    capability === "iam" &&
+    (typeof platformState?.loadNativeIAMState !== "function" ||
+      typeof platformState.loadNativeIAMIdentityLookupState !== "function" ||
+      typeof platformState.loadNativeIAMAuthorizationState !== "function")
+  ) {
     throw new Error("drivers.iam factory requires platform state.");
   }
   const created = asRecord(

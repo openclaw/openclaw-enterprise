@@ -15,7 +15,7 @@ import type {
   ServiceAccountDriver,
 } from "../../packages/contracts/src/index.ts";
 import { ChatGPTClient } from "../../apps/controller/src/backends/chatgpt.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import {
   AuthorizationDeniedError,
   DependencyUnavailableError,
@@ -90,37 +90,35 @@ async function fixture({
     { resourceKind: "agent", actions: ["create", "read", "deploy"] },
   ];
   const iam = new NativeIAMDriver(
-    {
-      loadNativeIAMState: async () => ({
-        identities: [administrator, reader].map((id) => ({
-          kind: "principal",
-          id,
-          issuer: "service-account-driver-conformance",
-          subject: id,
-        })),
-        groups: [],
-        memberships: [],
-        roles: [
-          {
-            id: "service-account-driver-administrator-role",
-            permissions: administrators.flatMap(({ resourceKind, actions }) =>
-              actions.map((action) => ({ action, resourceKind })),
-            ),
-          },
-          {
-            id: "service-account-driver-reader-role",
-            permissions: [{ action: "read", resourceKind: "service_account" }],
-          },
-        ],
-        bindings: ["administrator", "reader"].map((kind) => ({
-          id: `service-account-driver-${kind}-binding`,
-          subjectKind: "identity",
-          subjectId: kind === "administrator" ? administrator : reader,
-          roleId: `service-account-driver-${kind}-role`,
-        })),
-        restrictions: [],
-      }),
-    },
+    inMemoryNativeIAMStateStore(async () => ({
+      identities: [administrator, reader].map((id) => ({
+        kind: "principal",
+        id,
+        issuer: "service-account-driver-conformance",
+        subject: id,
+      })),
+      groups: [],
+      memberships: [],
+      roles: [
+        {
+          id: "service-account-driver-administrator-role",
+          permissions: administrators.flatMap(({ resourceKind, actions }) =>
+            actions.map((action) => ({ action, resourceKind })),
+          ),
+        },
+        {
+          id: "service-account-driver-reader-role",
+          permissions: [{ action: "read", resourceKind: "service_account" }],
+        },
+      ],
+      bindings: ["administrator", "reader"].map((kind) => ({
+        id: `service-account-driver-${kind}-binding`,
+        subjectKind: "identity",
+        subjectId: kind === "administrator" ? administrator : reader,
+        roleId: `service-account-driver-${kind}-role`,
+      })),
+      restrictions: [],
+    })),
     { id: "service-account-driver-iam" },
   );
   const controller = new OpenClawController(installation, {

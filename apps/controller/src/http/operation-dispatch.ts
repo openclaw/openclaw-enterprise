@@ -5,6 +5,7 @@ import type {
   OpenClawController,
   PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
+import { match } from "ts-pattern";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
 import type { ControllerAuth } from "../auth/index.ts";
@@ -22,6 +23,8 @@ import { dependencyUnavailable, failure } from "./errors.ts";
 import type { createInstallationHandlers } from "./installation-handlers.ts";
 import type { createNamespaceHandlers } from "./namespace-handlers.ts";
 import { permissionAdvice } from "./permission-advice.ts";
+import { clientAgent } from "./agents.ts";
+import type { IdentityResolutionResult } from "./request-admission.ts";
 import type { createRuntimeHandlers } from "./runtime-handlers.ts";
 import type { CreateAuditEvent } from "./service-key-routes.ts";
 import type { RequestContext, ResourceHandlers } from "./types.ts";
@@ -36,6 +39,15 @@ export interface OperationDispatcherDeps {
   readonly nativeAdminGatewayApiKey: (() => Promise<string>) | undefined;
   readonly getController: () => OpenClawController | undefined;
   readonly getContext: (request: FastifyRequest) => RequestContext | undefined;
+  readonly resolveIdentityReadOnly: (
+    request: FastifyRequest,
+    operation: OccApiRoute,
+  ) => Promise<IdentityResolutionResult>;
+  readonly finishResolveIdentity: (
+    resolved: IdentityResolutionResult,
+    request: FastifyRequest,
+    operation: OccApiRoute,
+  ) => Promise<RequestContext>;
   readonly getAdmission: (request: FastifyRequest) => AdmittedCaller | undefined;
   readonly callerMay: (
     actorId: string,
@@ -57,6 +69,77 @@ export interface OperationDispatcherDeps {
   readonly resourceHandlers: ResourceHandlers;
 }
 
+export type PureDbReadContextOperationId = Extract<
+  OccApiRoute["operationId"],
+  "listNamespaces" | "getNamespace" | "listAgents" | "getAgent"
+>;
+
+const PURE_DB_READ_CONTEXT_OPERATIONS: ReadonlySet<PureDbReadContextOperationId> =
+  new Set<PureDbReadContextOperationId>([
+    "listNamespaces",
+    "getNamespace",
+    "listAgents",
+    "getAgent",
+  ]);
+
+export function isPureDbReadContextOperation(
+  operationId: OccApiRoute["operationId"],
+): operationId is PureDbReadContextOperationId {
+  return PURE_DB_READ_CONTEXT_OPERATIONS.has(operationId as PureDbReadContextOperationId);
+}
+
+async function executePureDbRead(
+  activeController: OpenClawController,
+  actorId: string,
+  params: Record<string, string>,
+  operationId: PureDbReadContextOperationId,
+): Promise<{ readonly data: unknown; readonly auditTarget?: ResourceRef }> {
+  return match(operationId)
+    .with("listNamespaces", async () => ({
+      data: await activeController.listNamespaces(actorId),
+    }))
+    .with("getNamespace", async () => {
+      const namespaceId = params.namespaceId;
+      if (!namespaceId) {
+        throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+      }
+      const namespace = await activeController.getNamespace(actorId, namespaceId);
+      return {
+        data: namespace,
+        auditTarget: {
+          kind: "namespace" as const,
+          id: namespace.id,
+          namespaceId: namespace.id,
+        },
+      };
+    })
+    .with("listAgents", async () => {
+      const namespaceId = params.namespaceId;
+      if (!namespaceId) {
+        throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+      }
+      const agents = await activeController.listAgents(actorId, namespaceId);
+      return { data: agents.map(clientAgent) };
+    })
+    .with("getAgent", async () => {
+      const namespaceId = params.namespaceId;
+      const agentId = params.agentId;
+      if (!namespaceId || !agentId) {
+        throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+      }
+      const agent = await activeController.getAgentForBrowsing(actorId, namespaceId, agentId);
+      return {
+        data: clientAgent(agent),
+        auditTarget: {
+          kind: "agent" as const,
+          id: agent.id,
+          namespaceId: agent.namespaceId,
+        },
+      };
+    })
+    .exhaustive();
+}
+
 export function createOperationDispatcher(deps: OperationDispatcherDeps) {
   const {
     installationId,
@@ -67,6 +150,8 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
     nativeAdminGatewayApiKey,
     getController,
     getContext,
+    resolveIdentityReadOnly,
+    finishResolveIdentity,
     getAdmission,
     callerMay,
     callerDecision,
@@ -86,13 +171,59 @@ export function createOperationDispatcher(deps: OperationDispatcherDeps) {
     operation: OccApiRoute,
   ): Promise<void> {
     const context = getContext(request);
-    if (!context) {
-      throw dependencyUnavailable();
-    }
     if (operation.operationId === "chatWithAgent") {
       return runtimeHandlers.handleChat({ operation, context, request, reply });
     }
     const params = request.params as Record<string, string>;
+    if (isPureDbReadContextOperation(operation.operationId)) {
+      const activeController = getController();
+      if (!activeController) {
+        if (context === undefined) {
+          await finishResolveIdentity(
+            await resolveIdentityReadOnly(request, operation),
+            request,
+            operation,
+          );
+        }
+        throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+      }
+      const pureOp = operation.operationId;
+      if (context === undefined) {
+        const outcome = await activeController.withReadContext(async () => {
+          const idRes = await resolveIdentityReadOnly(request, operation);
+          if (!idRes.ok) {
+            return { ok: false as const, idRes };
+          }
+          const readResult = await executePureDbRead(
+            activeController,
+            idRes.context.actorId,
+            params,
+            pureOp,
+          );
+          return { ok: true as const, readResult };
+        });
+        if (!outcome.ok) {
+          await finishResolveIdentity(outcome.idRes, request, operation);
+          return;
+        }
+        if (outcome.readResult.auditTarget !== undefined) {
+          setAuditReadTarget(request, outcome.readResult.auditTarget);
+        }
+        reply.send({ data: outcome.readResult.data, meta: { requestId: request.id } });
+        return;
+      }
+      const readResult = await activeController.withReadContext(() =>
+        executePureDbRead(activeController, context.actorId, params, pureOp),
+      );
+      if (readResult.auditTarget !== undefined) {
+        setAuditReadTarget(request, readResult.auditTarget);
+      }
+      reply.send({ data: readResult.data, meta: { requestId: request.id } });
+      return;
+    }
+    if (!context) {
+      throw dependencyUnavailable();
+    }
     const body = request.body as Record<string, unknown> | undefined;
     if (body !== undefined) {
       const extraLevelBelow = extraJsonDepthBelow(operation.operationId);

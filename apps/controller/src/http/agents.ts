@@ -55,7 +55,7 @@ export function clientRepositoryAssignment(access: Agent["repositoryAccess"]) {
   };
 }
 
-function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
+export function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
   if ("configurationReadError" in agent) {
     return { ...agent };
   }
@@ -440,10 +440,6 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       reply.header("cache-control", "no-store");
       reply.status(204).send();
     },
-    async listAgents({ controller, context, request, reply, namespaceId }) {
-      const agents = await controller.listAgents(context.actorId, namespaceId);
-      reply.send({ data: agents.map(clientAgent), meta: { requestId: request.id } });
-    },
     async getAgentProvisioning({ controller, context, request, reply, params, namespaceId }) {
       const workId = params.workId;
       if (!workId) {
@@ -489,23 +485,6 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       });
       reply.status(202).send({
         data: clientAgentProvisioning(provisioning, namespaceId),
-        meta: { requestId: request.id },
-      });
-    },
-    async getAgent({
-      controller,
-      context,
-      request,
-      reply,
-      params,
-      namespaceId,
-      setAuditReadTarget,
-    }) {
-      const agentId = params.agentId!;
-      const agent = await controller.getAgentForBrowsing(context.actorId, namespaceId, agentId);
-      setAuditReadTarget({ kind: "agent", id: agent.id, namespaceId: agent.namespaceId });
-      reply.send({
-        data: clientAgent(agent),
         meta: { requestId: request.id },
       });
     },

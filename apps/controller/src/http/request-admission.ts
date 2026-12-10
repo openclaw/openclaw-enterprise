@@ -286,6 +286,14 @@ export interface RequestAdmissionDeps {
   readonly markChatCheckUnavailable: (request: FastifyRequest) => void;
 }
 
+export type IdentityResolutionResult =
+  | { readonly ok: true; readonly context: RequestContext }
+  | {
+      readonly ok: false;
+      readonly context?: RequestContext;
+      readonly message: string;
+    };
+
 export interface RequestAdmission {
   readonly getAdmission: (request: FastifyRequest) => AdmittedCaller | undefined;
   readonly getContext: (request: FastifyRequest) => RequestContext | undefined;
@@ -310,6 +318,15 @@ export interface RequestAdmission {
   ) => Promise<boolean>;
   readonly admit: (request: FastifyRequest, operation: RequestOperation) => Promise<void>;
   readonly resolveIdentity: (request: FastifyRequest, operation: RequestOperation) => Promise<void>;
+  readonly resolveIdentityReadOnly: (
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ) => Promise<IdentityResolutionResult>;
+  readonly finishResolveIdentity: (
+    resolved: IdentityResolutionResult,
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ) => Promise<RequestContext>;
   readonly authorizeBeforeBody: (request: FastifyRequest, operation: OccApiRoute) => Promise<void>;
   readonly performFenced: (
     request: FastifyRequest,
@@ -613,10 +630,10 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     admissions.set(request, admitted);
   }
 
-  async function resolveIdentity(
+  async function resolveIdentityReadOnly(
     request: FastifyRequest,
     operation: RequestOperation,
-  ): Promise<void> {
+  ): Promise<IdentityResolutionResult> {
     const admitted = admissions.get(request);
     if (!admitted) {
       throw dependencyUnavailable();
@@ -656,8 +673,7 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
           identity.issuer !== admitted.externalIdentity.issuer ||
           identity.subject !== admitted.externalIdentity.subject)
     ) {
-      await deps.denial(operation, request, "authorization_denial");
-      throw failure(403, "FORBIDDEN", GENERIC_DENIAL);
+      return { ok: false, message: GENERIC_DENIAL };
     }
 
     const context: RequestContext = {
@@ -668,21 +684,44 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
       admissionDecisionId: admitted.decisionId,
       operation,
     };
-    contexts.set(request, context);
     if (
       admitted.method === "api_key" &&
       operation.operationId !== "chatWithAgent" &&
       admitted.admittedScope.namespaceId !== undefined &&
       admitted.admittedScope.namespaceId !== (request.params as Record<string, unknown>).namespaceId
     ) {
-      await deps.denial(operation, request, "authorization_denial", context);
       // Names only the key's own Namespace, never the requested one (finding D763).
-      throw failure(
-        403,
-        "FORBIDDEN",
-        `This service key works only in Namespace ${admitted.admittedScope.namespaceId}; this request is outside it. Ask an Installation administrator to run it.`,
-      );
+      return {
+        ok: false,
+        context,
+        message: `This service key works only in Namespace ${admitted.admittedScope.namespaceId}; this request is outside it. Ask an Installation administrator to run it.`,
+      };
     }
+    contexts.set(request, context);
+    return { ok: true, context };
+  }
+
+  async function finishResolveIdentity(
+    resolved: IdentityResolutionResult,
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ): Promise<RequestContext> {
+    if (resolved.ok) {
+      return resolved.context;
+    }
+    if (resolved.context !== undefined) {
+      contexts.set(request, resolved.context);
+    }
+    await deps.denial(operation, request, "authorization_denial", resolved.context);
+    throw failure(403, "FORBIDDEN", resolved.message);
+  }
+
+  async function resolveIdentity(
+    request: FastifyRequest,
+    operation: RequestOperation,
+  ): Promise<void> {
+    const resolved = await resolveIdentityReadOnly(request, operation);
+    await finishResolveIdentity(resolved, request, operation);
   }
 
   /**
@@ -775,6 +814,8 @@ export function createRequestAdmission(deps: RequestAdmissionDeps): RequestAdmis
     callerMay,
     admit,
     resolveIdentity,
+    resolveIdentityReadOnly,
+    finishResolveIdentity,
     authorizeBeforeBody,
     performFenced,
   };

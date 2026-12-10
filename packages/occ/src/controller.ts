@@ -1,6 +1,7 @@
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
 import type { GitHubRepositoryUpdate } from "./github-administration.ts";
 import type { CredentialSourceManagementMetadata } from "./credential-source-metadata.ts";
+import { withNativeIAMCallerSlice } from "@openclaw-enterprise/iam";
 import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
@@ -1314,6 +1315,14 @@ export class OpenClawController {
   }
 
   /**
+   * Runs a short read-only admission/query pass on one PlatformReadView snapshot so IAM
+   * identity lookup, authorization, and pure-DB reads share a single connection and policy load.
+   */
+  withReadContext<T>(work: () => Promise<T>): Promise<T> {
+    return this.composition.transactions.withReadContext(work);
+  }
+
+  /**
    * Makes the configured Roles, Groups, and Group bindings in IAM policy match the `iam`
    * configuration. The composition calls it at startup, and Installation bootstrap calls it once
    * the Installation exists. It holds the IAM configuration lock exclusively, so a write of
@@ -2147,9 +2156,9 @@ export class OpenClawController {
     return this.composition.transactions.transact(work, options);
   }
 
-  /** Share one read snapshot, and so one IAM policy load, across the IAM decisions in `work`. */
+  /** Share one caller-scoped read snapshot across heterogeneous IAM decisions in `work`. */
   async readSnapshot<T>(work: () => Promise<T>): Promise<T> {
-    return this.composition.transactions.readSnapshot(work);
+    return this.composition.transactions.withReadContext(() => withNativeIAMCallerSlice(work));
   }
 
   /** Compensate a Driver side effect if the owning resource transaction fails. */
