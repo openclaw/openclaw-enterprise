@@ -93,12 +93,18 @@ export function composeLiveRepositoryPolicy(
         metadata: "read",
         contents: access,
         ...(supportsGitHubApi && readable(installation.permissions.actions) && { actions: "read" }),
+        ...(supportsGitHubApi && readable(installation.permissions.checks) && { checks: "read" }),
+        ...(supportsGitHubApi &&
+          readable(installation.permissions.statuses) && { statuses: "read" }),
         ...(repositoryReads && { issues: "read", pull_requests: "read" }),
         ...apiLimits,
         ...(access === "write" &&
           installation.permissions.issues === "write" &&
           supportsGitHubApi && { issues: "write" }),
       };
+      // The editor never shows checks or statuses, so gaining them must not make
+      // a saved review stale. Withdrawal still follows the live permissions.
+      const { checks: _checks, statuses: _statuses, ...reviewed } = permissions;
       const review = createHash("sha256")
         .update(
           JSON.stringify([
@@ -111,7 +117,7 @@ export function composeLiveRepositoryPolicy(
             installation.accountLogin,
             repositoryId,
             repository,
-            permissions,
+            reviewed,
             ...(repositoryReads ? ["repository-reads"] : []),
           ]),
         )

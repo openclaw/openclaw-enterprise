@@ -420,7 +420,7 @@ test(
 
     // The same synthetic Graph grant permits all release methods on events and
     // only GET on the inbox. An omitted method list applies to just that destination.
-    const graph = managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.0");
+    const graph = managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.1");
     assert.ok(graph);
     const authority = "https://login.microsoftonline.com/consumers";
     const graphIssuer = authority + "/v2.0";
@@ -593,6 +593,18 @@ test(
     const realPluginDriver = new OCCPluginDriver();
     native.installPluginDrivers([realPluginDriver]);
     const app = createApp(native);
+    // The Installation's Google Template allows just Gmail reads. The Namespace
+    // also has a Microsoft account and a Slack server, neither eligible for Google.
+    const templatesUrl = `${path}/connection-templates?pluginId=${encodeURIComponent(google.id)}`;
+    const choices = await inject("GET", templatesUrl + "&slotId=account", undefined, app);
+    assert.equal(choices.statusCode, 200, choices.body);
+    assert.deepEqual(
+      choices.json().data.map(({ id }: ConnectionTemplate) => id),
+      [starter.id],
+    );
+    const unknown = await inject("GET", templatesUrl + "&slotId=unknown", undefined, app);
+    assert.deepEqual(unknown.json().data, []);
+    assert.equal((await inject("GET", templatesUrl, undefined, app)).statusCode, 400);
     const model = await inject(
       "POST",
       `${path}/credential-sources`,

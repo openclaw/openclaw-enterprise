@@ -1805,6 +1805,8 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.deepEqual(issued[0]!.permissions, {
     metadata: "read",
     contents: "read",
+    checks: "read",
+    statuses: "read",
     issues: "read",
     pull_requests: "read",
   });

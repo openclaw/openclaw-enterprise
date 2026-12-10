@@ -8,11 +8,6 @@ function entraEndpoints(audience: string) {
     tokenUrl: base + "/oauth2/v2.0/token",
   };
 }
-export const entraEndpointSets = [
-  entraEndpoints("organizations"),
-  entraEndpoints("consumers"),
-  entraEndpoints("common"),
-] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -153,6 +148,8 @@ export function createConnectionTemplateFixture(
     });
   }
   const googleTemplateId = "ctp_00000000-0000-4000-8000-000000000003";
+  // Fixture responses for the account slot. OCC owns the real compatibility check.
+  const accountPlugins = new Map([[googleTemplateId, "occ-plugin:google@1.1.2"]]);
   templates.unshift({
     id: googleTemplateId,
     displayName: "Google OAuth",
@@ -245,15 +242,20 @@ export function createConnectionTemplateFixture(
       ]
     : [];
   if (mode === "microsoft-graph") {
-    const [work, personal, both] = entraEndpointSets;
+    const tenant = entraEndpoints("00000000-0000-4000-8000-000000000001");
     const accounts = [
-      ["Work or school", work],
-      ["Personal", personal],
-      ["Personal or work", both],
-      ["Mixed endpoints", { ...personal, authorizationUrl: work.authorizationUrl }],
+      ["Work or school", entraEndpoints("organizations")],
+      ["Personal", entraEndpoints("consumers")],
+      ["Personal or work", entraEndpoints("common")],
+      ["Tenant inbox", tenant],
+      ["Azure Management", tenant],
     ] as const;
     for (const [name, endpoints] of accounts) {
       const id = nextId("ctp");
+      const azure = name === "Azure Management";
+      if (!azure) {
+        accountPlugins.set(id, "occ-plugin:microsoft-graph@1.0.1");
+      }
       templates.push({
         id,
         displayName: name,
@@ -265,12 +267,17 @@ export function createConnectionTemplateFixture(
           mode: "manual",
           ...endpoints,
           ...callbackSettings(false, endpoints.issuer),
-          scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+          scopes: [
+            azure
+              ? "https://management.azure.com/user_impersonation"
+              : "https://graph.microsoft.com/Mail.Read",
+            "offline_access",
+          ],
           destinations: [
             {
-              host: "graph.microsoft.com",
+              host: azure ? "management.azure.com" : "graph.microsoft.com",
               port: 443,
-              path: "/v1.0/me/mailFolders/inbox/messages",
+              path: azure ? "/subscriptions" : "/v1.0/me/mailFolders/inbox/messages",
               methods: ["GET"],
             },
           ],
@@ -282,11 +289,11 @@ export function createConnectionTemplateFixture(
     oauthClients.push({
       kind: "oauth2",
       id: nextId("ccr"),
-      displayName: "Personal Microsoft Graph (simulated)",
+      displayName: "Tenant mail (simulated)",
       namespaceId,
-      issuer: personal.issuer,
-      allowedTokenUrls: [personal.tokenUrl],
-      clientId: "personal-microsoft-graph",
+      issuer: tenant.issuer,
+      allowedTokenUrls: [tenant.tokenUrl],
+      clientId: "tenant-microsoft-graph",
       tokenEndpointAuthMethod: "client_secret_post",
       createdAt,
     });
@@ -347,11 +354,15 @@ export function createConnectionTemplateFixture(
       return response(templates);
     }
     if (path === `/namespaces/${namespaceId}/connection-templates` && method === "GET") {
+      const pluginId = query?.get("pluginId");
       return response(
         templates.filter(
           (template) =>
             (!template.namespaceId || template.namespaceId === namespaceId) &&
-            isRecord(template.current),
+            isRecord(template.current) &&
+            (!pluginId ||
+              (query?.get("slotId") === "account" &&
+                accountPlugins.get(String(template.id)) === pluginId)),
         ),
       );
     }

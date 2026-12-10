@@ -25333,32 +25333,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
-                                    },
-                                    "required": ["mode", "tokenUrl"],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "endpoints": {
-                                        "items": {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "authorizationUrl": { "type": "string" },
-                                            "issuer": { "type": "string" },
-                                            "tokenUrl": { "type": "string" }
-                                          },
-                                          "required": ["issuer", "authorizationUrl", "tokenUrl"],
-                                          "type": "object"
-                                        },
-                                        "minItems": 1,
-                                        "type": "array"
-                                      },
                                       "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "endpoints"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -40653,32 +40630,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
-                                    },
-                                    "required": ["mode", "tokenUrl"],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "endpoints": {
-                                        "items": {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "authorizationUrl": { "type": "string" },
-                                            "issuer": { "type": "string" },
-                                            "tokenUrl": { "type": "string" }
-                                          },
-                                          "required": ["issuer", "authorizationUrl", "tokenUrl"],
-                                          "type": "object"
-                                        },
-                                        "minItems": 1,
-                                        "type": "array"
-                                      },
                                       "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "endpoints"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -41031,32 +40985,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
-                                    },
-                                    "required": ["mode", "tokenUrl"],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "endpoints": {
-                                        "items": {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "authorizationUrl": { "type": "string" },
-                                            "issuer": { "type": "string" },
-                                            "tokenUrl": { "type": "string" }
-                                          },
-                                          "required": ["issuer", "authorizationUrl", "tokenUrl"],
-                                          "type": "object"
-                                        },
-                                        "minItems": 1,
-                                        "type": "array"
-                                      },
                                       "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "endpoints"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -49527,6 +49458,32 @@
         "description": "Requires create permission for CredentialSource resources in the requested Namespace.",
         "operationId": "listUsableConnectionTemplates",
         "parameters": [
+          {
+            "description": "Filter manual OAuth Templates for this plugin. Requires slotId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "occ-plugin:microsoft-graph@1.0.1"
+              }
+            },
+            "in": "query",
+            "name": "pluginId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
+          {
+            "description": "Credential slot on the specified plugin. Requires pluginId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "account"
+              }
+            },
+            "in": "query",
+            "name": "slotId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
           {
             "examples": {
               "example": {

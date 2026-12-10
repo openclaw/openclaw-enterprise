@@ -182,6 +182,14 @@ Native compilers retain enforcement and withdrawal.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
 adds credentialed GET run, job and artifact families per verified repository.
+`githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
+and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
+`githubRepositoryWriteRequests` adds `POST`, `PATCH`, `PUT` and `DELETE` on
+`issues/**` beside issue creation, and on `pulls/**` beside pull request creation,
+once pull request creation and the reads cover every repository. OpenShell
+renders them on the read routes; Box guards them like reads. Migration 0139
+checks the caller, family, those routes and that rule. GitHub's permissions and branch protection limit
+merging, approving and deleting comments; GraphQL stays refused.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
@@ -405,13 +413,5 @@ and Pod generation without printing credentials.
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 
 - 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
-- 2026-12-07 10:54: Combine Box skills and audit delivery. (authoring-run/b635de85-6cfe-4393-829e-159ee9203894 - cdd35464bea8a37cd46a8f4bcd591edee6535bac)
-- 2026-12-07 10:50: Record the managed Box skill default. (authoring-run/d800ee49-55bc-4316-9ac5-c056808cb602 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
-- 2026-12-07 10:43: Retain Box skill setup and retirement instructions. (authoring-run/f8f3ad87-cbf8-4843-a4c0-8429370d9af4 - 5c2d2c0775f95ae40cae5c82307446bcb4324062)
-- 2026-12-07 09:01: Distinguish unassigned Agents from saved accounts. (authoring-run/ae17c483-ed71-491a-92cf-52e3ff268d7b - aeff3bab7164521509f3bab0833aab2da86b3f78)
-- 2026-12-07 00:54: Clarify empty Box selections. (authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9 - 80f3cc8100da223d25944c299bdecf6d0a0bc43a)
-- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
-- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
-- 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
 
 [Earlier changes](agent-repository-credentials/history.md)

@@ -988,7 +988,7 @@ export const createAgentFormScenarios = {
       pages: {
         initial: {
           plugins: [
-            { id: "occ-plugin:google@1.1.1", name: "Google Workspace", tools: [] },
+            { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
             { id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] },
           ],
           nextCursor: null,

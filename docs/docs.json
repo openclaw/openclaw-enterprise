@@ -607,6 +607,10 @@
                         "label": "Access Levels"
                       },
                       {
+                        "page": "reference/repository-credentials/public-git-reads",
+                        "label": "Public Git Reads"
+                      },
+                      {
                         "page": "reference/repository-credentials/prepared-native-git",
                         "label": "Prepared Git (Separate)"
                       },
@@ -707,6 +711,10 @@
                   {
                     "page": "guides/deploy/private-registry-images",
                     "label": "Private Images"
+                  },
+                  {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
                   },
                   {
                     "page": "guides/deploy/eks-private-access",

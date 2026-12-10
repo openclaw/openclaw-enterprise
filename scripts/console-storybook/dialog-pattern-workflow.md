@@ -36,8 +36,9 @@ simulated data.
    through the Controller for a dedicated Agent using the default Harness.
    In **Pages / Agent detail / Choose a Microsoft Graph template**, choose
    **Connect account** after checking the warning about unchecked methods.
-   The Template list excludes **Mixed endpoints**.
-   **Work or school** has no client. Select **Personal** to see the simulated
+   The Template list includes **Tenant inbox** and excludes **Azure Management**.
+   Azure Management shares the **Tenant inbox** sign-in URLs but allows no Graph requests.
+   **Work or school** has no client. Select **Tenant inbox** to see the simulated
    Microsoft Graph client, required scopes and enabled **Connect and attach** button.
    In **Pages / Create Agent / Short window plugin picker** (1440×480), expand
    and collapse **Access and credential setup**. Scroll the catalog browser:
@@ -86,12 +87,12 @@ In **Pages / Agent detail / Plugins Configured While Loading**, select **Plugins
 and open **Configure plugins** before the catalog check finishes. Type `goo` in
 **Filter configured plugins**. When Google Workspace appears, type `gle`. The
 field should contain `google`, retain focus, and stay on **Configured**. Reset the
-story and open `occ-plugin:google@1.1.1` without typing. Its details should stay
+story and open `occ-plugin:google@1.1.2` without typing. Its details should stay
 open when the heading changes to **Google Workspace**. Repeat either action, close
 the picker, and reopen it before the check finishes. The configured filter or
 details should remain visible. Reset again to check that an untouched picker
 switches to **Available** and that choosing **Available** explicitly still works.
-Reset, choose **Configured**, and open `occ-plugin:google@1.1.1` before the check
+Reset, choose **Configured**, and open `occ-plugin:google@1.1.2` before the check
 finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
 the focus ring should stay on the checkbox. Press Space to check it.
 Do not save plugin selections.

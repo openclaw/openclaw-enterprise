@@ -412,16 +412,14 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     },
     201,
   );
-  const googleSlot = google.credentials.account;
-  assert.ok(googleSlot);
   const scopes = ["https://www.googleapis.com/auth/gmail.modify"];
   const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
   const templateSettings = {
     displayName: "Google account",
     mode: "manual",
-    issuer: googleSlot.issuer,
-    authorizationUrl: `${googleSlot.issuer}/o/oauth2/v2/auth`,
-    tokenUrl: googleSlot.tokenEndpoint,
+    issuer: "https://accounts.google.com",
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
     scopes,
     destinations: [gmail],
   };
@@ -440,10 +438,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     {
       kind: "oauth2",
       namespaceId: namespace.id,
-      issuer: googleSlot.issuer,
+      issuer: templateSettings.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
-      allowedTokenUrls: [googleSlot.tokenEndpoint],
+      allowedTokenUrls: [templateSettings.tokenUrl],
       tokenEndpointAuthMethod: "none",
     },
     201,

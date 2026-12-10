@@ -228,23 +228,7 @@ const PluginCredentialSlotSchema = Type.Object(
     issuers: Type.Optional(Type.Array(Type.String())),
     recipient: Type.Optional(
       Type.Union([
-        Type.Object(
-          { mode: Type.Literal("manual"), tokenUrl: Type.String() },
-          { additionalProperties: false },
-        ),
-        Type.Object(
-          {
-            mode: Type.Literal("manual"),
-            endpoints: Type.Array(
-              Type.Object(
-                { issuer: Type.String(), authorizationUrl: Type.String(), tokenUrl: Type.String() },
-                { additionalProperties: false },
-              ),
-              { minItems: 1 },
-            ),
-          },
-          { additionalProperties: false },
-        ),
+        Type.Object({ mode: Type.Literal("manual") }, { additionalProperties: false }),
         Type.Object(
           {
             mode: Type.Literal("mcp_discovery"),
