@@ -6,8 +6,8 @@ import type {
   AgentPluginCredentialSlot,
   ConnectionEndpoint,
   ConnectionTemplateVersion,
-  DeploymentRequestMatch,
   StoredCredentialSource,
+  DeploymentRequestMatch,
   Namespace,
   OpenClawConfigurationDocument,
   PluginApprovers,
@@ -26,12 +26,6 @@ export interface PluginDriverContext {
   readonly signal: AbortSignal;
 }
 
-export interface PluginDiscoveryAuthentication {
-  readonly accessToken?: string;
-  readonly accountId?: string;
-  readonly isFedramp?: boolean;
-}
-
 export interface PluginManualOAuthRequirements {
   readonly endpoints: readonly {
     readonly issuer: string;
@@ -39,6 +33,12 @@ export interface PluginManualOAuthRequirements {
     readonly tokenUrl: string;
   }[];
   readonly requests: readonly DeploymentRequestMatch[];
+}
+
+export interface PluginDiscoveryAuthentication {
+  readonly accessToken?: string;
+  readonly accountId?: string;
+  readonly isFedramp?: boolean;
 }
 
 export interface PluginDriver extends Driver {

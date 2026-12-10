@@ -104,7 +104,14 @@ to discover tools. Missing `writes` or
 
 ### Credential slots
 
-The optional `credentials` object has three required operations. OCC passes only authorized Source metadata to slot operations that need it. These operations receive no credential values. OpenClaw rejects the model Source for a managed plugin slot.
+OCC passes only authorized Source metadata to slot operations that need it. These operations receive no credential values. OpenClaw rejects the model Source for a managed plugin slot.
+
+Optional `manualOAuthRequirements(pluginId, slotId)` declares the trusted endpoint sets
+and credentialed requests for a manual OAuth slot. Return `undefined` for other slots.
+OCC offers a Template when it matches one complete endpoint set and permits at least
+one declared request. The same check applies to existing Sources.
+
+The optional `credentials` object has three required operations.
 
 - `choices` filters readable, ready Sources for `credentialSlots`. A saved
   `boundSourceId` can identify a verified binding outside those choices.
@@ -114,11 +121,6 @@ The optional `credentials` object has three required operations. OCC passes only
 - `selectedBindings` reads the plugin ID and selection. It reports Source IDs
   by requirement and connection before OCC checks access.
 - `validate` checks bindings against metadata after OCC authorizes the Sources.
-
-Optional `manualOAuthRequirements(pluginId, slotId)` declares the trusted endpoint sets
-and credentialed requests for a manual OAuth slot. Return `undefined` for other slots.
-OCC offers a Template when it matches one complete endpoint set and permits at least
-one declared request. The same check applies to existing Sources.
 
 Optional `mcpToolDiscovery` identifies the MCP endpoint
 for tool discovery through a slot.
