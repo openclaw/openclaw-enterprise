@@ -6244,7 +6244,11 @@ export function codexLaunchEntrypoint(
   return protectedLaunch ? PROTECTED_CODEX_WITH_NODE_ENTRYPOINT : AGENT_WITH_NODE_ENTRYPOINT;
 }
 
-export const NATIVE_WORKER_ENTRYPOINT = String.raw`
+export const NATIVE_WORKER_ENTRYPOINT = nativeWorkerEntrypoint("none");
+export const MANAGED_NATIVE_WORKER_ENTRYPOINT = nativeWorkerEntrypoint("filesystem");
+
+function nativeWorkerEntrypoint(isolation: "none" | "filesystem"): string {
+  return String.raw`
 const { join } = require("node:path");
 const { chmodSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } = require("node:fs");
 const { execFile, spawn } = require("node:child_process");
@@ -6422,7 +6426,7 @@ writeFileSync(workerConfigPath, JSON.stringify({
     workerRuns: {
       enabled: true,
       capacity: workerCapacity,
-      isolation: "none",
+      isolation: ${JSON.stringify(isolation)},
     },
     skills: { enabled: false },
   },
@@ -6591,6 +6595,7 @@ if (initialSetupCode !== undefined) startWorker(initialSetupCode);
 });
 }
 `;
+}
 
 // Docker Compute runs the remaining Codex readiness program as a healthcheck.
 // It emits only a fixed-vocabulary reason when the container is unready.

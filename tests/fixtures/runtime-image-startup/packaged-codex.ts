@@ -97,6 +97,8 @@ export async function probePackagedCodex(
             "326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40",
           "openclaw-planned-completion.patch":
             "4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef",
+          "openclaw-managed-worker-opt.patch":
+            "f3a89a6724ffa885b1f7125831efcbea170f4e87bda20a033f1bafbe5c122a80",
           "openclaw-http-chat-input.patch":
             "5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154",
           "openclaw-node-setup-renewal.patch":

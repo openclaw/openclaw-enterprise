@@ -100,7 +100,16 @@ export function registerInitialWorkspaceCases(): void {
       assert.ok(execution, "the ready Sandbox receives its initializer request");
       assert.deepEqual(JSON.parse(execution.stdin), setup);
       assert.equal(execution.environment.OPENCLAW_WORKSPACE_DIR, "/sandbox/oce/workspace");
-      const home = "/opt/oce/managed/private/home";
+      const native = harnessId === "openclaw";
+      const home = native ? "/run/oce/managed/private/home" : "/opt/oce/managed/private/home";
+      const filesystem = (
+        sandbox.spec?.policy as {
+          filesystem: { read_only: string[]; read_write: string[] };
+        }
+      ).filesystem;
+      assert.equal(filesystem.read_only.includes("/opt"), native);
+      assert.equal(filesystem.read_write.includes("/run/oce/managed"), native);
+      assert.equal(filesystem.read_write.includes("/opt/oce/managed"), !native);
       assert.equal(execution.environment.HOME, home);
       assert.equal(execution.environment.OPENCLAW_STATE_DIR, `${home}/.openclaw`);
       assert.equal(execution.environment.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF, "1");

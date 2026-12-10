@@ -77,9 +77,20 @@ drivers:
                 tls: skip
 ```
 
-Set `policy.filesystem.readWrite` to include `/sandbox`. Explicit filesystem
-policies replace defaults. Include `/opt/devtools` in `policy.filesystem.readOnly`
-for packaged native tools. Deploy a new revision to change launch policy.
+For Dedicated OpenClaw in managed service mode, the default Sandbox policy
+and the [worker profile](../security/runtime-isolation.md#agent-runtime-isolation)
+allow reads and execution throughout `/opt`. Neither grants write access there.
+**Keep secrets and private state outside `/opt` in custom images and mounts.**
+Use an image that supports the [private runtime layout](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+
+An explicit `policy.filesystem` replaces the defaults. Include `/sandbox` in
+`readWrite`. In `readOnly`, include the distribution directories you need,
+such as `/opt/devtools` for optional tools and `/opt/yarn-v<version>` for Yarn.
+A symlink on `PATH` does not grant access to its target. Managed OpenClaw
+rejects write grants that overlap `/opt` or extend access within `/run/oce`
+beyond `/run/oce/managed`. The Driver reserves that subtree for launcher
+writes. A [retained managed Sandbox](kubernetes-openshell-compute.md#lifecycle-and-retained-files)
+cannot change its filesystem policy in place.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
 `spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request
@@ -173,12 +184,12 @@ The [read limits](../../flows/openshell-sandbox-provisioning.md) distinguish
 OpenShell isolates all login modes and blocks restricted profiles' nested bubblewrap
 namespaces. The Gateway rejects constrained threads.
 
-Native OpenClaw disables inner isolation. Its hook sets `agents.defaults.workspace`
+The native OpenClaw hook sets `agents.defaults.workspace`
 and any `agents.entries.main.workspace` to `sandboxDataMount.mountPath` for the Gateway,
 file transfer, and node. Admission requires `main` as the default Agent. Native workers
-use separate workspaces and share the Sandbox user, filesystem, process, and network.
-OpenShell isolates Agent revisions from other workloads. Sessions within one Agent
-share that boundary. Kubernetes defaults to eight native workers;
+use separate workspaces. Service mode adds a filesystem policy to each worker.
+Sessions within one Agent share the outer Sandbox and must belong to the same
+trust domain. Kubernetes defaults to eight native workers.
 `runtime.nativeOpenClawSessionCapacity` accepts `1` through `1024`. Stopping a
 session releases its slot; idle workers are not retired automatically.
 

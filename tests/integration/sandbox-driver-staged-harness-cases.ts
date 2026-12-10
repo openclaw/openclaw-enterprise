@@ -65,13 +65,14 @@ import {
 import {
   harnessService,
   harnessRuntimeCommand,
+  localWorkerBootstrap,
   runtimeSandboxFixture,
 } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
 
-// Captured from the pre-direct launcher. Pin the serialized command, including its
+// Captured for the confined managed worker layout. Pin the serialized command, including its
 // wrapper and packed arguments, because the Gateway persists those bytes on creation.
 function assertRetainedCommand(command: unknown, expected: string): void {
   assert.ok(Array.isArray(command));
@@ -440,7 +441,7 @@ export async function verifyStagedModelPolicyObservation(
   {
     assertRetainedCommand(
       sandbox.spec!.command,
-      "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
+      "170291fd16d7cacdc101d337b4c634ed60b46a42db4de8743c852e399cc5dcf4",
     );
     assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
     assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
@@ -1513,7 +1514,7 @@ export async function verifyStagedHarnessActivation(
   const retained = join(directory, "retained");
   const privateRoot = join(directory, "private");
   const home = join(privateRoot, "home");
-  const bootstrap = join(import.meta.dirname, "../../deploy/runtime/openshell-bootstrap.cjs");
+  const bootstrap = await localWorkerBootstrap(directory, privateRoot);
   mkdirSync(retained);
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
@@ -1667,7 +1668,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       .map((argument) =>
         argument
           .replaceAll("/opt/oce/runtime/openshell-bootstrap.cjs", bootstrap)
-          .replaceAll("/opt/oce/managed/private", privateRoot)
+          .replaceAll("/run/oce/managed/private", privateRoot)
           .replaceAll("/sandbox", retained),
       ),
   ];
@@ -1712,6 +1713,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
         ...process.env,
         ...environment,
         HOME: home,
+        NODE_COMPILE_CACHE: join(privateRoot, "node-compile-cache"),
         OPENCLAW_WORKSPACE_DIR: join(retained, "oce/workspace"),
       },
       stdio: ["ignore", "ignore", "inherit"],

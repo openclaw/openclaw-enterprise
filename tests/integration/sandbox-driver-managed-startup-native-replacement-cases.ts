@@ -4,7 +4,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import type { OpenShellServiceResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
@@ -12,7 +11,11 @@ import { runDocker } from "../helpers/runtime-image-docker.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
 import { buildSandboxInstallation as sandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
-import { harnessService, runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
+import {
+  harnessService,
+  localWorkerBootstrap,
+  runtimeSandboxFixture,
+} from "./sandbox-driver-startup-orchestration.ts";
 import { completeWorkspaceRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
   assertManagedSandboxRequest,
@@ -22,6 +25,49 @@ import {
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 export function registerManagedStartupNativeReplacementCases(): void {
+  test("managed OpenClaw preserves operator restrictions and rejects conflicting filesystem grants", async () => {
+    const configuration = sandboxInstallation().drivers.sandbox.configuration;
+    let request: ManagedSandboxRequest | undefined;
+    const provision = async (readOnly: string[], readWrite: string[]) => {
+      const client = workspaceGatewayClient();
+      client.createSandbox = async (value) => {
+        assertManagedSandboxRequest(value);
+        request = value;
+        const sandbox = storedSandbox(value, { phase: "SANDBOX_PHASE_PROVISIONING" });
+        client.sandboxes.set(value.name, sandbox);
+        return sandbox;
+      };
+
+      const driver = new ManagedOpenShellSandbox(
+        {
+          ...configuration,
+          policy: { ...configuration.policy, filesystem: { readOnly, readWrite } },
+        },
+        { id: "openshell-sandbox", backend: backendFor(client) },
+      );
+      const { context, revision, requirements } = runtimeSandboxFixture(driver, {
+        harnessId: "openclaw",
+      });
+      requirements.workspaceMounts = [];
+      await driver.ensureNamespace(context);
+      await driver.provisionHarness({
+        ...context,
+        revision: completeWorkspaceRevision(revision, requirements),
+        requirements,
+      });
+    };
+    // Landlock cannot subtract a child write grant or narrow an ancestor grant.
+    await assert.rejects(provision([], ["/opt//devtools"]), /read-only access under \/opt/);
+    await assert.rejects(provision([], ["/run/oce"]), /private write grant/);
+    await assert.rejects(provision(["/run/oce/managed/private"], []), /private write grant/);
+    assert.equal(Boolean(request), false);
+    await provision(["/usr", "/opt/devtools"], []);
+    assert.ok(request);
+    const filesystem = request.spec.policy.filesystem as { read_only: string[] };
+    assert.ok(filesystem.read_only.includes("/opt/devtools"));
+    assert.ok(!filesystem.read_only.includes("/opt"));
+  });
+
   test("managed native replacement restores its startup exposure and withdraws it after enrollment", async (t) => {
     const client = workspaceGatewayClient();
     const configuration = sandboxInstallation().drivers.sandbox.configuration;
@@ -50,11 +96,9 @@ export function registerManagedStartupNativeReplacementCases(): void {
     t.after(() => rm(root, { recursive: true, force: true }));
     // Run the rendered bootstrap with Node's real startup cache enabled. Only
     // container paths are relocated; Gateway responses remain fixture transport.
-    const bootstrap = fileURLToPath(
-      new URL("../../deploy/runtime/openshell-bootstrap.cjs", import.meta.url),
-    );
     const runtimeRoot = await mkdtemp(join(tmpdir(), "oce-native-bootstrap-runtime-"));
     t.after(() => rm(runtimeRoot, { recursive: true, force: true }));
+    const bootstrap = await localWorkerBootstrap(root, runtimeRoot);
     let request: ManagedSandboxRequest | undefined;
     const currentRequest = (): ManagedSandboxRequest => {
       assert.ok(request, "The Gateway must have received a Sandbox workload");
@@ -71,13 +115,17 @@ export function registerManagedStartupNativeReplacementCases(): void {
       // Insert the checkout's bootstrap path last: the checkout can live under /sandbox.
       const program = bootstrapLine()
         .replaceAll("/sandbox", root)
-        .replaceAll("/opt/oce/managed/private", runtimeRoot)
+        .replaceAll("/run/oce/managed/private", runtimeRoot)
         .replaceAll("/opt/oce/runtime/openshell-bootstrap.cjs", bootstrap);
       const cache = currentRequest().spec.environment.NODE_COMPILE_CACHE;
       assert.ok(cache);
       const environment: NodeJS.ProcessEnv = {
         ...process.env,
-        NODE_COMPILE_CACHE: cache.replaceAll("/opt/oce/managed/private", runtimeRoot),
+        HOME: currentRequest().spec.environment.HOME?.replaceAll(
+          "/run/oce/managed/private",
+          runtimeRoot,
+        ),
+        NODE_COMPILE_CACHE: cache.replaceAll("/run/oce/managed/private", runtimeRoot),
       };
       delete environment.NODE_DISABLE_COMPILE_CACHE;
       const result = spawnSync(
@@ -175,6 +223,8 @@ export function registerManagedStartupNativeReplacementCases(): void {
           "/sandbox:mode=1777",
           "--env",
           `NODE_COMPILE_CACHE=${cache}`,
+          "--env",
+          `HOME=${home}`,
           "--entrypoint",
           "node",
           image,
@@ -187,6 +237,11 @@ export function registerManagedStartupNativeReplacementCases(): void {
         { encoding: "utf8", timeout: 30000 },
       );
     }
+    // Refuse old private state before the worker can read the tool tree.
+    const stale = join(root, "old-private");
+    await writeFile(stale, "private");
+    assert.throws(launchBootstrap, /private runtime state outside \/opt/);
+    await rm(stale);
     launchBootstrap();
     await writeFile(join(runtimeRoot, "home/workspace/USER.md"), "retained native workspace");
     // Enrollment removes the first revision's diagnostic route while it runs.

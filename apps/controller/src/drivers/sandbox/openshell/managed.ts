@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bindingUsesHeader } from "@openclaw-enterprise/contracts";
 import type {
@@ -41,19 +42,51 @@ import {
   verifyActiveWorkspace,
   workspaceLabels,
 } from "../../../backends/openshell/workspace.ts";
+import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 
 const DATA = "/sandbox/oce";
 const RUNTIME_PARENT = "/opt/oce/managed";
-const RUNTIME_ROOT = `${RUNTIME_PARENT}/private`;
+const WORKER_RUNTIME_PARENT = "/run/oce/managed";
 const BOOTSTRAP = "/opt/oce/runtime/openshell-bootstrap.cjs";
 const REVISION = "openclaw.dev/revision-id";
 const GIT_SCOPE = "openclaw.dev/git-scope";
 const POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1";
 const stopped = (sandbox: OpenShellSandboxResponse) =>
   sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7;
+
+function isManagedWorker(revision: Readonly<AgentRevision>): boolean {
+  return revision.harness.mode === "dedicated" && revision.harness.id === "openclaw";
+}
+
+// Landlock grants are additive. A conflicting ancestor or descendant would
+// defeat the read-only tool tree or the launcher's private write boundary.
+function validateWorkerGrants(readOnly: readonly string[], readWrite: readonly string[]): void {
+  const overlaps = (path: string, root: string) => {
+    const resolved = posix.resolve(path).replace(/^\/var\/run(?=\/|$)/u, "/run");
+    return (
+      resolved === "/" ||
+      resolved === root ||
+      resolved.startsWith(`${root}/`) ||
+      root.startsWith(`${resolved}/`)
+    );
+  };
+  if (readWrite.some((path) => overlaps(path, "/opt"))) {
+    throw new OpenShellSandboxConfigurationFailure(
+      "Managed OpenClaw requires read-only access under /opt.",
+    );
+  }
+  if (
+    readOnly.some((path) => overlaps(path, WORKER_RUNTIME_PARENT)) ||
+    readWrite.some((path) => overlaps(path, "/run/oce") && path !== WORKER_RUNTIME_PARENT)
+  ) {
+    throw new OpenShellSandboxConfigurationFailure(
+      "Managed OpenClaw requires a private write grant at /run/oce/managed.",
+    );
+  }
+}
 
 function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
   const template = asRecord(sandbox.spec?.template);
@@ -70,7 +103,11 @@ function requireManagedTemplate(sandbox: OpenShellSandboxResponse): void {
 export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   readonly workspaceStorage = "provider" as const;
 
-  override readonly harnessHome = `${RUNTIME_ROOT}/home`;
+  override readonly harnessHome = `${RUNTIME_PARENT}/private/home`;
+
+  protected override homeForRevision(revision: Readonly<AgentRevision>): string {
+    return isManagedWorker(revision) ? `${WORKER_RUNTIME_PARENT}/private/home` : this.harnessHome;
+  }
 
   protected override workspaceInitializationPath(_context: SandboxHarnessContext): string {
     // The image bootstrap owns this retained directory; managed storage has no PVC mounts.
@@ -141,12 +178,15 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         "Managed OpenShell requires logical retained directories without PVC mounts.",
       );
     }
+    const worker = isManagedWorker(context.revision);
+    const runtimeParent = worker ? WORKER_RUNTIME_PARENT : RUNTIME_PARENT;
+    const runtimeRoot = `${runtimeParent}/private`;
     const directories: string[] = [];
     const links: { path: string; target: string }[] = [];
     const environment: Record<string, string> = {};
     if (context.revision.harness.id === "openclaw") {
       // Node initializes this cache before the Harness bootstrap runs.
-      environment.NODE_COMPILE_CACHE = `${RUNTIME_ROOT}/node-compile-cache`;
+      environment.NODE_COMPILE_CACHE = `${runtimeRoot}/node-compile-cache`;
     }
     for (const directory of context.requirements.retainedDirectories) {
       if (
@@ -181,9 +221,10 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       ),
     ];
     const index = RUNTIME_WRAPPER_COMMAND.length;
-    command[index] = `require(${JSON.stringify(BOOTSTRAP)}).prepareManaged(${JSON.stringify({
+    const prepare = worker ? "prepareManagedWorker" : "prepareManaged";
+    command[index] = `require(${JSON.stringify(BOOTSTRAP)}).${prepare}(${JSON.stringify({
       root: "/sandbox",
-      runtimeRoot: RUNTIME_ROOT,
+      runtimeRoot,
       directories: [...new Set(directories)],
       links,
       native: context.revision.harness.id === "openclaw",
@@ -195,6 +236,16 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
     };
     const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+    if (worker) {
+      validateWorkerGrants(filesystem.read_only, filesystem.read_write);
+      // Configured paths replace the defaults and remain the outer limit on
+      // the confined worker's grants.
+      if (this.options.policy.filesystem === undefined) {
+        filesystem.read_only = filesystem.read_only.map((path) =>
+          path === "/opt/devtools" ? "/opt" : path,
+        );
+      }
+    }
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -202,7 +253,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       binding,
       {
         workspacePath: `${DATA}/workspace`,
-        harnessHome: this.harnessHome,
+        harnessHome: this.homeForRevision(context.revision),
         templateLabels: {
           "openclaw.dev/namespace": context.namespace.id,
           "openclaw.dev/agent": context.revision.agentId,
@@ -219,7 +270,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           read_write: [
             ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
             "/sandbox",
-            RUNTIME_PARENT,
+            runtimeParent,
           ],
         },
       },

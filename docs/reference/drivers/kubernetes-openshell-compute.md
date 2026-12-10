@@ -134,10 +134,25 @@ Runtime Provider updates delete obsolete keys and preserve unchanged empty
 fields. A changed field must have a nonempty value because OpenShell treats an
 empty update as deletion.
 
-The bootstrap keeps private runtime state under `/opt/oce/managed/private/home` and the
-Node compile cache beside it on the workload filesystem. A replacement starts
-with a fresh home and links the workspace, generated images and Codex sessions
-to `/sandbox/oce`. `OPENCLAW_NODE_STATE_DIR` points directly to retained node
+A retained Sandbox has a fixed filesystem policy. OCE refuses to replace
+that policy on redeployment. A Pod restart cannot upgrade a Dedicated
+OpenClaw Sandbox that grants writes under `/opt/oce/managed`. Before
+changing the Installation, back up the workspace and other user files while
+the Agent is running. Create a new Agent with the current image and policy.
+Restore and verify the files and test a model turn before retiring the
+original Agent. The new Agent has its own identity and storage.
+
+For Dedicated OpenClaw, each new Pod gets a launcher home at
+`/run/oce/managed/private/home`, a `tmp` directory inside the home and a
+Node compile cache beside it. The launcher's write grant covers
+`/run/oce/managed` and excludes its siblings. Use the
+[runtime image recipe](../../../deploy/runtime/README.md) or a compatible image.
+Startup fails if the image lacks the managed worker bootstrap or contains
+`/opt/oce/managed/private`. Codex keeps its private home at
+`/opt/oce/managed/private/home`.
+
+The bootstrap links the workspace, generated images and Codex sessions to
+retained storage under `/sandbox/oce`. `OPENCLAW_NODE_STATE_DIR` points directly to retained node
 state for atomic writes. The bootstrap refuses symlink ancestors, conflicting
 links and private homes left on the volume by earlier builds.
 
