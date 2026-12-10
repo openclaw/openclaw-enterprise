@@ -1522,7 +1522,7 @@ function openShellGitCase(mode: "configured" | "live") {
       const freshSource = active!.credentialDeployment!.bindings.find(
         ({ consumer }) => consumer.kind === "repository",
       )!.sourceRef.id;
-      const editor = await namespaceMember(members, "Delegated Agent editor", [
+      const delegate = await namespaceMember(members, "Delegated Agent editor", [
         ...liveDeploymentPermissions,
         { action: "create", resourceKind: "agent" },
         { action: "update", resourceKind: "agent" },
@@ -1532,7 +1532,7 @@ function openShellGitCase(mode: "configured" | "live") {
         method: "GET" | "POST" | "PUT" | "DELETE",
         url: string,
         payload?: object,
-      ) => app.inject({ method, url, headers: editor.headers, ...(payload && { payload }) });
+      ) => app.inject({ method, url, headers: delegate.headers, ...(payload && { payload }) });
       const editorAccounts = await asEditor("GET", `${base}/agents/repository-options`);
       assert.equal(editorAccounts.statusCode, 200, editorAccounts.body);
       assert.deepEqual(
@@ -1637,7 +1637,7 @@ function openShellGitCase(mode: "configured" | "live") {
       const audited = await pool.query(
         `SELECT count(*)::int AS n FROM occ.audit_events
          WHERE actor_id=$1 AND action='openclaw.agents.create' AND outcome='success'`,
-        [editor.id],
+        [delegate.id],
       );
       assert.equal(audited.rows[0].n, 2);
       // The editor still has no Client, grant or shared Source administration.
