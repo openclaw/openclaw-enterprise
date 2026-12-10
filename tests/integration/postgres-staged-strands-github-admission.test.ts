@@ -1425,11 +1425,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       request("github.com", "GET", `${gitPath}/info/refs`),
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
       ...(!reader ? [request("github.com", "POST", `${gitPath}/git-receive-pack`)] : []),
-      // One Write repository: each creation route carries its write subtree.
+      // One Write repository with the reads admitted: each creation route carries its write subtree.
       ...(api && !reader
         ? [
             request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`),
-            ...writeSubtree("pulls"),
+            ...(scenario.kind === "discovery" ? writeSubtree("pulls") : []),
           ]
         : []),
       ...(api && !reader && scenario.kind === "discovery"
@@ -2619,6 +2619,29 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 false,
                 "a Strands Box write subtree is for the Agent subject only",
               );
+              const pulls = `/repos/${fixtureRepository}/pulls`;
+              const without =
+                (...drop: ((rule: StoredRule) => boolean)[]) =>
+                (rules: StoredRule[]) =>
+                  rules.filter((rule) => !drop.some((test) => test(rule)));
+              const pullWrites = (rule: StoredRule) =>
+                rule.requestPolicy?.method !== "GET" && rule.requestPolicy?.path?.startsWith(pulls);
+              const issueWrites = (rule: StoredRule) =>
+                rule.requestPolicy?.method !== "GET" &&
+                rule.requestPolicy?.path === `${issues}/**`;
+              const issueReads = (rule: StoredRule) =>
+                rule.requestPolicy?.method === "GET" && rule.requestPolicy.path === `${issues}/**`;
+              assert.equal(
+                await valid(without(pullWrites)),
+                false,
+                "an issues write subtree needs pull request creation",
+              );
+              assert.equal(
+                await valid(without(issueReads)),
+                false,
+                "a write subtree needs its family's reads",
+              );
+              assert.equal(await valid(without(pullWrites, issueWrites, issueReads)), true);
             }
           }
           if (scenario.reduction === "installation") {

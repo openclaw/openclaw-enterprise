@@ -33,10 +33,7 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import {
-  githubPullRequestCreationRequest,
-  githubRepositoryWriteRequests,
-} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -1437,6 +1434,185 @@ function openShellGitCase(mode: "configured" | "live") {
         routes.some((r) => r.host === "api.github.com" && r.binary !== "/**"),
         false,
       );
+      // PostgreSQL admits a write subtree only from the whole workload, inside its family,
+      // beside its creation route, pull request creation and its family's reads, and only
+      // while every repository is Write with pull request writes.
+      const writeSpec = (
+        await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [rev.id])
+      ).rows[0].admitted_spec;
+      const writeSlugs = repositories.map(({ repository }) => repository.toLowerCase());
+      type StoredRule = { binary?: string; requestPolicy?: { method?: string; path?: string } };
+      const storedRules = (spec: typeof writeSpec): StoredRule[][] => [
+        spec.credential_deployment.injectionPolicies.find(
+          (p: { bindingRef: string }) => p.bindingRef === "repository",
+        ).allowedRequests,
+        spec.credential_deployment.networkAccessPolicy.allowed,
+      ];
+      const edited = (edit: (rules: StoredRule[]) => void, spec = writeSpec) => {
+        const mutated = structuredClone(spec);
+        for (const rules of storedRules(mutated)) {
+          edit(rules);
+        }
+        return mutated;
+      };
+      const writeSpecValid = async (edit: (rules: StoredRule[]) => void, spec = writeSpec) => {
+        const { rows } = await pool.query(
+          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+          [JSON.stringify(edited(edit, spec)), namespaceId],
+        );
+        return rows[0].valid as boolean;
+      };
+      const isRule = (rule: StoredRule, method: string, path: string) =>
+        rule.requestPolicy?.method === method && rule.requestPolicy?.path === path;
+      const dropRule = (rules: StoredRule[], method: string, path: string) => {
+        const index = rules.findIndex((rule) => isRule(rule, method, path));
+        assert.notEqual(index, -1, `${method} ${path} is stored`);
+        rules.splice(index, 1);
+      };
+      const dropSubtree = (rules: StoredRule[], slug: string, family: "issues" | "pulls") => {
+        for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
+          dropRule(rules, method, `/repos/${slug}/${family}/**`);
+        }
+      };
+      const retarget = (rules: StoredRule[], method: string, path: string) => {
+        const rule = rules.find((r) => isRule(r, "PUT", `/repos/${writeSlugs[0]}/pulls/**`))!;
+        rule.requestPolicy = { ...rule.requestPolicy, method, path };
+      };
+      assert.equal(await writeSpecValid(() => {}), true);
+      assert.equal(
+        await writeSpecValid((rules) => dropRule(rules, "POST", `/repos/${writeSlugs[0]}/pulls`)),
+        false,
+        "a write subtree needs its creation route",
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          dropRule(rules, "POST", `/repos/${writeSlugs[0]}/pulls`);
+          dropSubtree(rules, writeSlugs[0]!, "pulls");
+        }),
+        false,
+        "an issues write subtree needs pull request creation",
+      );
+      assert.equal(
+        await writeSpecValid((rules) => dropRule(rules, "GET", `/repos/${writeSlugs[0]}/issues/**`)),
+        false,
+        "a write subtree needs its family's reads",
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          dropRule(rules, "GET", `/repos/${writeSlugs[0]}/issues/**`);
+          dropSubtree(rules, writeSlugs[0]!, "issues");
+        }),
+        true,
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          for (const rule of rules) {
+            if (rule.requestPolicy?.path === `/repos/${writeSlugs[0]}/pulls/**`) {
+              rule.binary = "/usr/local/bin/gh";
+            }
+          }
+        }),
+        false,
+        "a write subtree is for the whole workload only",
+      );
+      for (const [method, path] of [
+        ["PUT", `/repositories/${repositories[0]!.repositoryId}/pulls/**`],
+        ["PUT", `/repos/${writeSlugs[0]}/contents/**`],
+        ["HEAD", `/repos/${writeSlugs[0]}/pulls/**`],
+      ] as const) {
+        assert.equal(
+          await writeSpecValid((rules) => retarget(rules, method, path)),
+          false,
+          `SQL must reject ${method} ${path}`,
+        );
+      }
+      // One repository loses pull request writes: its own routes go, and both subtrees on the other must too.
+      const mixedSpec = structuredClone(writeSpec);
+      mixedSpec.sandbox_policy.repositoryNetworkPolicy.grants.find(
+        (grant: { repository: string }) => grant.repository === writeSlugs[1],
+      ).apiLimits = { pull_requests: "none" };
+      const withoutSecond = (rules: StoredRule[]) => {
+        dropRule(rules, "POST", `/repos/${writeSlugs[1]}/pulls`);
+        dropSubtree(rules, writeSlugs[1]!, "pulls");
+        dropSubtree(rules, writeSlugs[1]!, "issues");
+      };
+      assert.equal(await writeSpecValid(withoutSecond, mixedSpec), false);
+      assert.equal(
+        await writeSpecValid((rules) => {
+          withoutSecond(rules);
+          dropSubtree(rules, writeSlugs[0]!, "pulls");
+        }, mixedSpec),
+        false,
+        "an issues write subtree needs pull request writes on every repository",
+      );
+      assert.equal(
+        await writeSpecValid((rules) => {
+          withoutSecond(rules);
+          dropSubtree(rules, writeSlugs[0]!, "pulls");
+          dropSubtree(rules, writeSlugs[0]!, "issues");
+        }, mixedSpec),
+        true,
+      );
+      // Insert a copy of the revision in a transaction that is rolled back, so the
+      // trigger runs too and the Agent's history is left as it was.
+      const insertsCopy = async (spec: unknown, approvalPullRequests?: string) => {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          if (approvalPullRequests) {
+            await client.query(
+              `UPDATE occ.github_installations
+                SET approval = jsonb_set(approval, '{permissions,pull_requests}', to_jsonb($1::text))
+                WHERE client_id = $2`,
+              [approvalPullRequests, clientId],
+            );
+          }
+          await client.query(
+            `INSERT INTO occ.agent_revisions
+              (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+              SELECT $1,namespace_id,agent_id,revision_number+100,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+              FROM occ.agent_revisions WHERE id=$2`,
+            ["rev_" + randomUUID(), rev.id, JSON.stringify(spec)],
+          );
+        } finally {
+          await client.query("ROLLBACK");
+          client.release();
+        }
+      };
+      // A revision saved before write subtrees existed, with only the exact creation routes, still inserts.
+      await insertsCopy(
+        edited((rules) => {
+          for (const slug of writeSlugs) {
+            dropSubtree(rules, slug, "pulls");
+            dropSubtree(rules, slug, "issues");
+          }
+        }),
+      );
+      // After the App's pull request permission drops to read, a row with issue writes is refused:
+      // by the trigger while the reads ride beside the subtree, and by the validator without them.
+      const issueWrites = (withReads: boolean) =>
+        edited((rules) => {
+          for (const slug of writeSlugs) {
+            dropSubtree(rules, slug, "pulls");
+          }
+          if (!withReads) {
+            for (const [index, slug] of writeSlugs.entries()) {
+              for (const family of ["issues", "pulls"]) {
+                dropRule(rules, "GET", `/repos/${slug}/${family}/**`);
+                dropRule(rules, "GET", `/repositories/${repositories[index]!.repositoryId}/${family}/**`);
+              }
+            }
+          }
+        });
+      await insertsCopy(issueWrites(true));
+      await assert.rejects(insertsCopy(issueWrites(true), "read"), {
+        code: "23514",
+        message: "Issue creation requires current approval for every repository",
+      });
+      await assert.rejects(insertsCopy(issueWrites(false), "read"), {
+        code: "23514",
+        message: /check constraint/u,
+      });
       // Cross-repository tampering on issue create or read routes fails the DB check.
       for (const [fromPath, toPath] of [
         [`/repos/${repositories[0]!.repository.toLowerCase()}/issues`, "/repos/evil/other/issues"],
@@ -1881,103 +2057,14 @@ function openShellGitCase(mode: "configured" | "live") {
           .sort(),
         repositories
           .flatMap(({ repository, repositoryId }) => [
+            // Without issue and pull request reads, no write subtree rides beside creation.
             `POST /repos/${repository.toLowerCase()}/pulls`,
-            // Every repository is Write, so pull request writes ride beside creation.
-            ...["POST", "PATCH", "PUT", "DELETE"].map(
-              (method) => `${method} /repos/${repository.toLowerCase()}/pulls/**`,
-            ),
             ...["commits", "check-runs", "check-suites"].flatMap((resource) => [
               `GET /repos/${repository.toLowerCase()}/${resource}/**`,
               `GET /repositories/${repositoryId}/${resource}/**`,
             ]),
           ])
           .sort(),
-      );
-      // PostgreSQL admits a write subtree only from the whole workload, inside its family,
-      // beside its creation route, and only while every repository is Write.
-      const bothSpec = (
-        await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
-          bothRevision.id,
-        ])
-      ).rows[0].admitted_spec;
-      const writeSlugs = repositories.map(({ repository }) => repository.toLowerCase());
-      type StoredRule = { binary?: string; requestPolicy?: { method?: string; path?: string } };
-      const storedRules = (spec: typeof bothSpec): StoredRule[][] => [
-        spec.credential_deployment.injectionPolicies.find(
-          (p: { bindingRef: string }) => p.bindingRef === "repository",
-        ).allowedRequests,
-        spec.credential_deployment.networkAccessPolicy.allowed,
-      ];
-      const writeSpecValid = async (edit: (rules: StoredRule[]) => void, spec = bothSpec) => {
-        const mutated = structuredClone(spec);
-        for (const rules of storedRules(mutated)) {
-          edit(rules);
-        }
-        const { rows } = await pool.query(
-          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
-          [JSON.stringify(mutated), namespaceId],
-        );
-        return rows[0].valid as boolean;
-      };
-      const isRule = (rule: StoredRule, method: string, path: string) =>
-        rule.requestPolicy?.method === method && rule.requestPolicy?.path === path;
-      const dropRule = (rules: StoredRule[], method: string, path: string) => {
-        const index = rules.findIndex((rule) => isRule(rule, method, path));
-        assert.notEqual(index, -1, `${method} ${path} is stored`);
-        rules.splice(index, 1);
-      };
-      const retarget = (rules: StoredRule[], method: string, path: string) => {
-        const rule = rules.find((r) => isRule(r, "PUT", `/repos/${writeSlugs[0]}/pulls/**`))!;
-        rule.requestPolicy = { ...rule.requestPolicy, method, path };
-      };
-      assert.equal(await writeSpecValid(() => {}), true);
-      assert.equal(
-        await writeSpecValid((rules) => dropRule(rules, "POST", `/repos/${writeSlugs[0]}/pulls`)),
-        false,
-        "a write subtree needs its creation route",
-      );
-      assert.equal(
-        await writeSpecValid((rules) => {
-          for (const rule of rules) {
-            if (rule.requestPolicy?.path === `/repos/${writeSlugs[0]}/pulls/**`) {
-              rule.binary = "/usr/local/bin/gh";
-            }
-          }
-        }),
-        false,
-        "a write subtree is for the whole workload only",
-      );
-      for (const [method, path] of [
-        ["PUT", `/repositories/${repositories[0]!.repositoryId}/pulls/**`],
-        ["PUT", `/repos/${writeSlugs[0]}/contents/**`],
-        ["HEAD", `/repos/${writeSlugs[0]}/pulls/**`],
-      ] as const) {
-        assert.equal(
-          await writeSpecValid((rules) => retarget(rules, method, path)),
-          false,
-          `SQL must reject ${method} ${path}`,
-        );
-      }
-      // One repository loses pull request writes: its own routes go, and the other repository's subtree must too.
-      const mixedSpec = structuredClone(bothSpec);
-      mixedSpec.sandbox_policy.repositoryNetworkPolicy.grants.find(
-        (grant: { repository: string }) => grant.repository === writeSlugs[1],
-      ).apiLimits = { pull_requests: "none" };
-      const withoutSecond = (rules: StoredRule[]) => {
-        dropRule(rules, "POST", `/repos/${writeSlugs[1]}/pulls`);
-        for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
-          dropRule(rules, method, `/repos/${writeSlugs[1]}/pulls/**`);
-        }
-      };
-      assert.equal(await writeSpecValid(withoutSecond, mixedSpec), false);
-      assert.equal(
-        await writeSpecValid((rules) => {
-          withoutSecond(rules);
-          for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
-            dropRule(rules, method, `/repos/${writeSlugs[0]}/pulls/**`);
-          }
-        }, mixedSpec),
-        true,
       );
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
@@ -4329,13 +4416,6 @@ function openShellGitCase(mode: "configured" | "live") {
     const scopedPublication = [
       githubPullRequestCreationRequest(secondRepository.repository, { binary: ANY_EXECUTABLE }),
     ];
-    // Alone on its token, the Write repository also gets the pull request write subtree.
-    const solePublication = [
-      ...scopedPublication,
-      ...githubRepositoryWriteRequests(secondRepository.repository, "pulls", {
-        binary: ANY_EXECUTABLE,
-      }),
-    ];
     assert.deepEqual(
       scopedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
       [...repositories.map(({ repository }) => metadataRequest(repository)), ...scopedPublication],
@@ -4434,14 +4514,15 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      solePublication.map((request) => ({
+      // A configured registry admits no reads, so pull request creation stays without a write subtree.
+      scopedPublication.map((request) => ({
         ...request,
         presentation: { header: "authorization" },
       })),
     );
     assert.deepEqual(
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [metadataRequest(secondRepository.repository), ...solePublication],
+      [metadataRequest(secondRepository.repository), ...scopedPublication],
     );
     assert.deepEqual(
       new Set(
