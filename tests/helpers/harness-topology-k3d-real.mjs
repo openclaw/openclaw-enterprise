@@ -3794,8 +3794,8 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
   const completed = await assertConversation(topology, completedKey, completedNonce);
 
   async function startInterruptedWork(label) {
-    // A Gateway crash leaves the remote executor alive. Its finite command must
-    // finish before native recovery can adopt the thread without taking it over.
+    // A Gateway crash leaves the remote executor alive. Bound its work even when
+    // startup refuses to continue the turn without the original requester.
     const sleepSeconds = label === "gateway-process" ? 90 : 600;
     let sessionKey = `agent:main:${label}-${randomUUID()}`;
     let ownerProfileId;
@@ -3958,6 +3958,10 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     [completedKey, completed],
     [cancelled.sessionKey, cancelledHistory],
   ];
+  const countMessages = (history, role, text) =>
+    history.messages.filter(
+      (message) => message.role === role && messageText(message).trim() === text,
+    ).length;
   async function assertRefusedWork(replacement, interrupted) {
     const probeKey = `agent:main:replacement-ready-${randomUUID()}`;
     const probeNonce = `READY-${randomUUID()}`;
@@ -4067,6 +4071,27 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
           : undefined;
       });
       assert.equal(topology.gatewayPod.metadata.uid, previousUid);
+      // SIGKILL prevents a shutdown marker. A direct Codex chat has no native
+      // channel shell receipt from which to recover the requester's sign-in.
+      const isMissingRequester = (message) =>
+        message.customType === "run-failed-before-reply" &&
+        messageText(message).includes(
+          "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved",
+        );
+      await waitFor("the Gateway to refuse recovery without a saved requester", async () => {
+        const history = await readAvailableGatewayHistory(topology, interrupted.sessionKey, 100);
+        return history?.messages.some(isMissingRequester);
+      });
+      const refused = await assertRefusedWork(replacement, interrupted);
+      assert.equal(refused.messages.filter(isMissingRequester).length, 1);
+      assert.equal(
+        countMessages(refused, "user", interrupted.prompt),
+        1,
+        "a crash must not replay the original input",
+      );
+      finished.push([interrupted.sessionKey, refused]);
+      context.diagnostic("Gateway process loss refused recovery without a saved requester");
+      continue;
     } else if (
       ["owner", "deployment", "explicit-stop", "revoked-owner", "configuration-change"].includes(
         replacement,
@@ -4231,10 +4256,6 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     // There is deliberately no second chat.send: only native startup recovery can
     // admit the continuation whose final answer this observer waits for.
     const description = `automatic interrupted-turn completion after ${replacement}`;
-    const countMessages = (history, role, text) =>
-      history.messages.filter(
-        (message) => message.role === role && messageText(message).trim() === text,
-      ).length;
     let lastObservation = () => "history=unavailable";
     const recovered = await waitFor(
       () => `${description} (${lastObservation()})`,
