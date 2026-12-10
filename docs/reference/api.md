@@ -68,7 +68,7 @@ the paths.
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `error` | `object` | Yes | — |
-| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
+| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "AUDIT_CAPACITY_EXCEEDED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
 | `error.details` | `array<object>` | No | max items: 32 |
 | `error.details[].code` | `"REQUIRED" or "UNKNOWN_FIELD" or "INVALID_TYPE" or "INVALID_FORMAT" or "INVALID_VALUE" or "TOO_LONG" or "TOO_DEEP" or "INVALID_RANGE" or "OUTSIDE_CEILING"` | Yes | — |
 | `error.details[].message` | `string` | No | max length: 512 |
@@ -4720,18 +4720,16 @@ Get this controller process's audit writer health
 | `data.cleanup.expiry.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
 | `data.cleanup.expiry.lastFailureAt` | `string (date-time) or null` | Yes | — |
 | `data.cleanup.expiry.lastSuccessAt` | `string (date-time) or null` | Yes | — |
-| `data.cleanup.expiry.moreWork` | `boolean or null` | Yes | — |
 | `data.cleanup.expiry.removedRows` | `integer or null` | Yes | — |
+| `data.cleanup.expiry.state` | `"unknown" or "idle" or "progressing" or "waiting" or "failed"` | Yes | — |
 | `data.cleanup.purge` | `object` | Yes | — |
 | `data.cleanup.purge.consecutiveFailures` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
 | `data.cleanup.purge.lastFailureAt` | `string (date-time) or null` | Yes | — |
 | `data.cleanup.purge.lastSuccessAt` | `string (date-time) or null` | Yes | — |
-| `data.cleanup.purge.moreWork` | `boolean or null` | Yes | — |
 | `data.cleanup.purge.removedRows` | `integer or null` | Yes | — |
+| `data.cleanup.purge.state` | `"unknown" or "idle" or "progressing" or "waiting" or "failed"` | Yes | — |
 | `data.scope` | `"controller_process"` | Yes | — |
 | `data.writer` | `object` | Yes | — |
-| `data.writer.deliveredEvents` | `integer` | Yes | minimum: 0; maximum: 9007199254740991 |
-| `data.writer.deliveryEventsPerSecond` | `number or null` | Yes | — |
 | `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
 | `data.writer.firstFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
@@ -4756,21 +4754,19 @@ Example response
         "consecutiveFailures": 0,
         "lastFailureAt": null,
         "lastSuccessAt": "2026-10-01T12:00:00.000Z",
-        "moreWork": false,
-        "removedRows": 0
+        "removedRows": 0,
+        "state": "idle"
       },
       "purge": {
         "consecutiveFailures": 0,
         "lastFailureAt": null,
         "lastSuccessAt": "2026-10-01T12:00:00.000Z",
-        "moreWork": false,
-        "removedRows": 0
+        "removedRows": 0,
+        "state": "idle"
       }
     },
     "scope": "controller_process",
     "writer": {
-      "deliveredEvents": 14,
-      "deliveryEventsPerSecond": 0.25,
       "failedDeliveries": 0,
       "lostContentItems": 0,
       "lostEvents": 0,
@@ -4974,9 +4970,6 @@ Get current audit storage usage and effective writer thresholds
 | `data.metadata` | `object` | Yes | — |
 | `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
 | `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |
-| `data.metadata.estimatedDeadEvents` | `integer or null` | Yes | — |
-| `data.metadata.estimatedGrowthBytesPerSecond` | `number or null` | Yes | — |
-| `data.metadata.estimatedLiveEvents` | `integer or null` | Yes | — |
 | `data.metadata.maxBytes` | `integer or null` | Yes | — |
 | `data.metadata.maxBytesSource` | `"default" or "configured" or "unknown"` | Yes | — |
 | `data.metadata.totalRelationBytes` | `integer or null` | Yes | — |
@@ -4985,23 +4978,23 @@ Get current audit storage usage and effective writer thresholds
 | `data.metadata.writerThresholdPercent.descriptors` | `90` | Yes | — |
 | `data.metadata.writerThresholdPercent.gatewayRuntime` | `90` | Yes | — |
 | `data.metadata.writerThresholdPercent.openShell` | `75` | Yes | — |
+| `data.metadata.writerThresholdPercent.ordinaryEvents` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus` | `object` | Yes | — |
 | `data.metadata.writerThresholdStatus.allEvents` | `object` | Yes | — |
-| `data.metadata.writerThresholdStatus.allEvents.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.allEvents.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.allEvents.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
 | `data.metadata.writerThresholdStatus.descriptors` | `object` | Yes | — |
-| `data.metadata.writerThresholdStatus.descriptors.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.descriptors.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.descriptors.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
 | `data.metadata.writerThresholdStatus.gatewayRuntime` | `object` | Yes | — |
-| `data.metadata.writerThresholdStatus.gatewayRuntime.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.gatewayRuntime.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.gatewayRuntime.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
 | `data.metadata.writerThresholdStatus.openShell` | `object` | Yes | — |
-| `data.metadata.writerThresholdStatus.openShell.estimatedSecondsToThreshold` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.openShell.remainingBytes` | `integer or null` | Yes | — |
 | `data.metadata.writerThresholdStatus.openShell.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
+| `data.metadata.writerThresholdStatus.ordinaryEvents` | `object` | Yes | — |
+| `data.metadata.writerThresholdStatus.ordinaryEvents.remainingBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdStatus.ordinaryEvents.state` | `"available" or "approaching" or "reached" or "unknown"` | Yes | — |
 | `data.protectedContent` | `object` | Yes | — |
 | `data.protectedContent.capacityState` | `"configured" or "disabled"` | Yes | — |
 | `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
@@ -5020,9 +5013,6 @@ Example response
     "metadata": {
       "auditEventsRelationBytes": 1048576,
       "descriptorsRelationBytes": 65536,
-      "estimatedDeadEvents": 0,
-      "estimatedGrowthBytesPerSecond": null,
-      "estimatedLiveEvents": 100,
       "maxBytes": 1073741824,
       "maxBytesSource": "default",
       "totalRelationBytes": 1114112,
@@ -5030,27 +5020,28 @@ Example response
         "allEvents": 100,
         "descriptors": 90,
         "gatewayRuntime": 90,
-        "openShell": 75
+        "openShell": 75,
+        "ordinaryEvents": 99
       },
       "writerThresholdStatus": {
         "allEvents": {
-          "estimatedSecondsToThreshold": null,
           "remainingBytes": 1072627712,
           "state": "available"
         },
         "descriptors": {
-          "estimatedSecondsToThreshold": null,
           "remainingBytes": 965255987,
           "state": "available"
         },
         "gatewayRuntime": {
-          "estimatedSecondsToThreshold": null,
           "remainingBytes": 965255987,
           "state": "available"
         },
         "openShell": {
-          "estimatedSecondsToThreshold": null,
           "remainingBytes": 804194304,
+          "state": "available"
+        },
+        "ordinaryEvents": {
+          "remainingBytes": 1061890293,
           "state": "available"
         }
       }

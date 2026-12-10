@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-09"
-last_updated_session: "authoring-run/daa45516-5775-4dbe-b18e-a1e64729eda7"
+last_updated_session: "authoring-run/98d83b8b-7eed-49cc-9acd-910599c929bc"
 ---
 
 # Audit ledger flow
@@ -221,23 +221,22 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
-The routes in `apps/controller/src/http/audit-routes.ts:registerAuditRoutes`
-admit a human session. `packages/occ/src/agent-audit-reader.ts:createAgentAuditReader`
-checks current Installation administration and session authority in each policy
-transaction. A metadata update locks concurrent policy writers, checks the
-version and shortening confirmation, then commits the policy with its previous
-and new settings in an audit receipt. A rejected receipt rolls back the policy.
-A committed change wakes `packages/occ/src/state/postgres-audit-lifecycle.ts:PostgresAuditLifecycle`.
-The expiry batch holds the selected policy through commit. Expiry and accepted
-Agent purge use independent transactions.
+`apps/controller/src/http/audit-routes.ts:registerAuditRoutes` requires a human session.
+`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` rechecks the session
+and Installation administration, serializes retention updates, checks the
+version and requires confirmation before shortening retention. Policy and
+receipt commit together. Only the matching receipt can use the reserve in
+`migrations/0139_audit_metadata_retention.sql:guard_control_plane_audit_append`.
 
-The storage endpoint measures allocated metadata and descriptor relation bytes,
-catalog row estimates, and encrypted usage in
-`packages/occ/src/state/postgres-audit-policy.ts:postgresAuditPolicy`. The
-reader compares compatible measurements before estimating time to each writer
-threshold. The health endpoint reads this controller's acknowledged deliveries,
-queue age, loss counts and last cleanup results. The endpoints return while
-the writer is delayed.
+Commit wakes `packages/occ/src/state/postgres-audit-lifecycle.ts:PostgresAuditLifecycle`.
+Expiry holds the policy through commit, uses indexed cutoffs and rechecks
+content protection before deleting metadata. Agent purge commits independently.
+Only idle or progressing batches advance `lastSuccessAt`. Deferred work reports
+`waiting`.
+
+`packages/occ/src/state/postgres-audit-policy.ts:postgresAuditPolicy` measures
+relation allocation and encrypted usage. The API reports writer headroom,
+queue age, losses and cleanup health.
 
 `OpenClawController.getDeletedAgent` and `listDeletedAgents` read deletion
 tombstones independently of audit delivery. Discovery requires Namespace read
@@ -262,6 +261,8 @@ single lookup checks the same Agent grant and retained denies.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 23:55: Document audit receipt headroom, indexed expiry and deferred cleanup. (authoring-run/98d83b8b-7eed-49cc-9acd-910599c929bc - 8e4044b65f3ed03d29938d8906d8d302fc07e144)
 
 - 2026-12-09 22:36: Trace versioned metadata retention, PostgreSQL capacity, and controller cleanup health. (authoring-run/daa45516-5775-4dbe-b18e-a1e64729eda7 - f2afc07ae4a3cbd04fcfd72519f0e02e991e4585)
 

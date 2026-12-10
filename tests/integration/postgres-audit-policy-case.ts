@@ -42,17 +42,13 @@ export async function checkAuditCapturePolicy(
     openShell: 75,
     gatewayRuntime: 90,
     descriptors: 90,
+    ordinaryEvents: 99,
     allEvents: 100,
   });
   assert.equal(
     initialStorage.json().data.metadata.writerThresholdStatus.openShell.state,
     "available",
   );
-  assert.equal(
-    initialStorage.json().data.metadata.writerThresholdStatus.openShell.estimatedSecondsToThreshold,
-    null,
-  );
-  assert.equal(initialStorage.json().data.metadata.estimatedGrowthBytesPerSecond, null);
   const initial = await inject("GET", installation);
   assert.equal(initial.statusCode, 200, initial.body);
   assert.deepEqual(initial.json().data, {
@@ -474,6 +470,7 @@ export async function checkAuditMetadataRetention(
     [expiredEvent, keptEvent, namespaceId, target.agent.id, principal.id],
   );
 
+  let shortenedVersion: string;
   await holder.connect();
   try {
     await holder.query("BEGIN");
@@ -490,6 +487,27 @@ export async function checkAuditMetadataRetention(
       (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [expiredEvent])).rowCount,
       1,
     );
+    await holder.query("ROLLBACK");
+
+    // A locked event is still due. Skipping it must not refresh the last successful expiry.
+    await holder.query("BEGIN");
+    await holder.query("SELECT id FROM occ.audit_events WHERE id=$1 FOR UPDATE", [expiredEvent]);
+    const before = (await inject("GET", healthPath)).json().data.cleanup.expiry;
+    const shortened = await inject("PUT", retentionPath, {
+      retentionDays: 1,
+      expectedVersion: retentionVersion,
+      confirmHistoryExpiry: true,
+    });
+    assert.equal(shortened.statusCode, 200, shortened.body);
+    shortenedVersion = shortened.json().data.metadata.version;
+    await waitUntil(
+      "expiry to report the locked event",
+      () => fixture.state.auditCleanupHealth().expiry.state === "waiting",
+    );
+    const waiting = (await inject("GET", healthPath)).json().data.cleanup.expiry;
+    assert.equal(waiting.state, "waiting");
+    assert.equal(waiting.removedRows, 0);
+    assert.equal(waiting.lastSuccessAt, before.lastSuccessAt);
   } finally {
     try {
       await holder.query("ROLLBACK");
@@ -498,33 +516,26 @@ export async function checkAuditMetadataRetention(
     }
   }
 
-  const shortened = await inject("PUT", retentionPath, {
-    retentionDays: 1,
-    expectedVersion: retentionVersion,
-    confirmHistoryExpiry: true,
-  });
-  assert.equal(shortened.statusCode, 200, shortened.body);
+  fixture.state.wakeAuditLifecycle();
   await waitUntil(
     "bounded lifecycle expires the historical event after the policy commits",
     async () =>
+      fixture.state.auditCleanupHealth().expiry.state === "progressing" &&
       (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [expiredEvent])).rowCount ===
-      0,
+        0,
   );
   assert.equal(
     (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [keptEvent])).rowCount,
     1,
   );
-  await waitUntil("the writer reports acknowledged events over a completed sample", async () => {
-    const health = (await inject("GET", healthPath)).json().data.writer;
-    return health.deliveredEvents > 0 && health.deliveryEventsPerSecond > 0;
-  });
   const cleanup = (await inject("GET", healthPath)).json().data.cleanup;
+  assert.equal(cleanup.expiry.removedRows, 1);
   assert.ok(cleanup.expiry.lastSuccessAt);
   assert.equal(cleanup.expiry.consecutiveFailures, 0);
 
   const indefinite = await inject("PUT", retentionPath, {
     retentionDays: null,
-    expectedVersion: shortened.json().data.metadata.version,
+    expectedVersion: shortenedVersion,
   });
   assert.equal(indefinite.statusCode, 200, indefinite.body);
   assert.equal(indefinite.json().data.metadata.retentionDays, null);

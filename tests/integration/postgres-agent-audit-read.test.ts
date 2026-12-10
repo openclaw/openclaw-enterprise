@@ -819,6 +819,99 @@ test(
     assert.equal(metadata.writerThresholdStatus.openShell.state, "approaching");
     assert.equal(metadata.writerThresholdStatus.allEvents.state, "available");
     assert.ok(metadata.writerThresholdStatus.openShell.remainingBytes > 0);
-    assert.equal(metadata.writerThresholdStatus.openShell.estimatedSecondsToThreshold, null);
+  },
+);
+
+test(
+  "Only a committed retention change can use the reserved audit budget",
+  {
+    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+    timeout: 60_000,
+  },
+  async (t) => {
+    const path = "/installation/audit-retention-policy";
+    const connect = (cap?: number) =>
+      createPostgresAgentApp(t, {
+        label: "agent-audit",
+        authSecret,
+        appOptions: { agentAuditCursorSecret: authSecret },
+        poolOptions: cap ? { options: `-c occ.control_plane_audit_max_bytes=${cap}` } : {},
+      });
+    const normal = await connect();
+    const current = (await normal.inject("GET", path)).json().data.metadata;
+    const configured = await normal.inject("PUT", path, {
+      expectedVersion: current.version,
+      retentionDays: 30,
+      confirmHistoryExpiry: true,
+    });
+    assert.equal(configured.statusCode, 200, configured.body);
+    const version = configured.json().data.metadata.version;
+    // Make the reserve large enough for multiple PostgreSQL page allocations.
+    await normal.pool.query(
+      `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome)
+       SELECT 'aud_'||gen_random_uuid(),now(),'mutation',$1,'ordinary.write','installation',$2,'success'
+       FROM generate_series(1,20000)`,
+      [normal.principal.id, normal.controller.installation.id],
+    );
+    const used = async () =>
+      Number(
+        (await normal.pool.query("SELECT occ.audit_metadata_used_bytes() AS bytes")).rows[0].bytes,
+      );
+    const limited = await connect(Math.ceil((await used()) / 0.99));
+    const status = await limited.inject("GET", "/installation/audit-storage-status");
+    assert.equal(status.statusCode, 200, status.body);
+    const { writerThresholdStatus } = status.json().data.metadata;
+    assert.equal(writerThresholdStatus.ordinaryEvents.state, "reached");
+    assert.ok(writerThresholdStatus.allEvents.remainingBytes > 0);
+
+    // Ordinary bulk writes and a replay with the policy's real actor and values
+    // cannot use the reserve, even when sent concurrently.
+    await Promise.all(
+      ["ordinary.write", "audit.retention_policy.updated"].map((action) =>
+        assert.rejects(
+          limited.pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome,details)
+             SELECT 'aud_'||gen_random_uuid(),now(),'mutation',updated_by,$1,'installation',installation_id,
+               'success',jsonb_build_object('metadataRetentionVersion',version,'metadataRetentionDays',retention_days)
+             FROM occ.audit_metadata_retention_policy CROSS JOIN generate_series(1,10)`,
+            [action],
+          ),
+          { code: "53400", constraint: "control_plane_audit_capacity" },
+        ),
+      ),
+    );
+    const shorten = { expectedVersion: version, retentionDays: 1, confirmHistoryExpiry: true };
+    const shortened = await limited.inject("PUT", path, shorten);
+    assert.equal(shortened.statusCode, 200, shortened.body);
+    const restore = {
+      expectedVersion: shortened.json().data.metadata.version,
+      retentionDays: null,
+    };
+    const restored = await limited.inject("PUT", path, restore);
+    assert.equal(restored.statusCode, 200, restored.body);
+    const saved = restored.json().data.metadata;
+    assert.equal(saved.retentionDays, null);
+    assert.equal(
+      (
+        await normal.pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE action='audit.retention_policy.updated' AND id=ANY($1)",
+          [[`aud_${restore.expectedVersion}`, `aud_${saved.version}`]],
+        )
+      ).rowCount,
+      2,
+    );
+
+    const exhausted = await connect(320 * 1024);
+    const small = await exhausted.inject("GET", "/installation/audit-storage-status");
+    assert.equal(small.json().data.metadata.writerThresholdPercent.ordinaryEvents, 90);
+    assert.equal(small.json().data.metadata.writerThresholdStatus.allEvents.state, "reached");
+    const retry = { ...shorten, expectedVersion: saved.version };
+    const denied = await exhausted.inject("PUT", path, retry);
+    assert.equal(denied.statusCode, 503, denied.body);
+    assert.equal(denied.json().error.code, "AUDIT_CAPACITY_EXCEEDED");
+    assert.deepEqual((await exhausted.inject("GET", path)).json().data.metadata, saved);
+    // A connection with a larger verified budget can retry the unchanged version.
+    const recovered = await normal.inject("PUT", path, retry);
+    assert.equal(recovered.statusCode, 200, recovered.body);
   },
 );

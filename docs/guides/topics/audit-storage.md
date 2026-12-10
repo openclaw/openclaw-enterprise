@@ -5,31 +5,43 @@ Use [audit storage status](../../reference/api.md#get-installationauditstoragest
 to check the PostgreSQL allocation and writer thresholds. The default metadata
 budget is 1 GiB for `occ.audit_events` and `occ.audit_content_descriptors`,
 including indexes and TOAST. Each metadata event has an 8 KiB JSON limit.
-Concurrent writes can push allocation past a threshold.
+PostgreSQL checks allocation before admitting a row. Page and index growth
+can take allocation past a threshold, especially with a small budget. Monitor
+free disk space separately.
 
 | Writer                                  | Advance warning | Refuses new writes |
 | --------------------------------------- | --------------: | -----------------: |
 | OpenShell                               |             65% |                75% |
 | Gateway runtime and content descriptors |             80% |                90% |
-| All event sources                       |             90% |               100% |
+| Other events                            |          80–89% |             90–99% |
+| Retention change receipts               |             90% |               100% |
 
-At `approaching`, check the available disk space in the database host or service,
-review retention, and plan capacity before the affected writer reaches its
-limit. At `reached`, check [delivery health](../../reference/api.md#get-installationauditdeliveryhealth)
-for queued events, oldest queue age, recent acknowledged events per second,
-and expiry and purge success or failure. These figures cover the controller
-that served the request. Acknowledgements count ordinary background deliveries
-over up to 60 completed seconds. A controller restart clears its queue,
-delivery measurements, and cleanup health. It reloads the policy and resumes
-due PostgreSQL cleanup.
+The default budget reserves 1% for retention receipts. On small budgets,
+PostgreSQL targets at least 32 KiB, rounded up to a whole percent and
+capped at 10%. Check `writerThresholdPercent.ordinaryEvents` for the exact
+cutoff for other events. At 90% usage or higher, PostgreSQL serializes event
+admission. Below a 3,276,800-byte budget, events and descriptors share an
+admission lock from the first write.
 
-Live and dead event counts are PostgreSQL estimates. Time to each threshold
-uses positive relation growth over comparable samples 60 to 300 seconds apart
-from the same controller. A changed budget, observed decrease, PostgreSQL restart
-or relation rewrite resets the comparison. `null` means the API has no usable
-estimate within one year. Check the current byte headroom when this happens.
-Encrypted content reports its logical usage and remaining bytes against the
-capture policy. Monitor the database host's free disk space separately.
+At `approaching`, review retention and plan capacity. At `reached`, check
+[delivery health](../../reference/api.md#get-installationauditdeliveryhealth)
+for queue size, oldest queued event and loss counts. Encrypted content
+has a separate capture budget.
+
+Check expiry and purge on each controller. A restart clears process-local
+health and the in-memory queue. The controller reloads the saved policy and
+resumes cleanup.
+
+| Cleanup state | What happened on the last check                                                          |
+| ------------- | ---------------------------------------------------------------------------------------- |
+| `unknown`     | This controller has no result yet.                                                       |
+| `idle`        | The check succeeded with no work due.                                                    |
+| `progressing` | The batch committed removals.                                                            |
+| `waiting`     | Work remains but the batch made no progress. Check locks and protected content.          |
+| `failed`      | The controller could not confirm a successful batch. Check database health and timeouts. |
+
+Only `idle` and `progressing` advance `lastSuccessAt`. A waiting batch
+preserves the previous failure count.
 
 ## Change metadata retention
 
@@ -48,9 +60,11 @@ capture policy. Monitor the database host's free disk space separately.
 3. If the request returns `409`, read the current policy before retrying.
    If the outcome is unknown, read the current version before deciding whether
    to send another update. OCC commits a policy change together with its audit
-   receipt, so the ledger needs write headroom.
+   receipt. Only these receipts can use the reserve. At the
+   full limit, a change returns `503 AUDIT_CAPACITY_EXCEEDED` and the previous
+   policy stays in effect. Restore capacity before retrying.
 
-OCC expires metadata in batches of 100 events. An event with unexpired
+OCC expires metadata in batches of up to 100 events. An event with unexpired
 protected content stays until that content expires. Use the separate capture
 policy for new encrypted content. Accepted Agent purges follow their own
 permission and lifecycle.
@@ -59,12 +73,13 @@ permission and lifecycle.
 
 PostgreSQL can reuse space below the write threshold after ordinary vacuum.
 Physical allocation can stay at the threshold even after every eligible row is
-deleted. A database administrator can check the effective budget and allocation:
+deleted. A database administrator can check the effective budget and allocation.
+Use autocommit so the check releases any admission lock immediately.
 
 ```sql
 SELECT occ.audit_metadata_used_bytes() AS used_bytes,
        occ.control_plane_audit_max_bytes() AS max_bytes,
-       occ.control_plane_audit_capacity_available() AS accepts_new_events;
+       occ.control_plane_audit_capacity_available() AS accepts_ordinary_events;
 ```
 
 If allocation stays high, check for transactions that hold old snapshots and

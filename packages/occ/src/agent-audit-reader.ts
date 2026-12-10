@@ -30,7 +30,6 @@ import {
 import type {
   AgentAuditSelection,
   AuditMetadataRetention,
-  AuditStorageUsage,
   AgentAuditState,
   DeletedAgentPosition,
 } from "./ports/agent-audit.ts";
@@ -54,27 +53,13 @@ interface AgentAuditReaderDependencies {
   readonly hasAuthorizationOverride: boolean;
 }
 
-const auditWriterThresholdPercent = {
-  openShell: 75,
-  gatewayRuntime: 90,
-  descriptors: 90,
-  allEvents: 100,
-} as const;
-
-function capacityThreshold(
-  used: number | null,
-  cap: number | null,
-  percent: number,
-  growth: number | null,
-) {
-  if (used === null || cap === null) {
-    return { state: "unknown" as const, remainingBytes: null, estimatedSecondsToThreshold: null };
+function capacityThreshold(used: number | null, cap: number | null, percent: number | null) {
+  if (used === null || cap === null || percent === null) {
+    return { state: "unknown" as const, remainingBytes: null };
   }
   // PostgreSQL compares integer bytes against the floored threshold.
   const threshold = Number((BigInt(cap) * BigInt(percent)) / 100n);
   const warning = Number((BigInt(cap) * BigInt(percent - 10)) / 100n);
-  const remainingBytes = Math.max(0, threshold - used);
-  const seconds = growth === null ? null : Math.ceil(remainingBytes / growth);
   return {
     state:
       used >= threshold
@@ -82,8 +67,7 @@ function capacityThreshold(
         : used >= warning
           ? ("approaching" as const)
           : ("available" as const),
-    remainingBytes,
-    estimatedSecondsToThreshold: seconds !== null && seconds <= 365 * 86_400 ? seconds : null,
+    remainingBytes: Math.max(0, threshold - used),
   };
 }
 
@@ -263,7 +247,11 @@ export function createAgentAuditReader({
         const saved = await state.saveMetadataRetention(unit, installationId, principalId, days);
         // The lifecycle can remove history immediately after commit. Require the attributable
         // policy receipt in that same transaction so expiry never follows an unaudited change.
-        await state.recordRetentionChange(unit, receipt(decision, target, current, saved));
+        // Bind one receipt ID to this version so a replay cannot spend the reserve twice.
+        await state.recordRetentionChange(unit, {
+          ...receipt(decision, target, current, saved),
+          id: `aud_${saved.version}`,
+        });
         return { view: await retentionView(state, unit, saved), changed: true };
       },
     );
@@ -273,60 +261,23 @@ export function createAgentAuditReader({
     return result.view;
   }
 
-  // Keep an interval baseline across frequent requests and invalidate it on any
-  // observed decrease or change to the capacity measurement.
-  let latestStorage: AuditStorageUsage | undefined;
-  let previousStorage: AuditStorageUsage | undefined;
-  let observedStorage: AuditStorageUsage | undefined;
-
-  function storageGrowth(usage: AuditStorageUsage): number | null {
-    const observed = observedStorage;
-    const measured = Date.parse(usage.measuredAt);
-    if (observed && measured < Date.parse(observed.measuredAt)) {
-      return null;
-    }
-    observedStorage = usage;
-    const elapsed = latestStorage ? (measured - Date.parse(latestStorage.measuredAt)) / 1000 : 0;
-    if (
-      !observed ||
-      !latestStorage ||
-      elapsed > 300 ||
-      usage.sampleIdentity !== observed.sampleIdentity ||
-      usage.maxBytes === null ||
-      usage.maxBytes !== observed.maxBytes ||
-      usage.maxBytesSource !== observed.maxBytesSource ||
-      usage.totalRelationBytes === null ||
-      (usage.auditEventsRelationBytes ?? -1) < (observed.auditEventsRelationBytes ?? 0) ||
-      (usage.descriptorsRelationBytes ?? -1) < (observed.descriptorsRelationBytes ?? 0)
-    ) {
-      latestStorage = usage;
-      previousStorage = undefined;
-      return null;
-    }
-    if (elapsed >= 60) {
-      previousStorage = latestStorage;
-      latestStorage = usage;
-    }
-    if (
-      !previousStorage ||
-      previousStorage.totalRelationBytes === null ||
-      usage.totalRelationBytes <= previousStorage.totalRelationBytes
-    ) {
-      return null;
-    }
-    const span = (measured - Date.parse(previousStorage.measuredAt)) / 1000;
-    return span <= 300
-      ? (usage.totalRelationBytes - previousStorage.totalRelationBytes) / span
-      : null;
-  }
-
   function installationAuditStorageStatus(principalId: string, holdSession: AuthorityFence) {
     return withPolicyAuthority(principalId, undefined, holdSession, async (state, unit) => {
       const usage = await state.storageUsage(unit, installationId);
       const capture = await state.installationPolicy(unit, installationId);
-      const growth = storageGrowth(usage);
-      const threshold = (percent: number) =>
-        capacityThreshold(usage.totalRelationBytes, usage.maxBytes, percent, growth);
+      const threshold = (percent: number | null) =>
+        capacityThreshold(usage.totalRelationBytes, usage.maxBytes, percent);
+      // Match the 1–10% receipt reserve in occ.control_plane_audit_capacity_available.
+      const percent = {
+        openShell: 75,
+        gatewayRuntime: 90,
+        descriptors: 90,
+        ordinaryEvents:
+          usage.maxBytes === null
+            ? null
+            : Math.max(90, 100 - Math.ceil((32 * 1024 * 100) / usage.maxBytes)),
+        allEvents: 100,
+      } as const;
       const contentCap = capture.policy.enabled ? capture.policy.capacityBytes : null;
       return {
         scope: "installation_database" as const,
@@ -337,16 +288,14 @@ export function createAgentAuditReader({
           totalRelationBytes: usage.totalRelationBytes,
           maxBytes: usage.maxBytes,
           maxBytesSource: usage.maxBytesSource,
-          writerThresholdPercent: auditWriterThresholdPercent,
+          writerThresholdPercent: percent,
           writerThresholdStatus: {
-            openShell: threshold(auditWriterThresholdPercent.openShell),
-            gatewayRuntime: threshold(auditWriterThresholdPercent.gatewayRuntime),
-            descriptors: threshold(auditWriterThresholdPercent.descriptors),
-            allEvents: threshold(auditWriterThresholdPercent.allEvents),
+            openShell: threshold(percent.openShell),
+            gatewayRuntime: threshold(percent.gatewayRuntime),
+            descriptors: threshold(percent.descriptors),
+            ordinaryEvents: threshold(percent.ordinaryEvents),
+            allEvents: threshold(percent.allEvents),
           },
-          estimatedLiveEvents: usage.estimatedLiveEvents,
-          estimatedDeadEvents: usage.estimatedDeadEvents,
-          estimatedGrowthBytesPerSecond: growth,
         },
         protectedContent: {
           usedBytes: usage.encryptedUsedBytes,

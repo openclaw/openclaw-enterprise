@@ -2014,6 +2014,7 @@
                   { "const": "NOT_IMPLEMENTED", "type": "string" },
                   { "const": "INTERNAL_ERROR", "type": "string" },
                   { "const": "DEPENDENCY_UNAVAILABLE", "type": "string" },
+                  { "const": "AUDIT_CAPACITY_EXCEEDED", "type": "string" },
                   {
                     "const": "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
                     "description": "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
@@ -18454,21 +18455,19 @@
                             "consecutiveFailures": 0,
                             "lastFailureAt": null,
                             "lastSuccessAt": "2026-10-01T12:00:00.000Z",
-                            "moreWork": false,
-                            "removedRows": 0
+                            "removedRows": 0,
+                            "state": "idle"
                           },
                           "purge": {
                             "consecutiveFailures": 0,
                             "lastFailureAt": null,
                             "lastSuccessAt": "2026-10-01T12:00:00.000Z",
-                            "moreWork": false,
-                            "removedRows": 0
+                            "removedRows": 0,
+                            "state": "idle"
                           }
                         },
                         "scope": "controller_process",
                         "writer": {
-                          "deliveredEvents": 14,
-                          "deliveryEventsPerSecond": 0.25,
                           "failedDeliveries": 0,
                           "lostContentItems": 0,
                           "lostEvents": 0,
@@ -18521,9 +18520,6 @@
                                     { "type": "null" }
                                   ]
                                 },
-                                "moreWork": {
-                                  "anyOf": [{ "type": "boolean" }, { "type": "null" }]
-                                },
                                 "removedRows": {
                                   "anyOf": [
                                     {
@@ -18533,14 +18529,17 @@
                                     },
                                     { "type": "null" }
                                   ]
+                                },
+                                "state": {
+                                  "enum": ["unknown", "idle", "progressing", "waiting", "failed"]
                                 }
                               },
                               "required": [
+                                "state",
                                 "lastSuccessAt",
                                 "lastFailureAt",
                                 "consecutiveFailures",
-                                "removedRows",
-                                "moreWork"
+                                "removedRows"
                               ],
                               "type": "object"
                             },
@@ -18572,9 +18571,6 @@
                                     { "type": "null" }
                                   ]
                                 },
-                                "moreWork": {
-                                  "anyOf": [{ "type": "boolean" }, { "type": "null" }]
-                                },
                                 "removedRows": {
                                   "anyOf": [
                                     {
@@ -18584,14 +18580,17 @@
                                     },
                                     { "type": "null" }
                                   ]
+                                },
+                                "state": {
+                                  "enum": ["unknown", "idle", "progressing", "waiting", "failed"]
                                 }
                               },
                               "required": [
+                                "state",
                                 "lastSuccessAt",
                                 "lastFailureAt",
                                 "consecutiveFailures",
-                                "removedRows",
-                                "moreWork"
+                                "removedRows"
                               ],
                               "type": "object"
                             }
@@ -18603,14 +18602,6 @@
                         "writer": {
                           "additionalProperties": false,
                           "properties": {
-                            "deliveredEvents": {
-                              "maximum": 9007199254740991,
-                              "minimum": 0,
-                              "type": "integer"
-                            },
-                            "deliveryEventsPerSecond": {
-                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                            },
                             "failedDeliveries": { "minimum": 0, "type": "integer" },
                             "firstFailureAt": {
                               "format": "date-time",
@@ -18642,8 +18633,6 @@
                             "queuedEvents",
                             "queuedBytes",
                             "oldestQueuedAgeMs",
-                            "deliveredEvents",
-                            "deliveryEventsPerSecond",
                             "failedDeliveries",
                             "lostEvents",
                             "unconfirmedEvents",
@@ -19161,9 +19150,6 @@
                         "metadata": {
                           "auditEventsRelationBytes": 1048576,
                           "descriptorsRelationBytes": 65536,
-                          "estimatedDeadEvents": 0,
-                          "estimatedGrowthBytesPerSecond": null,
-                          "estimatedLiveEvents": 100,
                           "maxBytes": 1073741824,
                           "maxBytesSource": "default",
                           "totalRelationBytes": 1114112,
@@ -19171,29 +19157,15 @@
                             "allEvents": 100,
                             "descriptors": 90,
                             "gatewayRuntime": 90,
-                            "openShell": 75
+                            "openShell": 75,
+                            "ordinaryEvents": 99
                           },
                           "writerThresholdStatus": {
-                            "allEvents": {
-                              "estimatedSecondsToThreshold": null,
-                              "remainingBytes": 1072627712,
-                              "state": "available"
-                            },
-                            "descriptors": {
-                              "estimatedSecondsToThreshold": null,
-                              "remainingBytes": 965255987,
-                              "state": "available"
-                            },
-                            "gatewayRuntime": {
-                              "estimatedSecondsToThreshold": null,
-                              "remainingBytes": 965255987,
-                              "state": "available"
-                            },
-                            "openShell": {
-                              "estimatedSecondsToThreshold": null,
-                              "remainingBytes": 804194304,
-                              "state": "available"
-                            }
+                            "allEvents": { "remainingBytes": 1072627712, "state": "available" },
+                            "descriptors": { "remainingBytes": 965255987, "state": "available" },
+                            "gatewayRuntime": { "remainingBytes": 965255987, "state": "available" },
+                            "openShell": { "remainingBytes": 804194304, "state": "available" },
+                            "ordinaryEvents": { "remainingBytes": 1061890293, "state": "available" }
                           }
                         },
                         "protectedContent": {
@@ -19235,21 +19207,6 @@
                                 { "type": "null" }
                               ]
                             },
-                            "estimatedDeadEvents": {
-                              "anyOf": [
-                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
-                                { "type": "null" }
-                              ]
-                            },
-                            "estimatedGrowthBytesPerSecond": {
-                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
-                            },
-                            "estimatedLiveEvents": {
-                              "anyOf": [
-                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
-                                { "type": "null" }
-                              ]
-                            },
                             "maxBytes": {
                               "anyOf": [
                                 { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
@@ -19269,12 +19226,19 @@
                                 "allEvents": { "const": 100, "type": "number" },
                                 "descriptors": { "const": 90, "type": "number" },
                                 "gatewayRuntime": { "const": 90, "type": "number" },
-                                "openShell": { "const": 75, "type": "number" }
+                                "openShell": { "const": 75, "type": "number" },
+                                "ordinaryEvents": {
+                                  "anyOf": [
+                                    { "maximum": 99, "minimum": 90, "type": "integer" },
+                                    { "type": "null" }
+                                  ]
+                                }
                               },
                               "required": [
                                 "openShell",
                                 "gatewayRuntime",
                                 "descriptors",
+                                "ordinaryEvents",
                                 "allEvents"
                               ],
                               "type": "object"
@@ -19285,16 +19249,6 @@
                                 "allEvents": {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "estimatedSecondsToThreshold": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
                                     "remainingBytes": {
                                       "anyOf": [
                                         {
@@ -19309,26 +19263,12 @@
                                       "enum": ["available", "approaching", "reached", "unknown"]
                                     }
                                   },
-                                  "required": [
-                                    "state",
-                                    "remainingBytes",
-                                    "estimatedSecondsToThreshold"
-                                  ],
+                                  "required": ["state", "remainingBytes"],
                                   "type": "object"
                                 },
                                 "descriptors": {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "estimatedSecondsToThreshold": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
                                     "remainingBytes": {
                                       "anyOf": [
                                         {
@@ -19343,26 +19283,12 @@
                                       "enum": ["available", "approaching", "reached", "unknown"]
                                     }
                                   },
-                                  "required": [
-                                    "state",
-                                    "remainingBytes",
-                                    "estimatedSecondsToThreshold"
-                                  ],
+                                  "required": ["state", "remainingBytes"],
                                   "type": "object"
                                 },
                                 "gatewayRuntime": {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "estimatedSecondsToThreshold": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
                                     "remainingBytes": {
                                       "anyOf": [
                                         {
@@ -19377,26 +19303,12 @@
                                       "enum": ["available", "approaching", "reached", "unknown"]
                                     }
                                   },
-                                  "required": [
-                                    "state",
-                                    "remainingBytes",
-                                    "estimatedSecondsToThreshold"
-                                  ],
+                                  "required": ["state", "remainingBytes"],
                                   "type": "object"
                                 },
                                 "openShell": {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "estimatedSecondsToThreshold": {
-                                      "anyOf": [
-                                        {
-                                          "maximum": 9007199254740991,
-                                          "minimum": 0,
-                                          "type": "integer"
-                                        },
-                                        { "type": "null" }
-                                      ]
-                                    },
                                     "remainingBytes": {
                                       "anyOf": [
                                         {
@@ -19411,11 +19323,27 @@
                                       "enum": ["available", "approaching", "reached", "unknown"]
                                     }
                                   },
-                                  "required": [
-                                    "state",
-                                    "remainingBytes",
-                                    "estimatedSecondsToThreshold"
-                                  ],
+                                  "required": ["state", "remainingBytes"],
+                                  "type": "object"
+                                },
+                                "ordinaryEvents": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "remainingBytes": {
+                                      "anyOf": [
+                                        {
+                                          "maximum": 9007199254740991,
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "state": {
+                                      "enum": ["available", "approaching", "reached", "unknown"]
+                                    }
+                                  },
+                                  "required": ["state", "remainingBytes"],
                                   "type": "object"
                                 }
                               },
@@ -19423,6 +19351,7 @@
                                 "openShell",
                                 "gatewayRuntime",
                                 "descriptors",
+                                "ordinaryEvents",
                                 "allEvents"
                               ],
                               "type": "object"
@@ -19434,9 +19363,6 @@
                             "totalRelationBytes",
                             "maxBytes",
                             "maxBytesSource",
-                            "estimatedLiveEvents",
-                            "estimatedDeadEvents",
-                            "estimatedGrowthBytesPerSecond",
                             "writerThresholdPercent",
                             "writerThresholdStatus"
                           ],

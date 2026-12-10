@@ -35,11 +35,11 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 export type AuditQuery = PostgresQueryClient["query"];
 
 const initialBatchHealth: AuditCleanupBatchHealth = {
+  state: "unknown",
   lastSuccessAt: null,
   lastFailureAt: null,
   consecutiveFailures: 0,
   removedRows: null,
-  moreWork: null,
 };
 
 export class PostgresAuditLifecycle {
@@ -47,8 +47,7 @@ export class PostgresAuditLifecycle {
   private active: AbortController | undefined;
   private wakePending = false;
   private users = 0;
-  private expiryHealth = initialBatchHealth;
-  private purgeHealth = initialBatchHealth;
+  private readonly batches = { expiry: initialBatchHealth, purge: initialBatchHealth };
   private readonly auditPool: PostgresPool;
   private readonly auditDelivery: BackgroundAuditDelivery;
 
@@ -85,33 +84,37 @@ export class PostgresAuditLifecycle {
   }
 
   health(): AuditCleanupHealth {
-    return { expiry: this.expiryHealth, purge: this.purgeHealth };
+    return { ...this.batches };
   }
 
   private recordBatch(
     kind: keyof AuditCleanupHealth,
-    result?: {
-      readonly removedRows: number;
-      readonly moreWork: boolean;
-    },
+    result?: { readonly removedRows: number; readonly waiting: boolean },
   ): void {
-    const previous = kind === "expiry" ? this.expiryHealth : this.purgeHealth;
+    const previous = this.batches[kind];
     const now = new Date().toISOString();
-    const next = result
-      ? { ...previous, ...result, lastSuccessAt: now, consecutiveFailures: 0 }
-      : {
-          ...previous,
-          lastFailureAt: now,
-          consecutiveFailures: previous.consecutiveFailures + 1,
-        };
-    if (kind === "expiry") {
-      this.expiryHealth = next;
-    } else {
-      this.purgeHealth = next;
-    }
     if (!result) {
+      this.batches[kind] = {
+        ...previous,
+        state: "failed",
+        removedRows: null,
+        lastFailureAt: now,
+        consecutiveFailures: previous.consecutiveFailures + 1,
+      };
       this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+      return;
     }
+    if (result.waiting) {
+      this.batches[kind] = { ...previous, state: "waiting", removedRows: 0 };
+      return;
+    }
+    this.batches[kind] = {
+      ...previous,
+      state: result.removedRows > 0 ? "progressing" : "idle",
+      removedRows: result.removedRows,
+      lastSuccessAt: now,
+      consecutiveFailures: 0,
+    };
   }
 
   private async runBatch(): Promise<void> {
@@ -163,9 +166,29 @@ export class PostgresAuditLifecycle {
               "SELECT occ.expire_audit_content(100) AS content, occ.expire_audit_metadata(100) AS metadata",
             );
             const row = expired.rows[0] as { content: number; metadata: number };
+            const removedRows = row.content + row.metadata;
+            if (removedRows > 0) {
+              return {
+                removedRows,
+                waiting: false,
+                moreWork: row.content >= 100 || row.metadata >= 100,
+              };
+            }
+            // SKIP LOCKED and unexpired protected content can both defer old rows.
+            const due = await client.query(
+              `SELECT EXISTS (
+                 SELECT 1 FROM occ.audit_content_descriptors
+                 WHERE expires_at <= statement_timestamp() AND ref IS NOT NULL AND removed_at IS NULL
+               ) OR EXISTS (
+                 SELECT 1 FROM occ.audit_metadata_retention_policy
+                 WHERE (SELECT min(occurred_at) FROM occ.audit_events) <
+                   statement_timestamp() - make_interval(days => retention_days)
+               ) AS waiting`,
+            );
             return {
-              removedRows: row.content + row.metadata,
-              moreWork: row.content >= 100 || row.metadata >= 100,
+              removedRows,
+              waiting: (due.rows[0] as { waiting: boolean }).waiting,
+              moreWork: false,
             };
           });
           if (!controller.signal.aborted) {
@@ -179,9 +202,11 @@ export class PostgresAuditLifecycle {
             const pending = await client.query(
               "SELECT EXISTS (SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE completed_at IS NULL AND blocked_reason IS NULL) AS pending",
             );
+            const moreWork = (pending.rows[0] as { pending: boolean }).pending;
             return {
               removedRows: Math.max(0, removed),
-              moreWork: (pending.rows[0] as { pending: boolean }).pending,
+              waiting: removed === -1 || (removed === 0 && moreWork),
+              moreWork,
               failed: removed === -2,
             };
           });

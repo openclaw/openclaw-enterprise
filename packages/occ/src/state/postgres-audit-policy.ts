@@ -180,11 +180,7 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
               pg_total_relation_size('occ.audit_content_descriptors'::regclass)::text AS descriptor_bytes,
               coalesce((SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1),0)::text AS encrypted_bytes,
               nullif(current_setting('occ.control_plane_audit_max_bytes',true),'') AS configured_cap,
-              clock_timestamp() AS measured_at,
-              concat(pg_postmaster_start_time()::text, '/', pg_relation_filenode('occ.audit_events'),
-                '/', pg_relation_filenode('occ.audit_content_descriptors')) AS sample_identity,
-              pg_stat_get_live_tuples('occ.audit_events'::regclass)::text AS estimated_live_events,
-              pg_stat_get_dead_tuples('occ.audit_events'::regclass)::text AS estimated_dead_events`,
+              clock_timestamp() AS measured_at`,
       [installationId],
     );
     const row = result.rows[0] as Row;
@@ -205,9 +201,6 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       (configured == null || /^[1-9][0-9]{0,15}$/.test(String(configured)));
     return {
       measuredAt: (row.measured_at as Date).toISOString(),
-      sampleIdentity: String(row.sample_identity),
-      estimatedLiveEvents: byteCount(row.estimated_live_events),
-      estimatedDeadEvents: byteCount(row.estimated_dead_events),
       auditEventsRelationBytes: events,
       descriptorsRelationBytes: descriptors,
       totalRelationBytes:

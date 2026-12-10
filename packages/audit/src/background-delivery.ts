@@ -7,9 +7,6 @@ export interface AuditDeliveryHealth {
   readonly queuedEvents: number;
   readonly queuedBytes: number;
   readonly oldestQueuedAgeMs: number | null;
-  readonly deliveredEvents: number;
-  /** Acknowledged ordinary events per second across up to the last 60 completed seconds. */
-  readonly deliveryEventsPerSecond: number | null;
   readonly failedDeliveries: number;
   /** Confirmed drops, such as queue overflow or a definitely rejected write. */
   readonly lostEvents: number;
@@ -79,9 +76,6 @@ interface PendingEvent {
 export class BackgroundAuditDelivery {
   private readonly pending: PendingEvent[] = [];
   private bytes = 0;
-  private readonly startedSecond = Math.ceil(performance.now() / 1000);
-  private readonly deliveryBuckets: { second: number; count: number }[] = [];
-  private deliveredEvents = 0;
   private active: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private failedDeliveries = 0;
@@ -291,15 +285,6 @@ export class BackgroundAuditDelivery {
 
   health(): AuditDeliveryHealth {
     const now = performance.now();
-    const second = Math.floor(now / 1000);
-    const windowSeconds = Math.max(0, Math.min(second - this.startedSecond, 60));
-    const recentDeliveries = this.deliveryBuckets.reduce(
-      (sum, bucket) =>
-        bucket.second >= second - windowSeconds && bucket.second < second
-          ? sum + bucket.count
-          : sum,
-      0,
-    );
     let oldest = this.retryGap?.queuedAtMs ?? now;
     for (const event of this.pending) {
       oldest = Math.min(oldest, event.queuedAtMs);
@@ -317,8 +302,6 @@ export class BackgroundAuditDelivery {
       queuedEvents: this.pending.length + (this.retryGap ? 1 : 0),
       queuedBytes: this.bytes + (this.retryGap?.bytes ?? 0),
       oldestQueuedAgeMs: this.pending.length || this.retryGap ? Math.floor(now - oldest) : null,
-      deliveredEvents: this.deliveredEvents,
-      deliveryEventsPerSecond: windowSeconds > 0 ? recentDeliveries / windowSeconds : null,
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,
@@ -460,14 +443,6 @@ export class BackgroundAuditDelivery {
       }
       this.remove(item);
       if (!item.gap) {
-        const second = Math.floor(performance.now() / 1000);
-        const index = second % 61;
-        const bucket = this.deliveryBuckets[index];
-        this.deliveryBuckets[index] = {
-          second,
-          count: bucket?.second === second ? bucket.count + 1 : 1,
-        };
-        this.deliveredEvents++;
         this.disposition(item.event, "delivered");
       }
       if (item.gap) {

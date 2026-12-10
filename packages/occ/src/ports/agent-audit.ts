@@ -78,9 +78,6 @@ export interface AuditMetadataRetention {
 
 export interface AuditStorageUsage {
   readonly measuredAt: string;
-  readonly sampleIdentity: string;
-  readonly estimatedLiveEvents: number | null;
-  readonly estimatedDeadEvents: number | null;
   readonly auditEventsRelationBytes: number | null;
   readonly descriptorsRelationBytes: number | null;
   readonly totalRelationBytes: number | null;
@@ -90,11 +87,11 @@ export interface AuditStorageUsage {
 }
 
 export interface AuditCleanupBatchHealth {
+  readonly state: "unknown" | "idle" | "progressing" | "waiting" | "failed";
   readonly lastSuccessAt: string | null;
   readonly lastFailureAt: string | null;
   readonly consecutiveFailures: number;
   readonly removedRows: number | null;
-  readonly moreWork: boolean | null;
 }
 
 export interface AuditCleanupHealth {

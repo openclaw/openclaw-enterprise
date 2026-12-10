@@ -52,15 +52,14 @@ export const NamespaceAuditPolicyResponse = Type.Object(
 
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const nullableCount = Type.Union([count, Type.Null()]);
-const nullableRate = Type.Union([Type.Number({ minimum: 0 }), Type.Null()]);
 const nullableTimestamp = Type.Union([Timestamp, Type.Null()]);
 const cleanupBatchHealth = Type.Object(
   {
+    state: Type.Enum(["unknown", "idle", "progressing", "waiting", "failed"]),
     lastSuccessAt: nullableTimestamp,
     lastFailureAt: nullableTimestamp,
     consecutiveFailures: count,
     removedRows: nullableCount,
-    moreWork: Type.Union([Type.Boolean(), Type.Null()]),
   },
   closed,
 );
@@ -76,8 +75,6 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
             queuedEvents: Type.Integer({ minimum: 0 }),
             queuedBytes: Type.Integer({ minimum: 0 }),
             oldestQueuedAgeMs: nullableCount,
-            deliveredEvents: count,
-            deliveryEventsPerSecond: nullableRate,
             failedDeliveries: Type.Integer({ minimum: 0 }),
             lostEvents: Type.Integer({ minimum: 0 }),
             unconfirmedEvents: Type.Integer({ minimum: 0 }),
@@ -140,7 +137,6 @@ const writerThreshold = Type.Object(
   {
     state: Type.Enum(["available", "approaching", "reached", "unknown"]),
     remainingBytes: nullableCount,
-    estimatedSecondsToThreshold: nullableCount,
   },
   closed,
 );
@@ -158,14 +154,15 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
             totalRelationBytes: nullableCount,
             maxBytes: nullableCount,
             maxBytesSource: Type.Enum(["default", "configured", "unknown"]),
-            estimatedLiveEvents: nullableCount,
-            estimatedDeadEvents: nullableCount,
-            estimatedGrowthBytesPerSecond: nullableRate,
             writerThresholdPercent: Type.Object(
               {
                 openShell: Type.Literal(75),
                 gatewayRuntime: Type.Literal(90),
                 descriptors: Type.Literal(90),
+                ordinaryEvents: Type.Union([
+                  Type.Integer({ minimum: 90, maximum: 99 }),
+                  Type.Null(),
+                ]),
                 allEvents: Type.Literal(100),
               },
               closed,
@@ -175,6 +172,7 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
                 openShell: writerThreshold,
                 gatewayRuntime: writerThreshold,
                 descriptors: writerThreshold,
+                ordinaryEvents: writerThreshold,
                 allEvents: writerThreshold,
               },
               closed,

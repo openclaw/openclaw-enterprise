@@ -7,10 +7,11 @@ import type {
   ResourceRef,
   UpdateAuditMetadataRetention,
 } from "@openclaw-enterprise/contracts";
-import type {
-  DeployAgentAuthorization,
-  OpenClawController,
-  PlatformUnitOfWork,
+import {
+  AuditAppendUnavailableError,
+  type DeployAgentAuthorization,
+  type OpenClawController,
+  type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
@@ -297,6 +298,17 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
       reply.header("cache-control", "no-store");
       reply.send({ data, meta: { requestId: request.id } });
     } catch (error) {
+      if (
+        operation.operationId === "updateInstallationAuditRetentionPolicy" &&
+        error instanceof AuditAppendUnavailableError &&
+        error.reasonCode === "AUDIT_CAPACITY_EXCEEDED"
+      ) {
+        throw failure(
+          503,
+          error.reasonCode,
+          "Retention was not changed. Check database disk space and the audit storage budget before retrying.",
+        );
+      }
       if (error instanceof RangeError) {
         throw failure(400, "INVALID_REQUEST", error.message);
       }
