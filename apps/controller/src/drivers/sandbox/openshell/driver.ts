@@ -3012,6 +3012,23 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         },
       ]);
     }
+    if (hasPublicGitReads(rules)) {
+      const index = additions.findIndex((grant) =>
+        openShellNetworkRouteMayOverlap(openShellAgentNetworkRules([grant]), {
+          host: "github.com",
+          port: 443,
+        }),
+      );
+      if (index >= 0) {
+        throw new ConfigurationValidationError([
+          {
+            path: `/additions/${index}`,
+            code: "INVALID_VALUE",
+            message: `Grant ${additions[index]!.id} may reach github.com:443, which the github-public-git default reserves for public Git reads. Remove or narrow the grant, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.`,
+          },
+        ]);
+      }
+    }
     assertPublicGitReads(rules, { ...rules, ...agentRules });
     if (Object.keys(rules).some((name) => name.startsWith(AGENT_POLICY_PREFIX))) {
       throw new Error("Default policy uses a reserved Agent policy name.");
