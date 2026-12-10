@@ -1305,7 +1305,7 @@ test("native Proxy prepares one Codex account Provider for the three fixed model
 
 test("native Proxy delivers a managed Slack MCP binding and rejects broadened policy readback", async (t) => {
   const f = await fixture(t);
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
   const slot = slack.slotId;
   const sourceRef = { ...binding.sourceRef, id: "cs_slack" };
@@ -5732,7 +5732,7 @@ test("staged OpenShell Proxy attaches a natively held Source's own Provider for 
   }
 });
 
-test("OpenShell credentialed routes accept the any-executable path on direct, model and repository bindings; Plugin routes and other globs are refused, and an L4 rule may not overlap a credentialed route", () => {
+test("OpenShell credentialed routes accept the any-executable path on direct, model and repository bindings; undeclared plugin access and other globs are refused, and an L4 rule may not overlap a credentialed route", () => {
   const directBinding = {
     bindingRef: "credential_source:cs_direct_any",
     sourceRef: {
@@ -5904,9 +5904,9 @@ test("OpenShell credentialed routes accept the any-executable path on direct, mo
       policyWith([anyRoute], [anyRoute, l4(ANY_EXECUTABLE, "other.example.com")]),
     ),
   );
-  // Plugin routes keep their install's executable. A managed MCP route is already refused by
-  // the install's executable check; the Plugin refusal is what stops a Plugin REST route.
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  // Slack binds its server to an executable. Changing the protocol to REST must
+  // not allow a caller to broaden that binding to every process.
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
   const pluginBinding = {
     bindingRef: "plugin-any",
@@ -6151,7 +6151,7 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
 
   // A Plugin REST route and a managed MCP route keep the executable of their install beside
   // a direct route on the same host, again only on disjoint paths.
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
   assert.equal(slack.endpoint.port, 443);
   const pluginBinding: DeploymentCredentialBinding = {
@@ -6434,7 +6434,7 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
 
   // A Plugin REST route keeps the executable of its install beside the model route on the
   // model host, again only on disjoint paths.
-  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(slack);
   assert.equal(slack.endpoint.port, 443);
   const pluginBinding: DeploymentCredentialBinding = {

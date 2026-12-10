@@ -10,6 +10,12 @@ export const SelectImportedRelease = story("pluginImportAgent");
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const NativeHeaderRefresh = story("nativeHeaderRefresh");
+export const Automations = story("agentAutomations");
+export const AutomationsEmpty = story("agentAutomationsEmpty");
+export const AutomationsLoading = story("agentAutomationsLoading");
+export const AutomationsGatewayUnavailable = story("agentAutomationsUnavailable");
+export const AutomationsAccessDenied = story("agentAutomationsDenied");
+export const AutomationCreateOutcomeUnknown = story("agentAutomationCreateOutcomeUnknown");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
@@ -108,6 +114,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");
