@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "oce-microsoft-graph",
   "version": "1.0.0",
-  "description": "Read mail, calendars, contacts, files and other Microsoft Graph resources. Any process in the Sandbox can use the routes the Connection Template allows.",
+  "description": "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
   "author": { "name": "OpenClaw Enterprise" },
   "license": "MIT",
   "extensions": {

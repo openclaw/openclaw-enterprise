@@ -418,8 +418,8 @@ test(
       t.signal,
     );
 
-    // The release permits Graph GETs. A calendar-only Template limits this synthetic
-    // delegated grant to the events collection and cannot add POST to the release.
+    // The same synthetic Graph grant permits all release methods on events and
+    // only GET on the inbox. An omitted method list applies to just that destination.
     const graph = managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.0");
     assert.ok(graph);
     const authority = "https://login.microsoftonline.com/consumers";
@@ -430,7 +430,12 @@ test(
       port: 443,
       path: "/v1.0/me/events",
     };
-    const calendarScopes = ["https://graph.microsoft.com/Calendars.Read", "offline_access"];
+    const inbox = { ...calendar, path: "/v1.0/me/mailFolders/inbox/messages" };
+    const graphScopes = [
+      "https://graph.microsoft.com/Calendars.ReadWrite",
+      "https://graph.microsoft.com/Mail.Read",
+      "offline_access",
+    ];
     const graphTemplate = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Calendar",
@@ -438,8 +443,8 @@ test(
       issuer: graphIssuer,
       authorizationUrl: authority + "/oauth2/v2.0/authorize",
       tokenUrl: graphTokenUrl,
-      scopes: calendarScopes,
-      destinations: [{ ...calendar, methods: ["GET", "POST"] }],
+      scopes: graphScopes,
+      destinations: [calendar, { ...inbox, methods: ["GET"] }],
     });
     assert.equal(graphTemplate.statusCode, 201, graphTemplate.body);
     const graphClient = await inject("POST", "/credential-clients", {
@@ -466,8 +471,8 @@ test(
           accessToken: randomUUID(),
           refreshToken: randomUUID(),
           expiresAt: new Date(Date.now() + 3600000).toISOString(),
-          requestedScopes: calendarScopes,
-          grantedScopes: ["Calendars.Read"],
+          requestedScopes: graphScopes,
+          grantedScopes: ["Calendars.ReadWrite", "Mail.Read"],
         },
       },
       t.signal,
@@ -1227,6 +1232,12 @@ test(
     );
     assert.deepEqual(revision.plugins?.plugins, plugins);
     assert.equal(deployment.bindings.length, 4);
+    const graphPolicies: DeploymentRequestPolicy[] = [
+      ...["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].map(
+        (method): DeploymentRequestPolicy => ({ type: "http", method, path: calendar.path }),
+      ),
+      { type: "http", method: "GET", path: inbox.path },
+    ];
     for (const [selectedId, plugin, environment, endpoint, binary] of [
       [sourceId, slack, "SLACK_MCP_TOKEN", slack.endpoint, slack.binaryPath],
       [googleSource.id, google, "GOG_ACCESS_TOKEN", gmail, google.binaryPath],
@@ -1246,20 +1257,24 @@ test(
       );
       assert.ok(injection);
       // Emoji was discovered but left unselected; the exact policy must authorize only search.
-      const policies: DeploymentRequestPolicy[] =
-        selectedId === sourceId
-          ? [
-              ...["ping", "initialize", "notifications/initialized", "tools/list"].map(
-                (method): DeploymentRequestPolicy => ({ type: "mcp", method, path: endpoint.path }),
-              ),
-              {
-                type: "mcp",
-                method: "tools/call",
-                toolName: "slack_search_public",
-                path: endpoint.path,
-              },
-            ]
-          : [{ type: "http", method: "GET", path: endpoint.path }];
+      let policies: DeploymentRequestPolicy[];
+      if (selectedId === sourceId) {
+        policies = [
+          ...["ping", "initialize", "notifications/initialized", "tools/list"].map(
+            (method): DeploymentRequestPolicy => ({ type: "mcp", method, path: endpoint.path }),
+          ),
+          {
+            type: "mcp",
+            method: "tools/call",
+            toolName: "slack_search_public",
+            path: endpoint.path,
+          },
+        ];
+      } else if (selectedId === graphSource.id) {
+        policies = graphPolicies;
+      } else {
+        policies = [{ type: "http", method: "GET", path: endpoint.path }];
+      }
       assert.deepEqual(
         new Set(injection.allowedRequests),
         new Set(
@@ -1273,17 +1288,25 @@ test(
         ),
       );
     }
-    // No other Graph route (including mail) should be reachable outside this Template.
+    // The network and credential policies must agree. An unrestricted calendar
+    // destination must not enable inbox writes or access to other Graph paths.
     assert.deepEqual(
-      deployment.networkAccessPolicy.allowed.filter(({ host }) => host === calendar.host),
-      [
-        {
+      new Set(deployment.networkAccessPolicy.allowed.filter(({ host }) => host === calendar.host)),
+      new Set(
+        graphPolicies.map((requestPolicy) => ({
           binary: "/**",
           host: calendar.host,
           ports: modelGrant.ports,
-          requestPolicy: { type: "http", method: "GET", path: calendar.path },
-        },
-      ],
+          requestPolicy,
+        })),
+      ),
+    );
+    const graphRoutes = compileOpenShellCredentialPolicy(deployment).credentialRoutes.filter(
+      ({ host }) => host === calendar.host,
+    );
+    assert.deepEqual(
+      new Set(graphRoutes.flatMap((route) => route.rules.map(({ allow }) => allow))),
+      new Set(graphPolicies.map(({ method, path }) => ({ method, path }))),
     );
     const modelBinding = deployment.bindings.find(({ sourceRef }) => sourceRef.id === modelId);
     assert.deepEqual(modelBinding?.consumer, { kind: "model", providerId: "openai" });

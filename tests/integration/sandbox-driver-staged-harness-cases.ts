@@ -108,22 +108,13 @@ async function withSkillRead(model: AgentRevision, path: string) {
   });
   const account = description.credentials.account?.default;
   assert.ok(account);
-  const reviewed = description.networkRequirements.find(
-    ({ id, match }) =>
-      account.requests.some((rule) => rule.networkRequirementId === id) &&
-      match.host === host &&
-      match.requestPolicy?.type === "http" &&
-      match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === (graph ? "/**" : collection + "/**"),
-  )?.match;
-  assert.ok(reviewed?.binary === binary);
-  const destination = {
-    host: reviewed.host,
-    port: 443,
-    path,
-    methods: ["GET"] as const,
-  };
-  const [request] = intersectCredentialRequests([reviewed], [destination]);
+  const reviewed = description.networkRequirements
+    .filter(({ id }) => account.requests.some((rule) => rule.networkRequirementId === id))
+    .map(({ match }) => match);
+  const destination = { host, port: 443, path, methods: ["GET"] as const };
+  const approved = intersectCredentialRequests(reviewed, [destination]);
+  assert.equal(approved.length, 1);
+  const [request] = approved;
   assert.ok(request?.binary === binary);
   const discovery = description.networkRequirements
     .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
@@ -1170,7 +1161,7 @@ export async function verifyPluginDirectReader(t: TestContext) {
   assert.throws(() => compileOpenShellCredentialPolicy(wrongHost), /unsupported/);
   const wrongMethod = structuredClone(deployment);
   for (const request of credentialRoutes(wrongMethod, "graph.microsoft.com")) {
-    Object.assign(request.requestPolicy!, { method: "POST" });
+    Object.assign(request.requestPolicy!, { method: "OPTIONS" });
   }
   assert.throws(() => compileOpenShellCredentialPolicy(wrongMethod), /unsupported/);
 

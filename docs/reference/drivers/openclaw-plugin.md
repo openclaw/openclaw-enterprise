@@ -24,7 +24,7 @@ and runtime configuration when an Agent revision starts.
 | -------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------- |
 | Embedded OpenClaw                | `occ-plugin:diffs`                 | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.1`          | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.0` | Graph reads through a skill and a Microsoft OAuth account.                              |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.0` | Graph requests through a skill and a Microsoft OAuth account.                           |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.1`           | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
 | Dedicated OpenClaw on Kubernetes | `occ-import:<digest>`              | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
@@ -131,18 +131,21 @@ accepts a manual Microsoft Entra Template for personal accounts (`consumers`),
 work or school accounts (`organizations`), or both (`common`). The issuer,
 authorization URL and token URL must match one complete set in the release.
 
-The [release request](../../../apps/controller/plugins/README.md) sets `binary` to
-`/**` (`ANY_EXECUTABLE`) for `GET graph.microsoft.com:443/**`.
-A direct request must specify the executable selector.
-OCC intersects this rule with the current manual OAuth Template and checks
-the Installation network ceiling. OpenShell denies `HEAD` and injects the
-bearer only on approved requests. Every process in the Sandbox can use the
-approved routes. The skill gives instructions and cannot restrict other callers.
+The [release](../../../apps/controller/plugins/README.md) declares `GET`, `POST`,
+`PUT`, `PATCH`, `DELETE` and `HEAD` on `graph.microsoft.com:443/**`. Each request
+specifies `binary: "/**"` (`ANY_EXECUTABLE`). Every Sandbox process can use
+the approved routes. The skill cannot restrict other callers.
 
-The Template can allow several GET paths, all stable paths (`/v1.0/**`), or
+OCC intersects these requests with the current Template and checks the
+Installation network ceiling. Leaving methods unchecked permits all six on
+that destination. Selecting only `GET` excludes `HEAD` and writes. OpenShell
+injects the bearer only on approved requests. [Graph batches](../../../apps/controller/plugins/oce-microsoft-graph/README.md#allow-specific-changes)
+can carry multiple operations in a single POST.
+
+The Template can allow several paths, all stable paths (`/v1.0/**`), or
 all Graph paths including previews (`/**`). Microsoft checks the delegated
 permissions for each request. For example, a Template can limit `Mail.Read`
-to `/v1.0/me/mailFolders/inbox/messages`. This allows any query, including
+to `GET /v1.0/me/mailFolders/inbox/messages`. This allows any query, including
 `$select=body`. Adding `/**` also permits individual messages, attachments and
 other GET descendants. Use a dedicated account if the Agent should see only
 a subset of mail. [Connect an Outlook inbox](../../guides/topics/openclaw-plugins.md#connect-an-outlook-inbox).

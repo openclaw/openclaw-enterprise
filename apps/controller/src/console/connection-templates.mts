@@ -242,7 +242,7 @@ function destinationEditor(
           element(
             "p",
             { className: "hint" },
-            "Leave HTTP methods unchecked for Plugin-only OAuth templates. Select allowed methods (GET, POST, PUT, PATCH, DELETE, HEAD) for direct Agent API access. Direct access needs at least one method on every destination.",
+            "Select allowed methods for each destination. Leaving all unchecked allows every method the plugin declares for that path, including writes. To attach a credential without a plugin, select at least one method on every destination.",
           ),
         ]
       : []),

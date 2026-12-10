@@ -312,7 +312,7 @@ export function createAgentDetailScenarios({
     id: "occ-plugin:microsoft-graph@1.0.0",
     name: "Microsoft Graph",
     description:
-      "Read mail, calendars, contacts, files and other Microsoft Graph resources. Any process in the Sandbox can use the routes the Connection Template allows.",
+      "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
     tools: [],
   };
   const googleWorkspaceEntry = {

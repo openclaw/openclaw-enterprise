@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/client";
 import {
   ANY_EXECUTABLE,
+  STANDARD_HTTP_METHODS,
   requestCovered,
   type DeploymentCredentialBinding,
   type DeploymentRequestMatch,
@@ -220,7 +221,7 @@ const httpRequests = Type.Array(
     {
       binary: Type.Literal(ANY_EXECUTABLE),
       host: Type.String(),
-      method: Type.Literal("GET"),
+      method: Type.Union(STANDARD_HTTP_METHODS.map((method) => Type.Literal(method))),
       path: Type.String(),
     },
     { additionalProperties: false },

@@ -173,7 +173,7 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   );
 });
 
-test("Microsoft Graph requires a complete trusted OAuth endpoint set and an eligible GET route", async () => {
+test("Microsoft Graph requires a complete trusted OAuth endpoint set and an eligible route", async () => {
   // A trusted issuer alone must not make a different consent or token endpoint eligible.
   const graphId = "occ-plugin:microsoft-graph@1.0.0";
   const driver = new OCCPluginDriver();
@@ -219,7 +219,8 @@ test("Microsoft Graph requires a complete trusted OAuth endpoint set and an elig
     [organization, calendar, true],
     [personal, { ...calendar, path: "/beta/me/contacts" }, true],
     [mixed, { ...calendar, path: "/v1.0/me/mailFolders/inbox/messages" }, true],
-    [personal, { ...calendar, methods: ["POST"] }, false],
+    [personal, { ...calendar, methods: ["POST"] }, true],
+    [personal, { ...calendar, port: 8443 }, false],
     [personal, { ...calendar, host: "untrusted.example" }, false],
     [{ ...personal, issuer: mixed.issuer }, calendar, false],
     [{ ...organization, authorizationUrl: personal.authorizationUrl }, calendar, false],

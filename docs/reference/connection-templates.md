@@ -88,7 +88,7 @@ Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
 `/drive/**`. Save the full settings before connecting an account. Google
 connections request offline access for refresh after consent.
 
-In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Select allowed methods for direct API attachment, or leave all unchecked for Plugin-only templates; direct access needs methods on every destination. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
+In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Leaving all methods unchecked on a row allows every method the plugin declares for that destination, including writes. Attaching a credential without a plugin requires explicit methods on every row. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
 
 For manual OAuth, **Scope selection** controls each new connection.
 

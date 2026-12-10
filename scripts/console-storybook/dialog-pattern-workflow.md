@@ -35,7 +35,8 @@ simulated data.
    supplies catalog data directly. The saved-Agent browser test checks discovery
    through the Controller for a dedicated Agent using the default Harness.
    In **Pages / Agent detail / Choose a Microsoft Graph template**, choose
-   **Connect account**. The Template list excludes **Mixed endpoints**.
+   **Connect account** after checking the warning about unchecked methods.
+   The Template list excludes **Mixed endpoints**.
    **Work or school** has no client. Select **Personal** to see the simulated
    Microsoft Graph client, required scopes and enabled **Connect and attach** button.
    In **Pages / Create Agent / Short window plugin picker** (1440×480), expand

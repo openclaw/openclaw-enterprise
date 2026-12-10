@@ -5,7 +5,7 @@
     "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
   },
   "skill": "oce-microsoft-graph",
-  "skillSha256": "c20b631bd3db558b7db093f4b95b7b3fec3942cab8eb8371a1460be47246e601",
+  "skillSha256": "f678573a29e84b3b5f3ac1f4af7eb63ed4be67315126a6854f9f56ffdaf9a89e",
   "credentials": {
     "account": {
       "label": "Microsoft account",
@@ -37,6 +37,36 @@
     {
       "binary": "/**",
       "method": "GET",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "POST",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "PUT",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "PATCH",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "DELETE",
+      "host": "graph.microsoft.com",
+      "path": "/**"
+    },
+    {
+      "binary": "/**",
+      "method": "HEAD",
       "host": "graph.microsoft.com",
       "path": "/**"
     }

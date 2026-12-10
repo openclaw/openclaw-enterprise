@@ -41,6 +41,8 @@ Use the short name in Entra (for example, `Contacts.Read`) and the full scope
 URL in OCE. For a `common` Template, choose permissions that work with both
 account types. The Teams example requires a work or school account.
 
+For the following read tasks, select **GET** on each destination.
+
 | Task | Requested scope | GET path in API destinations |
 | --- | --- | --- |
 | [List inbox subjects and senders](https://learn.microsoft.com/en-us/graph/api/user-list-messages?view=graph-rest-1.0) | `https://graph.microsoft.com/Mail.ReadBasic` | `/v1.0/me/mailFolders/inbox/messages` |
@@ -60,11 +62,29 @@ to exclude bodies, previews and attachments. The `/**` suffix includes the
 base path and descendants, including individual messages and attachments
 for the inbox example.
 
-The plugin allows HTTPS GET requests only. For broader access, `/v1.0/**`
-covers the stable API and `/**` includes [preview APIs](https://learn.microsoft.com/en-us/graph/use-the-api).
-Prefer read permissions even with GET. With broader permissions,
-[redeeming a sharing link](https://learn.microsoft.com/en-us/graph/api/shares-get?view=graph-rest-1.0#prefer-header-values)
-can grant lasting access to a file.
+### Allow specific changes
+
+The plugin declares `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD` for
+`graph.microsoft.com:443`. **Leaving every method unchecked on a destination
+allows all six methods on that path**, subject to Microsoft permissions.
+Select the methods for each task. For example, a single Template can allow
+inbox reads and event creation without allowing mail delivery.
+
+| Task | Requested scope | Method | Path |
+| --- | --- | --- | --- |
+| [Create a calendar event](https://learn.microsoft.com/en-us/graph/api/user-post-events?view=graph-rest-1.0) | `https://graph.microsoft.com/Calendars.ReadWrite` | `POST` | `/v1.0/me/events` |
+| [Send mail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) | `https://graph.microsoft.com/Mail.Send` | `POST` | `/v1.0/me/sendMail` |
+
+To allow both listing and creating events, select **GET** and **POST** on
+the same `/v1.0/me/events` row and request `Calendars.ReadWrite`.
+
+Use narrow paths. `/v1.0/**` covers the stable API and `/**` includes
+[preview APIs](https://learn.microsoft.com/en-us/graph/use-the-api).
+Both include [Graph batches](https://learn.microsoft.com/en-us/graph/json-batching)
+if POST is allowed. OCE checks the outer request to `/$batch` under the API
+version. It cannot restrict individual operations inside the batch.
+Prefer read permissions for read tasks. With broader permissions, even a GET
+can [grant lasting access to a shared file](https://learn.microsoft.com/en-us/graph/api/shares-get?view=graph-rest-1.0#prefer-header-values).
 
 ## Create the Connection Template
 
@@ -128,11 +148,11 @@ Mixing authorities or adding a trailing slash prevents a match.
    https://graph.microsoft.com/Team.ReadBasic.All offline_access
    ```
 
-2. Under **API destinations**, add one row per path. In each row, select
-   only `GET`, enter host `graph.microsoft.com` and port `443`, and paste the
-   path from the [access table](#choose-the-access-for-this-account).
-   For mail and calendar, add both `/v1.0/me/mailFolders/inbox/messages/**`
-   and `/v1.0/me/events`. For the Teams example, add `/v1.0/me/joinedTeams`.
+2. Under **API destinations**, add one row per path. Enter host
+   `graph.microsoft.com` and port `443`. Select the methods for that path.
+   For the read examples above, select only **GET** on each row. For mail
+   and calendar, add both `/v1.0/me/mailFolders/inbox/messages/**` and
+   `/v1.0/me/events`. For Teams, add `/v1.0/me/joinedTeams` instead.
 3. Leave **Use shared callback URL** off and choose **Create template**.
 
 With **Choose when connecting**, the account owner enters the scopes
@@ -170,7 +190,7 @@ calendar event subjects and start times.
 
 If the Template is missing from the picker, check its availability and all
 three URLs. If the Client is missing, check its availability, issuer and
-allowed token URL. For a denied request, check both the GET path and the
+allowed token URL. For a denied request, check the method, path and
 permissions Microsoft granted. To request new scopes, update the Template
 and reconnect the account. Existing grants keep the scopes from the original
 consent. Save and deploy the Agent with the new connection.

@@ -8,7 +8,7 @@ OCE reads the release to decide what to install and which processes can use an a
 
 - [Google Workspace](./oce-google-workspace/ai.openclaw.oce/release.json) pins a skill and the `gog` executable. Its operation map restricts credentialed requests to the installed binary.
 - [Slack](./oce-slack/ai.openclaw.oce/release.json) pins the [MCP server declaration](./oce-slack/mcp.json). The worker exposes only the selected tools.
-- [Microsoft Graph](./oce-microsoft-graph/ai.openclaw.oce/release.json) pins a skill and allows HTTPS GET requests to Graph. See [Microsoft Graph setup](./oce-microsoft-graph/README.md).
+- [Microsoft Graph](./oce-microsoft-graph/ai.openclaw.oce/release.json) pins a skill and declares one request per supported HTTP method on Graph. See [Microsoft Graph setup](./oce-microsoft-graph/README.md).
 
 For example, Microsoft Graph includes the following entry in `requests`.
 
