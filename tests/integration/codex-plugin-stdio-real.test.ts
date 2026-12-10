@@ -346,7 +346,7 @@ test(
     const { importedPluginPackage } = await import("../helpers/imported-plugin-package.ts");
     const { inspectPluginPackage } =
       await import("../../apps/controller/src/drivers/plugin/import-package.ts");
-    const { importedCodexPluginDescriptors } =
+    const { planImportedCodexPlugins } =
       await import("../../apps/controller/src/drivers/compute/kubernetes/imported-codex-plugins.ts");
     const { withImportedPluginMaterial, pluginRuntimeFiles } =
       await import("../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-delivery.ts");
@@ -385,13 +385,13 @@ test(
         },
       },
     };
-    const nativePlugins = importedCodexPluginDescriptors(importedReleases, importedSelections);
+    const nativePlugins = planImportedCodexPlugins(importedReleases, importedSelections);
     // Disconnecting the managed server must invalidate Codex's cached installation.
     const { releaseSha256, servers } = importedSelections[id]!.driverPolicy;
-    const [publicOnly] = importedCodexPluginDescriptors(importedReleases, {
+    const [publicOnly] = planImportedCodexPlugins(importedReleases, {
       [id]: { enabled: true, driverPolicy: { releaseSha256, servers: { probe: servers.probe } } },
     });
-    assert.notEqual(publicOnly!.version, nativePlugins[0]!.version);
+    assert.notEqual(publicOnly!.descriptor.version, nativePlugins[0]!.descriptor.version);
     const snapshot = await withImportedPluginMaterial(
       {
         name: "sandbox",
@@ -399,7 +399,6 @@ test(
           kind: "codex",
           selections: {},
           importedReleases,
-          importedSelections,
           nativePlugins,
         },
       },
