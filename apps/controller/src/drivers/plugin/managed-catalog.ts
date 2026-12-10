@@ -373,13 +373,10 @@ export function managedInstallsForReleases(releases: Releases = {}) {
   return [...managedInstalls, ...importedInstalls(releases)];
 }
 
-type ServerBinding =
-  | { public: true; toolNames: string[] }
-  | {
-      sourceId: string;
-      toolNames: string[];
-      tools?: Readonly<Record<string, PluginToolPolicy>>;
-    };
+type ServerBinding = ({ public: true } | { sourceId: string }) & {
+  toolNames: string[];
+  tools?: Readonly<Record<string, PluginToolPolicy>>;
+};
 
 /** Parse before OCC resolves credentials. Only IDs from this release may select a slot. */
 function importedServerBindings(
@@ -409,60 +406,51 @@ function importedServerBindings(
       Object.hasOwn(Object.prototype, name) ||
       !binding ||
       !Array.isArray(binding.toolNames) ||
-      !binding.toolNames.every((tool) => typeof tool === "string")
+      !binding.toolNames.every((tool) => typeof tool === "string") ||
+      (binding.tools !== undefined &&
+        (!tools || Object.values(tools).some((tool) => !asRecord(tool))))
     ) {
       throw new ConfigurationHarnessError("Select a valid imported MCP server and list of tools.");
     }
+    const toolPolicy = {
+      toolNames: binding.toolNames,
+      ...(tools && { tools: tools as Readonly<Record<string, PluginToolPolicy>> }),
+    };
     if (binding.public === true) {
       if (
         !binding.toolNames.length ||
-        Object.keys(binding).some((key) => key !== "public" && key !== "toolNames")
+        Object.keys(binding).some((key) => !["public", "toolNames", "tools"].includes(key))
       ) {
         throw new ConfigurationHarnessError(
-          "A public MCP server requires selected tools and cannot use a Source or approval overrides.",
+          "A public MCP server requires selected tools and cannot use a Source.",
         );
       }
-      return [name, { public: true, toolNames: binding.toolNames }] as const;
+      return [name, { public: true, ...toolPolicy }] as const;
     }
     if (
       typeof binding.sourceId !== "string" ||
       !binding.sourceId.startsWith("cs_") ||
-      Object.keys(binding).some((key) => !["sourceId", "toolNames", "tools"].includes(key)) ||
-      (binding.tools !== undefined &&
-        (!tools || Object.values(tools).some((tool) => !asRecord(tool))))
+      Object.keys(binding).some((key) => !["sourceId", "toolNames", "tools"].includes(key))
     ) {
       throw new ConfigurationHarnessError(
         "An imported MCP server requires one Source and a list of selected tools.",
       );
     }
-    return [
-      name,
-      {
-        sourceId: binding.sourceId,
-        toolNames: binding.toolNames,
-        ...(tools && { tools: tools as Readonly<Record<string, PluginToolPolicy>> }),
-      },
-    ] as const;
+    return [name, { sourceId: binding.sourceId, ...toolPolicy }] as const;
   });
   return Object.fromEntries(entries);
 }
 
-export function hasPublicImportedMcp(selections: PluginDesiredState): boolean {
-  return Object.entries(selections).some(
-    ([id, selection]) =>
-      importedPluginDigest(id) &&
-      Object.values(importedServerBindings(id, selection)).some((binding) => "public" in binding),
-  );
-}
+type McpToolSelection = ReturnType<typeof mcpToolSelection>;
 
 /** Resolve both kinds together so a public server cannot shadow a credentialed one.
  * Use the digest-qualified installation ID, since unselected releases may share an alias. */
 export function resolveImportedMcpSelections(
   selections: PluginDesiredState,
   releases: Releases,
-): { managed: PluginDesiredState; publicTools: ReadonlyMap<string, readonly string[]> } {
+): { managed: PluginDesiredState; publicTools: ReadonlyMap<string, McpToolSelection> } {
   const effective: Record<string, PluginDesiredSelection> = { ...selections };
-  const publicTools = new Map<string, readonly string[]>();
+  const publicTools = new Map<string, McpToolSelection>();
   const publicEndpoints = new Set<string>();
   for (const [id, selection] of Object.entries(selections)) {
     if (!importedPluginDigest(id)) {
@@ -496,15 +484,7 @@ export function resolveImportedMcpSelections(
             "An MCP server that declares a bearer credential requires a Source.",
           );
         }
-        if (
-          deployableManagedMcpToolNames(install, binding.toolNames).size !==
-          binding.toolNames.length
-        ) {
-          throw new ConfigurationHarnessError(
-            "Select distinct literal tool names for the public MCP server.",
-          );
-        }
-        publicTools.set(install.id, binding.toolNames);
+        publicTools.set(install.id, mcpToolSelection(install, binding.toolNames, binding.tools));
         publicEndpoints.add(install.endpoint.host + ":" + install.endpoint.port);
         continue;
       }
@@ -658,7 +638,14 @@ export function managedMcpCredentialBinding(
       `Enable ${install.entry.name} and select exactly one credential, or clear its credential policy.`,
     );
   }
-  const selected = policy.toolNames === undefined ? [] : policy.toolNames;
+  return { install, sourceId, ...mcpToolSelection(install, policy.toolNames, selection.tools) };
+}
+
+function mcpToolSelection(
+  install: ManagedMcpInstall,
+  selected: unknown = [],
+  tools?: Readonly<Record<string, PluginToolPolicy>>,
+) {
   // Literal names keep the OpenClaw alias stable and the OpenShell glob exact.
   if (
     !Array.isArray(selected) ||
@@ -671,7 +658,7 @@ export function managedMcpCredentialBinding(
   }
   const selectedNames = selected as string[];
   const approvalToolNames: string[] = [];
-  for (const [name, tool] of Object.entries(selection.tools ?? {})) {
+  for (const [name, tool] of Object.entries(tools ?? {})) {
     if (
       !selectedNames.includes(name) ||
       Object.keys(tool).length !== 1 ||
@@ -685,13 +672,13 @@ export function managedMcpCredentialBinding(
       approvalToolNames.push(name);
     }
   }
-  return { install, sourceId, toolNames: selectedNames, approvalToolNames };
+  return { toolNames: selectedNames, approvalToolNames };
 }
 
 export function managedMcpCredentialBindings(
   selections: PluginDesiredState | undefined,
   installs: readonly ManagedMcpInstall[] = managedMcpInstalls,
-  publicTools?: ReadonlyMap<string, readonly string[]>,
+  publicTools?: ReadonlyMap<string, McpToolSelection>,
 ) {
   const servers = new Set<string>();
   const tools = new Set<string>();
@@ -707,7 +694,7 @@ export function managedMcpCredentialBindings(
       servers.add(install.server);
     }
     const binding = managedMcpCredentialBinding(selections, install);
-    for (const name of binding?.toolNames ?? anonymous ?? []) {
+    for (const name of binding?.toolNames ?? anonymous?.toolNames ?? []) {
       const alias = `oce_mcp_${install.server}_${name}`.toLowerCase();
       if (tools.has(alias)) {
         throw new ConfigurationHarnessError(
@@ -877,6 +864,7 @@ export function managedPluginCredentials(
             id: server.name,
             label: server.name,
             serverUrl: server.url,
+            ...(install.publicAccess && { publicAccess: true as const }),
             toolDiscovery: true as const,
             sources: sources
               .filter((source) =>

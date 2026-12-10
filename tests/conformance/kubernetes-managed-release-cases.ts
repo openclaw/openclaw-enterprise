@@ -88,10 +88,15 @@ export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
 
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
   const mcpMounts = await checkImportedSelection(createFixture, []);
-  const mixedMounts = await checkImportedSelection(createFixture, [
-    inventorySkill("inventory-count", "Quantité disponible — 42\n"),
-    inventorySkill("inventory-order", "発注数 — 17\n"),
-  ]);
+  await checkImportedSelection(createFixture, [], "public");
+  const mixedMounts = await checkImportedSelection(
+    createFixture,
+    [
+      inventorySkill("inventory-count", "Quantité disponible — 42\n"),
+      inventorySkill("inventory-order", "発注数 — 17\n"),
+    ],
+    "both",
+  );
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
   for (const enabled of [true, false]) {
     await checkSelection(createFixture, managedGoogleInstall, { enabled });
@@ -630,13 +635,15 @@ async function checkCodexImportedMcp(
 async function checkImportedSelection(
   createFixture: CreateFixture,
   skills: readonly ImportedPluginSkill[],
+  access: "public" | "managed" | "both" = "managed",
 ) {
   const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+  const docs = { name: "docs", url: "https://docs.example.test/mcp" };
   const content = {
     format: "claude" as const,
     name: "Inventory",
     skills,
-    mcpServers: [server],
+    mcpServers: access === "both" ? [server, docs] : [server],
     unsupported: [],
   };
   const digest = createHash("sha256").update(canonicalPluginPackageContent(content)).digest("hex");
@@ -651,10 +658,11 @@ async function checkImportedSelection(
       releaseSha256: digest,
       servers: {
         [server.name]: {
-          sourceId: pluginSourceId,
+          ...(access === "public" ? { public: true } : { sourceId: pluginSourceId }),
           toolNames: tools,
           tools: { inventory_update: { approval: "all_actions" } },
         },
+        ...(access === "both" && { docs: { public: true, toolNames: ["search"] } }),
       },
     },
   };
@@ -662,7 +670,10 @@ async function checkImportedSelection(
   const sandbox = managedSandbox((requirements) => {
     worker = requirements;
   });
-  const staged = stagedManagedRelease(sandbox, { install, toolNames: tools });
+  const staged = stagedManagedRelease(
+    sandbox,
+    access === "public" ? {} : { install, toolNames: tools },
+  );
   const fixture = createFixture({
     sandboxDriver: sandbox,
     context: { ...staged.context, loadImportedPluginReleases: async () => ({ [id]: release }) },
@@ -684,16 +695,30 @@ async function checkImportedSelection(
   assert.deepEqual(worker.files, []);
   const workerEnv = worker.environment.find(({ name }) => name === "OPENCLAW_MANAGED_PLUGIN_JSON");
   assert.ok(workerEnv && "value" in workerEnv && workerEnv.value);
-  const [runtimeServer] = JSON.parse(workerEnv.value);
-  assert.deepEqual(runtimeServer, {
-    kind: "imported-mcp",
-    releaseSha256: digest,
-    server: server.name,
-    manifestName: server.name,
-    url: server.url,
-    environment: install.credentialEnvironment,
-    toolNames: tools,
-  });
+  assert.deepEqual(JSON.parse(workerEnv.value), [
+    {
+      kind: "imported-mcp",
+      releaseSha256: digest,
+      server: server.name,
+      manifestName: server.name,
+      url: server.url,
+      ...(access === "public" ? { public: true } : { environment: install.credentialEnvironment }),
+      toolNames: tools,
+    },
+    ...(access === "both"
+      ? [
+          {
+            kind: "imported-mcp",
+            releaseSha256: digest,
+            server: docs.name,
+            manifestName: docs.name,
+            url: docs.url,
+            public: true,
+            toolNames: ["search"],
+          },
+        ]
+      : []),
+  ]);
   const { pod, container } = templateContainer(
     renderedRecord(fixture.read("Deployment", fixture.gatewayName).spec, "Gateway spec").template,
   );
@@ -722,7 +747,10 @@ async function checkImportedSelection(
   const config = launchedConfiguration(launched.files);
   assert.deepEqual(policyConfiguration(config), {
     nodeId: "inventory-worker",
-    servers: { oce_mcp_inventory: { inventory_read: "allow", inventory_update: "ask" } },
+    servers: {
+      oce_mcp_inventory: { inventory_read: "allow", inventory_update: "ask" },
+      ...(access === "both" && { oce_mcp_docs: { search: "allow" } }),
+    },
   });
   const extraDirs = asRecord(asRecord(config.skills)?.load)?.extraDirs;
   assert.deepEqual(extraDirs ?? [], skills.length ? ["/run/oce/imported-plugins/skills"] : []);

@@ -327,7 +327,19 @@ const managedPluginCredentialEnvironments = JSON.parse(
 
 export const MANAGED_PLUGIN_ENVIRONMENT = "OPENCLAW_MANAGED_PLUGIN_JSON";
 
-const MANAGED_INSTALL_HELPERS = String.raw`
+// OpenShell compares the entire worker command on adoption. Keep existing revisions
+// byte-identical, including the credential check for their imported MCP servers.
+function managedInstallHelpers(publicMcp: boolean): string {
+  const credential = '"PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN"';
+  const invalidAccess = publicMcp
+    ? `(anonymous === true
+          ? environment !== undefined || !Array.isArray(toolNames) || !toolNames.length
+          : anonymous !== undefined || environment !== ${credential})`
+    : `environment !== ${credential}`;
+  const delivery = publicMcp
+    ? `...(anonymous ? { public: true, clearEnv: ${credential} } : { delivery: { env: environment } })`
+    : "delivery: { env: environment }";
+  return String.raw`
 function verifiedPluginFile(path, expected) {
   const bytes = require("node:fs").readFileSync(path);
   if (require("node:crypto").createHash("sha256").update(bytes).digest("hex") !== expected) {
@@ -356,7 +368,7 @@ function validateManagedMcpTools(server, toolNames, approvalToolNames) {
   }
 }
 
-function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [], manifestName, server, url, environment }) {
+function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [], manifestName, server, url, environment${publicMcp ? ", public: anonymous" : ""} }) {
   if (kind === "imported-mcp") {
     const suffix = require("node:crypto").createHash("sha256").update(releaseSha256 + ":" + manifestName + ":" + url).digest("hex").slice(0, 24);
     const endpoint = require("node:url").URL.parse(url);
@@ -364,12 +376,12 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
         (id !== undefined && id !== "occ-import:" + releaseSha256) ||
         typeof manifestName !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName) || Object.hasOwn(Object.prototype, manifestName) ||
         server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
-        environment !== "PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN" ||
+        ${invalidAccess} ||
         !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
         endpoint.search || endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
     validateManagedMcpTools(server, toolNames, approvalToolNames);
     return { id, kind: "mcp", imported: true,
-      mcp: { server, localServer: "oce_mcp_" + server, url, delivery: { env: environment }, toolNames, approvalToolNames } };
+      mcp: { server, localServer: "oce_mcp_" + server, url, ${delivery}, toolNames, approvalToolNames } };
   }
   if ((kind !== "cli" && kind !== "mcp") || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
     throw new Error("The managed plugin package type or name is invalid.");
@@ -408,6 +420,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
   return { id, kind, root, release, skills, skill, credential, mcp };
 }
 `;
+}
 
 // The Harness supervisor (Codex with its workspace node) and the dedicated OpenClaw worker
 // can hold a startup failure before the child that would report it starts: a failed state
@@ -2841,7 +2854,7 @@ if (countsUnexplainedExits) {
 }
 
 ${pluginRuntimeHelpers(true, true, inspected)}
-${MANAGED_INSTALL_HELPERS}
+${managedInstallHelpers(true)}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
 ${openClawAuthProbeHelpers(profile === "embedded")}
@@ -6220,12 +6233,28 @@ export function codexLaunchEntrypoint(
   return protectedLaunch ? PROTECTED_CODEX_WITH_NODE_ENTRYPOINT : AGENT_WITH_NODE_ENTRYPOINT;
 }
 
-export const NATIVE_WORKER_ENTRYPOINT = String.raw`
+export function nativeWorkerEntrypoint(publicMcp: boolean): string {
+  const mcpAccess = publicMcp
+    ? `let placeholder;
+  if (install.mcp.public) {
+    delete process.env[install.mcp.clearEnv];
+  } else {
+    const marker = process.env[delivery.env];
+    if (isManagedPluginPlaceholder(delivery.env, marker, "mcp")) placeholder = marker;
+    else delete process.env[delivery.env];
+  }
+  const enabled = toolNames.length > 0 && (install.mcp.public === true || placeholder !== undefined);`
+    : `const placeholder = process.env[delivery.env];
+  const matchingPlaceholder = isManagedPluginPlaceholder(delivery.env, placeholder, "mcp");
+  const enabled = toolNames.length > 0 && matchingPlaceholder;
+  if (!matchingPlaceholder) delete process.env[delivery.env];`;
+  const authorization = 'headers: { Authorization: "Bearer " + placeholder }';
+  return String.raw`
 const { join } = require("node:path");
 const { chmodSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } = require("node:fs");
 const { execFile, spawn } = require("node:child_process");
 const { createServer: readinessCreateServer } = require("node:http");
-${MANAGED_INSTALL_HELPERS}
+${managedInstallHelpers(publicMcp)}
 ${MANAGED_PLUGIN_CREDENTIAL_HELPER}
 ${WORKSPACE_ASSET_HELPERS}
 ${startupPhaseHelper("agent")}
@@ -6274,7 +6303,7 @@ if (execution.toolData) delete execution.toolData.cliCredentialPlaceholders;
 const cliPlaceholders = {};
 const credentialEnvironments = [
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
-  ...installs.flatMap(({ kind, release, imported, mcp }) => imported
+  ...installs.flatMap(({ kind, release, imported, mcp }) => imported${publicMcp ? " && !mcp.public" : ""}
     ? [{ env: mcp.delivery.env, kind }]
     : Object.values(release?.credentials ?? {}).map((slot) => ({ env: slot.delivery.env, kind }))),
 ];
@@ -6310,17 +6339,14 @@ for (const install of installs) {
   if (endpoint?.type !== "streamable-http" || new URL(endpoint.url).protocol !== "https:") {
     throw new Error("The managed MCP server declaration is invalid.");
   }
-  const placeholder = process.env[delivery.env];
-  const matchingPlaceholder = isManagedPluginPlaceholder(delivery.env, placeholder, "mcp");
-  const enabled = toolNames.length > 0 && matchingPlaceholder;
-  if (!matchingPlaceholder) delete process.env[delivery.env];
+  ${mcpAccess}
   if (Object.hasOwn(mcpServers, localServer)) throw new Error("Managed MCP server identities must be distinct.");
   mcpServers[localServer] = {
     enabled,
     transport: endpoint.type,
     url: endpoint.url,
     ...(enabled && {
-      headers: { Authorization: "Bearer " + placeholder },
+      ${publicMcp ? `...(placeholder !== undefined && { ${authorization} })` : authorization},
       toolFilter: { include: toolNames },
     }),
   };
@@ -6567,6 +6593,9 @@ if (initialSetupCode !== undefined) startWorker(initialSetupCode);
 });
 }
 `;
+}
+
+export const NATIVE_WORKER_ENTRYPOINT = nativeWorkerEntrypoint(false);
 
 // Docker Compute runs the remaining Codex readiness program as a healthcheck.
 // It emits only a fixed-vocabulary reason when the container is unready.
