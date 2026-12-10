@@ -290,9 +290,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubWriteSubtrees";
   }
   if (count === 137 && completedCount > 137) {
-    return "preAuditMetadataRetention";
+    return "preOptionalGoogleTemplate";
   }
   if (count === 138 && completedCount > 138) {
+    return "preAuditMetadataRetention";
+  }
+  if (count === 139 && completedCount > 139) {
     return "preAuditOtlpOutbox";
   }
   if (count === completedCount) {

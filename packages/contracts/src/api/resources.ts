@@ -1133,12 +1133,19 @@ export const RepositoryOptionSchema = Type.Object(
         {
           ...RepositoryNetworkGrantSchema.properties,
           apiLimits: Type.Optional(GitHubApiLimits),
+          issueCreation: Type.Optional(
+            Type.Boolean({
+              readOnly: true,
+              description:
+                "True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving.",
+            }),
+          ),
           review: RepositoryReview,
         },
         {
           additionalProperties: false,
           description:
-            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+            "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
         },
       ),
     ),

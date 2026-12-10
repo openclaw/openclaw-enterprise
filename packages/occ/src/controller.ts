@@ -110,9 +110,11 @@ import type {
   Driver,
   DriverCapability,
   Installation,
+  InstallationAuditCapturePolicy,
   InstallationCapabilities,
   InstallationDeploymentInventory,
   Namespace,
+  NamespaceAuditCapturePolicy,
   NamespaceDeleteResult,
   NamespaceEnsureResult,
   OpenClawConfigurationDocument,
@@ -127,7 +129,9 @@ import type {
   Role,
   ServiceAccount,
   ServicePrincipal,
+  UpdateAuditMetadataRetention,
 } from "@openclaw-enterprise/contracts";
+import type { AuditContentSecret, SealedAuditContent } from "@openclaw-enterprise/audit";
 
 import type { ClaimedWork } from "./controller-work.ts";
 import { type AgentRevisionListPage, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
@@ -153,8 +157,19 @@ import {
   type UpdateManagedCredentialSourceInput,
 } from "./managed-credential-sources.ts";
 
-import type { AgentAuditMessageDisclosure, RetentionChangeReceipt } from "./agent-audit-reader.ts";
-import type { AgentAuditSelection } from "./ports/agent-audit.ts";
+import type {
+  AgentAuditMessageDisclosure,
+  AuditDeliveryHealthView,
+  AuditRetentionPolicyView,
+  NamespaceAuditPolicyView,
+  RetentionChangeReceipt,
+} from "./agent-audit-reader.ts";
+import type { CaptureItem } from "./audit-capture-observer.ts";
+import type {
+  AgentAuditDeletionJob,
+  AgentAuditSelection,
+  AuditPolicyRecord,
+} from "./ports/agent-audit.ts";
 import {
   type AuthorityFence,
   type AuthorizationSnapshot as DeployAgentAuthorization,
@@ -525,10 +540,7 @@ export class OpenClawController {
     agentId: string,
     holdSession: AuthorityFence,
     request: boolean,
-    observation?: (
-      decision: DeployAgentAuthorization,
-      job: import("./ports/agent-audit.ts").AgentAuditDeletionJob,
-    ) => AuditEvent,
+    observation?: (decision: DeployAgentAuthorization, job: AgentAuditDeletionJob) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.agentAuditDeletion(
       principalId,
@@ -546,7 +558,7 @@ export class OpenClawController {
     observation?: (
       decision: DeployAgentAuthorization,
       target: ResourceRef,
-      saved: unknown,
+      result: AuditDeliveryHealthView,
     ) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.installationAuditDeliveryHealth(
@@ -568,7 +580,7 @@ export class OpenClawController {
     observation?: (
       decision: DeployAgentAuthorization,
       target: ResourceRef,
-      saved: unknown,
+      result: AuditRetentionPolicyView,
     ) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.installationAuditRetentionPolicy(
@@ -581,7 +593,7 @@ export class OpenClawController {
   updateInstallationAuditRetentionPolicy(
     principalId: string,
     holdSession: AuthorityFence,
-    update: import("@openclaw-enterprise/contracts").UpdateAuditMetadataRetention,
+    update: UpdateAuditMetadataRetention,
     receipt: RetentionChangeReceipt,
   ) {
     return this.composition.agentAuditReader.updateInstallationAuditRetentionPolicy(
@@ -595,11 +607,11 @@ export class OpenClawController {
   installationCapturePolicy(
     principalId: string,
     holdSession: AuthorityFence,
-    policy?: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy,
+    policy?: InstallationAuditCapturePolicy,
     observation?: (
       decision: DeployAgentAuthorization,
       target: ResourceRef,
-      saved: unknown,
+      saved: AuditPolicyRecord<InstallationAuditCapturePolicy>,
     ) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.installationCapturePolicy(
@@ -614,11 +626,11 @@ export class OpenClawController {
     principalId: string,
     namespaceId: string,
     holdSession: AuthorityFence,
-    policy?: import("@openclaw-enterprise/contracts").NamespaceAuditCapturePolicy,
+    policy?: NamespaceAuditCapturePolicy,
     observation?: (
       decision: DeployAgentAuthorization,
       target: ResourceRef,
-      saved: unknown,
+      saved: NamespaceAuditPolicyView,
     ) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.namespaceCapturePolicy(
@@ -632,8 +644,8 @@ export class OpenClawController {
 
   observeAgentAuditContent(
     event: AuditEvent,
-    items: readonly import("./audit-capture-observer.ts").CaptureItem[],
-    secret: import("@openclaw-enterprise/audit").AuditContentSecret,
+    items: readonly CaptureItem[],
+    secret: AuditContentSecret,
   ): boolean {
     return this.composition.agentAuditReader.observeContent(event, items, secret);
   }
@@ -654,7 +666,7 @@ export class OpenClawController {
     auditEventId: string,
     ref: string,
     holdSession: AuthorityFence,
-    open: (payload: import("@openclaw-enterprise/audit").SealedAuditContent) => T,
+    open: (payload: SealedAuditContent) => T,
     disclosure: (decision: DeployAgentAuthorization) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.readAgentAuditContent(
@@ -985,23 +997,8 @@ export class OpenClawController {
       principalId,
       input,
       discover,
-      "configured",
       audit,
       holdSession,
-    );
-  }
-
-  /** An administrator must save the starter settings before anyone can connect an account. */
-  async seedBootstrapConnectionTemplate(
-    principalId: string,
-    input: CreateConnectionTemplateInput,
-    discover: DiscoverMcp,
-  ): Promise<Readonly<ConnectionTemplate>> {
-    return this.composition.credentials.connectionAdministration.createConnectionTemplate(
-      principalId,
-      input,
-      discover,
-      "starter",
     );
   }
 

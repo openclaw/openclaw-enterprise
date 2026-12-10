@@ -3,6 +3,8 @@ import {
   effectiveCapturePolicy,
   validateInstallationAuditCapturePolicy,
   type AuditContentSecret,
+  type AuditDeliveryHealth,
+  type EffectiveCapturePolicy,
   type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import type {
@@ -28,8 +30,11 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type {
+  AgentAuditDeletionJob,
   AgentAuditSelection,
+  AuditCleanupHealth,
   AuditMetadataRetention,
+  AuditPolicyRecord,
   AgentAuditState,
   DeletedAgentPosition,
 } from "./ports/agent-audit.ts";
@@ -37,9 +42,31 @@ import type { CaptureItem } from "./audit-capture-observer.ts";
 import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
+const MAX_METADATA_RETENTION_DAYS = 36500;
+
 export interface AgentAuditMessageDisclosure {
   readonly expected: { readonly event: AgentAuditMessageLink; readonly revision: AgentRevision };
   readonly record: (decision: AuthorizationSnapshot) => AuditEvent;
+}
+
+export interface AuditDeliveryHealthView {
+  readonly scope: "controller_process";
+  readonly writer: AuditDeliveryHealth;
+  readonly cleanup: AuditCleanupHealth;
+}
+
+export interface AuditRetentionPolicyView {
+  readonly metadata: AuditMetadataRetention;
+  readonly protectedContent: {
+    readonly newContentRetentionDays: number | null;
+    readonly capturePolicyVersion: string;
+  };
+}
+
+export interface NamespaceAuditPolicyView {
+  readonly installationVersion: string;
+  readonly override: AuditPolicyRecord<NamespaceAuditCapturePolicy> | null;
+  readonly effective: EffectiveCapturePolicy;
 }
 
 export type RetentionChangeReceipt = (
@@ -47,6 +74,7 @@ export type RetentionChangeReceipt = (
   target: ResourceRef,
   previous: AuditMetadataRetention,
   saved: AuditMetadataRetention,
+  id: string,
 ) => AuditEvent;
 
 interface AgentAuditReaderDependencies {
@@ -163,15 +191,15 @@ export function createAgentAuditReader({
     observation?: (
       decision: AuthorizationSnapshot,
       target: ResourceRef,
-      saved: unknown,
+      result: AuditDeliveryHealthView,
     ) => AuditEvent,
-  ) {
+  ): Promise<AuditDeliveryHealthView> {
     return withPolicyAuthority(
       principalId,
       undefined,
       holdSession,
-      async (state) => ({
-        scope: "controller_process" as const,
+      async (state): Promise<AuditDeliveryHealthView> => ({
+        scope: "controller_process",
         writer: state.deliveryHealth(),
         cleanup: state.cleanupHealth(),
       }),
@@ -179,12 +207,10 @@ export function createAgentAuditReader({
     );
   }
 
-  async function retentionView(
-    state: AgentAuditState<PlatformUnitOfWork>,
-    unit: PlatformUnitOfWork,
+  function formatRetentionView(
     metadata: AuditMetadataRetention,
-  ) {
-    const capture = await state.installationPolicy(unit, installationId);
+    capture: AuditPolicyRecord<InstallationAuditCapturePolicy>,
+  ): AuditRetentionPolicyView {
     return {
       metadata,
       protectedContent: {
@@ -202,15 +228,18 @@ export function createAgentAuditReader({
     observation?: (
       decision: AuthorizationSnapshot,
       target: ResourceRef,
-      saved: unknown,
+      result: AuditRetentionPolicyView,
     ) => AuditEvent,
-  ) {
+  ): Promise<AuditRetentionPolicyView> {
     return withPolicyAuthority(
       principalId,
       undefined,
       holdSession,
       async (state, unit) =>
-        retentionView(state, unit, await state.metadataRetention(unit, installationId)),
+        formatRetentionView(
+          await state.metadataRetention(unit, installationId),
+          await state.installationPolicy(unit, installationId),
+        ),
       observation,
     );
   }
@@ -220,22 +249,30 @@ export function createAgentAuditReader({
     holdSession: AuthorityFence,
     update: UpdateAuditMetadataRetention,
     receipt: RetentionChangeReceipt,
-  ) {
+  ): Promise<AuditRetentionPolicyView> {
     const result = await withPolicyAuthority(
       principalId,
       undefined,
       holdSession,
       async (state, unit, decision, target) => {
-        await state.lockMetadataRetention(unit, installationId);
-        const current = await state.metadataRetention(unit, installationId);
+        const current = await state.metadataRetention(unit, installationId, { lock: true });
         if (current.version !== update.expectedVersion) {
           throw new ResourceStateConflictError(
             "Audit metadata retention changed. Read the current policy and retry.",
           );
         }
         const days = update.retentionDays;
+        if (
+          days !== null &&
+          (!Number.isInteger(days) || days < 1 || days > MAX_METADATA_RETENTION_DAYS)
+        ) {
+          throw new RangeError("Audit metadata retention must be between 1 and 36500 days.");
+        }
+        // Read capture policy before appending the receipt so we never acquire
+        // FOR SHARE on installation_audit_capture_policy while holding occ-audit-capacity.
+        const capture = await state.installationPolicy(unit, installationId);
         if (days === current.retentionDays) {
-          return { view: await retentionView(state, unit, current), changed: false };
+          return { view: formatRetentionView(current, capture), changed: false };
         }
         if (
           days !== null &&
@@ -250,11 +287,11 @@ export function createAgentAuditReader({
         // The lifecycle can remove history immediately after commit. Require the attributable
         // policy receipt in that same transaction so expiry never follows an unaudited change.
         // Bind one receipt ID to this version so a replay cannot spend the reserve twice.
-        await state.recordRetentionChange(unit, {
-          ...receipt(decision, target, current, saved),
-          id: `aud_${saved.version}`,
-        });
-        return { view: await retentionView(state, unit, saved), changed: true };
+        await state.recordRetentionChange(
+          unit,
+          receipt(decision, target, current, saved, `aud_${saved.version}`),
+        );
+        return { view: formatRetentionView(saved, capture), changed: true };
       },
     );
     if (result.changed) {
@@ -320,9 +357,9 @@ export function createAgentAuditReader({
     observation?: (
       decision: AuthorizationSnapshot,
       target: ResourceRef,
-      saved: unknown,
+      saved: AuditPolicyRecord<InstallationAuditCapturePolicy>,
     ) => AuditEvent,
-  ) {
+  ): Promise<AuditPolicyRecord<InstallationAuditCapturePolicy>> {
     return withPolicyAuthority(
       principalId,
       undefined,
@@ -355,14 +392,14 @@ export function createAgentAuditReader({
     observation?: (
       decision: AuthorizationSnapshot,
       target: ResourceRef,
-      saved: unknown,
+      saved: NamespaceAuditPolicyView,
     ) => AuditEvent,
-  ) {
+  ): Promise<NamespaceAuditPolicyView> {
     return withPolicyAuthority(
       principalId,
       namespaceId,
       holdSession,
-      async (state, unit) => {
+      async (state, unit): Promise<NamespaceAuditPolicyView> => {
         const installation = await state.installationPolicy(unit, installationId);
         if (policy !== undefined) {
           if (!installation.policy.allowNamespaceOverride) {
@@ -559,10 +596,7 @@ export function createAgentAuditReader({
     agentId: string,
     holdSession: AuthorityFence,
     request: boolean,
-    observation?: (
-      decision: AuthorizationSnapshot,
-      job: import("./ports/agent-audit.ts").AgentAuditDeletionJob,
-    ) => AuditEvent,
+    observation?: (decision: AuthorizationSnapshot, job: AgentAuditDeletionJob) => AuditEvent,
   ) {
     let failedObservation = false;
     const result = await withAgentAuditAuthority(

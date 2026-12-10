@@ -494,6 +494,7 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async close(): Promise<void> {
     const deadline = Date.now() + 1_000;
+    this.auditLifecycle.close();
     this.captureObserver.close();
     await this.auditDelivery.close(Math.max(0, deadline - Date.now()));
     if (this.auditPool !== this.pool) {

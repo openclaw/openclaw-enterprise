@@ -1,8 +1,10 @@
+import { globSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip } from "node:zlib";
 
+import { templateDraftProblem } from "./console/connection-template-draft.mts";
 import { renderConsoleThemeShell, type ConsoleTheme } from "./console-theme.ts";
 
 export interface ConsoleAsset {
@@ -45,6 +47,8 @@ const CONSOLE_ASSETS = new Map([
       "sign-in-presentation.mts",
       "configuration-fields.mts",
       "connection-templates.mts",
+      "connection-template-import.mts",
+      "connection-template-draft.mts",
       "credential-clients.mts",
       "oauth-catalog.mts",
       "oauth-deletion.mts",
@@ -228,9 +232,33 @@ export const CONSOLE_CONTENT_SECURITY_POLICY = [
   "style-src 'self'",
 ].join("; ");
 
+const templateExamplesPath = "/console/connection-template-examples.mjs";
+
+// Public build assets come only from the bundled marketplace, never from uploaded plugins.
+function bundledExamples() {
+  const root = new URL("../plugins/", import.meta.url);
+  const read = (path: string) => JSON.parse(readFileSync(new URL(path, root), "utf8"));
+  const { plugins } = read("marketplace.json") as { plugins: { name: string }[] };
+  return plugins.flatMap(({ name }) => {
+    const pkg = read(name + "/plugin.json");
+    const pluginId = pkg.extensions["ai.openclaw.oce"].id + "@" + pkg.version;
+    return globSync(name + "/ai.openclaw.oce/connection-templates/*.json", { cwd: root })
+      .sort()
+      .map((file) => {
+        const draft: unknown = read(file);
+        const problem = templateDraftProblem(draft);
+        if (problem) {
+          throw new Error(file + ": " + problem);
+        }
+        return { pluginId, draft };
+      });
+  });
+}
+const templateExamples = Buffer.from("export default " + JSON.stringify(bundledExamples()) + ";\n");
+
 /** The public files Storybook gets from the same reader as the controller. */
 export function consoleAssetPaths(): Iterable<string> {
-  return CONSOLE_ASSETS.keys();
+  return [...CONSOLE_ASSETS.keys(), templateExamplesPath];
 }
 
 const browserModules = new Map<string, { source: Buffer; javascript: Buffer }>();
@@ -298,6 +326,14 @@ export async function readConsoleAsset(
       encodedThemes.set(theme, cache);
     }
     return encodedAsset(pathname, asset.body, asset.contentType, acceptEncoding, cache);
+  }
+  if (pathname === templateExamplesPath) {
+    return encodedAsset(
+      pathname,
+      templateExamples,
+      "text/javascript; charset=utf-8",
+      acceptEncoding,
+    );
   }
   if (pathname === "/console/default-codex-preset.mjs") {
     const preset = JSON.parse(

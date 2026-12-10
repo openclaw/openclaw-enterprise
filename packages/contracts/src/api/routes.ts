@@ -528,7 +528,7 @@ export const occApiRoutes = [
     iamAction: "administer",
     resourceKind: "installation",
     authorizationTarget: "installation",
-    summary: "Get this controller process's audit writer health",
+    summary: "Get this controller process's audit writer and cleanup health",
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,

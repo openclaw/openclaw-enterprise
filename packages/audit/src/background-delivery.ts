@@ -301,7 +301,8 @@ export class BackgroundAuditDelivery {
             : "healthy",
       queuedEvents: this.pending.length + (this.retryGap ? 1 : 0),
       queuedBytes: this.bytes + (this.retryGap?.bytes ?? 0),
-      oldestQueuedAgeMs: this.pending.length || this.retryGap ? Math.floor(now - oldest) : null,
+      oldestQueuedAgeMs:
+        this.pending.length || this.retryGap ? Math.max(0, Math.floor(now - oldest)) : null,
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,

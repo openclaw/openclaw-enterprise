@@ -388,9 +388,15 @@ export type { AuditOtlpClaim, AuditOtlpEvent } from "./state/postgres-audit-otlp
 export type {
   AgentAuditState,
   AgentScope,
+  AuditPolicyRecord,
   RuntimeEvidence,
   RuntimeEvidenceStore,
 } from "./ports/agent-audit.ts";
+export type {
+  AuditDeliveryHealthView,
+  AuditRetentionPolicyView,
+  NamespaceAuditPolicyView,
+} from "./agent-audit-reader.ts";
 export type {
   RepositoryBrokerReceipt,
   RepositorySessionAttempt,

@@ -502,7 +502,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openShellRuntimeAudit: options.openShellRuntimeAudit,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     setAuditReadTarget: requestAudit.setAuditReadTarget,
-    createPolicyEvent: (operation, request, context, target, kind, details, decision) =>
+    logRequestAuditFailure: requestAudit.logRequestAuditFailure,
+    createPolicyEvent: (operation, request, context, target, kind, details, decision, id) =>
       requestAudit.event(
         operation,
         request,
@@ -510,7 +511,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         kind,
         context,
         undefined,
-        { outcome: "success", details },
+        { ...(id === undefined ? {} : { id }), outcome: "success", details },
         undefined,
         decision,
       ),
@@ -571,6 +572,24 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     getContext: requestAdmission.getContext,
     chatDrain: requestAudit.chatDrain,
     markChatCheckUnavailable: requestAudit.markChatCheckUnavailable,
+    onChatInterrupted: (request, { reason, stage, statusCode }) => {
+      options.metrics?.observeChatInterruption(reason, stage);
+      const startedAt = requestStartedAt.get(request);
+      const durationMs =
+        startedAt === undefined
+          ? undefined
+          : Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+      app.log.warn({
+        event: "http.chat_interrupted",
+        requestId: request.id,
+        method: request.method,
+        route: request.routeOptions.url ?? "unmatched",
+        status: statusCode,
+        reason,
+        stage,
+        ...(durationMs === undefined ? {} : { durationMs: Math.round(durationMs * 1000) / 1000 }),
+      });
+    },
     logRequestAuditFailure: requestAudit.logRequestAuditFailure,
     admit: requestAdmission.admit,
     resolveIdentity: requestAdmission.resolveIdentity,

@@ -100,7 +100,7 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
 
 export const UpdateAuditMetadataRetentionSchema = Type.Object(
   {
-    retentionDays: Type.Union([Type.Integer({ minimum: 1, maximum: 3652424 }), Type.Null()]),
+    retentionDays: Type.Union([Type.Integer({ minimum: 1, maximum: 36500 }), Type.Null()]),
     expectedVersion: Type.Union([version, Type.Null()]),
     confirmHistoryExpiry: Type.Optional(Type.Boolean()),
   },
@@ -114,7 +114,7 @@ export const InstallationAuditRetentionPolicyResponse = Type.Object(
       {
         metadata: Type.Object(
           {
-            retentionDays: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+            retentionDays: Type.Union([Type.Integer({ minimum: 1, maximum: 36500 }), Type.Null()]),
             version: Type.Union([version, Type.Null()]),
             updatedBy: Type.Optional(Type.String({ maxLength: 100 })),
             updatedAt: Type.Optional(Timestamp),

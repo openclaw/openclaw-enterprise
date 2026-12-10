@@ -1962,6 +1962,7 @@ export {
 } from "./api/agent-audit.ts";
 export {
   ConnectionTemplateSchema,
+  CreateConnectionTemplateBody,
   OAuthConnectionTemplateVersionSchema,
   StaticKeyConnectionTemplateVersionSchema,
 } from "./api/connection-templates.ts";
@@ -1985,6 +1986,7 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export { UpdateAuditMetadataRetentionSchema } from "./api/audit-policy.ts";
 export type { UpdateAuditMetadataRetention } from "./api/audit-policy.ts";
 export {
   ScimConfigurationStatusSchema,

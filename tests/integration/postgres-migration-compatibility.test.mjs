@@ -1927,8 +1927,9 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
-      [137, "preAuditMetadataRetention"],
-      [138, "preAuditOtlpOutbox"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preAuditMetadataRetention"],
+      [139, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3897,8 +3898,9 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
-      [137, "preAuditMetadataRetention"],
-      [138, "preAuditOtlpOutbox"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preAuditMetadataRetention"],
+      [139, "preAuditOtlpOutbox"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3922,6 +3924,10 @@ test(
           );
           assert.deepEqual(results.map((result) => result.history).sort(), ["completed", "empty"]);
           await assertCompletedHistory(db);
+          assert.deepEqual(
+            (await db.app.query("SELECT id FROM occ.connection_templates")).rows,
+            [],
+          );
           assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
             ok: true,
             history: "completed",
@@ -6811,8 +6817,9 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
-      [137, "preAuditMetadataRetention"],
-      [138, "preAuditOtlpOutbox"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preAuditMetadataRetention"],
+      [139, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6995,8 +7002,9 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
-      [137, "preAuditMetadataRetention"],
-      [138, "preAuditOtlpOutbox"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preAuditMetadataRetention"],
+      [139, "preAuditOtlpOutbox"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7738,11 +7746,38 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
-      [137, "preAuditMetadataRetention"],
-      [138, "preAuditOtlpOutbox"],
+      [137, "preOptionalGoogleTemplate"],
+      [138, "preAuditMetadataRetention"],
+      [139, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
+        if (history === "preOptionalGoogleTemplate") {
+          // 0140 has no DDL. Exhaust the ledger sequence to fail its receipt insert.
+          const templates = async () =>
+            (await db.app.query("SELECT * FROM occ.connection_templates")).rows;
+          const existing = await templates();
+          assert.equal(existing.length, 1);
+          const before = await historyReceipts(db.migrator);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', 2147483647)",
+          );
+          assert.deepEqual(
+            await runHistoryMigration(db, "development", undefined, undefined, (error) => {
+              const failure = error.cause ?? error;
+              assert.equal(failure.code, "2200H");
+            }),
+            { ok: false, code: "MIGRATION_FAILED" },
+          );
+          assert.deepEqual(await historyReceipts(db.migrator), before);
+          await db.migrator.query(
+            "SELECT setval('drizzle.__drizzle_migrations_id_seq', (SELECT max(id) FROM drizzle.__drizzle_migrations))",
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), { ok: true, history });
+          await assertCompletedHistory(db, before);
+          assert.deepEqual(await templates(), existing);
+          return;
+        }
         if (history === "preLegacyProxySourceRetirement") {
           await assertLegacyProxySourceRetirement(child, db);
           return;
@@ -7784,8 +7819,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [138, "CREATE TRIGGER"],
-                [137, "CREATE FUNCTION"],
+                [139, "CREATE TRIGGER"],
+                [138, "CREATE FUNCTION"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],
                 [134, "CREATE FUNCTION"],
@@ -9105,8 +9140,8 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    // The published history through 0139 has 137 receipts, before the retention guard.
-    const db = await historyDatabase(context, fixture, "audit_recovery", { prefix: 137 });
+    // The published history through 0140 has 138 receipts, before the retention guard.
+    const db = await historyDatabase(context, fixture, "audit_recovery", { prefix: 138 });
     await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -9129,17 +9164,18 @@ test(
     const expire = async () =>
       (await db.app.query("SELECT occ.expire_audit_metadata(100) AS count")).rows[0].count;
     const vacuum = () =>
-      db.migrator.query("VACUUM (TRUNCATE FALSE) occ.audit_events, occ.audit_content_descriptors");
+      db.migrator.query("VACUUM occ.audit_events, occ.audit_content_descriptors");
     const measureBytes = async () =>
       Number((await db.app.query("SELECT occ.audit_metadata_used_bytes() AS bytes")).rows[0].bytes);
 
-    // Populate with ample capacity. Leave one byte below the old hard cap, inside
-    // the new receipt reserve, without depending on the size of the next page allocation.
-    const recent = `aud_${randomUUID()}`;
-    await append(recent);
+    // Populate with ample capacity, placing the retained row last so plain VACUUM
+    // cannot truncate trailing heap pages. Leave one byte below the old hard cap,
+    // inside the new receipt reserve, without depending on the next page allocation.
     for (let row = 0; row < 64; row++) {
       await append(`aud_${randomUUID()}`, 2);
     }
+    const recent = `aud_${randomUUID()}`;
+    await append(recent);
     await vacuum();
     const cap = (await measureBytes()) + 1;
     await db.app.query("SELECT set_config('occ.control_plane_audit_max_bytes',$1,false)", [

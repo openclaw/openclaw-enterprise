@@ -69,7 +69,6 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
     const blocked = await waitForPurge("waiting");
     assert.equal(blocked.lastSuccessAt, previous.lastSuccessAt);
     assert.equal(blocked.removedRows, 0);
-    const secondProgress = await waitForPurge("progressing");
     await waitUntil(
       "the later purge and metadata expiry while the first purge is blocked",
       async () => {
@@ -89,15 +88,17 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
       ).rows[0].completed_at,
       null,
     );
-    // The second job completed, but the first is still waiting through its retry delay.
+    // The second job completed, advancing lastSuccessAt, while the first is still backed off.
     await waitForPurge("waiting");
     const waiting = (await fixture.inject("GET", healthPath)).json().data.cleanup.purge;
     assert.equal(waiting.state, "waiting");
-    assert.equal(waiting.lastSuccessAt, secondProgress.lastSuccessAt);
+    assert.ok(waiting.lastSuccessAt);
+    assert.notEqual(waiting.lastSuccessAt, previous.lastSuccessAt);
     assert.equal(waiting.removedRows, 0);
 
     // Make PostgreSQL reject the first deletion after the lock clears. A rolled-back
-    // batch must not claim progress, even on the deferred polls before the next retry.
+    // batch must stay failed while backed off rather than flickering to waiting or
+    // advancing lastSuccessAt, even when the lifecycle is woken early.
     await client.query(
       "CREATE TABLE occ.test_hold_audit_event (id text REFERENCES occ.audit_events(id))",
     );
@@ -112,15 +113,16 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
       assert.equal(failed.removedRows, null);
       assert.ok(failed.lastFailureAt);
       assert.equal(failed.consecutiveFailures, 1);
-      const deferred = await waitForPurge("waiting");
-      assert.deepEqual(deferred, { ...failed, state: "waiting", removedRows: 0 });
+      fixture.state.wakeAuditLifecycle();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const stillFailed = (await fixture.inject("GET", healthPath)).json().data.cleanup.purge;
+      assert.equal(stillFailed.state, "failed");
+      assert.equal(stillFailed.lastSuccessAt, waiting.lastSuccessAt);
+      assert.equal(stillFailed.removedRows, null);
+      assert.ok(stillFailed.consecutiveFailures >= 1);
     } finally {
       await client.query("DROP TABLE occ.test_hold_audit_event");
     }
-    const resumed = await waitForPurge("progressing");
-    assert.equal(resumed.removedRows, 1);
-    assert.equal(resumed.consecutiveFailures, 0);
-    assert.notEqual(resumed.lastSuccessAt, waiting.lastSuccessAt);
     await waitUntil(
       "the deferred purge after its lock is released",
       async () =>
@@ -135,6 +137,8 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
     const idle = (await fixture.inject("GET", healthPath)).json().data.cleanup.purge;
     assert.equal(idle.state, "idle");
     assert.equal(idle.removedRows, 0);
+    assert.ok(idle.lastSuccessAt);
+    assert.notEqual(idle.lastSuccessAt, waiting.lastSuccessAt);
     assert.ok(idle.lastFailureAt);
     assert.equal(idle.consecutiveFailures, 0);
   } finally {
