@@ -8,7 +8,7 @@ function entraEndpoints(audience: string) {
     tokenUrl: base + "/oauth2/v2.0/token",
   };
 }
-export const outlookEndpoints = [
+export const entraEndpointSets = [
   entraEndpoints("organizations"),
   entraEndpoints("consumers"),
   entraEndpoints("common"),
@@ -244,8 +244,8 @@ export function createConnectionTemplateFixture(
         },
       ]
     : [];
-  if (mode === "outlook") {
-    const [work, personal, both] = outlookEndpoints;
+  if (mode === "microsoft-graph") {
+    const [work, personal, both] = entraEndpointSets;
     const accounts = [
       ["Work or school", work],
       ["Personal", personal],
@@ -282,11 +282,11 @@ export function createConnectionTemplateFixture(
     oauthClients.push({
       kind: "oauth2",
       id: nextId("ccr"),
-      displayName: "Personal Outlook (simulated)",
+      displayName: "Personal Microsoft Graph (simulated)",
       namespaceId,
       issuer: personal.issuer,
       allowedTokenUrls: [personal.tokenUrl],
-      clientId: "personal-outlook",
+      clientId: "personal-microsoft-graph",
       tokenEndpointAuthMethod: "client_secret_post",
       createdAt,
     });

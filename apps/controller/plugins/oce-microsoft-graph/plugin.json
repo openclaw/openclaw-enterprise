@@ -1,14 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "oce-outlook-mail",
+  "name": "oce-microsoft-graph",
   "version": "1.0.0",
-  "description": "Read the Outlook inbox of a personal, work or school Microsoft account. Any process in the Sandbox can use the approved mail routes.",
+  "description": "Read mail, calendars, contacts, files and other Microsoft Graph resources. Any process in the Sandbox can use the routes the Connection Template allows.",
   "author": { "name": "OpenClaw Enterprise" },
   "license": "MIT",
   "extensions": {
     "ai.openclaw.oce": {
-      "id": "occ-plugin:outlook-mail",
-      "displayName": "Outlook Mail",
+      "id": "occ-plugin:microsoft-graph",
+      "displayName": "Microsoft Graph",
       "policyScope": "enablement_only",
       "release": "./ai.openclaw.oce/release.json"
     }

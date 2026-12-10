@@ -114,7 +114,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
-export const OutlookTemplates = story("outlookTemplates");
+export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");

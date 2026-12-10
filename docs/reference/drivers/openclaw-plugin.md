@@ -20,13 +20,13 @@ Select the OpenClaw Plugin Driver (`occ-plugin`, implementation
 selections and checks supported policy. Compute prepares the selected packages
 and runtime configuration when an Agent revision starts.
 
-| Agent                            | Catalog selection               | Runtime capability                                                                      |
-| -------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------- |
-| Embedded OpenClaw                | `occ-plugin:diffs`              | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.1`       | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:outlook-mail@1.0.0` | Inbox reads through a skill and a Microsoft OAuth account.                              |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.1`        | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
-| Dedicated OpenClaw on Kubernetes | `occ-import:<digest>`           | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
+| Agent                            | Catalog selection                  | Runtime capability                                                                      |
+| -------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------- |
+| Embedded OpenClaw                | `occ-plugin:diffs`                 | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.1`          | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:microsoft-graph@1.0.0` | Graph reads through a skill and a Microsoft OAuth account.                              |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.1`           | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
+| Dedicated OpenClaw on Kubernetes | `occ-import:<digest>`              | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
 Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). An Agent can combine bundled packages. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
 
@@ -56,7 +56,7 @@ retained Sandbox has a different worker startup command, stop the Agent and
 deploy a new revision. This also applies to Agents without Google.
 
 Dedicated OpenClaw reads bundled material from the controller and runtime images.
-It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Outlook Mail skill, Google skill and worker CLI, or the Slack
+It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Microsoft Graph skill, Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
 See [Credential Sources](../credential-sources.md) and the
@@ -124,22 +124,25 @@ to `https://mcp.slack.com/mcp`. Loading tools requires Source authorization
 and API connectivity to the MCP server. See [Connection Templates](../connection-templates.md)
 and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-### Outlook Mail requests
+### Microsoft Graph requests
 
-The [reviewed release](../../../apps/controller/plugins/oce-outlook-mail/ai.openclaw.oce/release.json)
+The [reviewed release](../../../apps/controller/plugins/oce-microsoft-graph/ai.openclaw.oce/release.json)
 accepts a manual Microsoft Entra Template for personal accounts (`consumers`),
 work or school accounts (`organizations`), or both (`common`). The issuer,
 authorization URL and token URL must match one complete set in the release.
 
 The [release request](../../../apps/controller/plugins/README.md) sets `binary` to
-`/**` (`ANY_EXECUTABLE`) for `GET graph.microsoft.com:443/v1.0/me/mailFolders/inbox/messages/**`.
+`/**` (`ANY_EXECUTABLE`) for `GET graph.microsoft.com:443/**`.
 A direct request must specify the executable selector.
 OCC intersects this rule with the current manual OAuth Template and checks
 the Installation network ceiling. OpenShell denies `HEAD` and injects the
 bearer only on approved requests. Every process in the Sandbox can use the
 approved routes. The skill gives instructions and cannot restrict other callers.
 
-The exact collection path permits listing with any query, including
+The Template can allow several GET paths, all stable paths (`/v1.0/**`), or
+all Graph paths including previews (`/**`). Microsoft checks the delegated
+permissions for each request. For example, a Template can limit `Mail.Read`
+to `/v1.0/me/mailFolders/inbox/messages`. This allows any query, including
 `$select=body`. Adding `/**` also permits individual messages, attachments and
 other GET descendants. Use a dedicated account if the Agent should see only
 a subset of mail. [Connect an Outlook inbox](../../guides/topics/openclaw-plugins.md#connect-an-outlook-inbox).

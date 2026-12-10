@@ -17,7 +17,7 @@ import type { agentSaveGap } from "../../../../apps/controller/src/console/agent
 import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
-import { outlookEndpoints } from "../connection-template-fixture.mts";
+import { entraEndpointSets } from "../connection-template-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
@@ -308,7 +308,13 @@ export function createAgentDetailScenarios({
   const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
 
   const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
-  const outlook = { id: "occ-plugin:outlook-mail@1.0.0", name: "Outlook Mail", tools: [] };
+  const microsoftGraph = {
+    id: "occ-plugin:microsoft-graph@1.0.0",
+    name: "Microsoft Graph",
+    description:
+      "Read mail, calendars, contacts, files and other Microsoft Graph resources. Any process in the Sandbox can use the routes the Connection Template allows.",
+    tools: [],
+  };
   const googleWorkspaceEntry = {
     id: "occ-plugin:google@1.1.1",
     name: "Google Workspace",
@@ -1847,37 +1853,37 @@ export function createAgentDetailScenarios({
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
       },
-      outlookTemplates: {
+      microsoftGraphTemplates: {
         ...slackMcpBase,
-        name: "Choose an Outlook Mail template",
-        oauthCatalog: "outlook",
+        name: "Choose a Microsoft Graph template",
+        oauthCatalog: "microsoft-graph",
         credentialSources: [],
-        agentPlugins: { [outlook.id]: { enabled: true } },
+        agentPlugins: { [microsoftGraph.id]: { enabled: true } },
         pluginCapabilities: {
           ...slackMcpBase.pluginCapabilities,
-          policyScopeByPlugin: { [outlook.id]: "enablement_only" },
+          policyScopeByPlugin: { [microsoftGraph.id]: "enablement_only" },
           credentialSlots: [
             {
-              pluginId: outlook.id,
+              pluginId: microsoftGraph.id,
               releaseSha256: "a".repeat(64),
               id: "account",
               label: "Microsoft account",
-              issuers: outlookEndpoints.map(({ issuer }) => issuer),
-              recipient: { mode: "manual", endpoints: outlookEndpoints },
+              issuers: entraEndpointSets.map(({ issuer }) => issuer),
+              recipient: { mode: "manual", endpoints: entraEndpointSets },
               sources: [],
             },
           ],
         },
         pluginDiscovery: {
-          pages: { initial: { plugins: [outlook], nextCursor: null } },
+          pages: { initial: { plugins: [microsoftGraph], nextCursor: null } },
           details: {},
         },
         actions: [
           click("Configure plugins"),
-          { selector: 'button[aria-label="Outlook Mail"]', click: true },
+          { selector: 'button[aria-label="Microsoft Graph"]', click: true },
         ],
         description:
-          "The Namespace has three matching Microsoft Templates and one with mixed endpoints.",
+          "Three Microsoft Graph Templates allow inbox reads. A fourth mixes Entra endpoints from different audiences.",
         steps: [
           "Choose Connect account. Check that Mixed endpoints is absent.",
           "Choose Work or school to see the missing client message. Choose Personal to review the available client and required permissions.",

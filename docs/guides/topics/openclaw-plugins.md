@@ -41,9 +41,13 @@ the Agent access transactionally when saving an eligible selection.
 
 ## Connect an Outlook inbox
 
+This example limits **Microsoft Graph** to inbox reads. For other resources,
+[choose the Graph paths and delegated scopes](../../../apps/controller/plugins/oce-microsoft-graph/README.md#choose-the-access-for-this-account)
+for the Agent's task.
+
 Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
 `443` for `/**` in the Installation network ceiling. Any process in the
-Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#outlook-mail-requests).
+Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#microsoft-graph-requests).
 
 1. Create a [manual OAuth Template](../../reference/connection-templates.md#create-a-template).
    For a personal Microsoft account, use these URLs. For work or school accounts,
@@ -69,7 +73,7 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
    the account type and has delegated Microsoft Graph `Mail.Read` permission.
    In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
    Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
-5. [Select Outlook Mail and connect the account](#select-a-plugin-and-account).
+5. [Select Microsoft Graph and connect the account](#select-a-plugin-and-account).
    After deployment, ask for the subjects of the five most recent inbox messages.
    To check reads by ID, ask the Agent to summarize one of them.
 
@@ -81,7 +85,7 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
 ## Select a Plugin and account
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**. The same picker is available when creating an Agent.
-2. Add **Outlook Mail** for inbox reads, **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
+2. Add **Microsoft Graph** for mail, calendar and other Graph reads, **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
 3. Select a compatible Source in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete sign-in. For a static bearer, select an existing Source.
 4. For an unchanged, saved Plugin, **Connect and attach** can grant the Agent access immediately. For a new or edited Plugin, save the selection or create the Agent to grant access. The selected Source is included in deployment admission. You do not need a separate Agent credential attachment.
 

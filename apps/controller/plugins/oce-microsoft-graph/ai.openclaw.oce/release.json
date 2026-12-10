@@ -4,8 +4,8 @@
     "mode": "dedicated",
     "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
   },
-  "skill": "oce-outlook-mail",
-  "skillSha256": "6382a20bc2128e92acdcc96b6e13813d3979fdc8bfb32bc8df7f9502948ff699",
+  "skill": "oce-microsoft-graph",
+  "skillSha256": "c20b631bd3db558b7db093f4b95b7b3fec3942cab8eb8371a1460be47246e601",
   "credentials": {
     "account": {
       "label": "Microsoft account",
@@ -28,7 +28,7 @@
       ],
       "delivery": {
         "role": "harness",
-        "env": "OUTLOOK_MAIL_TOKEN",
+        "env": "MICROSOFT_GRAPH_TOKEN",
         "presentation": "bearer"
       }
     }
@@ -38,7 +38,7 @@
       "binary": "/**",
       "method": "GET",
       "host": "graph.microsoft.com",
-      "path": "/v1.0/me/mailFolders/inbox/messages/**"
+      "path": "/**"
     }
   ]
 }

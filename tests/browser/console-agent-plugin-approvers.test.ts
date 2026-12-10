@@ -6169,7 +6169,7 @@ test("driver policy controls distinguish saved types, empty strings, and inherit
   }
 });
 
-test("Outlook Mail offers only Templates with a complete trusted Entra endpoint set", async (t) => {
+test("Microsoft Graph offers only Templates with a complete trusted Entra endpoint set", async (t) => {
   let state: PlatformStateStore | undefined;
   const { fixture, namespace: resource } = await createReadyConsoleNamespace(t, "Mail accounts", {
     publicOrigin: true,
@@ -6187,7 +6187,7 @@ test("Outlook Mail offers only Templates with a complete trusted Entra endpoint 
   const namespace = entity(resource);
   for (const driver of [
     new OCCPluginDriver(),
-    createTestKubernetesComputeDriver("compute-outlook"),
+    createTestKubernetesComputeDriver("compute-microsoft-graph"),
   ]) {
     fixture.controller.registerDriver(driver);
     fixture.controller.selectDriver(driver.capability, driver.id);
@@ -6252,8 +6252,8 @@ test("Outlook Mail offers only Templates with a complete trusted Entra endpoint 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins" });
-  await dialog.getByRole("button", { name: "Outlook Mail", exact: true }).click();
-  await dialog.getByRole("button", { name: "Add Outlook Mail", exact: true }).click();
+  await dialog.getByRole("button", { name: "Microsoft Graph", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Microsoft Graph", exact: true }).click();
   await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
   const connect = page.getByRole("dialog", { name: "Connect an account" });
   const picker = connect.getByRole("combobox", { name: /Connection template/ });

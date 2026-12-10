@@ -85,15 +85,15 @@ const collection = "/gmail/v1/users/me/messages";
 const inbox = "/v1.0/me/mailFolders/inbox/messages";
 
 async function withSkillRead(model: AgentRevision, path: string) {
-  const outlook = path === inbox;
-  const install = outlook
-    ? managedInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0")
+  const graph = path === inbox;
+  const install = graph
+    ? managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.0")
     : managedGoogleInstall;
   assert.ok(install);
-  const host = outlook ? "graph.microsoft.com" : "gmail.googleapis.com";
-  const binary = outlook ? ANY_EXECUTABLE : managedGoogleInstall.binaryPath;
+  const host = graph ? "graph.microsoft.com" : "gmail.googleapis.com";
+  const binary = graph ? ANY_EXECUTABLE : managedGoogleInstall.binaryPath;
   const deployment = model.credentialDeployment!;
-  const source = { ...deployment.bindings[0]!.sourceRef, id: outlook ? "cs_outlook" : "cs_google" };
+  const source = { ...deployment.bindings[0]!.sourceRef, id: graph ? "cs_graph" : "cs_google" };
   const selection = {
     enabled: true,
     driverPolicy: {
@@ -114,7 +114,7 @@ async function withSkillRead(model: AgentRevision, path: string) {
       match.host === host &&
       match.requestPolicy?.type === "http" &&
       match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === (outlook ? path : collection) + "/**",
+      match.requestPolicy.path === (graph ? "/**" : collection + "/**"),
   )?.match;
   assert.ok(reviewed?.binary === binary);
   const destination = {
@@ -181,7 +181,7 @@ async function stagedModelFixture({
   nativeSourceOwner: boolean;
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
-  skill?: "google" | "outlook";
+  skill?: "google" | "graph";
   configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
   const gateway = workspaceGatewayClient();
@@ -256,9 +256,9 @@ async function stagedModelFixture({
     },
   };
   const revision = skill
-    ? (await withSkillRead(model, skill === "outlook" ? inbox : collection)).revision
+    ? (await withSkillRead(model, skill === "graph" ? inbox : collection)).revision
     : model;
-  if (skill === "outlook") {
+  if (skill === "graph") {
     fixture.requirements.command = harnessRuntimeCommand(`(() => {
 require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
 return;
@@ -1154,15 +1154,25 @@ export async function verifyPluginDirectReader(t: TestContext) {
     nativeSourceOwner: true,
     harnessId: "openclaw",
     agentGrant: false,
-    skill: "outlook",
+    skill: "graph",
   });
   const deployment = revision.credentialDeployment!;
   const { bindings } = deployment;
-  const widened = structuredClone(deployment);
-  for (const request of credentialRoutes(widened, "graph.microsoft.com")) {
-    Object.assign(request.requestPolicy!, { path: "/v1.0/me/**" });
+  // The Template narrows the release to one inbox GET. No calendar route is admitted.
+  const { credentialRoutes: admitted } = compileOpenShellCredentialPolicy(deployment);
+  const graphRoutes = admitted.filter(({ host }) => host === "graph.microsoft.com");
+  assert.equal(graphRoutes.length, 1);
+  assert.deepEqual(graphRoutes[0]?.rules, [{ allow: { method: "GET", path: inbox } }]);
+  const wrongHost = structuredClone(deployment);
+  for (const request of credentialRoutes(wrongHost, "graph.microsoft.com")) {
+    Object.assign(request, { host: "untrusted.example" });
   }
-  assert.throws(() => compileOpenShellCredentialPolicy(widened), /unsupported/);
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongHost), /unsupported/);
+  const wrongMethod = structuredClone(deployment);
+  for (const request of credentialRoutes(wrongMethod, "graph.microsoft.com")) {
+    Object.assign(request.requestPolicy!, { method: "POST" });
+  }
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongMethod), /unsupported/);
 
   // Replacing the declared wildcard would also change how the worker gets the placeholder.
   const substituted = structuredClone(deployment);
@@ -1199,19 +1209,21 @@ export async function verifyPluginDirectReader(t: TestContext) {
   );
   // An explicitly shared account can use the reader without a separate direct Source.
   const modelKey = openShellSourceCredentialEnvironment("cs_fixture");
-  const mailKey = openShellSourceCredentialEnvironment("cs_outlook");
-  const mail = "openshell:resolve:env:s" + "b".repeat(64) + "_" + mailKey;
+  const graphKey = openShellSourceCredentialEnvironment("cs_graph");
+  const graphPlaceholder = "openshell:resolve:env:s" + "b".repeat(64) + "_" + graphKey;
   const activation = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
     env: {
       ...environment,
       [modelKey]: "openshell:resolve:env:s" + "a".repeat(64) + "_" + modelKey,
-      [mailKey]: mail,
+      [graphKey]: graphPlaceholder,
     },
   });
   assert.equal(activation.status, 0);
-  await waitFor("Outlook worker launch", () => existsSync(receipt), 5000);
+  await waitFor("Microsoft Graph worker launch", () => existsSync(receipt), 5000);
   const { toolData } = JSON.parse(readFileSync(receipt, "utf8"));
-  assert.deepEqual(JSON.parse(toolData.directCredentialPlaceholders), { OUTLOOK_MAIL_TOKEN: mail });
+  assert.deepEqual(JSON.parse(toolData.directCredentialPlaceholders), {
+    MICROSOFT_GRAPH_TOKEN: graphPlaceholder,
+  });
 }
 
 async function verifyWorkerGitActivation(

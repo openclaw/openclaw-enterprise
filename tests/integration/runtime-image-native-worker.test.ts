@@ -342,31 +342,35 @@ describe("runtime image native worker", { concurrency: 2 }, () => {
   );
 
   test(
-    "the dedicated worker verifies the Outlook skill and supplies its placeholder only through the direct reader",
+    "the dedicated worker verifies the Microsoft Graph skill and supplies its placeholder only through the direct reader",
     imageTestOptions,
     async () => {
-      const outlook = managedInstalls.find(({ packageName }) => packageName === "oce-outlook-mail");
-      assert.ok(outlook && "skill" in outlook);
+      const graph = managedInstalls.find(
+        ({ packageName }) => packageName === "oce-microsoft-graph",
+      );
+      assert.ok(graph && "skill" in graph);
       const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_OCE_SOURCE_" + "A".repeat(24);
       const settings = managedPackages({
-        packageName: outlook.packageName,
+        packageName: graph.packageName,
         slotId: "account",
-        releaseSha256: outlook.releaseSha256,
+        releaseSha256: graph.releaseSha256,
       });
       // A stale ambient value cannot replace the admitted worker tool data.
       const execution = {
-        toolData: { directCredentialPlaceholders: JSON.stringify({ OUTLOOK_MAIL_TOKEN: marker }) },
+        toolData: {
+          directCredentialPlaceholders: JSON.stringify({ MICROSOFT_GRAPH_TOKEN: marker }),
+        },
       };
       const probe = `${nativeExecProbe}
-require("node:assert/strict").equal(process.env.OUTLOOK_MAIL_TOKEN, undefined);
-runTool("/usr/local/lib/oce/openshell-direct-credentials.cjs printenv OUTLOOK_MAIL_TOKEN | sha256sum")
+require("node:assert/strict").equal(process.env.MICROSOFT_GRAPH_TOKEN, undefined);
+runTool("/usr/local/lib/oce/openshell-direct-credentials.cjs printenv MICROSOFT_GRAPH_TOKEN | sha256sum")
   .then(output => console.log(output.split(" ")[0]));`;
       const result = await runManagedWorker(
         ["-e", probe],
         [],
         [
           settings,
-          "OUTLOOK_MAIL_TOKEN=stale",
+          "MICROSOFT_GRAPH_TOKEN=stale",
           "OPENCLAW_NODE_WORKER_EXECUTION=" + JSON.stringify(execution),
         ],
         { nativeExec: true },
@@ -380,11 +384,11 @@ runTool("/usr/local/lib/oce/openshell-direct-credentials.cjs printenv OUTLOOK_MA
 
       const instructions =
         "/usr/local/lib/oce/plugin-catalog/" +
-        outlook.packageName +
+        graph.packageName +
         "/skills/" +
-        outlook.skill +
+        graph.skill +
         "/SKILL.md";
-      const replacement = fileURLToPath(new URL("plugin.json", outlook.directory));
+      const replacement = fileURLToPath(new URL("plugin.json", graph.directory));
       await assert.rejects(
         runManagedWorker(["-e", ""], ["-v", replacement + ":" + instructions + ":ro"], [settings]),
         (error) => dockerStderr(error).includes("image integrity check: " + instructions),

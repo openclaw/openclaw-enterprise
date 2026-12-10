@@ -173,19 +173,19 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   );
 });
 
-test("Outlook lists and accepts only complete Microsoft OAuth endpoint sets", async () => {
+test("Microsoft Graph requires a complete trusted OAuth endpoint set and an eligible GET route", async () => {
   // A trusted issuer alone must not make a different consent or token endpoint eligible.
-  const outlookId = "occ-plugin:outlook-mail@1.0.0";
+  const graphId = "occ-plugin:microsoft-graph@1.0.0";
   const driver = new OCCPluginDriver();
   const createdAt = "2026-12-09T00:00:00.000Z";
-  const outlook = {
+  const source = {
     ownerCapability: "token_service",
     type: "oauth2-refresh-token",
     state: "ready",
     id: "cs_" + randomUUID(),
     namespaceId: "ns_" + randomUUID(),
     tokenServiceInstanceId: randomUUID(),
-    name: "Outlook",
+    name: "Microsoft Graph",
     createdAt,
     connectionTemplateId: "ctp_" + randomUUID(),
     credentialClientId: "ccr_" + randomUUID(),
@@ -208,20 +208,29 @@ test("Outlook lists and accepts only complete Microsoft OAuth endpoint sets", as
   const personal = entra("consumers");
   const organization = entra("organizations");
   const mixed = entra("common");
-  for (const [endpoints, accepted] of [
-    [personal, true],
-    [organization, true],
-    [mixed, true],
-    [{ ...personal, issuer: mixed.issuer }, false],
-    [{ ...organization, authorizationUrl: personal.authorizationUrl }, false],
-    [{ ...mixed, tokenUrl: organization.tokenUrl }, false],
-    [{ ...personal, tokenUrl: "https://untrusted.example/token" }, false],
-    [{ ...personal, authorizationUrl: "https://untrusted.example/authorize" }, false],
-    [entra("other"), false],
+  const calendar = {
+    host: "graph.microsoft.com",
+    port: 443,
+    path: "/v1.0/me/events",
+    methods: ["GET"],
+  } as const;
+  for (const [endpoints, destination, accepted] of [
+    [personal, calendar, true],
+    [organization, calendar, true],
+    [personal, { ...calendar, path: "/beta/me/contacts" }, true],
+    [mixed, { ...calendar, path: "/v1.0/me/mailFolders/inbox/messages" }, true],
+    [personal, { ...calendar, methods: ["POST"] }, false],
+    [personal, { ...calendar, host: "untrusted.example" }, false],
+    [{ ...personal, issuer: mixed.issuer }, calendar, false],
+    [{ ...organization, authorizationUrl: personal.authorizationUrl }, calendar, false],
+    [{ ...mixed, tokenUrl: organization.tokenUrl }, calendar, false],
+    [{ ...personal, tokenUrl: "https://untrusted.example/token" }, calendar, false],
+    [{ ...personal, authorizationUrl: "https://untrusted.example/authorize" }, calendar, false],
+    [entra("other"), calendar, false],
   ] as const) {
     const versions = new Map<string, ConnectionTemplateVersion>([
       [
-        outlook.id,
+        source.id,
         {
           configured: true,
           useSharedCallback: false,
@@ -230,41 +239,34 @@ test("Outlook lists and accepts only complete Microsoft OAuth endpoint sets", as
           scopes: [],
           authorizationParameters: {},
           ...endpoints,
-          templateId: outlook.connectionTemplateId,
+          templateId: source.connectionTemplateId,
           mode: "manual",
-          destinations: [
-            {
-              host: "graph.microsoft.com",
-              port: 443,
-              path: "/v1.0/me/mailFolders/inbox/messages",
-              methods: ["GET"],
-            },
-          ],
+          destinations: [destination],
         },
       ],
     ]);
     const slot = driver.credentials
-      .choices([outlook], versions)
-      .find(({ pluginId }) => pluginId === outlookId);
+      .choices([source], versions)
+      .find(({ pluginId }) => pluginId === graphId);
     assert.ok(slot);
     assert.deepEqual(
       slot.sources.map(({ id }) => id),
-      accepted ? [outlook.id] : [],
+      accepted ? [source.id] : [],
     );
     const selection = {
       enabled: true,
-      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: outlook.id } },
+      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: source.id } },
     };
     const validation = driver.credentials.validate(
-      { [outlookId]: selection },
-      [outlook],
+      { [graphId]: selection },
+      [source],
       undefined,
       versions,
     );
     if (accepted) {
       await validation;
     } else {
-      await assert.rejects(async () => validation, /Select a ready Outlook Mail account/);
+      await assert.rejects(async () => validation, /Select a ready Microsoft Graph account/);
     }
   }
 });

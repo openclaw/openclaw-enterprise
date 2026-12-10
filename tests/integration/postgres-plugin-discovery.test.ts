@@ -418,56 +418,56 @@ test(
       t.signal,
     );
 
-    // Exercise a real Template and Client with a synthetic delegated grant. Narrow the
-    // reviewed inbox subtree to the collection, even though the Template permits POST too.
-    const outlook = managedInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0");
-    assert.ok(outlook);
+    // The release permits Graph GETs. A calendar-only Template limits this synthetic
+    // delegated grant to the events collection and cannot add POST to the release.
+    const graph = managedInstalls.find(({ id }) => id === "occ-plugin:microsoft-graph@1.0.0");
+    assert.ok(graph);
     const authority = "https://login.microsoftonline.com/consumers";
-    const outlookIssuer = authority + "/v2.0";
-    const outlookTokenUrl = authority + "/oauth2/v2.0/token";
-    const inbox = {
+    const graphIssuer = authority + "/v2.0";
+    const graphTokenUrl = authority + "/oauth2/v2.0/token";
+    const calendar = {
       host: "graph.microsoft.com",
       port: 443,
-      path: "/v1.0/me/mailFolders/inbox/messages",
+      path: "/v1.0/me/events",
     };
-    const mailScopes = ["https://graph.microsoft.com/Mail.Read", "offline_access"];
-    const outlookTemplate = await inject("POST", "/connection-templates", {
+    const calendarScopes = ["https://graph.microsoft.com/Calendars.Read", "offline_access"];
+    const graphTemplate = await inject("POST", "/connection-templates", {
       namespaceId,
-      displayName: "Inbox",
+      displayName: "Calendar",
       mode: "manual",
-      issuer: outlookIssuer,
+      issuer: graphIssuer,
       authorizationUrl: authority + "/oauth2/v2.0/authorize",
-      tokenUrl: outlookTokenUrl,
-      scopes: mailScopes,
-      destinations: [{ ...inbox, methods: ["GET", "POST"] }],
+      tokenUrl: graphTokenUrl,
+      scopes: calendarScopes,
+      destinations: [{ ...calendar, methods: ["GET", "POST"] }],
     });
-    assert.equal(outlookTemplate.statusCode, 201, outlookTemplate.body);
-    const outlookClient = await inject("POST", "/credential-clients", {
+    assert.equal(graphTemplate.statusCode, 201, graphTemplate.body);
+    const graphClient = await inject("POST", "/credential-clients", {
       kind: "oauth2",
       namespaceId,
-      issuer: outlookIssuer,
-      displayName: "Inbox client",
+      issuer: graphIssuer,
+      displayName: "Calendar client",
       clientId: randomUUID(),
-      allowedTokenUrls: [outlookTokenUrl],
+      allowedTokenUrls: [graphTokenUrl],
       tokenEndpointAuthMethod: "client_secret_post",
       clientSecret: randomUUID(),
     });
-    assert.equal(outlookClient.statusCode, 201, outlookClient.body);
-    const outlookTemplateId = outlookTemplate.json().data.id;
-    const outlookSource = await owner.createSource(
+    assert.equal(graphClient.statusCode, 201, graphClient.body);
+    const graphTemplateId = graphTemplate.json().data.id;
+    const graphSource = await owner.createSource(
       {
         type: "oauth2-refresh-token",
         namespaceId,
-        name: "Outlook inbox",
-        connectionTemplateId: outlookTemplateId,
-        credentialClientId: outlookClient.json().data.id,
+        name: "Graph calendar",
+        connectionTemplateId: graphTemplateId,
+        credentialClientId: graphClient.json().data.id,
         consent: { kind: "connection_template", ownerPrincipalId: principal.id, version: 1 },
         grant: {
           accessToken: randomUUID(),
           refreshToken: randomUUID(),
           expiresAt: new Date(Date.now() + 3600000).toISOString(),
-          requestedScopes: mailScopes,
-          grantedScopes: ["Mail.Read"],
+          requestedScopes: calendarScopes,
+          grantedScopes: ["Calendars.Read"],
         },
       },
       t.signal,
@@ -491,7 +491,7 @@ test(
       ...buildSandboxInstallation(),
       sandboxNetworkPolicyCeiling: [
         modelGrant,
-        { id: "outlook-mail", binary: "/**", host: inbox.host, ports: modelGrant.ports },
+        { id: "microsoft-graph", binary: "/**", host: calendar.host, ports: modelGrant.ports },
         {
           id: "google-apis",
           binary: google.binaryPath,
@@ -982,11 +982,11 @@ test(
     assert.deepEqual(saved.json().data.credentialSources, explicit);
     const plugins = {
       ...body.plugins,
-      [outlook.id]: {
+      [graph.id]: {
         enabled: true,
         driverPolicy: {
-          releaseSha256: outlook.releaseSha256,
-          credentials: { account: outlookSource.id },
+          releaseSha256: graph.releaseSha256,
+          credentials: { account: graphSource.id },
         },
       },
       [google.id]: {
@@ -998,7 +998,7 @@ test(
       },
     };
     await grant("credential_source", googleSource.id);
-    await grant("credential_source", outlookSource.id);
+    await grant("credential_source", graphSource.id);
     const googleSlots = await memberRequest("GET", "/plugins/capabilities");
     assert.equal(googleSlots.statusCode, 200, googleSlots.body);
     assert.ok(
@@ -1007,11 +1007,11 @@ test(
         .data.credentialSlots.find((item: { pluginId: string }) => item.pluginId === google.id)
         ?.sources.some((item: { id: string }) => item.id === googleSource.id),
     );
-    const outlookSlot = googleSlots
+    const graphSlot = googleSlots
       .json()
-      .data.credentialSlots.find((item: { pluginId: string }) => item.pluginId === outlook.id);
-    assert.deepEqual(outlookSlot.sources, [{ id: outlookSource.id, name: "Outlook inbox" }]);
-    assert.equal(outlookSlot.toolDiscovery, undefined);
+      .data.credentialSlots.find((item: { pluginId: string }) => item.pluginId === graph.id);
+    assert.deepEqual(graphSlot.sources, [{ id: graphSource.id, name: "Graph calendar" }]);
+    assert.equal(graphSlot.toolDiscovery, undefined);
     const combined = await memberPatch({ configurationId, plugins });
     assert.equal(combined.statusCode, 200, combined.body);
     // A package version bump supersedes the saved versioned ID. Simulate the persisted
@@ -1023,7 +1023,7 @@ test(
     const supersededId = "occ-plugin:google@1.0.0";
     const superseded = {
       [slack.id]: plugins[slack.id]!,
-      [outlook.id]: plugins[outlook.id]!,
+      [graph.id]: plugins[graph.id]!,
       [supersededId]: {
         enabled: true,
         driverPolicy: {
@@ -1143,7 +1143,7 @@ test(
     assert.deepEqual(savedBoth.json().data.pluginApprovers, []);
     assert.deepEqual(savedBoth.json().data.plugins, plugins);
     assert.deepEqual(savedBoth.json().data.credentialSources, explicit);
-    for (const selectedId of [googleSource.id, outlookSource.id, sourceId]) {
+    for (const selectedId of [googleSource.id, graphSource.id, sourceId]) {
       const grants = await pool.query(
         `SELECT r.permissions FROM occ.iam_access_bindings b JOIN occ.iam_roles r ON b.role_id=r.id
          WHERE b.namespace_id=$1 AND b.identity_subject_id=$2 AND b.resource_kind='credential_source' AND b.resource_id=$3`,
@@ -1206,10 +1206,10 @@ test(
       new Set([
         { sourceId: modelId, sourceType: "static", tokenServiceInstanceId: instanceId },
         {
-          sourceId: outlookSource.id,
+          sourceId: graphSource.id,
           sourceType: "oauth2-refresh-token",
           tokenServiceInstanceId: instanceId,
-          connectionTemplate: { id: outlookTemplateId, version: 1 },
+          connectionTemplate: { id: graphTemplateId, version: 1 },
         },
         {
           sourceId: googleSource.id,
@@ -1230,7 +1230,7 @@ test(
     for (const [selectedId, plugin, environment, endpoint, binary] of [
       [sourceId, slack, "SLACK_MCP_TOKEN", slack.endpoint, slack.binaryPath],
       [googleSource.id, google, "GOG_ACCESS_TOKEN", gmail, google.binaryPath],
-      [outlookSource.id, outlook, "OUTLOOK_MAIL_TOKEN", inbox, "/**"],
+      [graphSource.id, graph, "MICROSOFT_GRAPH_TOKEN", calendar, "/**"],
     ] as const) {
       const binding = deployment.bindings.find(({ sourceRef }) => sourceRef.id === selectedId);
       assert.ok(binding);
@@ -1273,6 +1273,18 @@ test(
         ),
       );
     }
+    // No other Graph route (including mail) should be reachable outside this Template.
+    assert.deepEqual(
+      deployment.networkAccessPolicy.allowed.filter(({ host }) => host === calendar.host),
+      [
+        {
+          binary: "/**",
+          host: calendar.host,
+          ports: modelGrant.ports,
+          requestPolicy: { type: "http", method: "GET", path: calendar.path },
+        },
+      ],
+    );
     const modelBinding = deployment.bindings.find(({ sourceRef }) => sourceRef.id === modelId);
     assert.deepEqual(modelBinding?.consumer, { kind: "model", providerId: "openai" });
     assert.ok(

@@ -9,7 +9,7 @@ checks policy before saving and [at startup](#failures-and-boundaries).
 
 Dedicated OpenClaw on Kubernetes can combine bundled packages (`plugins[id].enabled`).
 [Google Workspace](../../apps/controller/plugins/oce-google-workspace/plugin.json) installs a Gateway skill and worker CLI.
-[Outlook Mail](drivers/openclaw-plugin.md#outlook-mail-requests) reads the connected inbox through a skill and an OAuth account.
+[Microsoft Graph](drivers/openclaw-plugin.md#microsoft-graph-requests) reads resources through a skill and an OAuth account.
 [Slack](../guides/topics/plugins-configure.md#configure-a-hosted-mcp-plugin) discovers tools through `tools/list`.
 Agent selections govern worker, Gateway and OpenShell access. Workers advertise 128 MCP tools at most.
 Gateway approval names the selected MCP server and tool, without arguments. Direct scripts bypass approval.
