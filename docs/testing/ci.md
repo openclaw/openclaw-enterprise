@@ -175,7 +175,14 @@ require separate installations. Each OpenShell file keeps its own VM.
 If multiple routing files match, one job runs the whole routing lane on one
 cluster. The preview shows an empty `file` for a whole lane.
 
-Check **Selected QA Advisory evidence** in each job summary. Match the commit,
+Job names show the selected scenario paths and the setup. For example,
+`QA advisory (agent/chat · compose / OpenClaw)` runs chat on one installation.
+Paths with direct results come before paths with only supporting checks.
+To keep names near 100 characters, the workflow shows at least one complete
+path and counts any remaining paths as `+N`. A path can appear in several jobs.
+
+Check **Selected QA Advisory evidence** in each job summary for the full list
+of paths, cases and supporting checks. Match the commit,
 run, attempt and configuration. A failed sibling or missing cleanup fails the job.
 Only requested checks count. A passing job cannot establish an entire scenario
 across other jobs. The [existing merge and release checks](#checks) still apply.

@@ -110,8 +110,9 @@ and QA does not inspect the Sandbox or collect upstream access logs.
 ### OpenShell file coverage
 
 OpenShell jobs use Ubuntu 24.04 VMs because Blacksmith lacks Landlock. Each
-`QA advisory (OpenShell / <test-file-basename>)` checks Landlock and uses Docker,
-a cluster, and private state.
+[job name](../ci.md#select-qa-advisory-by-feature) shows the selected paths and
+the file variant. Each job checks Landlock and uses its own Docker daemon,
+cluster and private state.
 
 `run-ci-lane` selects each [OpenShell file](../../../scripts/ci/test-suites/openshell.json) separately.
 

@@ -2,9 +2,9 @@
 // set of successful jobs and their timing evidence against the checked-out plan.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
-import { planAdvisory } from "./qa-advisory.mjs";
+import { advisoryJobName, planAdvisory } from "./qa-advisory.mjs";
 import { advisoryRuntimeConsumers } from "./qa-runtime-image.mjs";
 
 const [mode, ...directories] = process.argv.slice(2);
@@ -20,28 +20,21 @@ function expectedJobs(invocations) {
   }
   const indices = new Map();
   for (const row of invocations) {
-    const { lane, matrix, file, podman } = row;
-    const shard = basename(file).replace(/\.test\.(mjs|ts)$/, "");
+    const { lane, matrix, podman } = row;
     let job;
-    let title;
     if (podman) {
       job = "podman";
-      title = `native Podman and OpenShell, ${lane}`;
     } else if (matrix) {
       job = "qa";
-      title = `${matrix.installation} / ${matrix.preset} / ${matrix.scenarios}`;
     } else if (lane === "dev-up-k3d") {
       job = "local-installation";
-      title = `local installation / ${shard}`;
     } else if (lane === "openshell") {
       job = consumers.includes(row) ? "openshell-shared" : "openshell";
-      title = `OpenShell / ${shard}`;
     } else {
       assert(lane === "gateway-routing", "Unknown Advisory lane");
       job = "oidc-agent-chat";
-      title = "native Agent browser";
     }
-    const name = `QA advisory (${title})`;
+    const name = advisoryJobName(row);
     const jobIndex = indices.get(job) ?? 0;
     indices.set(job, jobIndex + 1);
     assert(!jobs.has(name), "Duplicate planned job");

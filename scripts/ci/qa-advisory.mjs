@@ -1,6 +1,7 @@
 // Eligibility runs before tool setup. Use only the Node built-ins on the runner.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // These are the existing installation boundaries and the order of their callers.
@@ -30,6 +31,54 @@ const fullQa = [
 
 const podmanModel = { installation: "compose", preset: "OpenClaw", scenarios: "model-ui" };
 const scenarioName = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
+
+function matrixConfiguration(row, podman) {
+  const configuration = [row.installation, row.preset];
+  if (podman) {
+    configuration.push("Podman", "OpenShell");
+  } else if (row.scenarios === "vault-gateway-startup-credentials") {
+    configuration.push("Vault");
+  }
+  return configuration;
+}
+
+function advisorySetup({ file, lane, matrix, podman }) {
+  if (matrix) {
+    return matrixConfiguration(matrix, podman).join(" / ");
+  }
+  if (lane === "dev-up-podman") {
+    return "Podman";
+  }
+  if (lane === "gateway-routing") {
+    return "gateway routing";
+  }
+  // File jobs can cover the same path on different installations.
+  return basename(file)
+    .replace(/^dev-up-/, "")
+    .replace(/(?:-real)?\.test\.(?:mjs|ts)$/, "");
+}
+
+export function advisoryJobName(job) {
+  const setup = advisorySetup(job);
+  const direct = [];
+  const support = [];
+  for (const item of job.cases) {
+    const group = item.kind === "support" ? support : direct;
+    group.push(...item.paths);
+  }
+  // Keep direct results ahead of supporting checks in the Actions sidebar.
+  const paths = [...new Set([...direct.sort(), ...support.sort()])];
+  function title(count) {
+    const more = count < paths.length ? ` +${paths.length - count}` : "";
+    return `QA advisory (${paths.slice(0, count).join(", ")}${more} · ${setup})`;
+  }
+  // Keep at least one whole path. The evidence summary lists all of them.
+  let count = paths.length;
+  while (count > 1 && title(count).length > 100) {
+    count -= 1;
+  }
+  return title(count);
+}
 
 function files(lane) {
   const { files } = JSON.parse(readFileSync(`scripts/ci/test-suites/${lane}.json`, "utf8"));
@@ -155,12 +204,7 @@ function matrixInvocations(entry, select, labels, testFile) {
   const invocations = [];
   for (const row of [...fullQa, podmanModel]) {
     const podman = row === podmanModel;
-    const configuration = [row.installation, row.preset];
-    if (podman) {
-      configuration.push("Podman", "OpenShell");
-    } else if (row.scenarios === "vault-gateway-startup-credentials") {
-      configuration.push("Vault");
-    }
+    const configuration = matrixConfiguration(row, podman);
     const cases = [];
     for (const name of row.scenarios.split(",")) {
       const selector = selectors[name];
