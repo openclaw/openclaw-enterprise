@@ -143,7 +143,8 @@ redirects and Drivers unable to enforce these rules. Stop on terminal failure
 or at exchange start plus lifetime minus clock skew, even offline.
 
 Retirement stops renewal and late writes once received. Offline renewal can continue
-until then. Installed copies may work until removed. Revoke issued tokens upstream separately.
+until then. Installed copies may work until removed. Revoke upstream access separately.
+Issued tokens may remain valid until expiry.
 
 <a id="alternatives-and-open-decisions"></a>
 <a id="rationale-and-alternatives"></a>
