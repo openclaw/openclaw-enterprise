@@ -1,14 +1,24 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { randomUUID } from "node:crypto";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { waitForStockSupervisor } from "../helpers/openshell-stock-supervisor-image.ts";
-import { ensureOpenShellProviderProfile } from "../../apps/controller/src/backends/openshell/backend.ts";
+import {
+  ensureOpenShellProviderProfile,
+  openShellBearerProfile,
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellProviderProfile,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import {
+  checkRenewableProfile,
+  refreshDeclaration,
+} from "../../apps/controller/src/drivers/token-service/openshell/refresh.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { bindWireServer } from "./openshell-gateway-wire-fixture.ts";
+
+type Wire = Record<string, unknown>;
 
 test("reconciles a Workspace provider profile without replaying a failed write", async (t) => {
   const workspace = "profile-reconcile";
@@ -34,7 +44,6 @@ test("reconciles a Workspace provider profile without replaying a failed write",
     assert.ok(scope && typeof scope === "object" && "workspace" in scope);
     assert.equal(scope.workspace, workspace);
   }
-  type Wire = Record<string, unknown>;
   const methods: Record<string, (request: Wire) => Wire | undefined> = {
     GetProviderProfile(request) {
       checkWorkspace(request);
@@ -65,6 +74,33 @@ test("reconciles a Workspace provider profile without replaying a failed write",
       return { updated: update === "success" };
     },
   };
+  const client = await profileClient(t, methods);
+  const signal = AbortSignal.timeout(10_000);
+  const reconcile = (displayName: string) =>
+    ensureOpenShellProviderProfile(client, workspace, { ...profile, displayName }, signal);
+
+  await reconcile("Original profile");
+  assert.deepEqual(calls.splice(0), ["read", "import"]);
+  await reconcile("Original profile");
+  assert.deepEqual(calls.splice(0), ["read"]);
+
+  await reconcile("Updated profile");
+  assert.deepEqual(calls.splice(0), ["read", "update:7"]);
+
+  update = "matching";
+  await reconcile("Concurrent matching profile");
+  assert.deepEqual(calls.splice(0), ["read", "update:8", "read"]);
+
+  update = "foreign";
+  await assert.rejects(reconcile("Unapplied profile"), /UpdateProviderProfiles did not update/);
+  assert.deepEqual(calls.splice(0), ["read", "update:9", "read"]);
+  assert.equal(stored?.display_name, "Concurrent matching profile");
+});
+
+async function profileClient(
+  t: TestContext,
+  methods: Record<string, (request: Wire) => Wire | undefined>,
+) {
   const proto = new URL(
     "../../apps/controller/src/backends/openshell/proto/gateway.proto",
     import.meta.url,
@@ -103,26 +139,73 @@ test("reconciles a Workspace provider profile without replaying a failed write",
     client.close();
     server.forceShutdown();
   });
-  const signal = AbortSignal.timeout(10_000);
-  const reconcile = (displayName: string) =>
-    ensureOpenShellProviderProfile(client, workspace, { ...profile, displayName }, signal);
+  return client;
+}
 
-  await reconcile("Original profile");
-  assert.deepEqual(calls.splice(0), ["read", "import"]);
-  await reconcile("Original profile");
-  assert.deepEqual(calls.splice(0), ["read"]);
-
-  await reconcile("Updated profile");
-  assert.deepEqual(calls.splice(0), ["read", "update:7"]);
-
-  update = "matching";
-  await reconcile("Concurrent matching profile");
-  assert.deepEqual(calls.splice(0), ["read", "update:8", "read"]);
-
-  update = "foreign";
-  await assert.rejects(reconcile("Unapplied profile"), /UpdateProviderProfiles did not update/);
-  assert.deepEqual(calls.splice(0), ["read", "update:9", "read"]);
-  assert.equal(stored?.display_name, "Concurrent matching profile");
+test("OpenShell preserves client credentials scope and rejects a different renewal grant", async (t) => {
+  const provider = "inference-source";
+  const workspace = "team";
+  const credentialKey = "MODEL_ACCESS";
+  const strategy = "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS";
+  const tokenUrl = "https://workspace.example.test/oidc/v1/token";
+  const secret = { client_secret: "workspace-secret-name" };
+  const parameters = { client_id: "team-app", token_endpoint_auth_method: "client_secret_basic" };
+  const scopes = ["model-serving"];
+  const stored: Wire[] = [];
+  const replies = [strategy, "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN"];
+  const client = await profileClient(t, {
+    ImportProviderProfiles(request) {
+      assert.ok(Array.isArray(request.profiles));
+      stored.push({ ...request.profiles[0].profile, resource_version: "1" });
+      return { imported: true };
+    },
+    GetProviderProfile() {
+      return { profile: stored[0] };
+    },
+    ConfigureProviderRefresh(request) {
+      assert.equal(request.strategy, strategy);
+      assert.deepEqual(request.material, parameters);
+      assert.deepEqual(request.material_secrets, secret);
+      assert.deepEqual(request.secret_material_keys, ["client_secret"]);
+      return {
+        status: {
+          provider,
+          provider_id: "provider-id",
+          credential_key: credentialKey,
+          strategy: replies.shift(),
+          status: "configured",
+          material_secrets: secret,
+        },
+      };
+    },
+  });
+  const inputs = { parameters, inlineSecrets: {}, workspaceSecretNames: secret };
+  const expected = { strategy, tokenUrl, scopes, inputs } as const;
+  const profile = openShellBearerProfile({
+    id: provider,
+    displayName: "Team model",
+    environment: credentialKey,
+    annotations: {},
+    refresh: refreshDeclaration(expected),
+  });
+  await client.importProviderProfile(workspace, profile, t.signal);
+  const observed = await client.getProviderProfile(workspace, provider, t.signal);
+  assert.ok(observed);
+  const credential = { key: credentialKey, strategy } as const;
+  checkRenewableProfile(observed, credential, expected);
+  assert.throws(
+    () => checkRenewableProfile(observed, credential, { ...expected, scopes: ["other"] }),
+    /no longer matches/,
+  );
+  const configure = () =>
+    client.configureProviderRefresh(
+      { workspace, provider, credentialKey, strategy, inputs, requestId: randomUUID() },
+      t.signal,
+    );
+  const status = await configure();
+  assert.deepEqual(status.workspaceSecretNames, secret);
+  // The Provider and key still match when the Gateway reports a different OAuth grant.
+  await assert.rejects(configure(), /strategy/);
 });
 
 test("stock Supervisor readiness pins the Pod and its container", async (t) => {

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-08
-last_updated_session: authoring-run/248fd787-c236-4147-90d8-397997d42196
+updated: 2026-12-10
+last_updated_session: authoring-run/9216dce1-e82d-49db-806b-beb8ba59f5fe
 ---
 
 # Credential source lifecycle flow
@@ -85,7 +85,9 @@ Both Drivers [record](../../apps/controller/src/drivers/token-service/source-met
 account, consent and scopes. [OpenShell enrollment](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
 commits Provider identity, then [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
 Workspace, Provider and Client before enabling [Gateway renewal](../reference/credential-sources/openshell.md#oauth-accounts)
-with the saved URL and MCP resource.
+with the saved URL and MCP resource. The Driver checks the renewal strategy
+against the Source type during registration, rotation and status reads.
+A matching credential name alone cannot confirm which grant the Gateway uses.
 
 `packages/occ/src/oauth-consent.ts:publishOAuthSource` rechecks session and authority,
 then atomically records consent, grants creator access and publishes `ready`.
@@ -251,6 +253,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-10 01:26: Check the renewal strategy against the Source type. (authoring-run/9216dce1-e82d-49db-806b-beb8ba59f5fe - e26fb623191003142881d13f40e2406d798efada)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)
 - 2026-12-08 07:21: Trace protected startup copies and independent delivery retries. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
 - 2026-12-08 05:15: Describe Strands authorization through revision bindings and Source grants. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)
