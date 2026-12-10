@@ -90,7 +90,7 @@ You can keep the same Client.
 
 ### Check network access for either setup
 
-Keep the generated [public Git read rule](../../reference/repository-credentials/access-levels.md#public-git-reads)
+Keep the generated [public Git read rule](../../reference/repository-credentials/public-git-reads.md)
 if enabled. Remove overlapping operator rules, such as an unrestricted grant
 for `/usr/bin/git` on `github.com:443`. OCC rejects deployments where it cannot
 enforce the Agent's repository policy.
@@ -180,7 +180,7 @@ points to your test commit. Then stop the Agent and wait for it to have no
 active revision. To retain read access,
 change the repository setting to **Read-only Git**, save the draft, and deploy
 again. To remove managed repository access, clear the selection and save the
-draft. Before you deploy again, review [public Git reads](../../reference/repository-credentials/access-levels.md#public-git-reads)
+draft. Before you deploy again, review [public Git reads](../../reference/repository-credentials/public-git-reads.md)
 and other network rules if the Agent must also lose access to public repositories.
 
 If an operator has prepared a development workspace, [use the Agent to check

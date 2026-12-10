@@ -9,17 +9,9 @@ prepared broker are outside Credential Design 1.0.
 
 ## Public Git reads
 
-By default, any OpenShell Sandbox process can clone and fetch public GitHub
-dependencies over HTTPS without an App. Use a `.git` URL for managed private
-access. The public rule grants neither push nor API access. GitHub decides
-what anonymous callers can read. Callers can supply their own credentials.
-Withdrawing managed access leaves public reads intact.
-
-For selected repositories only, set Installation `sandboxNetworkPolicyDefaults: []`,
-check other grants and retire older revisions. This preserves operator rules.
-Omission skips conflicts with `oce-public-git-reads` or `github.com:443`
-(including numeric destinations). Pinning `[github-public-git]` rejects them.
-Remove local `source-control` passthrough to combine public and managed Git.
+OpenShell allows [public Git reads](public-git-reads.md) by default. They are
+independent of these access levels, and a repository limit of `none` does not
+block them.
 
 ## Console-managed access
 
@@ -91,12 +83,11 @@ To cap grants at Read, send a separate `PUT` to the same path. Copy the current
 }
 ```
 
-Use `none` to deny managed access by repository ID across renames and grant
-removal. [Public Git reads](#public-git-reads) are independent. Use `null` to
-remove the limit. Lower limits narrow grants and can trigger withdrawal.
-Deploy rejects saved Write selections above a Read limit and explains why.
-After raising or clearing a limit, grant access again, then Stop and deploy
-Agents whose access was withdrawn. Submit Namespace `changes` separately.
+Use `none` to deny access by repository ID across renames and grant removal.
+Use `null` to remove the limit. Lower limits narrow grants and can trigger
+withdrawal. Deploy rejects saved Write selections above a Read limit and
+explains the downgrade. After raising or clearing a limit, grant access again,
+then Stop and deploy Agents whose access was withdrawn. Submit Namespace `changes` separately.
 
 ## Find the GitHub App Source for an Agent revision
 
@@ -213,27 +204,35 @@ repositoryNetworkPolicyCeiling:
 
 ### Native Git delivery
 
-[Set up](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
-Dedicated Codex or Dedicated OpenClaw with a TokenService
-model Source, Kubernetes Compute and paired OpenShell Sandbox and Credential
-Proxy. Administrators must trust configured images without build-time approval.
-OCC checks images, Workspace route, Drivers and grants.
+Use a Dedicated Agent with a supported TokenService model Source, Kubernetes
+Compute, and the paired OpenShell Sandbox and Credential Proxy.
+[Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
-For each repository, set `nativeGit: "v1"` on its Namespace
-`github-repository` profile. Register and select the GitHub App Client.
-Omit [`repositoryNetworkPolicy`](../sandbox-policies.md#repository-network-policy),
-even `[]`. OCC checks repository identities, registry and Installation ceiling.
+Dedicated Codex and Dedicated OpenClaw use the configured runtime images without
+build-time image approval. The
+administrator is responsible for trusting those images. OCC still checks the
+managed Workspace route, the selected Sandbox and Credential Proxy, the saved
+runtime images, and each repository grant.
 
-Any Sandbox process (`/**`) can send admitted Git and pull request creation
-requests. Earlier revisions keep their executable restrictions until redeployed.
-**Read-only Git** permits discovery, clone and fetch. **Read/write Git** adds
-push. Credential Proxy injects TokenService’s installation token only on
-approved requests.
+In the Namespace registry, select `nativeGit: "v1"` with the
+`github-repository` profile for each selected repository. Register the GitHub
+App Client and choose it on the Agent. Set each repository to **Read-only Git**
+or **Read/write Git**. OCC derives the revision's grants from those selections,
+the current registry and Installation ceiling, and the selected repository identities. A separately saved `repositoryNetworkPolicy`, even an empty
+list, conflicts with the selection and blocks deployment. Use an Agent draft
+without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
-Stop before redeploying. Removing repositories, downgrading access or changing
-Clients [withdraws managed Git](../../guides/credential-proxy.md#withdraw-repository-access).
-Model credentials and [renewal for peers](../../guides/repository-credentials/openshell-git-renewal.md)
-can continue.
+TokenService holds the installation token. Credential Proxy injects it only
+on admitted Git and pull request creation requests. On OpenShell, any Sandbox
+process can send them (`/**`, not Git executables or `gh`); earlier revisions
+keep their executables until redeployed. Read-only permits discovery, clone,
+and fetch; Read/write adds push.
+
+Stop a running Agent before deploying changed grants. Removing repositories,
+downgrading Read/write to Read-only, or changing the GitHub App Client
+[withdraws running Git access](../../guides/credential-proxy.md#withdraw-repository-access) without
+replacing its model credential. [Git token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
+can continue for other Agents sharing the Source.
 
 ### Public repository metadata
 

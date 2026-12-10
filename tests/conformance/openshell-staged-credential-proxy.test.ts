@@ -61,13 +61,17 @@ import {
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import {
+  hasPublicGitReads,
   PUBLIC_GIT_READ_RULE_NAME,
   publicGitReadRule,
 } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellProjectedCredentialProviderName,
+  OpenShellPublicGitReadConflict,
 } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   GrpcOpenShellGatewayClient,
   OpenShellAdmissionLimitError,
@@ -81,6 +85,7 @@ import { ANY_EXECUTABLE } from "../../packages/contracts/src/deployment-request-
 import type {
   Backend,
   DeploymentCredentialBinding,
+  DeploymentPolicy,
   DeploymentRequestMatch,
   CredentialDeploymentContext,
   SandboxNetworkGrant,
@@ -96,7 +101,10 @@ import {
   createDedicatedDeployEnrollmentFixture,
   createDedicatedDeployKubernetesFixture,
 } from "./kubernetes-dedicated-deploy-fixture.ts";
-import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-driver-installation-fixture.ts";
+import {
+  buildSandboxInstallation,
+  openShellWorkspaceHarnessConfiguration,
+} from "../integration/sandbox-driver-installation-fixture.ts";
 import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
 import {
   ActivationPendingError,
@@ -3034,6 +3042,82 @@ test("model-only readiness checks public Git access after Provider expansion", a
   Reflect.deleteProperty(effective, "extra");
   Reflect.deleteProperty(loaded, PUBLIC_GIT_READ_RULE_NAME);
   assert.equal((await status()).state, "failed");
+});
+
+// A direct Source Template may name github.com:443 (the Console accepts that host). Beside
+// the public Git read default only managed Git may share it, so deployment admission
+// refuses the binding with a reason the Agent's owner can act on.
+test("OpenShell refuses a direct Source on github.com:443 beside public Git reads with the remedies", async (t) => {
+  const installation = buildSandboxInstallation();
+  Object.assign(installation.drivers, {
+    token_service: { id: "occ", configuration: {} },
+    credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+  });
+  const runtime = await loadInstallationFile(t, installation);
+  const pair = runtime?.nativeCredentialDelivery;
+  assert.ok(runtime && pair?.kind === "openshell");
+  const supports = installationControllerOptions(runtime).supportsCredentialDeployment!;
+  assert.ok(hasPublicGitReads(pair.sandbox.admitNetworkPolicy([], 1).defaults));
+  const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
+  const modelRequest: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/codex",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  const modelBinding = {
+    bindingRef: "model",
+    sourceRef: { kind: "credential_source" as const, id: "cs_model", namespaceId },
+    consumer: { kind: "model" as const, providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  const directBinding = {
+    bindingRef: "credential_source:cs_direct_github",
+    sourceRef: { kind: "credential_source" as const, id: "cs_direct_github", namespaceId },
+    consumer: { kind: "credential_source" as const, sourceId: "cs_direct_github" },
+    projection: { environment: "ACME_GIT_TOKEN" },
+  };
+  const policy = (host: string) => {
+    const direct: DeploymentRequestMatch = {
+      binary: ANY_EXECUTABLE,
+      host,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/acme/**" },
+    };
+    const bearer = (match: DeploymentRequestMatch) => ({
+      ...match,
+      presentation: { header: "authorization" as const },
+    });
+    return {
+      networkAccessPolicy: { allowed: [modelRequest, direct] },
+      bindings: [modelBinding, directBinding],
+      injectionPolicies: [
+        { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
+        { bindingRef: directBinding.bindingRef, allowedRequests: [bearer(direct)] },
+      ],
+    } as unknown as DeploymentPolicy;
+  };
+  const admit = (host: string) => {
+    const reasons: string[] = [];
+    const supported = supports({
+      sandbox: pair.sandbox,
+      proxy: pair.proxy,
+      policy: policy(host),
+      explain: (reason) => reasons.push(reason),
+    });
+    return { supported, reasons };
+  };
+  const conflict = new OpenShellPublicGitReadConflict().message;
+  assert.match(conflict, /sandboxNetworkPolicyDefaults to \[\]/);
+  assert.deepEqual(admit("github.com"), { supported: false, reasons: [conflict] });
+  assert.deepEqual(admit("api.github.com"), { supported: true, reasons: [] });
+  const defaults = pair.sandbox.admitNetworkPolicy([], 1).defaults;
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(policy("github.com"), defaults),
+    OpenShellPublicGitReadConflict,
+  );
+  const { [PUBLIC_GIT_READ_RULE_NAME]: _publicReads, ...withoutPublicReads } = defaults;
+  assert.ok(compileOpenShellCredentialPolicy(policy("github.com"), withoutPublicReads));
 });
 
 test("staged OpenShell Proxy refuses a loaded policy outside the admitted request", async (t) => {
