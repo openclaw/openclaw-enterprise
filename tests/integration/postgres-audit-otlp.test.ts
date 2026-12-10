@@ -835,7 +835,8 @@ test(
 
     const overflow = Array.from({ length: 4098 }, () => app.event());
     await writeBulk(pool, overflow);
-    assert.equal((await pending(pool)).length, 4096);
+    const queued = new Set(await pending(pool));
+    assert.equal(queued.size, 4096);
     const count = await pool.query(
       "SELECT count(*)::int AS total FROM occ.audit_events WHERE id=ANY($1::text[])",
       [overflow.map(({ id }) => id)],
@@ -844,5 +845,16 @@ test(
     const health = await outbox.health();
     assert.equal(health.backlog, 4096);
     assert.equal(health.overloadedWrites, beforeOverflow.overloadedWrites + 1);
+
+    // Freed slots accept new events without backfilling the two skipped at capacity.
+    const batch = await outbox.claim();
+    assert.ok(batch);
+    await outbox.settle(batch, { sent: [] });
+    for (const { id } of batch.items) {
+      queued.delete(id);
+    }
+    const next = app.event();
+    await writeBulk(pool, [next]);
+    assert.deepEqual(await pending(pool), [...queued, next.id].sort());
   },
 );

@@ -389,6 +389,8 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  pluginId: "occ-plugin:microsoft-graph@1.0.1",
+  slotId: "account",
   auditEventId: linkedTurn.id,
   ref: uuid,
   projectionVersion: "6",
@@ -425,6 +427,7 @@ export const parameterExamples = {
   bindingId: binding.id,
   servicePrincipalId: principal.id,
   userId,
+  providerKey: "okta",
   methodId: "method-password",
   keyId: "key-docs-automation",
   workId: provisioning.workId,
@@ -452,6 +455,11 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditRetentionPolicy: {
+    retentionDays: 365,
+    expectedVersion: null,
+    confirmHistoryExpiry: true,
+  },
   updateInstallationAuditCapturePolicy: {
     enabled: true,
     allowNamespaceOverride: true,
@@ -604,6 +612,12 @@ export const requestExamples = {
   detachAuthMethod: { expectedVersion: 1 },
   attachGoogleIdentity: { expectedVersion: 1, subject: "123456789012345678901" },
   attachOidcIdentity: { expectedVersion: 1, subject: "provider-subject-docs-admin" },
+  attachNamedOidcIdentity: {
+    expectedVersion: 1,
+    subject: "provider-subject-docs-admin",
+    expectedIssuer: "https://idp.example.test/",
+    expectedClientId: "console",
+  },
   revokeAuthAccountSessions: { expectedVersion: 1 },
   replaceAuthRecovery: {
     expectedCurrentUserId: userId,
@@ -618,7 +632,17 @@ export const requestExamples = {
   },
   confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+  confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
+
+const idleCleanup = {
+  state: "idle",
+  lastSuccessAt: time,
+  lastFailureAt: null,
+  consecutiveFailures: 0,
+  removedRows: 0,
+};
+const available = (remainingBytes: number) => ({ state: "available", remainingBytes });
 
 // Values below are data members. The generator adds the common meta envelope.
 export const responseExamples = {
@@ -689,6 +713,7 @@ export const responseExamples = {
     writer: {
       state: "healthy",
       queuedEvents: 0,
+      oldestQueuedAgeMs: null,
       queuedBytes: 0,
       failedDeliveries: 0,
       lostEvents: 0,
@@ -696,9 +721,11 @@ export const responseExamples = {
       lostContentItems: 0,
       unconfirmedContentItems: 0,
     },
+    cleanup: { expiry: idleCleanup, purge: idleCleanup },
   },
   getInstallationAuditStorageStatus: {
     scope: "installation_database",
+    measuredAt: time,
     metadata: {
       auditEventsRelationBytes: 1048576,
       descriptorsRelationBytes: 65536,
@@ -709,11 +736,20 @@ export const responseExamples = {
         openShell: 75,
         gatewayRuntime: 90,
         descriptors: 90,
+        ordinaryEvents: 99,
         allEvents: 100,
+      },
+      writerThresholdStatus: {
+        openShell: available(804194304),
+        gatewayRuntime: available(965255987),
+        descriptors: available(965255987),
+        ordinaryEvents: available(1061890293),
+        allEvents: available(1072627712),
       },
     },
     protectedContent: {
       usedBytes: 0,
+      remainingBytes: null,
       policyCapacityBytes: null,
       capacityState: "disabled",
       capturePolicyVersion: "off",
@@ -721,6 +757,10 @@ export const responseExamples = {
   },
   getInstallationAuditRetentionPolicy: {
     metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  updateInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: 365, version: uuid, updatedBy: id("prn"), updatedAt: time },
     protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
   },
   getInstallationAuditCapturePolicy: {
@@ -1138,13 +1178,22 @@ export const responseExamples = {
   detachAuthMethod: { userId },
   attachGoogleIdentity: { userId },
   attachOidcIdentity: { userId },
+  attachNamedOidcIdentity: { userId },
   revokeAuthAccountSessions: { userId },
   enrolAuthAccount: { userId, principalId: authAccount.principalId, version: 1, created: true },
   getAuthProviders: {
     google: false,
     oidc: false,
-    password: true,
-    sessionBinding: false,
+    oidcProviders: [
+      {
+        key: "okta",
+        route: "oidc/okta",
+        label: "Company SSO",
+        authorizationUrl: "https://idp.example.test/authorize",
+      },
+    ],
+    password: false,
+    sessionBinding: true,
   },
   getAuthSession: null,
   signInEmail: { authenticated: true },
@@ -1173,8 +1222,13 @@ export const responseExamples = {
     attemptId: "example".padEnd(43, "0"),
     url: "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state",
   },
+  startNamedOidcSignIn: {
+    attemptId: "example".padEnd(43, "0"),
+    url: "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state",
+  },
   confirmGoogleSignIn: { sessionKey },
   confirmOidcSignIn: { sessionKey },
+  confirmNamedOidcSignIn: { sessionKey },
   resolveAgentNativeAdminReturn: { agentId, namespaceId },
 };
 

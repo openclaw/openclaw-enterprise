@@ -183,7 +183,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
     .filter({ has: page.locator('input[value="gmail.googleapis.com"]') });
   await gmail.getByRole("button", { name: "Remove destination" }).click();
   await googleEditor.getByText("API destinations (25)", { exact: true }).waitFor();
-  assert.equal(await googleEditor.getByLabel("OAuth scope limit").inputValue(), "unrestricted");
+  assert.equal(await googleEditor.getByLabel("Scope selection").inputValue(), "unrestricted");
   const patch = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
@@ -297,10 +297,19 @@ test("a manual OAuth template shares its callback only when the administrator se
   await create.getByLabel("Authorization URL").fill(issuer + "/authorize");
   await create.getByRole("textbox", { name: "Host", exact: true }).fill("directory.example.test");
   await toggle.check();
+  // The same entries are required in manual mode and limit the account owner's choices in MCP.
+  await create.getByLabel("Scope selection").selectOption({ label: "Use fixed scopes" });
+  await create.getByLabel("Requested scopes").fill("directory.read");
   const mode = create.getByLabel("OAuth configuration");
   await mode.selectOption("mcp_discovery");
   assert.equal(await toggle.isVisible(), false);
+  assert.equal(
+    await create.getByLabel("OAuth scope limit").locator("option:checked").textContent(),
+    "Limit to allowed scopes",
+  );
+  assert.equal(await create.getByLabel("Allowed OAuth scopes").inputValue(), "directory.read");
   await mode.selectOption("manual");
+  assert.equal(await create.getByLabel("Requested scopes").inputValue(), "directory.read");
   assert.equal(await toggle.isChecked(), true);
   await create.getByRole("button", { name: "Create template", exact: true }).click();
 
@@ -437,16 +446,16 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.deepEqual(pathRequests(requests, "POST", "/connection-templates"), []);
   // Only the administrator's explicit selection permits saving an Installation-wide client.
   await availability.selectOption({ label: "Installation-wide" });
-  const policy = editor.getByLabel("OAuth scope limit");
-  assert.equal(await policy.locator("option:checked").textContent(), "No template limit");
-  await policy.selectOption({ label: "Limit to allowed scopes" });
-  // Whitespace in a restricted allowlist can never turn into an unrestricted template.
-  const scopes = editor.getByLabel("Allowed OAuth scopes");
+  const policy = editor.getByLabel("Scope selection");
+  assert.equal(await policy.locator("option:checked").textContent(), "Choose when connecting");
+  await policy.selectOption({ label: "Use fixed scopes" });
+  // A blank fixed list must not silently let the account owner choose scopes.
+  const scopes = editor.getByLabel("Requested scopes");
   await scopes.fill("   ");
   await save.click();
   assert.equal(await scopes.evaluate((el) => el === document.activeElement), true);
   assert.deepEqual(pathRequests(requests, "POST", "/connection-templates"), []);
-  await policy.selectOption({ label: "No template limit" });
+  await policy.selectOption({ label: "Choose when connecting" });
   const created = responseTo(page, "POST", fixture.origin + "/connection-templates");
   await save.click();
   const response = await created;
@@ -506,10 +515,10 @@ test("a template needs an explicit availability when the administrator has no Na
     await editing.getByLabel("Template availability").locator("option:checked").textContent(),
     "Installation-wide",
   );
-  const savedPolicy = editing.getByLabel("OAuth scope limit");
-  assert.equal(await savedPolicy.locator("option:checked").textContent(), "No template limit");
-  await savedPolicy.selectOption({ label: "Limit to allowed scopes" });
-  await editing.getByLabel("Allowed OAuth scopes").fill("tools.read");
+  const savedPolicy = editing.getByLabel("Scope selection");
+  assert.equal(await savedPolicy.locator("option:checked").textContent(), "Choose when connecting");
+  await savedPolicy.selectOption({ label: "Use fixed scopes" });
+  await editing.getByLabel("Requested scopes").fill("tools.read");
   const updated = responseTo(
     page,
     "PATCH",
@@ -521,8 +530,8 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.deepEqual((await patch.json()).data.current.scopes, ["tools.read"]);
   await page.getByRole("button", { name: "Edit Company tools" }).click();
   const reopened = dialog(page, "Edit connection template");
-  assert.equal(await reopened.getByLabel("OAuth scope limit").inputValue(), "restricted");
-  assert.equal(await reopened.getByLabel("Allowed OAuth scopes").inputValue(), "tools.read");
+  assert.equal(await reopened.getByLabel("Scope selection").inputValue(), "restricted");
+  assert.equal(await reopened.getByLabel("Requested scopes").inputValue(), "tools.read");
 });
 
 test("editing a manual OAuth template in Console preserves saved destination HTTP methods", async (t) => {
@@ -583,10 +592,8 @@ test("editing a manual OAuth template in Console preserves saved destination HTT
   // Editing an unrelated OAuth setting that bumps the version must still preserve methods.
   await page.getByRole("button", { name: "Edit Renamed read-only API" }).click();
   const secondEditor = dialog(page, "Edit connection template");
-  await secondEditor
-    .getByLabel("OAuth scope limit")
-    .selectOption({ label: "Limit to allowed scopes" });
-  await secondEditor.getByLabel("Allowed OAuth scopes").fill("items.read");
+  await secondEditor.getByLabel("Scope selection").selectOption({ label: "Use fixed scopes" });
+  await secondEditor.getByLabel("Requested scopes").fill("items.read");
   const scopedPatch = responseTo(
     page,
     "PATCH",
@@ -764,7 +771,9 @@ test("a manual OAuth template with methods on only some destinations reads as no
 
   await row.getByRole("button", { name: "Edit Partial API" }).click();
   await dialog(page, "Edit connection template")
-    .getByText(/Direct access needs at least one method on every destination\.$/)
+    .getByText(
+      /To attach a credential without a plugin, select at least one method on every destination\.$/,
+    )
     .waitFor({ state: "attached" });
 });
 

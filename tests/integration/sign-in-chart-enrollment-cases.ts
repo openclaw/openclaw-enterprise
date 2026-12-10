@@ -34,9 +34,8 @@ export function registerEnrollmentCases() {
         }),
       );
       const environment = resolveSecrets(signInSettings(deploymentEnv(objects, "api")));
-      const { oidc } = humanLoginConfiguration(environment);
-      assert.ok(oidc);
-      assert.deepEqual(oidc.enrollment, {
+      const { oidcProviders } = humanLoginConfiguration(environment);
+      assert.deepEqual(oidcProviders?.[0]?.config.enrollment, {
         admission: { groupsClaim: "groups", anyOf: ["example:engineering"] },
         additionalScopes: ["groups"],
         createAccount: {
@@ -63,7 +62,7 @@ export function registerEnrollmentCases() {
         const configured = humanLoginConfiguration(
           resolveSecrets(signInSettings(deploymentEnv(rendered, "api"))),
         );
-        const createAccount = configured.oidc?.enrollment?.createAccount;
+        const createAccount = configured.oidcProviders?.[0]?.config.enrollment?.createAccount;
         assert.ok(createAccount, "Rendered OIDC enrollment must configure account creation.");
         assert.equal(createAccount.requireVerifiedEmail, requireVerifiedEmail);
       }

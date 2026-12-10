@@ -5,7 +5,11 @@ import type {
   NamespaceAuditCapturePolicy,
 } from "@openclaw-enterprise/contracts";
 import type { CaptureStartupSnapshot } from "../audit-capture-observer.ts";
-import type { AuditPolicyRecord } from "../ports/agent-audit.ts";
+import type {
+  AuditMetadataRetention,
+  AuditPolicyRecord,
+  AuditStorageUsage,
+} from "../ports/agent-audit.ts";
 import { withAuditClient, type PostgresPool } from "./postgres-audit-client.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
@@ -119,22 +123,64 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       ).rowCount === 1
     );
   }
-  async function metadataRetention(installationId: string) {
+  async function metadataRetention(installationId: string): Promise<AuditMetadataRetention> {
     const result = await query(
       "SELECT version,retention_days,updated_by,updated_at FROM occ.audit_metadata_retention_policy WHERE installation_id=$1",
       [installationId],
     );
     const row = result.rows[0] as Row | undefined;
     return row
-      ? { retentionDays: Number(row.retention_days), ...stamp(row) }
+      ? {
+          retentionDays: row.retention_days === null ? null : Number(row.retention_days),
+          ...stamp(row),
+        }
       : { retentionDays: null, version: null };
   }
-  async function storageUsage(installationId: string) {
+  async function lockMetadataRetention(installationId: string): Promise<void> {
+    // Serialize even the first policy write, when there is no row to lock.
+    await query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `occ-audit-metadata-retention:${installationId}`,
+    ]);
+  }
+  async function saveMetadataRetention(
+    installationId: string,
+    actorId: string,
+    retentionDays: number | null,
+  ): Promise<AuditMetadataRetention> {
+    try {
+      const result = await query(
+        `INSERT INTO occ.audit_metadata_retention_policy
+          (installation_id, version, retention_days, updated_by)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (installation_id) DO UPDATE SET version = excluded.version,
+           retention_days = excluded.retention_days, updated_by = excluded.updated_by,
+           updated_at = clock_timestamp()
+         RETURNING version, updated_by, updated_at`,
+        [installationId, randomUUID(), retentionDays, actorId],
+      );
+      return { retentionDays, ...stamp(result.rows[0] as Row) };
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "constraint" in error &&
+        (error.constraint === "audit_metadata_retention_time" ||
+          error.constraint === "audit_metadata_retention_policy_retention_days_check")
+      ) {
+        throw new RangeError(
+          "Audit metadata retention must be a positive number of days ending before year 10000.",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+  async function storageUsage(installationId: string): Promise<AuditStorageUsage> {
     const result = await query(
       `SELECT pg_total_relation_size('occ.audit_events'::regclass)::text AS events_bytes,
               pg_total_relation_size('occ.audit_content_descriptors'::regclass)::text AS descriptor_bytes,
               coalesce((SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1),0)::text AS encrypted_bytes,
-              nullif(current_setting('occ.control_plane_audit_max_bytes',true),'') AS configured_cap`,
+              nullif(current_setting('occ.control_plane_audit_max_bytes',true),'') AS configured_cap,
+              clock_timestamp() AS measured_at`,
       [installationId],
     );
     const row = result.rows[0] as Row;
@@ -154,6 +200,7 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       cap > 0 &&
       (configured == null || /^[1-9][0-9]{0,15}$/.test(String(configured)));
     return {
+      measuredAt: (row.measured_at as Date).toISOString(),
       auditEventsRelationBytes: events,
       descriptorsRelationBytes: descriptors,
       totalRelationBytes:
@@ -177,6 +224,8 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
     saveNamespace,
     holdNamespace,
     metadataRetention,
+    lockMetadataRetention,
+    saveMetadataRetention,
     storageUsage,
   };
 }

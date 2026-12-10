@@ -1925,7 +1925,10 @@ test(
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
-      [135, "preAuditOtlpOutbox"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preAuditMetadataRetention"],
+      [138, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3892,7 +3895,10 @@ test(
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
-      [135, "preAuditOtlpOutbox"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preAuditMetadataRetention"],
+      [138, "preAuditOtlpOutbox"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6803,7 +6809,10 @@ test(
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
-      [135, "preAuditOtlpOutbox"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preAuditMetadataRetention"],
+      [138, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6984,7 +6993,10 @@ test(
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
-      [135, "preAuditOtlpOutbox"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preAuditMetadataRetention"],
+      [138, "preAuditOtlpOutbox"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7724,7 +7736,10 @@ test(
       [132, "preScimDirectory"],
       [133, "preScimGroupOwnership"],
       [134, "prePullRequestCreationAnyExecutable"],
-      [135, "preAuditOtlpOutbox"],
+      [135, "preGitHubChecksAndStatusesReads"],
+      [136, "preGitHubWriteSubtrees"],
+      [137, "preAuditMetadataRetention"],
+      [138, "preAuditOtlpOutbox"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7769,7 +7784,10 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [135, "CREATE TRIGGER"],
+                [138, "CREATE TRIGGER"],
+                [137, "CREATE FUNCTION"],
+                [136, "CREATE FUNCTION"],
+                [135, "CREATE FUNCTION"],
                 [134, "CREATE FUNCTION"],
                 [133, "CREATE TRIGGER"],
                 [132, "CREATE TRIGGER"],
@@ -7851,7 +7869,10 @@ test(
         } else if (history === "preAuditOtlpOutbox") {
           // Abort the ledger trigger after creating the queue, grants and approval guards.
           failAt = "IF to_regprocedure('occ.enqueue_audit_otlp()') IS NULL THEN RETURN; END IF;";
-        } else if (history === "preGitHubActionsRepositoryReads") {
+        } else if (
+          history === "preGitHubActionsRepositoryReads" ||
+          history === "preGitHubChecksAndStatusesReads"
+        ) {
           // Fail the final authority guard replacement after the request validator changed.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
@@ -7873,7 +7894,8 @@ test(
           rollbackEvent = "ddl_command_end";
         } else if (
           history === "preStrandsBoxGitHubRepositoryReads" ||
-          history === "prePullRequestCreationAnyExecutable"
+          history === "prePullRequestCreationAnyExecutable" ||
+          history === "preGitHubWriteSubtrees"
         ) {
           // Abort after replacing the validator so rollback must restore its definition.
           rollbackEvent = "ddl_command_end";
@@ -7882,6 +7904,14 @@ test(
             WHERE cmd.classid = 'pg_proc'::regclass
               AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
               AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preAuditMetadataRetention") {
+          // Reject the last guard replacement so expiry and the policy constraint must roll back too.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.guard_control_plane_audit_append()'::regprocedure
           ) THEN RETURN; END IF;`;
         } else if (history === "preAuditMilestone4") {
           failAt =
@@ -9066,6 +9096,98 @@ test(
         .rows[0].count,
       1,
       "audit retention cannot remove business State",
+    );
+  },
+);
+
+test(
+  "Audit retention preserves populated history and restores ordinary writes after compaction",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    // The published history through 0139 has 137 receipts, before the retention guard.
+    const db = await historyDatabase(context, fixture, "audit_recovery", { prefix: 137 });
+    await seedCanonicalData(db, {
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const installation = (await db.app.query("SELECT id FROM occ.installation")).rows[0].id;
+    const policy = await db.app.query(
+      `INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by)
+       VALUES($1,$2,1,'fixture') RETURNING *`,
+      [installation, randomUUID()],
+    );
+    const append = (id, daysOld = 0) =>
+      db.app.query(
+        `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome,details)
+         SELECT $1, now() - make_interval(days => $3), 'mutation', 'fixture',
+           'ordinary.write', 'installation', $2, 'success',
+           jsonb_build_object('synthetic', (SELECT string_agg(md5(random()::text),'') FROM generate_series(1,120)))`,
+        [id, installation, daysOld],
+      );
+    const expire = async () =>
+      (await db.app.query("SELECT occ.expire_audit_metadata(100) AS count")).rows[0].count;
+    const vacuum = () =>
+      db.migrator.query("VACUUM (TRUNCATE FALSE) occ.audit_events, occ.audit_content_descriptors");
+    const measureBytes = async () =>
+      Number((await db.app.query("SELECT occ.audit_metadata_used_bytes() AS bytes")).rows[0].bytes);
+
+    // Populate with ample capacity. Leave one byte below the old hard cap, inside
+    // the new receipt reserve, without depending on the size of the next page allocation.
+    const recent = `aud_${randomUUID()}`;
+    await append(recent);
+    for (let row = 0; row < 64; row++) {
+      await append(`aud_${randomUUID()}`, 2);
+    }
+    await vacuum();
+    const cap = (await measureBytes()) + 1;
+    await db.app.query("SELECT set_config('occ.control_plane_audit_max_bytes',$1,false)", [
+      String(cap),
+    ]);
+    assert.equal(
+      (await db.app.query("SELECT occ.control_plane_audit_capacity_available() AS available"))
+        .rows[0].available,
+      true,
+    );
+
+    const before = await canonicalData(db);
+    const receipts = await historyReceipts(db.migrator);
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preAuditMetadataRetention",
+    });
+    await assertCompletedHistory(db, receipts);
+    assert.deepEqual(await canonicalData(db), before);
+    assert.deepEqual(
+      (await db.app.query("SELECT * FROM occ.audit_metadata_retention_policy")).rows,
+      policy.rows,
+    );
+
+    // Expiry and ordinary vacuum leave allocated pages charged to the writer.
+    const refill = `aud_${randomUUID()}`;
+    const capacityError = { code: "53400", constraint: "control_plane_audit_capacity" };
+    await assert.rejects(append(refill), capacityError);
+    assert.equal(await expire(), 64);
+    await vacuum();
+    await assert.rejects(append(refill), capacityError);
+    await db.migrator.query("VACUUM FULL occ.audit_events, occ.audit_content_descriptors");
+    assert.ok((await measureBytes()) < cap);
+    await append(refill);
+
+    // Under the threshold, PostgreSQL can reuse space across further cleanup cycles.
+    for (let cycle = 0; cycle < 2; cycle++) {
+      for (let row = 0; row < 3; row++) {
+        await append(`aud_${randomUUID()}`, 2);
+      }
+      assert.equal(await expire(), 3);
+      await vacuum();
+      assert.ok((await measureBytes()) < cap);
+    }
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.audit_events WHERE id IN ($1,$2)", [recent, refill]))
+        .rowCount,
+      2,
     );
   },
 );

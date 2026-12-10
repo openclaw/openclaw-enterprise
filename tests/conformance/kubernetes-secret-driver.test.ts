@@ -184,6 +184,31 @@ test("kubernetes-secret-driver delete reports inaccessible backends instead of i
       error instanceof SecretBackendUnavailableError && /not authorized/.test(error.message),
   );
   assert.equal(client.reads - reads, 1);
+
+  // An API delete must erase material before a finalizer can hold the object. Retrying
+  // an already erased object must not issue a second replacement.
+  const held = await storedSecret();
+  const stored = held.client.secrets.get(held.address);
+  assert.ok(stored);
+  stored.metadata.finalizers = ["example.test/hold"];
+  await assert.rejects(held.driver.delete(held.secret), SecretBackendUnavailableError);
+  const erased = held.client.secrets.get(held.address)?.data.value;
+  assert.ok(erased);
+  assert.equal(Buffer.from(erased, "base64").toString("utf8"), JSON.stringify({ removed: true }));
+  assert.equal(held.client.calls.replaceNamespacedSecret, 1);
+  await assert.rejects(held.driver.delete(held.secret), SecretBackendUnavailableError);
+  assert.equal(held.client.calls.replaceNamespacedSecret, 1);
+
+  // Worker cleanup has only get/delete in production. It must not require update.
+  const cleanup = await storedSecret();
+  const worker = new KubernetesSecretDriver(
+    { authentication: { mode: "inCluster" } },
+    { id: cleanup.driver.id, role: "worker" },
+  );
+  assert.equal(Reflect.set(worker, "client", Promise.resolve(cleanup.client)), true);
+  await worker.delete(cleanup.secret);
+  assert.equal(cleanup.client.calls.replaceNamespacedSecret, 0);
+  assert.equal(cleanup.client.secrets.has(cleanup.address), false);
 });
 
 test("kubernetes-secret-driver retries 429, 5xx and dropped reads on the pause schedule", async () => {

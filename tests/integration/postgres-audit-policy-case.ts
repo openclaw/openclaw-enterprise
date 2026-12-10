@@ -38,6 +38,17 @@ export async function checkAuditCapturePolicy(
   assert.equal(initialStorage.json().data.protectedContent.policyCapacityBytes, null);
   const namespace = `/namespaces/${namespaceId}/audit-capture-policy`;
   assert.equal((await app.inject({ method: "GET", url: installation })).statusCode, 401);
+  assert.deepEqual(initialStorage.json().data.metadata.writerThresholdPercent, {
+    openShell: 75,
+    gatewayRuntime: 90,
+    descriptors: 90,
+    ordinaryEvents: 99,
+    allEvents: 100,
+  });
+  assert.equal(
+    initialStorage.json().data.metadata.writerThresholdStatus.openShell.state,
+    "available",
+  );
   const initial = await inject("GET", installation);
   assert.equal(initial.statusCode, 200, initial.body);
   assert.deepEqual(initial.json().data, {
@@ -103,22 +114,6 @@ export async function checkAuditCapturePolicy(
 
   const holder = new pg.Client({ connectionString: migrationUrl });
   await holder.connect();
-  const retentionVersion = randomUUID();
-  await holder.query(
-    "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,30,$3)",
-    [controller.installation.id, retentionVersion, principal.id],
-  );
-  try {
-    const configuredRetention = await inject("GET", retentionPath);
-    assert.equal(configuredRetention.statusCode, 200, configuredRetention.body);
-    assert.equal(configuredRetention.json().data.metadata.retentionDays, 30);
-    assert.equal(configuredRetention.json().data.metadata.version, retentionVersion);
-    assert.equal(configuredRetention.json().data.metadata.updatedBy, principal.id);
-  } finally {
-    await holder.query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
-      controller.installation.id,
-    ]);
-  }
   const restriction = `rst_${randomUUID()}`;
   let requestId: string;
   try {
@@ -139,6 +134,7 @@ export async function checkAuditCapturePolicy(
     const blockedHealth = await inject("GET", healthPath);
     assert.equal(blockedHealth.statusCode, 200, blockedHealth.body);
     assert.ok(blockedHealth.json().data.writer.queuedEvents >= 1);
+    assert.ok(Number.isInteger(blockedHealth.json().data.writer.oldestQueuedAgeMs));
     const blockedStorage = await inject("GET", storagePath);
     assert.equal(blockedStorage.statusCode, 200, blockedStorage.body);
     const measured = (
@@ -172,6 +168,11 @@ export async function checkAuditCapturePolicy(
       );
       assert.equal((await inject("GET", healthPath)).statusCode, 403);
       assert.equal((await inject("GET", retentionPath)).statusCode, 403);
+      assert.equal(
+        (await inject("PUT", retentionPath, { retentionDays: 1, expectedVersion: null }))
+          .statusCode,
+        403,
+      );
       assert.equal((await inject("GET", storagePath)).statusCode, 403);
     } finally {
       try {
@@ -384,4 +385,150 @@ export async function checkAuditCapturePolicy(
   } finally {
     state.captureObserver.stop();
   }
+}
+
+export async function checkAuditMetadataRetention(
+  fixture: Fixture,
+  target: Awaited<ReturnType<Fixture["deployAgent"]>>,
+  migrationUrl: string,
+) {
+  const { app, inject, pool, principal } = fixture;
+  const namespaceId = target.namespace.id;
+  const healthPath = "/installation/audit-delivery-health";
+  const retentionPath = "/installation/audit-retention-policy";
+  const holder = new pg.Client({ connectionString: migrationUrl });
+  let initial = (await inject("GET", retentionPath)).json().data;
+  if (initial.metadata.retentionDays !== null) {
+    const reset = await inject("PUT", retentionPath, {
+      expectedVersion: initial.metadata.version,
+      retentionDays: null,
+    });
+    assert.equal(reset.statusCode, 200, reset.body);
+    initial = reset.json().data;
+  }
+  const updateRetention = {
+    retentionDays: 30,
+    expectedVersion: initial.metadata.version,
+    confirmHistoryExpiry: true,
+  };
+  assert.equal(
+    (await app.inject({ method: "PUT", url: retentionPath, payload: updateRetention })).statusCode,
+    401,
+  );
+  assert.equal(
+    (await inject("PUT", retentionPath, { ...updateRetention, confirmHistoryExpiry: false }))
+      .statusCode,
+    409,
+  );
+  assert.equal(
+    (await inject("PUT", retentionPath, { ...updateRetention, retentionDays: 3652424 })).statusCode,
+    400,
+  );
+
+  // Two administrators editing the same initial view cannot both commit.
+  const competing = await Promise.all([
+    inject("PUT", retentionPath, updateRetention),
+    inject("PUT", retentionPath, { ...updateRetention, retentionDays: 60 }),
+  ]);
+  assert.deepEqual(competing.map((response) => response.statusCode).sort(), [200, 409]);
+  const response = competing.find((candidate) => candidate.statusCode === 200)!;
+  const { data: configuredRetention, meta } = response.json();
+  const retentionVersion = configuredRetention.metadata.version;
+  assert.equal(configuredRetention.metadata.updatedBy, principal.id);
+  assert.deepEqual(configuredRetention.protectedContent, initial.protectedContent);
+  const receipt = await pool.query(
+    `SELECT actor_id, details FROM occ.audit_events
+       WHERE action='audit.retention_policy.updated' AND details->'__occAuditMetadata'->>'requestId'=$1`,
+    [meta.requestId],
+  );
+  assert.equal(receipt.rowCount, 1, "policy and receipt are visible together");
+  assert.equal(receipt.rows[0].actor_id, principal.id);
+  assert.equal(receipt.rows[0].details.metadataRetentionVersion, retentionVersion);
+  assert.equal(receipt.rows[0].details.previousMetadataRetentionDays, null);
+  assert.equal(
+    receipt.rows[0].details.metadataRetentionDays,
+    configuredRetention.metadata.retentionDays,
+  );
+  const shorter = { retentionDays: 1, expectedVersion: retentionVersion };
+  assert.equal((await inject("PUT", retentionPath, shorter)).statusCode, 409);
+  const confirmed = { ...shorter, confirmHistoryExpiry: true };
+  const noChange = await inject("PUT", retentionPath, {
+    retentionDays: configuredRetention.metadata.retentionDays,
+    expectedVersion: retentionVersion,
+  });
+  assert.deepEqual(noChange.json().data, configuredRetention);
+
+  // Synthetic historical Agent events cover both sides of the new cutoff.
+  const expiredEvent = `aud_${randomUUID()}`;
+  const keptEvent = `aud_${randomUUID()}`;
+  await pool.query(
+    `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome)
+     VALUES($1,now()-interval '3 days','mutation',$5,'openclaw.agents.update',$3,'agent',$4,'success'),
+           ($2,now(),'mutation',$5,'openclaw.agents.update',$3,'agent',$4,'success')`,
+    [expiredEvent, keptEvent, namespaceId, target.agent.id, principal.id],
+  );
+
+  let shortenedVersion: string;
+  await holder.connect();
+  try {
+    await holder.query("BEGIN");
+    // A policy that can delete evidence requires its receipt even when normal audit observations are delayed.
+    await holder.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+    const unavailable = await inject("PUT", retentionPath, confirmed);
+    assert.equal(unavailable.statusCode, 503, unavailable.body);
+    assert.deepEqual((await inject("GET", retentionPath)).json().data, configuredRetention);
+    assert.equal(
+      (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [expiredEvent])).rowCount,
+      1,
+    );
+    await holder.query("ROLLBACK");
+
+    // A locked event is still due. Skipping it must not refresh the last successful expiry.
+    await holder.query("BEGIN");
+    await holder.query("SELECT id FROM occ.audit_events WHERE id=$1 FOR UPDATE", [expiredEvent]);
+    const before = (await inject("GET", healthPath)).json().data.cleanup.expiry;
+    const shortened = await inject("PUT", retentionPath, confirmed);
+    assert.equal(shortened.statusCode, 200, shortened.body);
+    shortenedVersion = shortened.json().data.metadata.version;
+    await waitUntil(
+      "expiry to report the locked event",
+      () => fixture.state.auditCleanupHealth().expiry.state === "waiting",
+    );
+    const waiting = (await inject("GET", healthPath)).json().data.cleanup.expiry;
+    assert.equal(waiting.state, "waiting");
+    assert.equal(waiting.removedRows, 0);
+    assert.equal(waiting.lastSuccessAt, before.lastSuccessAt);
+  } finally {
+    try {
+      await holder.query("ROLLBACK");
+    } finally {
+      await holder.end();
+    }
+  }
+
+  fixture.state.wakeAuditLifecycle();
+  await waitUntil(
+    "bounded lifecycle expires the historical event after the policy commits",
+    async () =>
+      fixture.state.auditCleanupHealth().expiry.state === "progressing" &&
+      (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [expiredEvent])).rowCount ===
+        0,
+  );
+  assert.equal(
+    (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [keptEvent])).rowCount,
+    1,
+  );
+  const cleanup = (await inject("GET", healthPath)).json().data.cleanup;
+  assert.equal(cleanup.expiry.removedRows, 1);
+  assert.ok(cleanup.expiry.lastSuccessAt);
+  assert.equal(cleanup.expiry.consecutiveFailures, 0);
+
+  const indefinite = await inject("PUT", retentionPath, {
+    retentionDays: null,
+    expectedVersion: shortenedVersion,
+  });
+  assert.equal(indefinite.statusCode, 200, indefinite.body);
+  assert.equal(indefinite.json().data.metadata.retentionDays, null);
+  assert.ok(indefinite.json().data.metadata.version);
+  assert.equal((await inject("PUT", retentionPath, updateRetention)).statusCode, 409);
 }

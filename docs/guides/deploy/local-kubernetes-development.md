@@ -84,9 +84,8 @@ fails startup and rolls back the owned cluster. Ubuntu 24.04: see
 [troubleshooting](../operate/troubleshooting.md#local-codex-sandbox-check-fails).
 Recreate the installation after runtime, kernel, or image changes.
 
-To enable GitHub repository credentials during a fresh start, prepare the
-[approved local repository inputs](local-repository-credentials.md#prepare-the-approved-inputs)
-before running the launcher.
+Without OpenShell, [prepare GitHub credentials](local-repository-credentials.md#prepare-the-approved-inputs)
+before startup.
 
 ### Select another profile
 
@@ -116,7 +115,7 @@ with `keycloak-alice-password`. Keep the administrator password for recovery.
 repair the reported access problem and retry with the same profile and directory.
 Remove host entries and imported CAs separately. The
 [Keycloak lifecycle](../../flows/docker-compose-development/keycloak.md) covers
-Helm, recovery, installation-only drift checks and certificate copying.
+Helm, recovery, installation-only drift checks and local TLS generation.
 
 ### Run OCC in Compose with Kubernetes compute
 
@@ -144,6 +143,10 @@ If the K3s channel lookup fails or times out, follow
 
 ### Start the OpenShell fail-closed profile
 
+[Public GitHub reads](local-sandbox-network-policy.md#turn-off-public-git-reads)
+are on by default. [Managed access](../repository-credentials.md#register-the-app)
+requires [Kubernetes-only setup](local-setup.md). Compose lacks Gateway authentication.
+
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ
 export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
@@ -151,7 +154,7 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
 ```
 
 The CLI creates one k3d cluster with pinned OpenShell `v0.1.11`, Agent Sandbox,
-cert-manager, and Envoy Gateway assets. PostgreSQL, the central OpenShell Gateway,
+and Envoy Gateway assets, minting local gateway TLS in Go. PostgreSQL, the central OpenShell Gateway,
 and OCE run in `oce-system`; Agent Sandbox runs in `agent-sandbox-system`.
 Tenant Workspaces, Sandboxes, and Agent Pods use OCC-owned `oce-*` Namespaces.
 Startup exposes loopback, waits for Namespace/Workspace readiness,
@@ -293,32 +296,33 @@ the retired Gateway or Refresh Driver selections. Select TokenService and native
 Credential Proxy delivery, then [register and bind a Source](deploy-first-agent.md#1-select-or-register-the-model-credential).
 See [credential implementation status](../../reference/credential-sources.md#implementation-status).
 
-The Kubernetes-only OpenShell Gateway requires TLS, mTLS and authentication.
+The bundled OpenShell Gateway uses mutual TLS. An [external Gateway](external-openshell-gateway.md) uses OIDC client credentials over TLS.
 Static-inference enforcement is separate and off by default; it is not required
 for model access or protected Git. The Compose-backed profile still permits
 unauthenticated Gateway users inside its disposable, loopback-owned cluster.
 Do not carry that setting into a shared cluster or container network.
 
-Because this cluster is disposable and single-profile, the helper binds the chart's tenant worker, configuration, and Secret ClusterRoles
-to the OCE service accounts cluster-wide. This is not a production RBAC pattern:
-production and shared clusters must use the tenant-local RoleBindings in the
-production deployment guide.
+This disposable single-profile cluster binds the chart's tenant worker, configuration, and Secret ClusterRoles
+to OCE service accounts cluster-wide. Production and shared clusters must instead use
+tenant-local RoleBindings from the production deployment guide.
 
 To verify a fresh Kubernetes-only installation without OpenShell, use the
 [real local installation test](../../testing/kubernetes.md#local-kubernetes-installation).
 
-To pause a reusable Kubernetes-only stack, verify ownership and the cluster name
-on the recorded engine endpoint. Use `k3d cluster stop <name>` and later
-`k3d cluster start <name>` on that endpoint to
-[preserve storage across restarts](#preserve-storage-across-restarts). `dev-down`
-deletes the cluster, local storage and private state.
+To pause a reusable Kubernetes-only stack, verify ownership and cluster name on
+the recorded engine endpoint, then run `k3d cluster stop <name>` and later
+`k3d cluster start <name>` to
+[preserve storage across restarts](#preserve-storage-across-restarts). Local
+Go-minted private Gateway (and optional Keycloak) CA and leaf certificates expire
+after 3 months with no automatic renewal; recreate the stack with `occ dev down`
+and `occ dev up`, which destroys the cluster, local storage, and private state
+and writes a new CA to re-trust.
 
-Use a separate disposable cluster with authorized OpenAI model access, sandboxed
-Chromium and certutil. Follow [OpenShell test setup and cleanup](../../testing/openshell.md#test-setup-and-cleanup)
-from the trusted repository root. The helper-owned Kubernetes-only test inherits
-your environment and selects fresh state, a unique cluster name and free ports.
-Keep the separate-stack requirements above. Do not assume pausing releases the
-bridge subnet or stops Compose.
+For [OpenShell tests](../../testing/openshell.md#test-setup-and-cleanup), use a
+separate disposable cluster from the trusted repository root with authorized
+OpenAI access, sandboxed Chromium, and certutil. The Kubernetes-only test
+inherits your environment with fresh state, cluster name, and free ports. Keep
+separate-stack isolation; pausing neither releases the bridge subnet nor stops Compose.
 
 The selected real test must pass without a skip. It verifies the Helm-installed
 OCE control plane and PostgreSQL Pods, bootstrap and new Namespace Workspace
@@ -345,10 +349,9 @@ Do not change a PVC's access mode in place.
 
 ### Preserve storage across restarts
 
-The node's `/var/lib/rancher/k3s` volume holds workspace files and K3s state.
-Restarts keep it; deleting the cluster, volume, or profile destroys it.
-Local-path storage is node-bound; cross-node workloads need a portable
-StorageClass.
+`/var/lib/rancher/k3s` holds workspace files and K3s state across restarts;
+deleting the cluster, volume, or profile destroys it. `local-path` is
+node-bound; cross-node workloads need a portable StorageClass.
 
 PostgreSQL is a StatefulSet, and a launcher NetworkPolicy allows egress by its
 Pod label and the k3d subnet, so the profile survives `k3d cluster stop`/`start`.
@@ -371,12 +374,11 @@ Compose services can change their IPs and invalidate the gateway allowlist.
 On native Linux Podman, use the same `sudo env` settings for both commands as in
 [Kubernetes-only setup](#start-the-profile) or [Compose with OpenShell](#start-the-openshell-fail-closed-profile).
 
-Teardown deletes the Installation and database. If
-repository access was enabled, check the
-[credential cleanup limitation](local-repository-credentials.md) before removing
-the cluster. For a persistent Helm-installed k3d environment, complete the
-[upgrade migration checklist](upgrade-checklist.md), then the
-[local k3d image upgrade procedure](local-k3d-image-upgrade.md).
+Teardown deletes the Installation and database; with repository access enabled,
+review [credential cleanup limits](local-repository-credentials.md) first.
+For persistent Helm-installed k3d stacks, follow the
+[upgrade checklist](upgrade-checklist.md) and
+[local k3d image upgrade](local-k3d-image-upgrade.md).
 
 ## Resolve node DNS failures
 
@@ -395,10 +397,9 @@ covers its node effect and the `k3d` value.
 
 ## Stop and clean up
 
-If repository access was enabled, first follow the
-[credential cleanup guidance](local-repository-credentials.md); the launcher
-does not verify credential disposal before removing the cluster.
-Use the startup account, checkout and state directory.
+With repository access enabled, follow [credential cleanup](local-repository-credentials.md)
+first; the launcher does not verify disposal before cluster removal.
+Use the startup account, checkout, and state directory.
 For native Linux Podman:
 
 ```bash
@@ -408,9 +409,8 @@ sudo env PATH=/usr/local/bin:/usr/bin:/bin OCC_DEVELOPMENT_CONTAINER_ENGINE=podm
 
 For Docker or a rootful Podman machine, run the printed cleanup command.
 
-Cleanup uses the recorded engine endpoint and cluster name. If deletion fails, it
-keeps the state directory so a retry never discovers or deletes an unrelated
-cluster.
+Cleanup uses the recorded endpoint and cluster name, retaining state on failure
+so retries never delete an unrelated cluster.
 
 ## Limits
 

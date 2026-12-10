@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
@@ -11,10 +11,17 @@ type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string) {
   const client = new pg.Client({ connectionString: migrationUrl });
   const blocker = new pg.Client({ connectionString: migrationUrl });
-  const installation = fixture.controller.installation.id;
   const first = `agt_${randomUUID()}`;
   const second = `agt_${randomUUID()}`;
   const expired = `aud_${randomUUID()}`;
+  const retentionPath = "/installation/audit-retention-policy";
+  const healthPath = "/installation/audit-delivery-health";
+  const waitForPurge = (state: string) =>
+    waitFor(`purge to report ${state}`, () => {
+      const { purge } = fixture.state.auditCleanupHealth();
+      return purge.state === state ? purge : undefined;
+    });
+  let restorePolicy: { expectedVersion: string; retentionDays: number | null } | undefined;
   fixture.state.stopAuditLifecycle();
   await client.connect();
   await blocker.connect();
@@ -40,16 +47,29 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
       "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now()-interval '3 days','mutation','fixture','reconcile',$2,'namespace',$2,'success')",
       [expired, namespace],
     );
-    await client.query(
-      "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')",
-      [installation, randomUUID()],
-    );
+    const policy = await fixture.inject("GET", retentionPath);
+    assert.equal(policy.statusCode, 200, policy.body);
+    const shortened = await fixture.inject("PUT", retentionPath, {
+      expectedVersion: policy.json().data.metadata.version,
+      retentionDays: 1,
+      confirmHistoryExpiry: true,
+    });
+    assert.equal(shortened.statusCode, 200, shortened.body);
+    restorePolicy = {
+      expectedVersion: shortened.json().data.metadata.version,
+      retentionDays: policy.json().data.metadata.retentionDays,
+    };
     await blocker.query("BEGIN");
     await blocker.query(
       "SELECT pg_advisory_xact_lock(hashtextextended('occ-agent-audit-purge:'||$1,0))",
       [first],
     );
+    const previous = fixture.state.auditCleanupHealth().purge;
     fixture.state.startAuditLifecycle();
+    const blocked = await waitForPurge("waiting");
+    assert.equal(blocked.lastSuccessAt, previous.lastSuccessAt);
+    assert.equal(blocked.removedRows, 0);
+    const secondProgress = await waitForPurge("progressing");
     await waitUntil(
       "the later purge and metadata expiry while the first purge is blocked",
       async () => {
@@ -69,7 +89,38 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
       ).rows[0].completed_at,
       null,
     );
-    await blocker.query("COMMIT");
+    // The second job completed, but the first is still waiting through its retry delay.
+    await waitForPurge("waiting");
+    const waiting = (await fixture.inject("GET", healthPath)).json().data.cleanup.purge;
+    assert.equal(waiting.state, "waiting");
+    assert.equal(waiting.lastSuccessAt, secondProgress.lastSuccessAt);
+    assert.equal(waiting.removedRows, 0);
+
+    // Make PostgreSQL reject the first deletion after the lock clears. A rolled-back
+    // batch must not claim progress, even on the deferred polls before the next retry.
+    await client.query(
+      "CREATE TABLE occ.test_hold_audit_event (id text REFERENCES occ.audit_events(id))",
+    );
+    try {
+      await client.query(
+        "INSERT INTO occ.test_hold_audit_event SELECT id FROM occ.audit_events WHERE resource_id=$1",
+        [first],
+      );
+      await blocker.query("COMMIT");
+      const failed = await waitForPurge("failed");
+      assert.equal(failed.lastSuccessAt, waiting.lastSuccessAt);
+      assert.equal(failed.removedRows, null);
+      assert.ok(failed.lastFailureAt);
+      assert.equal(failed.consecutiveFailures, 1);
+      const deferred = await waitForPurge("waiting");
+      assert.deepEqual(deferred, { ...failed, state: "waiting", removedRows: 0 });
+    } finally {
+      await client.query("DROP TABLE occ.test_hold_audit_event");
+    }
+    const resumed = await waitForPurge("progressing");
+    assert.equal(resumed.removedRows, 1);
+    assert.equal(resumed.consecutiveFailures, 0);
+    assert.notEqual(resumed.lastSuccessAt, waiting.lastSuccessAt);
     await waitUntil(
       "the deferred purge after its lock is released",
       async () =>
@@ -80,14 +131,19 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
           )
         ).rows[0].done,
     );
+    await waitForPurge("idle");
+    const idle = (await fixture.inject("GET", healthPath)).json().data.cleanup.purge;
+    assert.equal(idle.state, "idle");
+    assert.equal(idle.removedRows, 0);
+    assert.ok(idle.lastFailureAt);
+    assert.equal(idle.consecutiveFailures, 0);
   } finally {
     await blocker.query("ROLLBACK").catch(() => {});
-    await client
-      .query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
-        installation,
-      ])
-      .catch(() => {});
     await blocker.end();
     await client.end();
+    if (restorePolicy) {
+      const restored = await fixture.inject("PUT", retentionPath, restorePolicy);
+      assert.equal(restored.statusCode, 200, restored.body);
+    }
   }
 }

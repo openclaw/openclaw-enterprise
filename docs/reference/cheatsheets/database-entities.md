@@ -532,7 +532,8 @@ Records the Namespace capture override and who changed it.
 
 ### `audit_metadata_retention_policy`
 
-Sets the Installation retention period for event metadata.
+Stores the Installation metadata retention period and version. A null period
+means indefinite retention.
 
 - `installation_id`
 - `version`

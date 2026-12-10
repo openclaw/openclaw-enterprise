@@ -8,6 +8,8 @@ import {
 import { PersistedStateInvalidError } from "../errors.ts";
 import type {
   AgentAuditDeletionJob,
+  AuditCleanupBatchHealth,
+  AuditCleanupHealth,
   AgentAuditSelection,
   DeletedAgentAuditRecord,
   DeletedAgentPosition,
@@ -32,11 +34,26 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 export type AuditQuery = PostgresQueryClient["query"];
 
+interface BatchResult {
+  removedRows: number | null;
+  waiting?: boolean;
+  moreWork?: boolean;
+}
+
+const initialBatchHealth: AuditCleanupBatchHealth = {
+  state: "unknown",
+  lastSuccessAt: null,
+  lastFailureAt: null,
+  consecutiveFailures: 0,
+  removedRows: null,
+};
+
 export class PostgresAuditLifecycle {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private active: AbortController | undefined;
   private wakePending = false;
   private users = 0;
+  private readonly batches = { expiry: initialBatchHealth, purge: initialBatchHealth };
   private readonly auditPool: PostgresPool;
   private readonly auditDelivery: BackgroundAuditDelivery;
 
@@ -72,6 +89,37 @@ export class PostgresAuditLifecycle {
     this.timer.unref?.();
   }
 
+  health(): AuditCleanupHealth {
+    return { ...this.batches };
+  }
+
+  private recordBatch(kind: keyof AuditCleanupHealth, result?: BatchResult): void {
+    const previous = this.batches[kind];
+    const now = new Date().toISOString();
+    if (result?.removedRows == null) {
+      this.batches[kind] = {
+        ...previous,
+        state: "failed",
+        removedRows: null,
+        lastFailureAt: now,
+        consecutiveFailures: previous.consecutiveFailures + 1,
+      };
+      this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+      return;
+    }
+    if (result.waiting) {
+      this.batches[kind] = { ...previous, state: "waiting", removedRows: 0 };
+      return;
+    }
+    this.batches[kind] = {
+      ...previous,
+      state: result.removedRows > 0 ? "progressing" : "idle",
+      removedRows: result.removedRows,
+      lastSuccessAt: now,
+      consecutiveFailures: 0,
+    };
+  }
+
   private async runBatch(): Promise<void> {
     if (!this.users || this.active) {
       return;
@@ -81,13 +129,18 @@ export class PostgresAuditLifecycle {
     this.active = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
     let more = false;
+    const unfinished = new Set<keyof AuditCleanupHealth>(["expiry", "purge"]);
     try {
       await withAuditClient(
         this.auditPool,
         signal,
         async (lease) => {
           const { client } = lease;
-          const transaction = async (run: () => Promise<void>) => {
+          const transaction = async (
+            kind: keyof AuditCleanupHealth,
+            run: () => Promise<BatchResult>,
+          ) => {
+            let committed: BatchResult | undefined;
             try {
               await client.query("BEGIN");
               await capLocalTimeoutsMs(
@@ -97,8 +150,9 @@ export class PostgresAuditLifecycle {
                   ["lock_timeout", 100],
                 ],
               );
-              await run();
+              const result = await run();
               await client.query("COMMIT");
+              committed = result;
             } catch (error) {
               if (!lease.isReleased() && !lease.isBroken()) {
                 try {
@@ -107,41 +161,60 @@ export class PostgresAuditLifecycle {
                   lease.markBroken();
                 }
               }
-              if (!controller.signal.aborted) {
-                this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
-              }
               if (lease.isBroken() || signal.aborted) {
                 throw error;
               }
             }
+            if (!controller.signal.aborted) {
+              this.recordBatch(kind, committed);
+              unfinished.delete(kind);
+            }
+            more ||= committed?.moreWork === true;
           };
           // Expiry must commit independently of a blocked purge, and vice versa.
-          await transaction(async () => {
+          await transaction("expiry", async () => {
             const expired = await client.query(
               "SELECT occ.expire_audit_content(100) AS content, occ.expire_audit_metadata(100) AS metadata",
             );
-            const row = expired.rows[0] as { content?: unknown; metadata?: unknown } | undefined;
-            more ||= Number(row?.content ?? 0) >= 100 || Number(row?.metadata ?? 0) >= 100;
+            const row = expired.rows[0] as { content: number; metadata: number };
+            const removedRows = row.content + row.metadata;
+            if (removedRows > 0) {
+              return { removedRows, moreWork: row.content >= 100 || row.metadata >= 100 };
+            }
+            // SKIP LOCKED and unexpired protected content can both defer old rows.
+            const due = await client.query(
+              `SELECT EXISTS (
+                 SELECT 1 FROM occ.audit_content_descriptors
+                 WHERE expires_at <= statement_timestamp() AND ref IS NOT NULL AND removed_at IS NULL
+               ) OR EXISTS (
+                 SELECT 1 FROM occ.audit_metadata_retention_policy
+                 WHERE (SELECT min(occurred_at) FROM occ.audit_events) <
+                   statement_timestamp() - make_interval(days => retention_days)
+               ) AS waiting`,
+            );
+            return { removedRows, waiting: (due.rows[0] as { waiting: boolean }).waiting };
           });
-          let purgeFailed = false;
-          await transaction(async () => {
+          await transaction("purge", async () => {
             const result = await client.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
-            purgeFailed =
-              Number((result.rows[0] as { removed?: unknown } | undefined)?.removed) === -2;
+            const removed = (result.rows[0] as { removed: number }).removed;
             const pending = await client.query(
               "SELECT EXISTS (SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE completed_at IS NULL AND blocked_reason IS NULL) AS pending",
             );
-            more ||= (pending.rows[0] as { pending?: boolean } | undefined)?.pending === true;
+            const moreWork = (pending.rows[0] as { pending: boolean }).pending;
+            return {
+              removedRows: removed === -2 ? null : Math.max(0, removed),
+              waiting: removed === -1 || (removed === 0 && moreWork),
+              moreWork,
+            };
           });
-          if (purgeFailed) {
-            this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
-          }
         },
         { abortedMessage: "Audit lifecycle stopped" },
       );
     } catch {
       if (!controller.signal.aborted) {
-        this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+        for (const kind of unfinished) {
+          this.recordBatch(kind);
+        }
       }
     } finally {
       this.active = undefined;

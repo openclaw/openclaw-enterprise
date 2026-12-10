@@ -540,12 +540,19 @@ export async function createQaInstallation(
       const networks = JSON.parse(
         await f.run(engine, ["inspect", "--format", "{{json .NetworkSettings.Networks}}", id]),
       );
-      const address = networks[`${cluster}_development`]?.IPAddress;
-      assert.ok(address, `${service} must use the owned development network`);
-      compose.services[service].networks.development = {
+      const network = networks[`${cluster}_development`];
+      assert.ok(network?.IPAddress, `${service} must use the owned development network`);
+      const endpoint = {
         ...compose.services[service].networks.development,
-        ipv4_address: address,
+        ipv4_address: network.IPAddress,
       };
+      if (engine === "podman" && service === "controller") {
+        // The browser proxy survives controller replacement and can keep the old
+        // IP-to-MAC mapping past the login deadline. Reuse this controller’s pair.
+        assert.match(network.MacAddress, /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i);
+        endpoint.mac_address = network.MacAddress;
+      }
+      compose.services[service].networks.development = endpoint;
     }
     // podman-compose cannot merge a null network entry with an override map.
     // Use a complete private snapshot, preserving the launcher's recorded file.
@@ -716,7 +723,7 @@ export async function prepareQaPluginCatalogs(f) {
   );
   assert.deepEqual(catalogs, { openclaw: "occ-plugin", codex: "codex-plugin" });
   for (const [harnessId, q, expectedId] of [
-    ["openclaw", "Google Workspace", "occ-plugin:google@1.1.0"],
+    ["openclaw", "Google Workspace", "occ-plugin:google@1.1.2"],
     ["codex", "Linear", "codex-plugin:linear@openai-curated-remote"],
   ]) {
     const { plugins } = await f.api("POST", `/namespaces/${f.namespace.id}/agents/plugins`, {

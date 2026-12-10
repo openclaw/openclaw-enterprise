@@ -221,6 +221,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     });
     drivers = await loadInstallationConfiguration({
       mode,
+      processRole: "worker",
       environment,
       startupConfiguration,
       gatewayRuntimeAudit: {

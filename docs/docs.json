@@ -340,6 +340,10 @@
                         "label": "Overview"
                       },
                       {
+                        "page": "guides/topics/audit-storage",
+                        "label": "Manage Audit Storage"
+                      },
+                      {
                         "page": "guides/topics/audit-export",
                         "label": "Audit Export"
                       },
@@ -541,6 +545,14 @@
                       {
                         "page": "reference/drivers/kubernetes-secret",
                         "label": "Kubernetes"
+                      },
+                      {
+                        "page": "reference/drivers/vault-private-store",
+                        "label": "Vault KV v2"
+                      },
+                      {
+                        "page": "guides/vault-private-store",
+                        "label": "Configure Vault"
                       }
                     ]
                   },
@@ -601,6 +613,10 @@
                       {
                         "page": "reference/repository-credentials/access-levels",
                         "label": "Access Levels"
+                      },
+                      {
+                        "page": "reference/repository-credentials/public-git-reads",
+                        "label": "Public Git Reads"
                       },
                       {
                         "page": "reference/repository-credentials/prepared-native-git",
@@ -703,6 +719,10 @@
                   {
                     "page": "guides/deploy/private-registry-images",
                     "label": "Private Images"
+                  },
+                  {
+                    "page": "guides/deploy/image-bases",
+                    "label": "Image Bases"
                   },
                   {
                     "page": "guides/deploy/eks-private-access",
@@ -1428,7 +1448,8 @@
               "flows/credential-source-egress",
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
-              "flows/agent-sandbox-policy"
+              "flows/agent-sandbox-policy",
+              "testing/vault"
             ]
           }
         ]

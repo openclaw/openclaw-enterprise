@@ -5,11 +5,13 @@ import type {
   NamespaceAuditCapturePolicy,
   OccApiRoute,
   ResourceRef,
+  UpdateAuditMetadataRetention,
 } from "@openclaw-enterprise/contracts";
-import type {
-  DeployAgentAuthorization,
-  OpenClawController,
-  PlatformUnitOfWork,
+import {
+  AuditAppendUnavailableError,
+  type DeployAgentAuthorization,
+  type OpenClawController,
+  type PlatformUnitOfWork,
 } from "@openclaw-enterprise/occ";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
@@ -32,6 +34,7 @@ import type { RequestContext, RequestOperation } from "./types.ts";
 const AUDIT_POLICY_OPERATIONS = new Set<string>([
   "getInstallationAuditDeliveryHealth",
   "getInstallationAuditRetentionPolicy",
+  "updateInstallationAuditRetentionPolicy",
   "getInstallationAuditStorageStatus",
   "getInstallationAuditCapturePolicy",
   "updateInstallationAuditCapturePolicy",
@@ -198,17 +201,15 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
     }
     const write = operation.method === "PUT";
+    const kind = write ? "mutation" : "access";
     const namespace = operation.resourceKind === "namespace" ? params.namespaceId : undefined;
+    const policyEvent = (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      details: Readonly<Record<string, unknown>>,
+    ) => options.createPolicyEvent(operation, request, context, target, kind, details, decision);
     const observe = (decision: DeployAgentAuthorization, target: ResourceRef, saved: unknown) =>
-      options.createPolicyEvent(
-        operation,
-        request,
-        context,
-        target,
-        write ? "mutation" : "access",
-        capturePolicyAuditDetails(namespace, saved),
-        decision,
-      );
+      policyEvent(decision, target, capturePolicyAuditDetails(namespace, saved));
 
     try {
       const data = await auth.withSessionAuthority(admitted.session, async (): Promise<unknown> => {
@@ -222,18 +223,24 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
             context.actorId,
             fence,
             (decision, target, saved) =>
-              options.createPolicyEvent(
-                operation,
-                request,
-                context,
-                target,
-                "access",
-                {
-                  healthScope: "controller_process",
-                  writerState: (saved as { writer: { state: string } }).writer.state,
-                },
-                decision,
-              ),
+              policyEvent(decision, target, {
+                healthScope: "controller_process",
+                writerState: (saved as { writer: { state: string } }).writer.state,
+              }),
+          );
+        }
+        if (operation.operationId === "updateInstallationAuditRetentionPolicy") {
+          return controller.updateInstallationAuditRetentionPolicy(
+            context.actorId,
+            fence,
+            body as UpdateAuditMetadataRetention,
+            (decision, target, previous, saved) =>
+              policyEvent(decision, target, {
+                previousMetadataRetentionDays: previous.retentionDays,
+                previousMetadataRetentionVersion: previous.version,
+                metadataRetentionDays: saved.retentionDays,
+                metadataRetentionVersion: saved.version,
+              }),
           );
         }
         if (operation.operationId === "getInstallationAuditRetentionPolicy") {
@@ -241,18 +248,10 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
             context.actorId,
             fence,
             (decision, target, saved) =>
-              options.createPolicyEvent(
-                operation,
-                request,
-                context,
-                target,
-                "access",
-                {
-                  metadataRetentionDays: (saved as { metadata: { retentionDays: number | null } })
-                    .metadata.retentionDays,
-                },
-                decision,
-              ),
+              policyEvent(decision, target, {
+                metadataRetentionDays: (saved as { metadata: { retentionDays: number | null } })
+                  .metadata.retentionDays,
+              }),
           );
         }
         return namespace === undefined
@@ -273,6 +272,17 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
       reply.header("cache-control", "no-store");
       reply.send({ data, meta: { requestId: request.id } });
     } catch (error) {
+      if (
+        operation.operationId === "updateInstallationAuditRetentionPolicy" &&
+        error instanceof AuditAppendUnavailableError &&
+        error.reasonCode === "AUDIT_CAPACITY_EXCEEDED"
+      ) {
+        throw failure(
+          503,
+          error.reasonCode,
+          "Retention was not changed. Check database disk space and the audit storage budget before retrying.",
+        );
+      }
       if (error instanceof RangeError) {
         throw failure(400, "INVALID_REQUEST", error.message);
       }

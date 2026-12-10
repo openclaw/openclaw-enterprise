@@ -95,15 +95,15 @@ with the same profile and state directory, and start the profile again.
 `OpenClaw Enterprise development stack is ready.` A host whose kernel ships no
 `iptable_nat` module cannot run these profiles.
 
-## Local startup stalls on cert-manager
+## Local startup stalls on Envoy Gateway
 
 On some Linux hosts, especially Ubuntu with Docker 29, the k3d node cannot
-resolve container registries. Startup then waits on the cert-manager rollout
+resolve container registries. Startup then waits on the Envoy Gateway rollout
 while its pods stay in `ContainerCreating`. The launcher does not print those
 Pod events, and it prints the kubeconfig path only after startup succeeds.
 
-In a second terminal, while that wait is still running, describe the
-cert-manager Pods. The context is `k3d-` plus the cluster name from the first
+In a second terminal, while that wait is still running, describe the Envoy
+Gateway Pods. The context is `k3d-` plus the cluster name from the first
 startup line, `Creating Kubernetes-only k3d cluster ...`. `<state-directory>`
 belongs to the process that started OCC, not to this second terminal. Use
 `OCC_DEVELOPMENT_STATE_DIRECTORY` when that process set it. Otherwise use that
@@ -116,7 +116,7 @@ define that directory.
 ```bash
 kubectl --kubeconfig '<state-directory>/kubeconfig' \
   --context 'k3d-<cluster>' \
-  -n cert-manager describe pods
+  -n envoy-gateway-system describe pods
 ```
 
 A registry DNS failure shows up as a lookup error in the Pod events. Follow
@@ -131,7 +131,7 @@ Default startup preloads the pinned controller. Check registry access and the
 import error; Pod pull policy cannot fix this. Keep state after incomplete cleanup
 and retry `occ dev down`; uncertain/replaced tags retain recovery state.
 
-For custom manifests, inspect [Pod events](#local-startup-stalls-on-cert-manager).
+For custom manifests, inspect [Pod events](#local-startup-stalls-on-envoy-gateway).
 `ImagePullBackOff` with `cdn.registry.k8s.io` resets means node delivery failed.
 Restore connectivity or [preload a verified cache](../deploy/local-openshell-images.md#preload-the-agent-sandbox-controller-from-a-verified-cache).
 Preserve version pins, TLS verification and network policies.

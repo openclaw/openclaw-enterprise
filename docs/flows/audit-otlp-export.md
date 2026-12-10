@@ -1,7 +1,7 @@
 ---
 created: "2026-12-09"
 updated: "2026-12-10"
-last_updated_session: "authoring-run/c88df656-fed9-4c35-a150-7eb337a3968f"
+last_updated_session: "authoring-run/9704ca80-51bd-4152-b947-13c5e9c2097a"
 ---
 
 # Agent audit export flow
@@ -15,7 +15,7 @@ or a terminal outcome. The audit ledger remains authoritative.
 
 ## Entry Points
 
-- `migrations/0138_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
+- `migrations/0141_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for single and bulk ledger inserts.
 - `apps/controller/src/worker-startup.ts:startWorker` loads the approved Collector connection settings.
 - `apps/controller/src/worker/audit-otlp.ts:runAuditOtlp` claims and settles export references.
 
@@ -55,7 +55,7 @@ graph TD
 
 ### 1. State queues references with the ledger write
 
-`migrations/0138_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
+`migrations/0141_audit_otlp_outbox.sql:occ.enqueue_audit_otlp` runs for the
 inserted rows in a statement, including bulk appends. It leaves API request
 records in the ledger and queues no references for them. PostgreSQL rechecks slot
 occupancy when it locks each row and skips slots another writer holds.
@@ -115,6 +115,8 @@ may have returned partial success before the interruption.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-10 17:42: Move export after retention in migration 0141 and verify queue recovery. (authoring-run/9704ca80-51bd-4152-b947-13c5e9c2097a - 2ce02d79a259cc7451b7a2a88b63d2a0495bb6ee)
 
 - 2026-12-10 00:47: Trace approval changes, lease renewal and shared Collector pauses. (authoring-run/c88df656-fed9-4c35-a150-7eb337a3968f - bd281b8f2e452f6e5355239df5f76c42506f0d06)
 - 2026-12-09 23:37: Trace concurrent slot reservations, locked disclosure checks and Collector warnings. (authoring-run/7dd576a9-0c99-4361-a201-596bf5bf0ec4 - 3c42b6b08212608a7c179504bef344b9ecd37f1f)

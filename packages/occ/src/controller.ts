@@ -37,6 +37,7 @@ import type {
 import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 import {
   type CompleteNamespaceConnectionInput,
+  type PluginTemplateFilter,
   type StartNamespaceConnectionInput,
 } from "./oauth-consent.ts";
 import {
@@ -152,7 +153,7 @@ import {
   type UpdateManagedCredentialSourceInput,
 } from "./managed-credential-sources.ts";
 
-import type { AgentAuditMessageDisclosure } from "./agent-audit-reader.ts";
+import type { AgentAuditMessageDisclosure, RetentionChangeReceipt } from "./agent-audit-reader.ts";
 import type { AgentAuditSelection } from "./ports/agent-audit.ts";
 import {
   type AuthorityFence,
@@ -577,6 +578,20 @@ export class OpenClawController {
     );
   }
 
+  updateInstallationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    update: import("@openclaw-enterprise/contracts").UpdateAuditMetadataRetention,
+    receipt: RetentionChangeReceipt,
+  ) {
+    return this.composition.agentAuditReader.updateInstallationAuditRetentionPolicy(
+      principalId,
+      holdSession,
+      update,
+      receipt,
+    );
+  }
+
   installationCapturePolicy(
     principalId: string,
     holdSession: AuthorityFence,
@@ -839,10 +854,12 @@ export class OpenClawController {
   async listUsableConnectionTemplates(
     principalId: string,
     namespaceId: string,
+    slot?: PluginTemplateFilter,
   ): Promise<readonly Readonly<ConnectionTemplate>[]> {
     return this.composition.credentials.oauthConsent.listUsableConnectionTemplates(
       principalId,
       namespaceId,
+      slot,
     );
   }
 

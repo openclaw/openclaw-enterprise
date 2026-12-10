@@ -1671,7 +1671,7 @@ export const auditMetadataRetentionPolicy = occSchema.table(
       .primaryKey()
       .references(() => installation.id),
     version: uuid("version").notNull(),
-    retentionDays: integer("retention_days").notNull(),
+    retentionDays: integer("retention_days"),
     updatedBy: text("updated_by").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
