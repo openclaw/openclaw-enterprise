@@ -411,7 +411,7 @@ async function checkRequiredInputs(root: string, path: string) {
     const refused = onlyFile(missing, path);
     assert.equal(refused.nodeExitCode, null);
     assert.deepEqual(refused.tests, []);
-    await assert.rejects(access(marker), { code: "ENOENT" });
+    await assert.rejects(readFile(marker, "utf8"), { code: "ENOENT" });
 
     // Supply only the missing variable to the same manifest and child.
     const supplied = await runLane(root, "lane", 0, {
