@@ -1,5 +1,7 @@
 import type {
   ComputeLifecycleHooks,
+  CredentialClientPurpose,
+  CredentialClientScope,
   NamespaceLifecycleHooks,
   Driver,
   DriverCapability,
@@ -21,20 +23,27 @@ export function capability(value: unknown): value is DriverCapability {
   return typeof value === "string" && DRIVER_CAPABILITIES.some((candidate) => candidate === value);
 }
 
+const sharedScopes = ["installation", "namespace"] as const;
+const clientScopes = new Map<string, readonly CredentialClientScope[]>(
+  Object.entries({
+    "oauth2-public": sharedScopes,
+    oauth2: sharedScopes,
+    "github-app": sharedScopes,
+    "entra-inference": ["namespace"],
+  } satisfies Record<CredentialClientPurpose, readonly CredentialClientScope[]>),
+);
+
 function validClientScopes(value: unknown): boolean {
   const scopes = asRecord(value);
   return (
     scopes !== undefined &&
     Object.entries(scopes).every(([purpose, supported]) => {
-      if (
-        !["oauth2-public", "oauth2", "github-app"].includes(purpose) ||
-        !Array.isArray(supported)
-      ) {
-        return false;
-      }
+      const allowed = clientScopes.get(purpose);
       return (
+        allowed !== undefined &&
+        Array.isArray(supported) &&
         new Set(supported).size === supported.length &&
-        supported.every((scope) => scope === "installation" || scope === "namespace")
+        supported.every((scope) => allowed.includes(scope))
       );
     })
   );
