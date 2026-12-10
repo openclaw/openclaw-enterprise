@@ -27,6 +27,9 @@
         "unattached carol is refused after Keycloak sign-in, audited and given no account",
         "Console sign-out ends alice's OCE session, one click signs her in again while her Keycloak session lives, and disabling her keeps that session but refuses her next sign-in",
         "real Keycloak enrollment enforces groups and email policy without inventing verification",
+        "two Keycloak realms with distinct RS256 JWKS sign in the same admin-attached user with equivalent scoped namespace access",
+        "separate Keycloak realms parse group-membership mappers under independent enrollment policies",
+        "Keycloak partner client secret rotation and provider removal isolate sessions and preserve sibling sign-in",
         "SCIM deactivation ends a provisioned Keycloak user's OCE session and blocks fresh sign-in"
       ]
     },
