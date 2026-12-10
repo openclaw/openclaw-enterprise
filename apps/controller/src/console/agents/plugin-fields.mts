@@ -633,15 +633,23 @@ export function createPluginFields({
       : capabilities?.policyScopeByPlugin?.[entry.id] === "tool_human_approval";
   }
 
-  function publicToolNames(slot: AgentPluginCredentialSlot, server: Record<string, unknown>) {
+  function publicToolNames(
+    slot: AgentPluginCredentialSlot,
+    server: Record<string, unknown>,
+    available: boolean,
+  ) {
     const names = element("textarea", {
       id: `${input.id}-public-tools`,
       rows: "3",
       spellcheck: "false",
       "aria-describedby": `${input.id}-public-tools-hint`,
     });
+    names.dataset.policyUnsupported = String(!available);
     names.value = Array.isArray(server.toolNames) ? server.toolNames.join("\n") : "";
     names.addEventListener("input", () => {
+      if (!names.isConnected || names.disabled) {
+        return;
+      }
       // Keep the editor and caret in place while updating the draft and its save controls.
       editingPublicTools = true;
       try {
@@ -1750,7 +1758,7 @@ export function createPluginFields({
             ),
           );
           if (isPublic && !stale) {
-            details.append(publicToolNames(slot, server));
+            details.append(publicToolNames(slot, server, accountsAvailable));
             continue;
           }
           if (accountsAvailable && !stale && renderAccountConnection) {
@@ -1775,7 +1783,13 @@ export function createPluginFields({
                 "Choose Public (no credentials) to enter tool names without connecting an account.",
               ),
             );
-          } else if (accountsAvailable && !sources.length) {
+          }
+          if (
+            !boundOnly &&
+            accountsAvailable &&
+            !sources.length &&
+            (!publicChoice || catalog?.canRecheck)
+          ) {
             const canRecheck = catalog?.canRecheck && slot.toolDiscovery && onRecheckAccess;
             details.append(
               element(
@@ -1827,8 +1841,9 @@ export function createPluginFields({
         entry.policyScope === "enablement_only" ||
         capabilities?.policyScopeByPlugin?.[entry.id] === "enablement_only";
       if (selected) {
-        const managedToolsHint =
-          "Plugin-wide tool defaults are not supported for this plugin. Configure each tool below.";
+        const managedToolsHint = allowsPublic
+          ? "Each connected server has its own list of allowed tools."
+          : "Plugin-wide tool defaults are not supported for this plugin. Configure each tool below.";
         const policyDefaultsSupported = !enablementOnly && !hasManagedTools;
         const defaults = policyDefaultsSupported ? (selected.toolDefaults ?? {}) : {};
         const writeDefault: WritePolicy = (key, value) => writeToolPolicy(entry.id, key, value);
