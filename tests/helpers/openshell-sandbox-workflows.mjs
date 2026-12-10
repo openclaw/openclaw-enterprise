@@ -4868,10 +4868,14 @@ export function registerGatewayToolPolicyTest() {
       };
       const createMarker = `CREATE-${randomUUID()}`;
       const planCall = toolCallSpec("automations", { action: "plan", names: [name] });
-      const createCall = toolCallSpec("automations", { action: "add", job: jobDefinition });
-      // The single name binds implicitly. Supplying either ID selects explicit slot binding.
+      const createCall = toolCallSpec("automations", {
+        action: "add",
+        position: 1,
+        job: jobDefinition,
+      });
+      // Bind the add to the first planned name. Supplying either ID selects a different binding.
       await turn(
-        `First: ${planCall.prompt} After it succeeds: ${createCall.prompt} Omit position, planId and slotId for this single name.`,
+        `First: ${planCall.prompt} After it succeeds: ${createCall.prompt} Use the one-based position shown, without planId or slotId.`,
         createMarker,
       );
       await native.assertSessionToolCallEvidence(topology.agent, {
