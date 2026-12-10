@@ -180,14 +180,18 @@ export function narrowOpenShellRepositoryRoutes(
       (allowed) => isGitHubCheckStatusReadRequest(allowed) && isDeepStrictEqual(request, allowed),
     ),
   );
+  // A retained revision keeps its `gh` Actions routes; it renders and withdraws as admitted.
   const actions = grants.flatMap(({ repository, apiLimits }) =>
     apiLimits?.default === "none"
       ? []
-      : githubActionsReadRequests(repository, "binary").filter((request) =>
-          admitted.some(
-            (allowed) => isGitHubActionsReadRequest(allowed) && isDeepStrictEqual(request, allowed),
-          ),
-        ),
+      : githubActionsReadRequests(repository, { binary: ANY_EXECUTABLE }).flatMap((request) => {
+          const allowed = admitted.find(
+            (saved) =>
+              isGitHubActionsReadRequest(saved) &&
+              isDeepStrictEqual(currentRepositoryRequest(saved), request),
+          );
+          return allowed ? [allowed] : [];
+        }),
   );
   const api = [...publication, ...issues, ...reads, ...checkStatuses, ...actions];
   const expected = canonicalizeRepositoryRequests([...git, ...api]);

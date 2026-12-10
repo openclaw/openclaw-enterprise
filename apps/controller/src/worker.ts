@@ -1,10 +1,9 @@
-import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
+  stagedRepositoryDownloadGrantsApproved,
   stagedRepositoryRequestsApproved,
 } from "./composition/github-repository-admission.ts";
-import { sandboxDeploymentNetworkRequests } from "@openclaw-enterprise/contracts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   strandsBoxAgentModelGrant,
@@ -7487,16 +7486,13 @@ export class ControllerWorker {
             repositoryInput,
           );
       const matches = admittedRepository?.credentialRequests;
-      const savedActionsDownloads = sandboxDeploymentNetworkRequests(
-        revision.sandboxPolicy?.deploymentGrants ?? [],
-      );
-      const approvedActionsDownloads = sandboxDeploymentNetworkRequests(
-        admittedRepository?.deploymentNetworkGrants ?? [],
-      );
 
       if (
         !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
+        !stagedRepositoryDownloadGrantsApproved(
+          revision.sandboxPolicy?.deploymentGrants ?? [],
+          admittedRepository?.deploymentNetworkGrants,
+        )
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

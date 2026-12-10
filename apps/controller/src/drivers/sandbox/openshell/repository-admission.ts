@@ -13,6 +13,8 @@ export function openShellRepositoryRequestScope(
       metadata: { binary: "/usr/bin/curl" },
     },
     downloads:
-      !enforceAdmissionOptOut || sandbox.deploymentNetworkGrantsEnabled ? "binary" : undefined,
+      !enforceAdmissionOptOut || sandbox.deploymentNetworkGrantsEnabled
+        ? { binary: "/**" }
+        : undefined,
   };
 }

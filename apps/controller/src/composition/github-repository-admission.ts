@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   injectionRequestMatch,
   isCanonicalRepositoryGrantList,
+  sandboxDeploymentNetworkRequests,
+  sandboxNetworkGrantsWithinCeiling,
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
@@ -9,6 +11,7 @@ import {
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
+  type SandboxDeploymentNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryNetworkLimitForSelection,
@@ -45,6 +48,7 @@ import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.t
 import { openShellRepositoryRequestScope } from "../drivers/sandbox/openshell/repository-admission.ts";
 import { strandsBoxRepositoryRequestScope } from "../drivers/sandbox/strands-box/repository-admission.ts";
 import {
+  currentRepositoryRequest,
   frozenRepositoryRequestsApproved,
   isGitHubHttps,
 } from "../drivers/credential-proxy/openshell/repository-requests.ts";
@@ -479,6 +483,17 @@ export function admitGitHubRepositoryCredentials(
   } catch {
     return undefined;
   }
+}
+
+/** Retained OpenShell Actions download grants pinned to `gh` remain within `/**` approval. */
+export function stagedRepositoryDownloadGrantsApproved(
+  saved: readonly SandboxDeploymentNetworkGrant[],
+  admitted: readonly SandboxDeploymentNetworkGrant[] | undefined,
+): boolean {
+  return sandboxNetworkGrantsWithinCeiling(
+    sandboxDeploymentNetworkRequests(saved).map(currentRepositoryRequest),
+    sandboxDeploymentNetworkRequests(admitted ?? []),
+  );
 }
 
 /** Every frozen Git and publication route must still be approved. Newly eligible

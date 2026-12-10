@@ -7,8 +7,10 @@ import type { AgentRevision, RepositoryRevisionState } from "@openclaw-enterpris
 import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.mjs";
 import {
   allowsGitHubRepositoryNetworkGrant,
+  githubActionsReadRequests,
   githubCheckStatusReadRequests,
   githubRepositoryWriteRequests,
+  isGitHubActionsReadRequest,
   isGitHubCheckStatusReadRequest,
   isGitHubRepositoryWriteRequest,
   resolveGitHubRepositoryBinding,
@@ -16,6 +18,7 @@ import {
   createGitHubRepositoryDeliveryResolver,
   validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import {
   admitGitHubAppSourceScope,
   isGitHubAppSourceScopeCurrent,
@@ -1125,4 +1128,79 @@ test("GitHub write subtree builder and recogniser round trip", () => {
     }),
     false,
   );
+});
+
+test("GitHub Actions read builder, download grants, and recogniser round trip", () => {
+  for (const caller of [{ binary: "/**" }, { subject: "agent" }] as const) {
+    const requests = githubActionsReadRequests("Acme/App", caller);
+    assert.deepEqual(
+      requests.map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`),
+      ["runs", "jobs", "artifacts"].map((resource) => `GET /repos/acme/app/actions/${resource}/**`),
+    );
+    for (const request of requests) {
+      assert.equal(isGitHubActionsReadRequest(request), true);
+    }
+    const downloads = githubActionsDownloadGrants(caller);
+    assert.equal(downloads.length, 2);
+    assert.ok(
+      downloads.every(
+        (grant) =>
+          grant.binary === "/**" &&
+          (caller.subject === "agent"
+            ? grant.subject === "agent"
+            : !Object.hasOwn(grant, "subject")) &&
+          grant.requestPolicy.type === "http" &&
+          grant.requestPolicy.method === "GET" &&
+          grant.requestPolicy.path === "/**",
+      ),
+    );
+    for (const [method, path] of [
+      ["HEAD", "/repos/acme/app/actions/runs/**"],
+      ["POST", "/repos/acme/app/actions/runs/**"],
+      ["GET", "/repos/Acme/App/actions/runs/**"],
+      ["GET", "/repos/acme/app.git/actions/runs/**"],
+      ["GET", "/repos/acme/app/actions/workflows/**"],
+      ["GET", "/repositories/1001/actions/runs/**"],
+    ] as const) {
+      assert.equal(
+        isGitHubActionsReadRequest({
+          ...caller,
+          host: "api.github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method, path },
+        }),
+        false,
+        `${method} ${path}`,
+      );
+    }
+  }
+  // Retained OpenShell revisions pinned to /usr/local/bin/gh remain recognized.
+  for (const resource of ["runs", "jobs", "artifacts"] as const) {
+    assert.equal(
+      isGitHubActionsReadRequest({
+        binary: "/usr/local/bin/gh",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http",
+          method: "GET",
+          path: `/repos/acme/app/actions/${resource}/**`,
+        },
+      }),
+      true,
+    );
+  }
+  // Arbitrary non-gh executables remain rejected.
+  for (const binary of ["/usr/bin/curl", "/usr/bin/node"]) {
+    assert.equal(
+      isGitHubActionsReadRequest({
+        binary,
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path: "/repos/acme/app/actions/runs/**" },
+      }),
+      false,
+      binary,
+    );
+  }
 });
