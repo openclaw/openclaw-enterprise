@@ -1244,6 +1244,8 @@ test("Codex and OpenClaw discover and save public MCP tools without a plugin Sou
       const { data } = await controller.request("GET", saved + "/plugins/capabilities");
       assert.equal(data.driver.id, "occ-plugin");
       assert.equal(data.hostedCredential, "api_key");
+      assert.equal(data.catalog, "namespace");
+      assert.equal(data.unavailableReason, undefined);
       assert.equal(data.tools.enabled, false);
       assert.deepEqual(data.credentialSlots, fresh);
     }

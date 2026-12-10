@@ -1965,8 +1965,10 @@ function renderAgentForm(
     if (
       nativeProvider.value !== "openai" ||
       harness.value !== "codex" ||
-      (!usesCodexLogin() && !presetModelSource) ||
-      (selectedModelSummary() && effectiveCodexLogin() !== "codex_account")
+      !["codex_pat", "credential_source", "device_login"].includes(
+        binding?.method ?? authMethod.value,
+      ) ||
+      ((presetModelSource || selectedModelSummary()) && effectiveCodexLogin() !== "codex_account")
     ) {
       return null;
     }

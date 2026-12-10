@@ -10,6 +10,12 @@ author: stevenlee-oai
 
 Extend [Namespace plugin imports](20261105-dedicated-openclaw-plugin-import.md) to dedicated Codex Agents using the OpenClaw Control Plane (OCC) Plugin Driver, `occ-plugin`. An Agent owner can select skills, remote Model Context Protocol (MCP) servers or both from a published release. A model API key authorizes inference only. The hosted `codex-plugin` Driver keeps its current configuration.
 
+## Discover catalogs
+
+The Plugin Driver checks which catalog and tool policies apply to a Harness and login. OCC uses that decision for Create Agent and saved Agent capabilities. It preserves the owner of existing selections and checks the requested catalog before dispatch. A curated catalog can be read without a credential even when the Agent cannot use its plugins.
+
+OCC authorizes the caller and supplies Namespace release summaries to the Driver's existing catalog and detail operations. The Driver builds and filters entries. Only OCC reads stored credentials, authorizes release access and rechecks grants. The Console follows the advertised catalog and policies without matching Driver implementation names.
+
 ## Select access per server
 
 OCC checks access to the pinned release in the Agent's Namespace. When the release declares no bearer placeholder, the Driver can mark the server's slot with `publicAccess: true`. This tells the Console which choices to offer. Only the server can determine whether it accepts anonymous calls.

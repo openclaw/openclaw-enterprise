@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-12-09
-last_updated_session: authoring-run/29935661-e241-48de-a5ce-c36043d6922b
+updated: 2026-12-10
+last_updated_session: authoring-run/230000e5-858f-405b-98ef-fd79752ab1ef
 ---
 
 # Agent Plugin Deployment Flow
@@ -86,9 +86,11 @@ Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` r
 
 ### Credential-scoped discovery
 
-[Create discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create`; catalog `credentialSlots` expose eligible readable Sources. Managed MCP details use `managedConnection` and require caller Source `operate`. Saved discovery requires Agent `read`/`update`; delegation requires a Driver-validated saved release, slot, Source and Template plus Agent Source `operate`.
+Drivers use `checkDiscovery` to select a catalog and policies by Harness, mode and login. Saved selections keep their Driver. OCC authorizes release summaries before Drivers list plugins or return details.
 
-`plugin-discovery.ts:withPluginDiscoveryCredential` checks caller and saved-Agent Source access. OCC resolves the bearer through TokenService and passes it and consent account metadata to PluginDriver. OCC rechecks authority before dispatch; cancellation discards late credentials.
+[Draft discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create`. Saved discovery requires Agent `read` and `update`. Slots list readable Sources. Managed MCP requires Source `operate`. Delegation requires a verified release, slot, Source, Template and Agent grant.
+
+OCC resolves TokenService credentials, rechecks grants and passes bearer and consent metadata to the Driver. Cancellation discards late credentials.
 
 For MCP, [discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` at the published endpoint. Public requests omit credentials. `getCatalogPlugin` filters tools. OCC checks IDs and ownership. Changing access clears selections. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
@@ -309,6 +311,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-10 01:43: Explain catalog selection for draft and saved Agents. (authoring-run/230000e5-858f-405b-98ef-fd79752ab1ef - 0bf940bd54779d5a0fe975632026474247b84ea9)
 
 - 2026-12-09 17:59: Trace local Codex plugin installation. (authoring-run/29935661-e241-48de-a5ce-c36043d6922b - 9fc597528a3c6690345ffac031b5953c7c912960)
 

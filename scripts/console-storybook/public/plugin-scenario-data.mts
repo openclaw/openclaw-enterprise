@@ -203,7 +203,6 @@ export const importedSkillDiscovery = {
   details: {},
 } satisfies Parameters<typeof servePluginDiscovery>[0];
 
-// Saved Codex Agents advertise narrower policies than the Installation catalog.
 export const savedCodexImportCapabilities = {
   ...importedSkillCapabilities,
   approvers: { agent: true, plugin: false, tools: false },

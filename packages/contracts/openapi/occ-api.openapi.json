@@ -17761,14 +17761,30 @@
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
                                     "properties": {
+                                      "catalog": {
+                                        "anyOf": [
+                                          { "const": "default", "type": "string" },
+                                          { "const": "combined", "type": "string" },
+                                          { "const": "namespace", "type": "string" }
+                                        ]
+                                      },
                                       "credential": {
                                         "anyOf": [
                                           { "const": "required", "type": "string" },
                                           { "const": "none", "type": "string" }
                                         ]
+                                      },
+                                      "incompatibleLogins": {
+                                        "items": {
+                                          "anyOf": [
+                                            { "const": "codex_account", "type": "string" },
+                                            { "const": "api_key", "type": "string" }
+                                          ]
+                                        },
+                                        "type": "array"
                                       }
                                     },
-                                    "required": ["credential"],
+                                    "required": ["credential", "catalog"],
                                     "type": "object"
                                   },
                                   "pluginPolicies": {
@@ -19147,14 +19163,30 @@
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
                                     "properties": {
+                                      "catalog": {
+                                        "anyOf": [
+                                          { "const": "default", "type": "string" },
+                                          { "const": "combined", "type": "string" },
+                                          { "const": "namespace", "type": "string" }
+                                        ]
+                                      },
                                       "credential": {
                                         "anyOf": [
                                           { "const": "required", "type": "string" },
                                           { "const": "none", "type": "string" }
                                         ]
+                                      },
+                                      "incompatibleLogins": {
+                                        "items": {
+                                          "anyOf": [
+                                            { "const": "codex_account", "type": "string" },
+                                            { "const": "api_key", "type": "string" }
+                                          ]
+                                        },
+                                        "type": "array"
                                       }
                                     },
-                                    "required": ["credential"],
+                                    "required": ["credential", "catalog"],
                                     "type": "object"
                                   },
                                   "pluginPolicies": {
@@ -21336,14 +21368,30 @@
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
                                     "properties": {
+                                      "catalog": {
+                                        "anyOf": [
+                                          { "const": "default", "type": "string" },
+                                          { "const": "combined", "type": "string" },
+                                          { "const": "namespace", "type": "string" }
+                                        ]
+                                      },
                                       "credential": {
                                         "anyOf": [
                                           { "const": "required", "type": "string" },
                                           { "const": "none", "type": "string" }
                                         ]
+                                      },
+                                      "incompatibleLogins": {
+                                        "items": {
+                                          "anyOf": [
+                                            { "const": "codex_account", "type": "string" },
+                                            { "const": "api_key", "type": "string" }
+                                          ]
+                                        },
+                                        "type": "array"
                                       }
                                     },
-                                    "required": ["credential"],
+                                    "required": ["credential", "catalog"],
                                     "type": "object"
                                   },
                                   "pluginPolicies": {
@@ -39458,6 +39506,13 @@
                           "required": ["agent", "plugin", "tools"],
                           "type": "object"
                         },
+                        "catalog": {
+                          "anyOf": [
+                            { "const": "default", "type": "string" },
+                            { "const": "combined", "type": "string" },
+                            { "const": "namespace", "type": "string" }
+                          ]
+                        },
                         "credentialSlots": {
                           "items": {
                             "additionalProperties": false,
@@ -39541,6 +39596,7 @@
                           },
                           "type": "object"
                         },
+                        "prefetch": { "type": "boolean" },
                         "toolDefaults": {
                           "additionalProperties": false,
                           "properties": {
@@ -39596,6 +39652,13 @@
                           },
                           "required": ["enabled", "approval", "reviewer"],
                           "type": "object"
+                        },
+                        "unavailableReason": {
+                          "anyOf": [
+                            { "const": "incompatible_login", "type": "string" },
+                            { "const": "credential_required", "type": "string" },
+                            { "const": "unsupported", "type": "string" }
+                          ]
                         }
                       },
                       "required": [
@@ -39603,7 +39666,8 @@
                         "toolDefaults",
                         "tools",
                         "driverPolicySchema",
-                        "discoveryCredential"
+                        "discoveryCredential",
+                        "catalog"
                       ],
                       "type": "object"
                     },

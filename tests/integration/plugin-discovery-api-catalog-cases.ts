@@ -45,12 +45,16 @@ export async function usesEachHarnessCatalog(t: TestContext) {
       capabilities.pluginCatalogs.map(({ harnessId, pluginPolicies, pluginDiscovery }) => {
         const driver = pluginPolicies.driver;
         assert.ok(typeof driver === "object" && driver !== null && "id" in driver);
-        return [harnessId, [driver.id, pluginDiscovery?.credential]];
+        return [
+          harnessId + "/" + pluginDiscovery?.catalog,
+          [driver.id, pluginDiscovery?.credential],
+        ];
       }),
     ),
     {
-      openclaw: ["occ-plugin", "none"],
-      codex: ["codex-plugin", "none"],
+      "openclaw/combined": ["occ-plugin", "none"],
+      "codex/default": ["codex-plugin", "none"],
+      "codex/namespace": ["occ-plugin", "none"],
     },
   );
   for (const [harnessId, name] of [
@@ -113,6 +117,8 @@ export async function savesCuratedSelectionsInRevision(t: TestContext) {
       .capabilities?.pluginCatalogs?.[0]?.pluginDiscovery,
     {
       credential: "none",
+      catalog: "default",
+      incompatibleLogins: ["api_key"],
     },
   );
   const page = await fixture.request("POST", path, { body: { harnessId: "codex" } });
