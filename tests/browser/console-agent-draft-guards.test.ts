@@ -2457,6 +2457,123 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(githubSelection.issueCreation, false);
 });
 
+test("Restoring a saved push-only Write grant while capped, saved-only, or suspended does not widen it", async (t) => {
+  const { fixture, namespaceId, github } = await discoveryConsole(t);
+  const operations = await fixture.createNamespace("Operations", { ready: true });
+  const key = {
+    appId: fixtureAppId,
+    privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+  const preview = await fixture.request("POST", "/credential-clients/github-app/preview", {
+    body: key,
+  });
+  assert.equal(preview.status, 200);
+  const created = await fixture.request("POST", "/credential-clients", {
+    body: {
+      kind: "github-app",
+      displayName: "Shared",
+      ...key,
+      registrationId: crypto.randomUUID(),
+      installations: [preview.data.installations[0]],
+    },
+  });
+  assert.equal(created.status, 201);
+  const shared = `/credential-clients/${text(created.data.id)}/github-app/installations/${fixtureInstallationId}/repositories`;
+  const site = { repositoryId: "73", repository: "acme/site" };
+  github.setRepositories([site]);
+  const read = async () => (await fixture.request("GET", shared + "?savedOnly=true")).data;
+  const savedPushOnly = { namespaceId, access: "write" };
+  const initial = await fixture.request("PUT", shared, {
+    body: {
+      version: (await read()).version,
+      changes: [
+        {
+          ...site,
+          namespaces: [savedPushOnly, { namespaceId: operations.id, access: "read" }],
+        },
+      ],
+    },
+  });
+  assert.equal(initial.status, 200);
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const engineering = access.getByLabel("Repository grants", { exact: true });
+  const operationsAccess = access.getByLabel("Operations", { exact: true });
+  const save = access.getByRole("button", { name: "Save repository access" });
+
+  // Saved-only (!canWrite): toggling Write -> Read -> Write restores the saved push-only grant
+  // without fabricating apiLimits or enabling Save, and narrowing another Namespace still saves.
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByText(/GitHub was not checked/).waitFor();
+  await access.getByRole("button", { name: /acme\/site.*Saved only/ }).click();
+  assert.equal(await engineering.inputValue(), "write");
+  assert.equal(
+    await accessibleDescription(engineering),
+    "Saved access only. You can reduce or remove it.",
+  );
+  assert.equal(await save.isDisabled(), true);
+  await engineering.selectOption("read");
+  assert.equal(await save.isDisabled(), false);
+  await engineering.selectOption("write");
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(
+    await accessibleDescription(engineering),
+    "Saved access only. You can reduce or remove it.",
+  );
+  await operationsAccess.selectOption("none");
+  const savedOnlyPut = responseTo(page, "PUT", fixture.origin + shared);
+  await save.click();
+  assert.equal((await savedOnlyPut).status(), 200);
+  await access.getByText("Saved access for acme/site.").waitFor();
+  assert.deepEqual((await read()).limits[0].namespaces, [savedPushOnly]);
+  await access.getByRole("button", { name: "Close" }).click();
+
+  async function verifyRestoreDoesNotWiden(mutate: (data: Record<string, unknown>) => void) {
+    await page.route(
+      fixture.origin + shared,
+      async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        const body = await response.json();
+        mutate(body.data);
+        await route.fulfill({ response, json: body });
+      },
+      { times: 1 },
+    );
+    await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
+    await access.getByRole("button", { name: /acme\/site.*Repository grants/ }).click();
+    assert.equal(await engineering.inputValue(), "write");
+    assert.equal(
+      await accessibleDescription(engineering),
+      "Saved access only. You can reduce or remove it.",
+    );
+    assert.equal(await save.isDisabled(), true);
+    await engineering.selectOption("read");
+    assert.equal(await save.isDisabled(), false);
+    await engineering.selectOption("write");
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(
+      await accessibleDescription(engineering),
+      "Saved access only. You can reduce or remove it.",
+    );
+    await access.getByRole("button", { name: "Close" }).click();
+  }
+
+  // Online Read cap (canRead && !canWrite) and suspended installation (!canGrantWrite).
+  await verifyRestoreDoesNotWiden((data) => {
+    (data.limits as Array<Record<string, unknown>>)[0]!.installationLimit = "read";
+  });
+  await verifyRestoreDoesNotWiden((data) => {
+    (data.installation as Record<string, unknown>).suspended = true;
+  });
+});
+
 test("Without guided deployment, Create Agent saves a Source-backed draft with no repositories selected", async (t) => {
   const setup = await repositoryPolicyConsole(t, { agentProvisioning: false });
   const { fixture, page, mode, agents, namespaceId, requests } = await openRepositoryCreate(

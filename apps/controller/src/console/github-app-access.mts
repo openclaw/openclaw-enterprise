@@ -517,6 +517,7 @@ function repositoryEditor(
       const name = ns?.name ?? id;
       const canRead = canAssign && ns?.status === "ready";
       const canWrite = canRead && cap !== "read" && permissions.contents === "write";
+      const canGrantWrite = canWrite && !data.installation.suspended;
       const level = element(
         "select",
         {
@@ -543,7 +544,7 @@ function repositoryEditor(
           pullRequests: opensPullRequests && pullRequests,
         });
         // Older Write grants are kept as saved. The change handler adds PR creation.
-        if (grant?.access === "write" && pullRequests && !opensPullRequests) {
+        if (grant?.access === "write" && canGrantWrite && pullRequests && !opensPullRequests) {
           help.textContent +=
             " This Write grant does not include opening PRs. Choose Read, then Write, to add it.";
         }
@@ -555,11 +556,17 @@ function repositoryEditor(
           selected.delete(id);
         } else {
           const access = level.value === "write" ? "write" : "read";
-          selected.set(id, {
-            namespaceId: id,
-            access,
-            ...(access === "write" && pullRequests && { apiLimits: { pull_requests: "write" } }),
-          });
+          if (access === "write" && !canGrantWrite && savedAccess?.access === "write") {
+            selected.set(id, savedAccess);
+          } else {
+            selected.set(id, {
+              namespaceId: id,
+              access,
+              ...(access === "write" &&
+                canGrantWrite &&
+                pullRequests && { apiLimits: { pull_requests: "write" } }),
+            });
+          }
         }
         describeAccess();
         update();
