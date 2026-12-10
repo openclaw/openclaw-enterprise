@@ -4103,8 +4103,10 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
   );
   assert.equal(
     reasons[0],
-    "On Strands Box, a Source Template destination on github.com:443 conflicts with the github-public-git default, which reserves that destination for public Git reads. Remove that destination, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.",
+    "On Strands Box, a Source Template destination on github.com:443 conflicts with public Git reads. Remove that destination, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
   );
+  // The API cuts error messages at 256 characters (MESSAGE_CAP in apps/controller/src/http/errors.ts).
+  assert.ok(reasons[0]!.length <= 256, `${reasons[0]!.length} characters`);
 
   const optedOutGitDriver = new StrandsBoxSandboxDriver(githubOptions, {
     ...driverSelection,

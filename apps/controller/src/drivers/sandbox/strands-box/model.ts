@@ -472,7 +472,7 @@ export function supportsStockPolicy(
       directRequests.some((m) => m.host === "github.com" && m.ports[0]?.from === 443)
     ) {
       capabilities.explain?.(
-        "On Strands Box, a Source Template destination on github.com:443 conflicts with the github-public-git default, which reserves that destination for public Git reads. Remove that destination, or set the Installation's sandboxNetworkPolicyDefaults to [] to turn public Git reads off.",
+        "On Strands Box, a Source Template destination on github.com:443 conflicts with public Git reads. Remove that destination, or set sandboxNetworkPolicyDefaults to [] in the Installation.",
       );
       return false;
     }
