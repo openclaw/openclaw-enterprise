@@ -173,9 +173,8 @@ export function createPluginRevisionCases({
         ...fixture.compute,
         async prepareRevision(revision, inputs) {
           const releases = await inputs?.loadImportedPluginReleases?.();
-          if (releases?.[id]?.skills.length) {
-            prepared.push(revision.id);
-          }
+          assert.deepEqual(releases?.[id]?.skills, release.skills);
+          prepared.push(revision.id);
           return fixture.compute.prepareRevision(revision, inputs);
         },
       },

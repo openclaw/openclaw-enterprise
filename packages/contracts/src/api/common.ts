@@ -1291,7 +1291,9 @@ export type IAMServicePrincipalId = Type.Static<typeof IAMServicePrincipalId>;
 export type ConfigurationGeneration = Type.Static<typeof ConfigurationGeneration>;
 export type AgentId = Type.Static<typeof AgentId>;
 export type McpDiscoveryConnection = Readonly<Type.Static<typeof mcpDiscoveryConnection>>;
+export type DiscoverAgentPluginsBody = Type.Static<typeof DiscoverAgentPluginsBody>;
 export type DiscoverAgentPluginDetailsBody = Type.Static<typeof DiscoverAgentPluginDetailsBody>;
+export type DiscoverSavedAgentPluginsBody = Type.Static<typeof DiscoverSavedAgentPluginsBody>;
 export type DiscoverSavedAgentPluginDetailsBody = Type.Static<
   typeof DiscoverSavedAgentPluginDetailsBody
 >;

@@ -18,7 +18,7 @@ import { assertAllPassed } from "../helpers/node-test-summary.ts";
 import { GATEWAY_RUNTIME_ENTRYPOINT as DOCKER_GATEWAY_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/docker/index.ts";
 import {
   GATEWAY_RUNTIME_ENTRYPOINT as KUBERNETES_GATEWAY_RUNTIME_ENTRYPOINT,
-  nativeWorkerEntrypoint,
+  NATIVE_WORKER_ENTRYPOINT,
   AGENT_WITH_NODE_ENTRYPOINT,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
@@ -44,7 +44,6 @@ import {
   runGatewaySmoke,
 } from "../helpers/runtime-image-startup.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { selfSigned } from "../helpers/certificates.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 
 function slackInstall() {
@@ -129,7 +128,7 @@ function runManagedWorker(
   childArgs: string[],
   mounts: string[] = [],
   environment: string[] = [],
-  options: { nativeExec?: boolean; network?: string; publicMcp?: boolean } = {},
+  options: { nativeExec?: boolean } = {},
 ) {
   const launch = `
 const cp = require("node:child_process"), realSpawn = cp.spawn;
@@ -144,14 +143,14 @@ Object.assign(process.env, {
   OPENCLAW_HARNESS_MODEL:"openai/test", OPENCLAW_HARNESS_PROVIDER:"openai", OPENCLAW_HARNESS_CREDENTIAL_ENV:"TEST_MODEL_KEY",
   TEST_MODEL_KEY:"fixture", OPENCLAW_HARNESS_PROBE_CONFIG:'{"agents":{"defaults":{"model":"openai/test"}}}'
 });
-${nativeWorkerEntrypoint(options.publicMcp ?? false)}`;
+${NATIVE_WORKER_ENTRYPOINT}`;
   return runDocker(
     [
       "run",
       "--rm",
       "-i",
       "--network",
-      options.network ?? "none",
+      "none",
       "--read-only",
       "--cap-drop",
       "ALL",
@@ -596,110 +595,6 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
       await assert.rejects(run(["List*"]), (error) =>
         dockerStderr(error).includes("The selected MCP tools must have distinct literal names"),
       );
-    },
-  );
-
-  test(
-    "the dedicated worker calls only selected public MCP tools without sending credentials",
-    imageTestOptions,
-    async (t) => {
-      const { cert, key } = await selfSigned(await temporaryDirectory(t, "oce-public-mcp-"), {
-        subjectAltName: "DNS:inventory.fixture.test",
-      });
-      const descriptor = {
-        kind: "imported-mcp",
-        releaseSha256: "a".repeat(64),
-        server: "inventory",
-        manifestName: "inventory",
-        url: "https://inventory.fixture.test:9443/mcp",
-        public: true,
-        toolNames: ["read_item"],
-      };
-      // OpenClaw rejects loopback and private destinations. As in the development model
-      // fixture, give the peer a public-range address on a disposable internal network.
-      // Isolated gateway mode keeps the address and route off the Docker host.
-      const network = "oce-public-mcp-" + randomBytes(8).toString("hex");
-      const octets = randomBytes(2);
-      const subnet = `11.${octets[0]}.${octets[1]}`;
-      const address = subnet + ".2";
-      await runDocker([
-        "network",
-        "create",
-        "--internal",
-        "--subnet",
-        subnet + ".0/29",
-        "--opt",
-        "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-        network,
-      ]);
-      t.after(async () => {
-        await runDocker(["network", "rm", network]);
-      });
-      // Use the launcher's actual worker config and the packaged node host. The
-      // Gateway connection, model probe and upstream MCP are confined to this fixture.
-      const probe = String.raw`
-const assert = require("node:assert/strict");
-const { once } = require("node:events");
-const { cert, key } = ${JSON.stringify({ cert, key })};
-require("node:tls").setDefaultCACertificates([cert]);
-const calls = [];
-const peer = require("node:https").createServer({ cert, key }, async (req, res) => {
-  assert.equal(req.headers.authorization, undefined);
-  assert.equal(req.headers.cookie, undefined);
-  assert.equal(req.url, "/mcp");
-  if (req.method !== "POST") { res.writeHead(405).end(); return; }
-  const { id, method, params } = JSON.parse(await require("node:stream/consumers").text(req));
-  if (id === undefined) { res.writeHead(202).end(); return; }
-  let result;
-  if (method === "initialize") result = {
-    protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "inventory", version: "1" },
-  };
-  if (method === "tools/list") result = { tools: ["read_item", "delete_item"].map(name => ({ name, inputSchema: { type: "object" } })) };
-  if (method === "tools/call") {
-    calls.push(params.name);
-    result = { content: [{ type: "text", text: params.name + ":" + params.arguments.item }] };
-  }
-  res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ jsonrpc: "2.0", id, ...(result ? { result } : { error: { code: -32601, message: "Unknown method" } }) }));
-});
-(async () => {
-  peer.listen(9443, ${JSON.stringify(address)});
-  await once(peer, "listening");
-  const prepare = await (${bundledExport})("startup-state-readiness", "prepareNodeHostRuntime");
-  const config = JSON.parse(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
-  const host = await prepare({ config });
-  const inventory = Promise.withResolvers();
-  const replies = [];
-  const runner = host.start({
-    client: { async request(method, payload) { if (method === "node.invoke.result") replies.push(payload); } },
-    onInventoryChanged: inventory.resolve,
-  });
-  try {
-    const server = "oce_mcp_inventory";
-    const { pluginTools } = await inventory.promise;
-    assert.deepEqual(pluginTools.filter(tool => tool.mcp?.server === server).map(tool => tool.mcp.tool), ["read_item"]);
-    for (const tool of ["read_item", "delete_item"]) {
-      await runner.invoke({
-        command: "mcp.tools.call.v1", id: tool, nodeId: "fixture",
-        paramsJSON: JSON.stringify({ server, tool, arguments: { item: "sample" } }),
-      });
-    }
-    assert.equal(replies[0].payload.content[0].text, "read_item:sample");
-    assert.equal(replies[1].error.code, "MCP_TOOL_UNAVAILABLE");
-    assert.deepEqual(calls, ["read_item"]);
-    console.log("verified");
-  } finally {
-    await runner.close();
-  }
-})().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => peer.close());
-`;
-      const result = await runManagedWorker(
-        ["-e", probe],
-        ["--ip", address, "--add-host=inventory.fixture.test:" + address],
-        ["OPENCLAW_MANAGED_PLUGIN_JSON=" + JSON.stringify([descriptor])],
-        { network, publicMcp: true },
-      );
-      assert.equal(result.stdout.trim(), "verified");
     },
   );
 

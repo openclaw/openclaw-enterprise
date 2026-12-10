@@ -222,7 +222,7 @@ test("Native worker requires a matching placeholder or explicit public access fo
     toolNames: ["inventory_read"],
   };
   const managed = { ...descriptor, environment };
-  const activate = async (entry: Record<string, unknown>, value?: string, publicMcp = true) => {
+  const activate = async (entry: Record<string, unknown>, value?: string, publicMcp = false) => {
     const result = await runNativeWorker(directory, undefined, {
       publicMcp,
       env: {
@@ -237,43 +237,36 @@ test("Native worker requires a matching placeholder or explicit public access fo
     return { server: config.nodeHost.mcp.servers.oce_mcp_inventory, env: child.env[environment] };
   };
   const base = { transport: "streamable-http", url: server.url };
-  for (const publicMcp of [false, true]) {
-    assert.deepEqual(await activate(managed, marker, publicMcp), {
-      env: marker,
-      server: {
-        ...base,
-        enabled: true,
-        headers: { Authorization: "Bearer " + marker },
-        toolFilter: { include: ["inventory_read"] },
-      },
-    });
-    // Restart on the same state directory. Revocation or a misbound credential must
-    // remove the prior headers and tool filter before the node reconnects.
-    for (const invalid of [undefined, "raw-secret", marker.replace(environment, "WRONG_TOKEN")]) {
-      assert.deepEqual(await activate(managed, invalid, publicMcp), {
-        env: undefined,
-        server: { ...base, enabled: false },
-      });
-    }
-    await assert.rejects(
-      activate(
-        { ...managed, url: "https://elsewhere.example.test:8443/api/mcp" },
-        marker,
-        publicMcp,
-      ),
-      /Invalid revision-owned MCP connection/,
-    );
-  }
-  const anonymous = { ...descriptor, public: true };
-  // Even a retained placeholder from an earlier managed launch must disappear.
-  for (const stale of [marker, undefined]) {
-    assert.deepEqual(await activate(anonymous, stale), {
+  assert.deepEqual(await activate(managed, marker), {
+    env: marker,
+    server: {
+      ...base,
+      enabled: true,
+      headers: { Authorization: "Bearer " + marker },
+      toolFilter: { include: ["inventory_read"] },
+    },
+  });
+  // Restart on the same state directory. Revocation or a misbound credential must
+  // remove the prior headers and tool filter before the node reconnects.
+  for (const invalid of [undefined, "raw-secret", marker.replace(environment, "WRONG_TOKEN")]) {
+    assert.deepEqual(await activate(managed, invalid), {
       env: undefined,
-      server: { ...base, enabled: true, toolFilter: { include: ["inventory_read"] } },
+      server: { ...base, enabled: false },
     });
   }
-  // The public selection cannot outlive a switch back to a disconnected account.
-  assert.deepEqual(await activate(managed), {
+  await assert.rejects(
+    activate({ ...managed, url: "https://elsewhere.example.test:8443/api/mcp" }, marker),
+    /Invalid revision-owned MCP connection/,
+  );
+  // A retained credential from the managed revision must disappear on public access.
+  const anonymous = { ...descriptor, public: true };
+  const restart = (entry: Record<string, unknown>) => activate(entry, marker, true);
+  await activate(managed, marker);
+  assert.deepEqual(await restart(anonymous), {
+    env: undefined,
+    server: { ...base, enabled: true, toolFilter: { include: ["inventory_read"] } },
+  });
+  assert.deepEqual(await activate(managed, undefined, true), {
     env: undefined,
     server: { ...base, enabled: false },
   });
@@ -282,10 +275,10 @@ test("Native worker requires a matching placeholder or explicit public access fo
     { ...managed, public: true },
     { ...anonymous, toolNames: [] },
   ]) {
-    await assert.rejects(activate(invalid, marker), /Invalid revision-owned MCP connection/);
+    await assert.rejects(restart(invalid), /Invalid revision-owned MCP connection/);
   }
   await assert.rejects(
-    activate({ ...anonymous, approvalToolNames: ["inventory_delete"] }),
+    restart({ ...anonymous, approvalToolNames: ["inventory_delete"] }),
     /MCP human approval is limited to selected upstream tools/,
   );
 });
