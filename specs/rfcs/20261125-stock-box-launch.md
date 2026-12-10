@@ -262,8 +262,11 @@ Restricted. Record production upgrades and additional node images separately.
 
 Under this proposal, `compute.stockTenantAdmission` protects the Namespace
 independently of credential delivery. The EKS guard replaces the cluster-wide
-RuntimeClass exemption. For managed delivery, select `strands-box` in
-`drivers.credential_proxy.implementation` and `occ` in `drivers.token_service.id`.
+RuntimeClass exemption. For managed delivery, use the
+[Credential Proxy selection](../../docs/reference/drivers/selection.md#select-a-credential-proxy)
+with the Sandbox ID and set `drivers.credential_proxy.implementation` to
+`strands-box`. Set `drivers.token_service.id` to `occ` and
+`drivers.token_service.configuration` to `{}`.
 
 OCC authorizes each Agent revision under the
 [deployment policy](20261208-strands-deployment-policy.md)
@@ -297,11 +300,12 @@ Recheck grants and withdrawal before each delivery, including renewal.
 
 On a fresh Installation, omit `drivers.credential_proxy` for the dedicated-key
 pilot. A Helm change cannot convert saved revisions or bypass retirement
-checks. Stop retires executions but leaves their history. If a retained
-revision requires the managed Proxy, OCC must refuse startup without it,
-even after every Agent stops. Keep or restore the original Driver
-registrations in the startup Secret and restart OCC. Never fall back to
-direct delivery.
+checks. Stop retires executions but leaves their history. Follow the
+[Installation change procedure](../../docs/guides/deploy/production-installation-changes.md)
+before replacing or removing the Proxy. If a retained revision still needs
+it, API and Worker startup must fail with `CREDENTIAL_PROXY_SELECTION_CONFLICT`,
+even after every Agent stops. Restore the recorded Driver registrations in
+the startup Secret and restart both processes. Never fall back to direct delivery.
 
 ### Write-time Namespace checks
 
