@@ -4,12 +4,20 @@ import { createRequire, registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ChannelDirectoryResult } from "@openclaw-enterprise/contracts";
+import type {
+  ChannelDirectoryResult,
+  ScimConfigurationMutationResult,
+  ScimConfigurationStatus,
+} from "@openclaw-enterprise/contracts";
 import {
   ChannelDirectoryLookupBody,
   ErrorResponse,
 } from "../../packages/contracts/src/api/common.ts";
 import { ChannelDirectoryLookupResponse } from "../../packages/contracts/src/api/resources.ts";
+import {
+  ScimConfigurationMutationResultSchema,
+  ScimConfigurationStatusSchema,
+} from "../../packages/contracts/src/api/scim.ts";
 import { serveChannelDirectory } from "../../scripts/console-storybook/public/channel-directory-fixture.mts";
 import {
   SandboxNetworkPolicyConfiguration,
@@ -271,7 +279,18 @@ test("Settings stories distinguish read-only access from an endpoint refusal", (
   ]);
 });
 
-test("Settings SCIM named OIDC unsupported fixtures match the API contract", async () => {
+test("Storybook named-OIDC SCIM fixtures conform to ScimConfigurationStatusSchema", async () => {
+  const { Check }: { Check(schema: unknown, value: unknown): boolean } =
+    controller("typebox/value");
+  const isScimStatus = (value: unknown): value is ScimConfigurationStatus =>
+    Check(ScimConfigurationStatusSchema, value);
+  const isScimMutationResult = (value: unknown): value is ScimConfigurationMutationResult =>
+    Check(ScimConfigurationMutationResultSchema, value);
+  const responseData = (envelope: unknown): unknown => {
+    assert.ok(typeof envelope === "object" && envelope !== null && "data" in envelope);
+    return envelope.data;
+  };
+
   const scenario = settingsScenarios.scimNamedOidcUnsupported;
   assert.equal(scenario.path, "/console/settings");
   assert.equal(scenario.scimState, "named_oidc_unsupported");
@@ -279,13 +298,12 @@ test("Settings SCIM named OIDC unsupported fixtures match the API contract", asy
   const reply = respond("/api/auth/scim", "GET", {});
   assert.ok(reply);
   assert.equal(reply.status, 200);
-  const body = (await reply.json()) as {
-    data?: { configured?: unknown; enabled?: unknown; oidc?: unknown; availability?: unknown };
-  };
-  assert.equal(body.data?.configured, false);
-  assert.equal(body.data?.enabled, false);
-  assert.equal(body.data?.oidc, null);
-  assert.deepEqual(body.data?.availability, {
+  const status = responseData(await reply.json());
+  assert.ok(isScimStatus(status));
+  assert.equal(status.configured, false);
+  assert.equal(status.enabled, false);
+  assert.equal(status.oidc, null);
+  assert.deepEqual(status.availability, {
     available: false,
     reason: "named_oidc_unsupported",
   });
@@ -297,39 +315,32 @@ test("Settings SCIM named OIDC unsupported fixtures match the API contract", asy
   const enabledReply = enabledRespond("/api/auth/scim", "GET", {});
   assert.ok(enabledReply);
   assert.equal(enabledReply.status, 200);
-  const enabledBody = (await enabledReply.json()) as {
-    data?: {
-      configured?: unknown;
-      enabled?: unknown;
-      version?: number;
-      oidc?: unknown;
-      availability?: unknown;
-    };
-  };
-  assert.equal(enabledBody.data?.configured, true);
-  assert.equal(enabledBody.data?.enabled, true);
-  assert.equal(enabledBody.data?.oidc, null);
-  assert.deepEqual(enabledBody.data?.availability, {
+  const enabledStatus = responseData(await enabledReply.json());
+  assert.ok(isScimStatus(enabledStatus));
+  assert.equal(enabledStatus.configured, true);
+  assert.equal(enabledStatus.enabled, true);
+  assert.equal(enabledStatus.oidc, null);
+  assert.deepEqual(enabledStatus.availability, {
     available: false,
     reason: "named_oidc_unsupported",
   });
-  const version = enabledBody.data?.version;
-  assert.equal(typeof version, "number");
+
   const rotateReply = enabledRespond("/api/auth/scim/token/rotate", "POST", {
-    expectedVersion: version,
+    expectedVersion: enabledStatus.version,
   });
   assert.ok(rotateReply);
   assert.equal(rotateReply.status, 409);
+  assert.equal(Check(ErrorResponse, await rotateReply.json()), true);
+
   const disableReply = enabledRespond("/api/auth/scim/disable", "POST", {
-    expectedVersion: version,
+    expectedVersion: enabledStatus.version,
   });
   assert.ok(disableReply);
   assert.equal(disableReply.status, 200);
-  const disabledBody = (await disableReply.json()) as {
-    data?: { status?: { enabled?: unknown; lastOperation?: unknown } };
-  };
-  assert.equal(disabledBody.data?.status?.enabled, false);
-  assert.equal(disabledBody.data?.status?.lastOperation, "disable");
+  const disabledResult = responseData(await disableReply.json());
+  assert.ok(isScimMutationResult(disabledResult));
+  assert.equal(disabledResult.status.enabled, false);
+  assert.equal(disabledResult.status.lastOperation, "disable");
 });
 
 test("directory preview uses Credential Sources and rejects malformed lookups", async () => {
