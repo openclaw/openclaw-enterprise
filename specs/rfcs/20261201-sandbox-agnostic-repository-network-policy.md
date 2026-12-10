@@ -60,7 +60,7 @@ The proposed [default for public Git clones](20261206-public-git-reads.md) (`git
 
 ### Supported operations (`read` and `write`)
 
-Every operation below targets **both OpenShell and Strands Box** under the two access levels. Current operations already require a matching grant and runtime support; proposed operations add new compiled routes. REST paths use the repository prefix `/repos/{owner}/{repo}`. Reads on `/issues/**` and `/pulls/**` also admit `/repositories/{id}/**` (`GET` only), whereas checks and statuses page with `per_page` and `page` on `/repos/` without `gh api --paginate`.
+Every operation below targets **both OpenShell and Strands Box** under the two access levels. Current operations already require a matching grant and runtime support; proposed operations add new compiled routes. REST paths use the repository prefix `/repos/{owner}/{repo}`. Reads on `/issues/**`, `/pulls/**`, `/commits/**`, `/check-runs/**` and `/check-suites/**` also admit `/repositories/{id}/**` (`GET` only), so `gh api --paginate` works for each of them.
 
 **Grant reads by repository.** With `read` (or `write`) access to repository B, an Agent can read any issue, PR, commit check, or Actions run in B—including ones opened or triggered after deployment. Repository A and ungranted API families stay outside the grant.
 
@@ -143,7 +143,7 @@ Write routes use the terminal-subtree selector that reads use and add no path gr
 
 Additional runtime checks on both Sandboxes:
 
-- **Reads.** Reuse repository-bounded `GET` prefixes (`GET /issues/**`, `GET /pulls/**`, `GET /commits/**`, `GET /check-runs/**`, `GET /check-suites/**`, `GET /actions/runs|jobs|artifacts/**`) on `/repos/{owner}/{repo}`, and `GET` only on `/repositories/{id}` where implemented. Verify normalized descendants, credential selection alongside writes, and denial outside the prefix.
+- **Reads.** Reuse repository-bounded `GET` prefixes (`GET /issues/**`, `GET /pulls/**`, `GET /commits/**`, `GET /check-runs/**`, `GET /check-suites/**`, `GET /actions/runs|jobs|artifacts/**`) on `/repos/{owner}/{repo}`, and the issue, pull request, commit and check families with `GET` only on `/repositories/{id}`. Verify normalized descendants, credential selection alongside writes, and denial outside the prefix.
 - **CI logs.** Starting from a PR requires pagination, head SHA, and run attempt. Follow one HTTPS redirect to storage without forwarding GitHub credentials; test that a second redirect cannot forward the signed URL.
 
 [Retiring the broker](https://github.com/openclaw/openclaw-enterprise/pull/8133) and its single-ref and single-draft guarantees is a separate decision.
