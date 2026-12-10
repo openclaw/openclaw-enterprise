@@ -55,11 +55,12 @@ also identifies the purpose and the OAuth issuer or GitHub App ID.
 
 The API creates or reads the store identity marker. The Worker reads it at
 startup. Keep this marker and the existing addresses when updating the Driver.
-Kubernetes stores these values in the
+The Kubernetes Driver stores these values in the
 [Installation storage namespace](kubernetes-secret.md#tokenservice-private-custody).
+The [Vault Driver](vault-private-store.md) uses a dedicated KV v2 prefix.
 
-When OCC retires a static Source, it erases the value before deletion. A retry can
-finish if `update` reports `SecretBackendMissingError` for a confirmed absent address.
+When OCC retires a static Source, it calls `delete` once per attempt. The Driver
+erases the value and confirms absence. An already absent value counts as deleted.
 An unknown outcome keeps retirement pending. For a GitHub App Source, OCC retains a revocation marker
 until the metadata transaction commits. Removing that marker afterward is best effort.
 
@@ -96,8 +97,9 @@ for the authorized credential and uses the selected
 
 ## Configuration
 
-Trusted Installation YAML requires the [Kubernetes Secret Driver](kubernetes-secret.md)
+Trusted Installation YAML requires a Secret Driver
 unless you select [OpenShell TokenService](../credential-sources/openshell.md).
+Use [Kubernetes](kubernetes-secret.md) or [Vault KV v2](vault-private-store.md) for OCC TokenService.
 With SSH Compute, the selection remains required. Delivery to SSH hosts is
 unsupported. Default Compose without Installation YAML selects no Secret Driver.
 
@@ -110,14 +112,15 @@ delivery mechanism.
 
 ## Troubleshooting
 
-| Symptom                                         | Check                                                | Recovery and expected result                                                       |
-| ----------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| The Driver refuses an address.                  | Verify the owner and Installation storage namespace. | Restore access to the original store and retry the operation.                      |
-| A pending deletion blocks reads or replacement. | Check the Kubernetes deletion status.                | Wait for deletion to finish. Retry cleanup at the same address to confirm absence. |
+| Symptom                                         | Check                                 | Recovery and expected result                                                       |
+| ----------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------- |
+| The Driver refuses an address.                  | Verify the owner and selected store.  | Restore access to the original store and retry the operation.                      |
+| A pending deletion blocks reads or replacement. | Check the Kubernetes deletion status. | Wait for deletion to finish. Retry cleanup at the same address to confirm absence. |
 
 ## Implementations
 
 - [Kubernetes Secret Driver](kubernetes-secret.md)
+- [Vault KV v2 Secret Driver](vault-private-store.md)
 
 ## Related
 

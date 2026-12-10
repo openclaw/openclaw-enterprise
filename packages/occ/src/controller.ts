@@ -37,6 +37,7 @@ import type {
 import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 import {
   type CompleteNamespaceConnectionInput,
+  type PluginTemplateFilter,
   type StartNamespaceConnectionInput,
 } from "./oauth-consent.ts";
 import {
@@ -839,10 +840,12 @@ export class OpenClawController {
   async listUsableConnectionTemplates(
     principalId: string,
     namespaceId: string,
+    slot?: PluginTemplateFilter,
   ): Promise<readonly Readonly<ConnectionTemplate>[]> {
     return this.composition.credentials.oauthConsent.listUsableConnectionTemplates(
       principalId,
       namespaceId,
+      slot,
     );
   }
 

@@ -8,9 +8,9 @@ import { join, posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   importedMcpInstall,
+  managedInstalls,
   managedMcpInstalls,
   managedMcpRequests,
-  type ManagedCliInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   canonicalPluginPackageContent,
@@ -51,7 +51,7 @@ import {
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
 type ManagedMcpInstall = (typeof managedMcpInstalls)[number];
-type ManagedInstall = ManagedCliInstall | ManagedMcpInstall;
+type ManagedInstall = (typeof managedInstalls)[number];
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -70,10 +70,10 @@ const [search, send] = ["slack_search_public", "slack_send_message"] as const;
 const pluginSourceId = "cs_00000000-0000-4000-8000-000000000011";
 
 function releaseSettings(install: ManagedInstall) {
-  const { kind, packageName } = install;
-  const slotId = install.kind === "mcp" ? install.slotId : Object.keys(install.credentials)[0];
+  const { packageName } = install;
+  const slotId = Object.keys(install.credentials)[0];
   assert.ok(slotId, "expected a credential slot in the reviewed release");
-  return { kind, packageName, slotId };
+  return { packageName, slotId };
 }
 
 export async function checkManagedReleaseDelivery(createFixture: CreateFixture) {
@@ -83,12 +83,12 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
     inventorySkill("inventory-order", "発注数 — 17\n"),
   ]);
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
-  for (const enabled of [true, false]) {
-    await checkSelection(createFixture, managedGoogleInstall, { enabled });
-  }
-  for (const install of managedMcpInstalls) {
+  for (const install of managedInstalls) {
     for (const enabled of [true, false]) {
       await checkSelection(createFixture, install, { enabled });
+    }
+    if (!("server" in install)) {
+      continue;
     }
 
     // No tools and no tool selection are distinct inputs to the mounted manifest.
@@ -534,7 +534,7 @@ async function checkSelection(
   selection: PluginDesiredSelection,
   toolNames?: readonly string[],
 ) {
-  const includesGoogle = install.kind === "mcp";
+  const includesGoogle = "server" in install;
   const selections: PluginDesiredState = {
     ...(includesGoogle && { [managedGoogleInstall.id]: { enabled: true } }),
     [install.id]: selection,
@@ -544,7 +544,7 @@ async function checkSelection(
     worker = requirements;
   });
   const credential =
-    install.kind === "mcp" && selection.driverPolicy !== undefined ? install : undefined;
+    "server" in install && selection.driverPolicy !== undefined ? install : undefined;
   const staged = stagedManagedRelease(sandbox, { install: credential, toolNames: toolNames ?? [] });
   const fixture = createFixture({
     sandboxDriver: sandbox,
@@ -615,6 +615,25 @@ async function checkSelection(
   )?.value;
   assert.equal(manifestPath, mountedPath);
   assert.deepEqual(renderedRecord(JSON.parse(manifest), "runtime manifest").selections, selections);
+  if ("skill" in install && selection.enabled) {
+    const root = "/usr/local/lib/oce/plugin-catalog/" + install.packageName + "/";
+    const files: [string, string][] = [[mountedPath, manifest]];
+    for (const path of ["ai.openclaw.oce/release.json", "skills/" + install.skill + "/SKILL.md"]) {
+      files.push([root + path, await readFile(new URL(path, install.directory), "utf8")]);
+    }
+    const launched = await runOpenClawRuntimeHelper(undefined, [], {
+      workspaceNodeId: "native-worker",
+      files,
+      baseConfig: { gateway: { port: 8080 }, plugins: { allow: [] } },
+      env: {
+        OPENCLAW_MANAGED_PLUGIN_JSON: managed,
+        OPENCLAW_PLUGIN_RUNTIME_MANIFEST: manifestPath,
+      },
+    });
+    assert.partialDeepStrictEqual(launchedConfiguration(launched.files), {
+      skills: { load: { extraDirs: [root + "skills"] } },
+    });
+  }
   if (selection.tools) {
     await checkApprovalLauncher([managedGoogleInstall, install], [mountedPath, manifest], {
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
@@ -677,7 +696,7 @@ async function checkApprovalLauncher(
   for (const install of installs) {
     const root = "/usr/local/lib/oce/plugin-catalog/" + install.packageName + "/";
     const paths = ["ai.openclaw.oce/release.json"];
-    if (install.kind === "cli") {
+    if ("skill" in install) {
       paths.push("skills/" + install.skill + "/SKILL.md");
     }
     for (const path of paths) {

@@ -36,7 +36,8 @@ Fork PRs are ineligible.
 
 Maintainers label reviewed same-repository PRs. Dependabot authors and triggers
 are ineligible. Narrow labels combine. `full-qa` selects `console-secrets` on Codex,
-`agent-audit` on Compose, `gateway-startup-credentials` on Kubernetes with Codex, and
+`agent-audit` on Compose, `gateway-startup-credentials` and
+`vault-gateway-startup-credentials` on Kubernetes with Codex, and
 `http-chat` in both Presets and placements. OIDC Agent chat has a separate job.
 The OpenShell manifest runs scratch storage and optional Plugin withdrawal by file.
 
@@ -69,6 +70,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Manage a Source and try to delete it and its Namespace in `console-secrets`.                                   | The draft binding blocks Source deletion. The Namespace dialog identifies the Agent that blocks deletion.     | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                          |
 | Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Run [`vault-gateway-startup-credentials`](../vault.md#real-agent-delivery).                                    | Redeploy replaces the Gateway value. The dedicated Harness cannot read it.                                    | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                      |
 | Send a threaded reply and root message in `slack`.                                                             | Both appear in Slack.                                                                                         | [Slack](../../../tests/helpers/qa-slack.mjs)                                               |
 | Upgrade an installation with legacy Slack and a channel-free Agent.                                            | Legacy Slack stops. The channel-free Agent cannot use the Slack proxy but still chats.                        | [`channel-egress-upgrade`](../../../scripts/ci/test-suites/channel-egress-upgrade.json)    |
@@ -162,10 +164,10 @@ For suites outside the **QA matrix**, use
 
 ### Select scenarios
 
-The [selector](../../../tests/helpers/qa-selection.mjs) lists supported Presets.
+See [supported Presets](../../../tests/helpers/qa-selection.mjs).
 `model-ui`, OIDC Agent chat, optional Plugin withdrawal and TokenService Agent use OpenClaw.
 Both Presets support `console-secrets`, `http-chat` and `harness-overrides`.
-The other matrix scenarios in the table use Codex.
+Other matrix scenarios use Codex.
 
 See [channel upgrade](../slack.md#one-off-channel-upgrade-proof) and
 [template resources](../openshell-managed.md#template-resource-delivery).
@@ -175,9 +177,7 @@ See [channel upgrade](../slack.md#one-off-channel-upgrade-proof) and
 `OCC_TEST_QA_SCENARIOS` accepts `all` (default) or comma-separated selectors.
 `all` selects `http-chat`, `model-ui`, `console-secrets`,
 `agent-audit`, `git-write`, `git-push-denied`, `slack` and
-`gateway-startup-credentials` (Codex on Kubernetes). Each cell runs only the scenarios
-its Preset and installation support. Other scenarios, including `namespace-lifecycle`,
-require explicit selection.
+`gateway-startup-credentials` (Codex on Kubernetes). Cells skip unsupported scenarios. Select other cases, including `vault-gateway-startup-credentials`, explicitly.
 Invalid selections fail before provisioning; missing inputs fail selected checks.
 Without `OCC_TEST_QA_MATRIX=1`, the suite skips.
 

@@ -67,7 +67,7 @@ test("credentialless Diffs keeps its pinned Gateway installation when its tool i
 
 test("OpenClaw reports selected credential Sources without validating the release", () => {
   const driver = new OCCPluginDriver();
-  const pluginId = "occ-plugin:slack@1.0.0";
+  const pluginId = "occ-plugin:slack@1.0.1";
   const selection = {
     enabled: true,
     driverPolicy: { releaseSha256: "0".repeat(64), credentials: { account: "cs_selected" } },
@@ -89,7 +89,7 @@ test("OpenClaw reports selected credential Sources without validating the releas
 
 test("OpenClaw refuses malformed or disabled credential selections", () => {
   const driver = new OCCPluginDriver();
-  const pluginId = "occ-plugin:slack@1.0.0";
+  const pluginId = "occ-plugin:slack@1.0.1";
 
   for (const selection of [
     { enabled: true, driverPolicy: { credentials: "cs_selected" } },
@@ -108,7 +108,7 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
-    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.0");
+    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.2");
   assert.ok(slot);
   const source = {
     kind: "credential_source",
@@ -173,10 +173,93 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   );
 });
 
+test("Microsoft Graph accepts a tenant-specific manual OAuth Template only for eligible routes", async () => {
+  const graphId = "occ-plugin:microsoft-graph@1.0.1";
+  const driver = new OCCPluginDriver();
+  const createdAt = "2026-12-09T00:00:00.000Z";
+  const source = {
+    ownerCapability: "token_service",
+    type: "oauth2-refresh-token",
+    state: "ready",
+    id: "cs_" + randomUUID(),
+    namespaceId: "ns_" + randomUUID(),
+    tokenServiceInstanceId: randomUUID(),
+    name: "Microsoft Graph",
+    createdAt,
+    connectionTemplateId: "ctp_" + randomUUID(),
+    credentialClientId: "ccr_" + randomUUID(),
+    consent: {
+      kind: "connection_template",
+      ownerPrincipalId: "pr_user",
+      version: 1,
+      requestedScopes: [],
+      grantedScopes: [],
+    },
+  } as const satisfies CredentialSource;
+  const tenant = "https://login.microsoftonline.com/contoso.onmicrosoft.com";
+  const calendar = {
+    host: "graph.microsoft.com",
+    port: 443,
+    path: "/v1.0/me/events",
+    methods: ["GET"],
+  } as const;
+  for (const [destination, accepted] of [
+    [calendar, true],
+    [{ ...calendar, path: "/beta/me/contacts" }, true],
+    [{ ...calendar, path: "/v1.0/me/mailFolders/inbox/messages" }, true],
+    [{ ...calendar, methods: ["POST"] }, true],
+    [{ ...calendar, port: 8443 }, false],
+    [{ ...calendar, host: "untrusted.example" }, false],
+  ] as const) {
+    const versions = new Map<string, ConnectionTemplateVersion>([
+      [
+        source.id,
+        {
+          configured: true,
+          useSharedCallback: false,
+          version: 1,
+          createdAt,
+          scopes: [],
+          authorizationParameters: {},
+          issuer: tenant + "/v2.0",
+          authorizationUrl: tenant + "/oauth2/v2.0/authorize",
+          tokenUrl: tenant + "/oauth2/v2.0/token",
+          templateId: source.connectionTemplateId,
+          mode: "manual",
+          destinations: [destination],
+        },
+      ],
+    ]);
+    const slot = driver.credentials
+      .choices([source], versions)
+      .find(({ pluginId }) => pluginId === graphId);
+    assert.ok(slot);
+    assert.deepEqual(
+      slot.sources.map(({ id }) => id),
+      accepted ? [source.id] : [],
+    );
+    const selection = {
+      enabled: true,
+      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: source.id } },
+    };
+    const validation = driver.credentials.validate(
+      { [graphId]: selection },
+      [source],
+      undefined,
+      versions,
+    );
+    if (accepted) {
+      await validation;
+    } else {
+      await assert.rejects(async () => validation, /Select a ready Microsoft Graph account/);
+    }
+  }
+});
+
 test("released Google and Slack slots accept authorized typed Template Sources without inspecting credential material", async () => {
   const driver = new OCCPluginDriver();
-  const googleId = "occ-plugin:google@1.1.0";
-  const slackId = "occ-plugin:slack@1.0.0";
+  const googleId = "occ-plugin:google@1.1.2";
+  const slackId = "occ-plugin:slack@1.0.1";
   const createdAt = "2026-11-24T00:00:00.000Z";
   const id = (prefix: string) => `${prefix}_${randomUUID()}`;
   const googleTemplateId = id("ctp");
@@ -409,9 +492,16 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     [],
   );
 
-  // A valid Source cannot be substituted across a reviewed issuer or protected MCP resource.
+  // A valid Source cannot be substituted across Template modes or protected MCP resources.
   const wrong = new Map(templates);
-  wrong.set(google.id, { ...googleTemplate, issuer: "https://other.example" });
+  wrong.set(google.id, {
+    ...googleTemplate,
+    mode: "mcp_discovery",
+    mcp: {
+      serverUrl: "https://gmail.googleapis.com/mcp",
+      resource: "https://gmail.googleapis.com",
+    },
+  });
   wrong.set(slack.id, {
     ...slackTemplate,
     mcp: { ...slackTemplate.mcp!, resource: "https://other.example" },
@@ -450,7 +540,7 @@ test("Slack describes only the selected account at its single default projection
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
-    .find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.0");
+    .find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1");
   assert.ok(slot);
   const selected = {
     kind: "credential_source",
@@ -479,8 +569,8 @@ test("Slack describes only the selected account at its single default projection
 test("managed Plugin placement requires staged credential delivery for every bound Plugin", () => {
   const driver = new OCCPluginDriver();
   const slots = driver.credentials.choices([]);
-  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.0")!;
-  const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.0")!;
+  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.2")!;
+  const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1")!;
   const selection = (slot: typeof google) => ({
     enabled: true,
     driverPolicy: {
