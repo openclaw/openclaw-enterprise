@@ -20,10 +20,8 @@ author: freeqaz-openai
 
 <a id="motivation"></a>
 
-Dedicated Codex Agents need to call a model as their team without signing in.
-Add an inference-only OAuth 2.0 grant to Namespace Credential Clients and
-[Credential Sources](../../../packages/occ/src/agent-credential-access.ts).
-Start with Microsoft Entra ID and Azure Databricks Codex Responses.
+Dedicated Codex Agents need unattended team inference. Use Namespace Clients and
+[Credential Sources](../../../packages/occ/src/agent-credential-access.ts), starting with Entra ID and Azure Databricks Codex Responses.
 
 <a id="delivery-and-verification"></a>
 
@@ -38,28 +36,33 @@ Require approval for AC-4 and a pass before production.
 
 ## Proposal
 
-Administrators approve each combination. Changing authentication grants no additional access.
+### Shared contract
 
-- **Issuer.** OCE owns the reviewed profiles. Each implementation validates
-  the application identity and fixes the HTTPS endpoint, methods and grant encoding.
-  A compatible issuer needs a profile and tests, no new Driver or database migration.
-  `entra-public-cloud` requires a tenant UUID and [posts](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
-  `grant_type=client_credentials` to
-  `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`.
-  Reject aliases, discovery and caller-supplied URLs.
-- **Client authentication.** Start with one service principal per team,
-  a managed secret, the registered client ID and `client_secret_post`. Later, [workload federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust)
-  replaces the secret with a fresh `client_assertion` and JWT bearer assertion type. Pin the
-  workload issuer, team subject and assertion audience `api://AzureADTokenExchange`.
-  Prove rotation and cross-team denial first.
-- **Token request.** Both methods request the [Databricks resource](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/aad-token-manual)
-  with scope `2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default`.
-- **Destination.** An inference-only [Connection Template](../../../docs/reference/connection-templates.md)
-  permits only HTTPS `POST /ai-gateway/codex/v1/responses` on the
-  approved workspace host, port 443. Disable WebSockets and standalone web search.
+Approve four choices together. Qualify each issuer and target pair before enabling it.
 
-**Every Sandbox process can use this route as the team.** The audience spans
-workspaces. The body selects the model. Administrators must [assign the principal](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/azure-sp)
+- **Issuer.** OCE profiles canonicalize application identity and fix the HTTPS token URL. Reject aliases, discovery and caller-supplied URLs.
+- **Authentication.** Use a profile-approved method supported by the Backend.
+- **Token.** Pin the resource, scopes and supported client credentials encoding.
+- **Target.** An inference-only [Connection Template](../../../docs/reference/connection-templates.md) pins the HTTPS host, port, method and path. Every Sandbox process can use this route as the team.
+
+Add compatible issuers through reviewed profiles and tests without changing the Driver or database. Profile changes cannot reinterpret existing grants.
+
+### First profile — Entra and Azure Databricks
+
+Use one service principal per team. With `entra-public-cloud`, [post](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow)
+`grant_type=client_credentials` to `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`.
+Start with a managed secret and `client_secret_post`.
+
+Later, [workload federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust)
+uses a fresh JWT `client_assertion` and JWT bearer assertion type. Pin the issuer,
+team subject and assertion audience `api://AzureADTokenExchange`. Test rotation and cross-team denial first.
+
+Both methods request an access token for [Azure Databricks](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/aad-token-manual)
+with scope `2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default`. Its audience spans workspaces.
+Allow only `POST /ai-gateway/codex/v1/responses` on the approved workspace’s HTTPS port 443.
+Disable WebSockets and standalone web search.
+
+The body selects the model. [Assign the principal](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/azure-sp)
 and restrict [model access](https://learn.microsoft.com/en-us/azure/databricks/ai-gateway/govern-model-services), including inherited `system.ai` grants and service-owner privileges.
 
 <a id="architecture"></a>
@@ -71,14 +74,13 @@ and restrict [model access](https://learn.microsoft.com/en-us/azure/databricks/a
 
 ### APIs
 
-[Registration](../../../docs/reference/api.md) returns metadata only. Never export credentials to callers or workloads. Keep other [deletion rules](../../../docs/reference/credential-sources.md).
+[Registration](../../../docs/reference/api.md) returns metadata only. Never export credentials. Keep other [deletion rules](../../../docs/reference/credential-sources.md).
 
 - `POST /credential-clients` adds Namespace-only kind `oauth2-client-credentials`.
-  Set `issuerProfile.kind` to `entra-public-cloud` and supply `issuerProfile.tenantId`,
+  Set `issuerProfile.kind` to `entra-public-cloud` and supply the UUID `issuerProfile.tenantId`,
   `clientId` and a write-only `clientSecret`. Reject callbacks, consent and interactive Clients.
 - `POST /namespaces/{namespaceId}/credential-sources` accepts this type, name,
-  Client reference, approved scope and Template. Exclude Embedded Agents,
-  Plugins, environment bindings and general REST access.
+  Client, scope and Template. Exclude Embedded Agents, Plugins, environment bindings and general REST access.
 - `POST /credential-clients/{credentialClientId}/rotate`, Source
   `PATCH /{credentialSourceId}` and `POST /{credentialSourceId}/rotate`
   return `409 Conflict` before any write.
@@ -103,7 +105,7 @@ recorded attachments, including concurrent ones. Preserve Agent settings.
 ### Database entities
 
 Canonical `(issuer, clientId)` identifies one inference principal across Namespaces.
-A profile alias cannot register it twice. [Constraints](../../../packages/occ/src/state/postgres-schema.ts) bind the actor, Namespace,
+Reject duplicate aliases. [Constraints](../../../packages/occ/src/state/postgres-schema.ts) bind the actor, Namespace,
 Client, profile, authentication, scope and Template version per generation.
 Retirement atomically blocks bindings and launches and invalidates pending work.
 Retain records through cleanup and reference removal.
@@ -111,13 +113,13 @@ Retain records through cleanup and reference removal.
 ### Driver contracts
 
 [TokenService](../../../packages/contracts/src/drivers/token-service/index.ts) rejects global, foreign or stale Clients and unsupported combinations before secret access.
-Restrict Gateway administration. Before creating the profile and empty Provider,
-record distinct request IDs, generation, [TokenService instance and store](../20261124-credential-design-1-0/token-service-instance-and-updates.md),
+Restrict Gateway admins. Before creation, record both request IDs,
+generation, [TokenService instance and store](../20261124-credential-design-1-0/token-service-instance-and-updates.md),
 Backend and exclusive Workspace ID.
 
-Stay pending until OpenShell matches both creations to those requests and Workspace.
-Never adopt, delete or retry by name or label alone. Verify the empty Provider.
-Save its ID, profile name and `resource_version` before the [adapter](../../../apps/controller/src/backends/openshell/gateway-client.ts) configures `oauth2_client_credentials`.
+Stay pending until OpenShell ties the profile and empty Provider to their distinct
+requests and Workspace. Never adopt, delete or retry by name or label alone.
+Save Provider ID, profile name and `resource_version` before the [adapter](../../../apps/controller/src/backends/openshell/gateway-client.ts) configures `oauth2_client_credentials`.
 
 <a id="references"></a>
 
@@ -130,10 +132,9 @@ Treat Bearer tokens as opaque. Require bounded positive `expires_in`.
 Reject unexpected scopes and stale or late results. Discard refresh tokens.
 Renew early with jitter and bounded retries.
 
-`harnessAuth` selects this Source. Compute resolves the workspace and fully
-qualified model. OCC saves separate [network and injection policies](../../../docs/design/credential-proxy-architecture.md)
-and generation per revision. This grants no Sandbox access to the issuer.
-The Worker rechecks authority and ownership before launch. Sandbox enforces network policy.
+Compute resolves the workspace and model for `harnessAuth`. OCC saves [network and injection policies](../../../docs/design/credential-proxy-architecture.md)
+and generation per revision. The Worker rechecks authority and ownership before launch.
+Sandbox enforces network policy without issuer access.
 
 Before replacing the Harness placeholder with the bound Provider’s token,
 [Credential Proxy](../../../packages/contracts/src/drivers/credential-proxy/index.ts) requires Sandbox TLS and verifies upstream TLS, certificate,
@@ -141,24 +142,21 @@ hostname and HTTP authority. Reject queries, conflicting headers, overrides,
 redirects and Drivers unable to enforce these rules. Stop on terminal failure
 or at exchange start plus lifetime minus clock skew, even offline.
 
-Disconnected installations may renew until retirement arrives. Then stop
-renewal and reject late writes. Installed copies may work until removed.
-Revoke upstream separately. Issued tokens may outlive retirement.
+Retirement stops renewal and late writes once received. Offline renewal can continue
+until then. Installed copies may work until removed. Revoke issued tokens upstream separately.
 
 <a id="alternatives-and-open-decisions"></a>
 <a id="rationale-and-alternatives"></a>
 
 ## Simplifications
 
-Reuse OpenShell renewal. It cannot prove which secret minted a token.
-Rotate by replacing principal, Client and Source. Stop and redeploy affected
-Agents on fresh revisions before retirement.
+OpenShell renews tokens but cannot prove which secret minted them. Rotate by replacing
+the principal, Client and Source. Stop and redeploy on fresh revisions before retirement.
 
 <a id="unresolved-questions"></a>
 
-TokenService and Proxy owners set lifetime and skew limits.
-Upgrade readers and schema before writers. Drain grants before downgrade.
-Never fall back to another issuer, static token or login.
+TokenService and Proxy owners set lifetime and skew limits. Upgrade readers and schema
+before writers. Drain before downgrade. Forbid fallback to other issuers, static tokens or login.
 
 ## Acceptance Criteria
 
@@ -168,10 +166,10 @@ PostgreSQL, installed OpenShell and controlled TLS receivers.
 - **AC-1 · Continuity.** Lose the Provider creation reply. Recover only the original.
   Test turns and renewal through expiry and restart without redeployment.
 - **AC-2 · Isolation.** Add a test-only issuer with a fixed endpoint, [`client_secret_basic`](https://www.rfc-editor.org/rfc/rfc6749#section-2.3.1)
-  and `inference.read`. Reuse one client ID across issuers. Each issuer must receive
-  only its secret and each target only its renewed token. Swap issuers, endpoints,
+  and `inference.read`. Reuse one client ID across issuers. Check Basic versus POST. Each issuer gets only
+  its secret and each target only its renewed token. Swap issuers, endpoints,
   scopes and targets. Remove permissions individually across Namespaces.
-  Verify no unauthorized release on consent reuse,
+  Verify no unauthorized release on invalid token types, consent reuse,
   stale grants, wrong tenants, workspaces or routes, redirects, plaintext on 443, bad
   certificates, missing expiry, late renewal and offline expiry.
 - **AC-3 · Withdrawal.** Withdraw one Agent while another continues. Each `409`
