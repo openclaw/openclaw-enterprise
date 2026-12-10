@@ -243,13 +243,13 @@ export const pluginsScenarios = {
     pluginCapabilities: {
       ...pluginCapabilities,
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      policyScopeByPlugin: { "occ-plugin:google@1.0.0": "enablement_only" },
+      policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
     },
     pluginCatalog: {
       status: "ready",
       entries: [
         {
-          id: "occ-plugin:google@1.0.0",
+          id: "occ-plugin:google@1.1.2",
           name: "Google Workspace",
           description:
             "Install the pinned gog Google Workspace CLI on a dedicated OpenClaw worker using Kubernetes Compute.",
@@ -393,7 +393,9 @@ export function pluginApproverScenarios(draft: string) {
         "Reset the story and click Calendar. While app_calendar/create_event is shown, Tab from Filter tools to its summary and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
         "Reset the story and select Calendar. Open the policy for app_calendar/create_event and Tab to Go to plugin reviewer while the tools load. When Create event appears, the button should keep visible focus. Press Enter to reach Calendar's default reviewer without changing the draft. Repeat, pressing Shift+Tab back to Filter tools before the names load. Its full focus ring should stay visible before and after loading.",
         "Reset the story and select Calendar. While Loading tools… is visible, choose Selected Slack users in Calendar plugin approvers and type Ale in the people picker. When Create event and Delete event appear, check that the picker stays focused with Ale visible, then type x to continue to Alex. Do not select a result. Plugin selections JSON should remain unchanged.",
+        "With an input method active, compose a search that matches people. Use the arrow keys and Enter to choose text. No person should be highlighted or added to the draft. Once composition ends, search for Alex and use Down Arrow and Enter to choose the first person.",
         "At 390 × 844 and 1440 × 740, reset and select Calendar with Tab and Enter. Wait for Delete event, then open it with Tab and Enter. Tab to its approvers mode and press End for Selected Slack users. Press Tab once. The empty people search and its full focus outline should be visible without manually scrolling.",
+        "At 390 × 700, repeat up to the empty search. When five results appear, press Up Arrow and Enter to select Morgan Lee. Press Tab. Check that the full outline surrounds the results. Press End to scroll to the bottom, then Tab to Next page. Morgan should stay selected.",
         "Reset the story and select Calendar. While Loading tools… is visible, press and hold Enable plugin itself, not a tool switch. After the tools load successfully, release on Enable plugin. Calendar should turn off in the draft. Reset and repeat, dragging away before release. Calendar should stay on. Close without saving.",
       ],
     },

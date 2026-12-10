@@ -1,21 +1,26 @@
 import {
-  createModelCredentialSecret,
+  enterModelCredential,
   enterManualModel,
   submitCreateAgent,
   createAgentThroughForm,
   waitForCreateFormReads,
   LIVE_BUTTON,
+  openCreateTab,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import type { Page } from "playwright";
 import type { Agent, Namespace, SecretBinding } from "../../packages/contracts/src/index.ts";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture as createBaseConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import {
   apiRequests,
   asksBeforeUnload,
@@ -37,7 +42,6 @@ import {
 import {
   configurationPostRequests,
   createRepositoryLaunchFixture,
-  routeInstallationProvisioning,
   raceAgentName,
   routeInstallationWithoutProvisioning,
 } from "./console-agents-test-support.ts";
@@ -69,11 +73,6 @@ function record(value: unknown): Record<string, unknown> {
 
 function text(value: unknown): string {
   assert.ok(typeof value === "string");
-  return value;
-}
-
-function items(value: unknown): unknown[] {
-  assert.ok(Array.isArray(value));
   return value;
 }
 
@@ -119,6 +118,21 @@ const standardCodexPreset = record(
 const createConsoleAppFixture = (t: TestContext) =>
   createBaseConsoleAppFixture(t, { defaultPresets: [defaultCodexPreset] });
 
+async function createSourceConsoleFixture(t: TestContext) {
+  const state = new InMemoryPlatformState();
+  const secretDriver = createTestSecretDriver();
+  const fixture = await createBaseConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    state,
+    secretDriver,
+    dedicatedModelDelivery: () => "direct",
+  });
+  await fixture.bootstrap();
+  assert.ok(fixture.controller);
+  await installDeviceTokenService(fixture.controller, state, secretDriver);
+  return fixture;
+}
+
 const sidebarLink = (page: Page, name: string) =>
   page
     .getByRole("navigation", { name: "Main navigation" })
@@ -150,7 +164,7 @@ async function failNextNamespacesRead(page: Page) {
 }
 
 async function startDefaultPreset(page: Page) {
-  await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name", { exact: true }).waitFor();
 }
 
@@ -191,27 +205,25 @@ async function createSlackAgent(t: TestContext, name: string) {
 }
 
 test("a refused Create stays a draft for a reload and a return, and the retry reuses what it saved", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await createSourceConsoleFixture(t);
   const namespace = resource(await fixture.createNamespace("Refused create", { ready: true }));
   const preset = await fixture.request("POST", `/namespaces/${namespace.id}/presets`, {
     body: standardCodexPreset,
   });
   assert.equal(preset.status, 201, JSON.stringify(preset.body));
   const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(text(record(preset.data).id));
+  await page.getByLabel("Preset", { exact: true }).selectOption(text(record(preset.data).id));
   await page.getByLabel("Name", { exact: true }).fill("Existing Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-refused-key");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await enterModelCredential(page, "synthetic-refused-key");
   const name = page.getByLabel("Agent name", { exact: true });
   await name.waitFor();
   assert.equal(await asksBeforeUnload(page), true);
 
-  // Another create takes the name after the preflight, so the Secret and Configuration are saved
+  // Another create takes the name after the preflight, so the Credential Source and Configuration are saved
   // before the API refuses the Agent.
   await raceAgentName(page, fixture, namespace.id, "Existing Agent");
   await submitCreateAgent(page, fixture, namespace.id, { status: 409 });
@@ -225,32 +237,37 @@ test("a refused Create stays a draft for a reload and a return, and the retry re
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await name.waitFor();
   assert.equal(await name.inputValue(), "Existing Agent");
-  // The kept form names, and reuses, the Secret and Configuration the refused attempt saved.
-  const savedLine = page.getByText(/^Secret saved: \S+\. Configuration saved: \S+\. Retries reuse/);
+  // The kept form names, and reuses, the Credential Source and Configuration the refused attempt saved.
+  const savedLine = page.getByText(
+    /^Credential Source saved: \S+\. Configuration saved: \S+\. Retries reuse/,
+  );
   await savedLine.waitFor();
-  const savedMatch = /^Secret saved: (\S+)\. Configuration saved: (\S+)\./.exec(
+  const savedMatch = /^Credential Source saved: (\S+)\. Configuration saved: (\S+)\./.exec(
     text(await savedLine.textContent()),
   );
   assert.ok(savedMatch);
-  const [, secretId, configurationId] = savedMatch;
+  const [, sourceId, configurationId] = savedMatch;
 
-  // The retry uses the Secret the refused attempt saved; the restored form cannot pick another.
-  assert.equal(await page.getByLabel("API key Secret", { exact: true }).isDisabled(), true);
+  // The restored form shows the Source that the retry will use.
+  assert.equal(await page.getByLabel("Model credential", { exact: true }).inputValue(), sourceId);
+  assert.equal(await page.getByLabel("Model credential", { exact: true }).isDisabled(), true);
   await name.fill("Kept Agent");
   const data = agentFields(await createAgentThroughForm(page, fixture, namespace.id));
   await page.waitForURL((url) => url.pathname === `/console/agents/${data.id}`);
   assert.equal(data.name, "Kept Agent");
   assert.equal(data.configurationId, configurationId);
-  assert.equal(record(record(data.harnessAuth).source).id, secretId);
-  assert.equal(pathRequests(requests, "POST", `/namespaces/${namespace.id}/secrets`).length, 1);
+  assert.equal(record(data.harnessAuth).sourceId, sourceId);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    1,
+  );
   assert.equal(configurationPostRequests(requests, namespace.id).length, 1);
   // A created Agent leaves no draft behind.
   assert.equal(await asksBeforeUnload(page), false);
 });
 
-test("a draft kept after a refusal between the Secret and the Configuration keeps that Secret", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+test("a draft kept after a refusal between the Credential Source and the Configuration keeps that Source", async (t) => {
+  const fixture = await createSourceConsoleFixture(t);
   const namespace = resource(
     await fixture.createNamespace("Refused configuration", { ready: true }),
   );
@@ -259,7 +276,6 @@ test("a draft kept after a refusal between the Secret and the Configuration keep
   });
   assert.equal(preset.status, 201, JSON.stringify(preset.body));
   const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   // A rate limit in front of the API refuses the first Configuration write (the route itself
   // sends no 429); nothing was saved by it.
@@ -273,42 +289,40 @@ test("a draft kept after a refusal between the Secret and the Configuration keep
     await route.fulfill(proxyErrorResponse(429));
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(text(record(preset.data).id));
+  await page.getByLabel("Preset", { exact: true }).selectOption(text(record(preset.data).id));
   await page.getByLabel("Name", { exact: true }).fill("Refused configuration Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-refused-key");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await enterModelCredential(page, "synthetic-refused-key");
   const name = page.getByLabel("Agent name", { exact: true });
   await name.waitFor();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  const savedLine = page.getByText(/^Secret saved: \S+\. Retries reuse/);
+  const savedLine = page.getByText(/^Credential Source saved: \S+\. Retries reuse/);
   await savedLine.waitFor();
-  const savedMatch = /^Secret saved: (\S+)\./.exec(text(await savedLine.textContent()));
+  const savedMatch = /^Credential Source saved: (\S+)\./.exec(text(await savedLine.textContent()));
   assert.ok(savedMatch);
-  const [, secretId] = savedMatch;
+  const [, sourceId] = savedMatch;
 
   await sidebarLink(page, "Agents").click();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await name.waitFor();
   await savedLine.waitFor();
-  // The restored form has no password field; it names the saved Secret and keeps it fixed, since
-  // the retry grants the Agent access to that Secret (internal review).
-  const picker = page.getByLabel("API key Secret", { exact: true });
-  await waitForInputValue(picker, "Refused configuration Agent");
+  // A retry keeps the saved Source fixed and neither re-enrolls nor silently grants it.
+  const picker = page.getByLabel("Model credential", { exact: true });
   assert.equal(await picker.isDisabled(), true);
 
   const data = agentFields(await createAgentThroughForm(page, fixture, namespace.id));
   await page.waitForURL((url) => url.pathname === `/console/agents/${data.id}`);
-  assert.equal(record(record(data.harnessAuth).source).id, secretId);
-  assert.equal(pathRequests(requests, "POST", `/namespaces/${namespace.id}/secrets`).length, 1);
-  const access = await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`);
-  assert.ok(
-    items(access.data).some(
-      (binding) =>
-        record(binding).subjectId === data.servicePrincipalId &&
-        record(binding).resourceId === secretId,
-    ),
+  assert.equal(record(data.harnessAuth).sourceId, sourceId);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    1,
   );
+  const stored = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/credential-sources/${sourceId}`,
+  );
+  assert.equal(stored.status, 200);
 });
 
 test("an administrator's kept draft that a Restriction now refuses says why Create Agent waits", async (t) => {
@@ -317,7 +331,7 @@ test("an administrator's kept draft that a Restriction now refuses says why Crea
   const namespace = resource(await fixture.createNamespace("Restricted later", { ready: true }));
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset", exact: true }).click();
+  await page.locator("#create-agent-form").waitFor();
   const name = page.getByLabel("Agent name", { exact: true });
   await name.fill("Kept administrator draft");
   await waitForCreateFormReads(page);
@@ -332,6 +346,7 @@ test("an administrator's kept draft that a Restriction now refuses says why Crea
   await page.goBack();
   await name.waitFor();
   assert.equal(await name.inputValue(), "Kept administrator draft");
+  await openCreateTab(page, "repositories");
   await page
     .getByText(`Repository choices are not shown. ${AGENT_CREATE_RESTRICTED}`, { exact: true })
     .waitFor();
@@ -389,21 +404,24 @@ test("a failed Namespace read keeps drafts; a read that no longer lists their Na
   await page.getByLabel("Namespace", { exact: true }).selectOption(namespace.id);
   await settled(page);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  await page.getByRole("button", { name: "Start with default Preset", exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Agent name", { exact: true }).count(), 0);
+  await page.locator("#create-agent-form").waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
   // The chooser of a ready Namespace adds no status line, and no stray "null" text.
   assert.equal(
-    await page.locator('.content [aria-live="polite"]:not([inert])').evaluate((view) =>
-      [...view.childNodes].some((node) => {
-        if (node.nodeType !== globalThis.Node.TEXT_NODE) {
-          return false;
-        }
-        if (node.textContent === null) {
-          throw new Error("Expected text node content");
-        }
-        return node.textContent.includes("null");
-      }),
-    ),
+    await page
+      .locator('.content [aria-live="polite"]:not([inert])')
+      .first()
+      .evaluate((view) =>
+        [...view.childNodes].some((node) => {
+          if (node.nodeType !== globalThis.Node.TEXT_NODE) {
+            return false;
+          }
+          if (node.textContent === null) {
+            throw new Error("Expected text node content");
+          }
+          return node.textContent.includes("null");
+        }),
+      ),
     false,
   );
 });
@@ -998,7 +1016,7 @@ test("a changed Preset variable still asks before a reload after a return", asyn
   assert.equal(preset.status, 201, JSON.stringify(preset.body));
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(text(record(preset.data).id));
+  await page.getByLabel("Preset", { exact: true }).selectOption(text(record(preset.data).id));
   const variable = page.getByLabel("Name", { exact: true });
   await variable.fill("Touched draft");
   assert.equal(await asksBeforeUnload(page), true);
@@ -1129,6 +1147,7 @@ test("Slack Source creation holds Back and keeps recovery after cancel", async (
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await startDefaultPreset(page);
+  await openCreateTab(page, "channels");
   await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "Configure Slack", exact: true });
   const bot = drawer.getByLabel("Slack bot token", { exact: true });
@@ -1188,6 +1207,7 @@ test("Slack Source creation holds Back and keeps recovery after cancel", async (
   await page.goBack();
   await heading(page, "Agents").waitFor();
   await page.goForward();
+  await openCreateTab(page, "channels");
   await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
   const returned = page.getByRole("dialog", { name: "Configure Slack", exact: true });
   const returnedBot = returned.getByLabel("Slack bot token", { exact: true });
@@ -1201,37 +1221,61 @@ test("Slack Source creation holds Back and keeps recovery after cancel", async (
 // A refusal keeps the Create form as a draft only when a retry cannot repeat a write: an
 // uncertain outcome, an admitted provisioning job, a job that created its Agent and a repository
 // policy refusal keep none (finding 1965).
-// The sidebar leaves the refused form and Create Agent returns to the chooser: no kept draft
-// reopens it or asks before a reload.
+// The sidebar leaves the refused form and Create Agent opens a new one: no kept draft
+// reopens the refused form or asks before a reload.
 async function expectNoKeptDraft(page: Page) {
   await sidebarLink(page, "Agents").click();
   await heading(page, "Agents").waitFor();
   assert.equal(await asksBeforeUnload(page), false);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  await page.getByRole("button", { name: "Start with default Preset", exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Agent name", { exact: true }).count(), 0);
+  await page.locator("#create-agent-form").waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
   assert.equal(await asksBeforeUnload(page), false);
 }
 
-// A dedicated Codex Agent with a new model Secret, which the Installation provisions.
+// This is the actual Kubernetes Compute provisioning capability; only Namespace cluster readiness
+// and the admitted job/result are controlled boundaries for draft-retention UI proof.
+async function createProvisioningFixture(t: TestContext) {
+  const computeDriver = Object.assign(
+    createTestKubernetesComputeDriver("draft-retention-provisioning", { gatewayRuntime: true }),
+    {
+      async ensureNamespace(namespace: Namespace) {
+        return { namespaceId: namespace.id, namespaceReady: true };
+      },
+    },
+  );
+  const fixture = await createBaseConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    computeDriver,
+    dedicatedModelDelivery: () => "direct" as const,
+  });
+  await fixture.bootstrap();
+  return fixture;
+}
+
+// A Dedicated Codex Agent with a saved model Source, which the Installation provisions.
 async function fillProvisionedAgent(
   page: Page,
   fixture: Awaited<ReturnType<typeof createConsoleAppFixture>>,
   namespace: Pick<Namespace, "id">,
   name: string,
+  sourceId: string,
 ) {
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill(name);
-  await page.getByLabel("Authentication method").selectOption("codex_pat");
-  await createModelCredentialSecret(page, "synthetic-guard-model-key");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
 }
 
 test("an uncertain Create outcome keeps no draft", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await createSourceConsoleFixture(t);
   const namespace = resource(await fixture.createNamespace("Uncertain create", { ready: true }));
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Uncertain model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await page.route(`**/namespaces/${namespace.id}/agents`, async (route, request) => {
@@ -1240,12 +1284,14 @@ test("an uncertain Create outcome keeps no draft", async (t) => {
       return;
     }
     // The Agent is created, but the answer does not say so: a retry could create another.
-    await route.fetch();
+    const created = await route.fetch();
+    assert.equal(created.status(), 201);
     await route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "masked"));
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await startDefaultPreset(page);
   await enterManualModel(page, "synthetic-guard-model-key", "gpt-5.1");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
   await page.getByLabel("Agent name", { exact: true }).fill("Uncertain Agent");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^Outcome unknown\. The result could not be confirmed\./).waitFor();
@@ -1253,29 +1299,35 @@ test("an uncertain Create outcome keeps no draft", async (t) => {
 });
 
 test("a refused read of an admitted provisioning job keeps no draft", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await createProvisioningFixture(t);
   const namespace = resource(await fixture.createNamespace("Admitted create", { ready: true }));
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Admitted model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
-  await routeInstallationProvisioning(page, fixture);
   // The job is admitted, then its status read is refused: the request ID stays the job's.
   const work = provisioningJob(namespace.id, "work_1");
   await routeProvisioningJob(page, fixture, work, null);
   await page.route(`**${work.url}`, (route) =>
     route.fulfill(apiErrorResponse(404, "NOT_FOUND", RESOURCE_NOT_FOUND)),
   );
-  await fillProvisionedAgent(page, fixture, namespace, "Admitted Agent");
+  await fillProvisionedAgent(page, fixture, namespace, "Admitted Agent", source.id);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^Resource unavailable in this Namespace\./).waitFor();
   await expectNoKeptDraft(page);
 });
 
 test("a failed provisioning job that names its Agent keeps no draft", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await createProvisioningFixture(t);
   const namespace = resource(await fixture.createNamespace("Failed job create", { ready: true }));
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Failed model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
-  await routeInstallationProvisioning(page, fixture);
   // The job created its Agent and first version, then the deployment failed: no Retry, and a
   // kept draft would create the Agent again.
   const work = provisioningJob(namespace.id, "work_1");
@@ -1290,7 +1342,7 @@ test("a failed provisioning job that names its Agent keeps no draft", async (t) 
       },
     }),
   ]);
-  await fillProvisionedAgent(page, fixture, namespace, "Failed job Agent");
+  await fillProvisionedAgent(page, fixture, namespace, "Failed job Agent", source.id);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^The initial deployment failed\. Open this Agent/).waitFor();
   await expectNoKeptDraft(page);
@@ -1307,6 +1359,11 @@ test("a repository-scoped Agent refusal keeps no draft", async (t) => {
       },
     ]);
   const namespace = resource(rawNamespace);
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Repository model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
   // Agent create is denied once the preflight passes, so the Configuration is saved first.
   let deny = true;
@@ -1324,7 +1381,9 @@ test("a repository-scoped Agent refusal keeps no draft", async (t) => {
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await startDefaultPreset(page);
   await enterManualModel(page, "synthetic-guard-model-key", "gpt-5.1");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
   await page.getByLabel("Agent name", { exact: true }).fill("Repository Agent");
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/application").click();
   await page.locator("#repository-default-git-read").check();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();

@@ -49,7 +49,7 @@ import {
   nativeAdminValues,
   omitNativeAdminStatusFields,
 } from "./console-agents-test-support.ts";
-import { STOP_REQUESTED, VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
+import { STOP_REQUESTED } from "../helpers/refusal-text.mjs";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import {
   registerDeletionAndNavigationCases,
@@ -371,6 +371,68 @@ test("Agent detail opens native admin UI only after real API access checks pass"
   );
 
   assert.deepEqual([...deniedTabWrites, ...nonAuthWriteRequests(requests)], []);
+});
+
+test("a compact Agent view rechecks chat when administer is revoked", async (t) => {
+  if (!nativeBrowserSupported(t)) {
+    return;
+  }
+  const { fixture, browserOptions } = await createNativeConsoleFixture(t, {
+    nativeAdminGatewayApiKey: async () => "native-admin-gateway-api-key",
+    agentGatewayManagedMode: false,
+    computeDriver: nativeAdminComputeDriver(
+      "wss://private-gateway.example.invalid/namespaces/native-admin/agents/agent",
+    ),
+  });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Browser access changes", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Mode change Agent", nativeValues("mode"));
+  const previous = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const statusPath = `/namespaces/${namespace.id}/agents/${agent.id}/native-admin`;
+  const initial = await fixture.request("GET", statusPath);
+  const initialAccess: unknown = initial.data;
+  assertRecord(initialAccess, "Initial browser access");
+  assert.ok(typeof initialAccess.origin === "string");
+  await fixture.updateConfiguration(
+    namespace.id,
+    agent.configurationId,
+    nativeAdminValues("mode", initialAccess.origin),
+  );
+  const active = await fixture.seedActiveAgentRevision(
+    namespace.id,
+    agent.id,
+    previous.revision.id,
+  );
+  const member = await fixture.createNamespaceMember("native-mode-change", namespace.id, [
+    ["read", "namespace"],
+    ["read", "agent"],
+    ["read", "agent_revision"],
+    ["operate", "agent"],
+    ["administer", "agent"],
+  ]);
+  const { page } = await newPage(t, fixture, browserOptions);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
+    member.credentials,
+  );
+  await page.getByText("Operator access", { exact: true }).waitFor();
+  const admin = page.getByRole("link", { name: "Open Agent UI", exact: true });
+  await admin.waitFor();
+
+  // The same version is still serving. Revoking administer leaves browser chat permission.
+  restrict(fixture.policy, "administer", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
+  const response = page.waitForResponse((reply) => reply.url() === fixture.origin + statusPath);
+  await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
+  const availability = await response;
+  assert.equal(availability.status(), 200);
+  assert.equal((await availability.json()).data.mode, "chat");
+  await page.getByRole("link", { name: "Open chat", exact: true }).waitFor();
+  assert.equal(await admin.count(), 0);
 });
 
 test("Agent browser access keeps the Open chat label while refreshing", async (t) => {
@@ -782,10 +844,10 @@ test("Agent sharing grants existing people exact discovery and native access, th
   const recipient = (await newPage(t, fixture, browserOptions)).page;
   const recipientRequests = apiRequests(recipient, fixture.origin);
   await login(recipient, fixture, detail, person.credentials);
-  // Agent sharing does not include version read, so the version pane says so.
-  await recipient
-    .getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true })
-    .waitFor();
+  // Agent sharing grants native access independently of version read.
+  await recipient.getByText("Operator access", { exact: true }).waitFor();
+  await recipient.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.equal(await recipient.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
   // The policy reads are denied, so the sharing card is hidden instead of showing an error.
   await recipient.locator(".agent-access").waitFor({ state: "hidden" });
   assert.equal(
@@ -795,14 +857,12 @@ test("Agent sharing grants existing people exact discovery and native access, th
     0,
   );
   await recipient.getByRole("link", { name: "Open Agent UI" }).waitFor();
-  // A non-administrator never reads sharing policy: each denial would be audited. The link to
-  // the Access tab opens Configuration, and the strip has no Access tab.
+  // A non-administrator never reads sharing policy: each denial would be audited.
   assert.equal(
     await recipient.getByRole("region", { name: "Share Agent", exact: true }).count(),
     0,
   );
   assert.equal(await recipient.getByRole("tab", { name: "Access" }).count(), 0);
-  await recipient.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   assert.deepEqual(
     recipientRequests.filter((request) => request.path.includes("/iam/")),
     [],
@@ -857,9 +917,8 @@ test("Agent sharing grants existing people exact discovery and native access, th
     "Refreshed Agent permissions must match the Controller contract",
   );
   assert.equal(adviceBody.data.operate, true);
-  await recipient
-    .getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true })
-    .waitFor();
+  await recipient.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.equal(await recipient.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
   await recipient.getByRole("button", { name: "Stop Agent", exact: true }).click();
   await recipient
     .getByRole("dialog")

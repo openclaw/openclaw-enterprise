@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { withComputeWorkWaiting } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { AgentRevision, ComputeRevisionContext } from "../../packages/contracts/src/index.ts";
 import { ActivationFailedError, ActivationPendingError } from "../../packages/occ/src/index.ts";
-import { authContext, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  authContext as activationContext,
+  tenant,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
   containerEnv,
   prepareAndMarkWorkloadsReady,
@@ -12,10 +14,6 @@ import {
   templateContainer,
   type DedicatedDeployFixtureFactory,
 } from "./kubernetes-workspace-node-delivery-cases.ts";
-
-function activationContext(revision: AgentRevision): ComputeRevisionContext {
-  return { ...authContext(revision), secretEnvironment: [] };
-}
 
 function activationFixture(createFixture: DedicatedDeployFixtureFactory) {
   // Activation polls and enrollment observations share one clock.

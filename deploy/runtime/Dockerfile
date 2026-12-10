@@ -3,14 +3,22 @@ ARG OPENCLAW_SOURCE_SHA256
 ARG OPENCLAW_BUILD_TIMESTAMP
 ARG NODE_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
 ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+# Each base is an earlier stage or an image that meets the requirements in
+# docs/guides/deploy/image-bases.md. Only the Debian stages and curl-packages run Debian package tools.
+# Build a new stage on node-build-base, node-runtime-base or ${RUNTIME_BASE}.
+ARG BUILD_BASE=debian-build-base
+ARG SLIM_BUILD_BASE=debian-slim-base
+ARG RUNTIME_BASE=debian-runtime-base
 
 # Refresh installed Debian packages; the pinned upstream images can predate
 # security updates. Keep the full toolchain out of the final runtime.
-FROM ${NODE_BASE_IMAGE} AS node-build-base
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+FROM ${NODE_BASE_IMAGE} AS debian-build-base
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
-FROM node-build-base AS curl-packages
+FROM ${BUILD_BASE} AS node-build-base
+RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+
+FROM debian-build-base AS curl-packages
 COPY deploy/runtime/curl /tmp/curl
 RUN --mount=type=secret,id=build-ca,required=false \
     set -eu; \
@@ -35,11 +43,28 @@ RUN --network=none \
     --mount=type=bind,source=deploy/runtime/native-tools/install.sh,target=/tmp/install-native-tools.sh \
     sh /tmp/install-native-tools.sh
 
-FROM ${NODE_RUNTIME_BASE_IMAGE} AS node-runtime-base
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+FROM ${NODE_RUNTIME_BASE_IMAGE} AS debian-slim-base
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
-# The credential builds need only Node and pnpm. The slim runtime base is
+# The runtime's operating system packages. The selected native tools decide whether
+# a compiler is among them; the runtime stage copies the tools themselves.
+FROM debian-slim-base AS debian-runtime-base
+RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
+    --mount=type=bind,from=native-tools,source=/out,target=/tmp/native-tools \
+    if [ -x /tmp/native-tools/opt/devtools/bin/cargo ]; then set -- gcc libc6-dev; else set --; fi \
+    && apt-get update --error-on=any \
+    && candidate="$(apt-cache policy curl | sed -n 's/^  Candidate: //p')" \
+    && expected="$(cat /tmp/curl-packages/debian-version)" \
+    && { [ "$candidate" = "$expected" ] || { echo "Refresh the curl backport: Debian candidate is $candidate, source is $expected" >&2; exit 1; }; } \
+    && apt-get install -y --no-install-recommends tini git ca-certificates openssh-client libstdc++6 libgomp1 python3 procps "$@" /tmp/curl-packages/*.deb \
+    && mkdir -p /usr/share/doc/curl/oce \
+    && cp /tmp/curl-packages/*.sha256 /usr/share/doc/curl/oce/ \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM ${SLIM_BUILD_BASE} AS node-runtime-base
+RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+
+# The credential builds need only Node and pnpm. The default slim base is
 # already in the final image, so a CI build whose controller sources changed
 # does not also fetch the full build base from the layer cache.
 FROM node-runtime-base AS repository-credentials-deps
@@ -94,8 +119,8 @@ RUN set -eu; \
     cp -R .build/repository-credentials/client/dist "$client/dist"; \
     chmod 0755 .build/runtime-client/opt .build/runtime-client/opt/oce; \
     chmod -R a+rX "$client"; \
-    chmod 0555 "$client/bin/gh" "$client/bin/oce-github"; \
-    test -f "$client/dist/drivers/repo/github/access/client/router.js"; \
+    chmod 0555 "$client/bin/oce-github"; \
+    test -f "$client/dist/drivers/repo/github/access/client/draft-pr.js"; \
     test -f "$client/dist/drivers/repo/github/access/client/native-git.js"; \
     test -x "$client/dist/drivers/repo/github/access/client/hooks/pre-push"; \
     find .build/runtime-client -exec touch -h -d @0 {} +
@@ -145,16 +170,16 @@ RUN --mount=type=secret,id=build-ca,required=false \
 # which writes provenance; runtime-assets.test.ts compares the two.
 # TODO: Remove this bridge patch when OpenClaw supports networkProxy.readOnlyPaths.
 COPY deploy/runtime/openclaw-codex-read-only-paths.patch /tmp/openclaw-codex-read-only-paths.patch
-RUN echo 'f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc  /tmp/openclaw-codex-read-only-paths.patch' | sha256sum --check --strict \
+RUN echo 'c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f  /tmp/openclaw-codex-read-only-paths.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-codex-read-only-paths.patch
 # TODO: Remove this bridge patch when OpenClaw selects the native full-access profile.
 COPY deploy/runtime/openclaw-codex-full-access-profile.patch /tmp/openclaw-codex-full-access-profile.patch
-RUN echo 'a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7  /tmp/openclaw-codex-full-access-profile.patch' | sha256sum --check --strict \
+RUN echo 'dd689c8b85a2ac6a86cb1cfb4673acc74a9cc47e5cad1364a82dcca0d2daaf96  /tmp/openclaw-codex-full-access-profile.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-codex-full-access-profile.patch
 # Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
 # Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
 COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch
-RUN echo 'c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
+RUN echo '326b7539874c4c7e5e8cae58ad2b6a0fd2fd05c768246da45320f3bb653dfe40  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
     && git apply /tmp/stock-codex-0.164.0-dependency-pin.patch
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
@@ -213,24 +238,19 @@ RUN --mount=type=secret,id=build-ca,required=false \
     rm -rf /tmp/pnpm-store
 COPY --from=openclaw-source /source/ ./
 
-# Forward the scoped Google placeholder to native worker children.
-COPY deploy/runtime/openclaw-google-worker-placeholder.patch /tmp/openclaw-google-worker-placeholder.patch
-RUN echo 'cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38  /tmp/openclaw-google-worker-placeholder.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-google-worker-placeholder.patch
-
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo 'f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo '662edc22137d8d67360de9c9e4bc28e16138269d45c07cd8d5c336572df738f3  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.
 COPY deploy/runtime/openclaw-planned-completion.patch /tmp/openclaw-planned-completion.patch
-RUN echo '600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
+RUN echo '4e68cce4e2953e148605ebaa31f9363a8329583ab7e2aea0810be4960420fcef  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-planned-completion.patch
 
 # Link a single chat-completions input to its server-assigned completion ID.
 COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input.patch
-RUN echo '5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
+RUN echo '5157c8f6adcf3f4b7798ddfd0a9ff3e551610e9810c986f970a8a4ac5d51a154  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-http-chat-input.patch
 
 # Broad source verification is an explicit target, separate from image assembly.
@@ -253,7 +273,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/gateway/server-methods.suspension-admission.test.ts \
     src/gateway/server.auth.delegation.test.ts src/gateway/trusted-proxy-delegation.test.ts \
     src/state/user-profile-delegation.test.ts \
-    src/infra/gateway-lock-recovery.test.ts src/node-host/node-worker-google-placeholder.test.ts \
+    src/infra/gateway-lock-recovery.test.ts \
     extensions/codex/src/app-server/thread-policy.test.ts extensions/codex/src/app-server/thread-lifecycle.adoption.test.ts \
     extensions/codex/src/app-server/config.test.ts extensions/codex/src/app-server/config-network-proxy.test.ts \
     src/node-host/runner.test.ts \
@@ -271,7 +291,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/gateway/node-registry-pairing.test.ts \
     src/gateway/server.node-bootstrap-reconnect.test.ts \
     packages/gateway-client/src/reconnect-policy.test.ts \
-    src/node-host/runtime.worker-hosting.test.ts \
+    src/node-host/runtime.test.ts src/node-host/runtime.worker-hosting.test.ts \
     src/node-host/gateway-cloudflare-access.test.ts \
     packages/gateway-protocol/src/frame-guards.test.ts \
     src/node-host/runtime.commands.test.ts \
@@ -289,6 +309,19 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/node-host/codex-node-plugin.integration.test.ts \
     test/node-host-launcher.test.ts \
     src/daemon/program-args.test.ts \
+    packages/gateway-protocol/src/schema/worker-admission.test.ts \
+    src/worker/native-inference-stream.test.ts src/worker/worker-connection.test.ts \
+    src/gateway/worker-environments/worker-turn-rpc.test.ts \
+    src/gateway/server/ws-connection/message-handler.worker.test.ts \
+    src/infra/approval-decision-events.test.ts \
+    src/gateway/server-methods/exec-approval.agent-runtime.test.ts \
+    src/gateway/node-invoke-plugin-policy.test.ts src/gateway/agent-runtime-identity-token.test.ts \
+    src/agents/tools/gateway.hosted-routing.test.ts \
+    src/agents/agent-tools.before-tool-call.params.test.ts \
+    src/gateway/worker-environments/live-events.test.ts \
+    src/gateway/worker-environments/worker-exec-approval.test.ts \
+    src/plugins/contracts/agent-event-payload.contract.test.ts \
+    src/worker/worker-rpc-clients.test.ts src/worker/embedded-agent-live.runtime.test.ts \
     && OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
     node --import ./scripts/tsx.mjs scripts/test-projects.mts src/cli/gateway-cli/run-loop.test.ts \
     -t "keeps the fenced process alive until the supervisor sends SIGTERM" \
@@ -299,7 +332,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
 # Type-check production and the native/UI test graphs touched by the bridges.
 # The upstream runner generates database types and compiler cache under .artifacts.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
-    node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app"]' \
+    node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app","core-test-agents-root","core-test-agents-tools","core-test-gateway-methods","core-test-other"]' \
     && rm -rf .artifacts
 # Check the changed Codex extension with upstream strict compiler settings.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
@@ -385,21 +418,21 @@ RUN node scripts/postinstall-bundled-plugins.mjs \
     && node scripts/docker/verify-fs-safe-native.mjs --package-root /source --mode require
 # Bundled plugin chunks also live directly under dist and resolve dependencies
 # from the package root. Link missing names there without replacing core versions.
-RUN node --input-type=module <<'NODE'
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-for (const plugin of ["codex", "slack"]) {
-  const root = resolve("dist/extensions", plugin);
-  const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-  for (const name of Object.keys(manifest.dependencies ?? {})) {
-    const destination = resolve("node_modules", name);
-    if (existsSync(destination)) continue;
-    const source = realpathSync(resolve(root, "node_modules", name));
-    mkdirSync(dirname(destination), { recursive: true });
-    symlinkSync(relative(dirname(destination), source), destination);
-  }
-}
-NODE
+RUN node --input-type=module -e '\
+    import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs"; \
+    import { dirname, relative, resolve } from "node:path"; \
+    for (const plugin of ["codex", "slack"]) { \
+      const root = resolve("dist/extensions", plugin); \
+      const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")); \
+      for (const name of Object.keys(manifest.dependencies ?? {})) { \
+        const destination = resolve("node_modules", name); \
+        if (existsSync(destination)) continue; \
+        const source = realpathSync(resolve(root, "node_modules", name)); \
+        mkdirSync(dirname(destination), { recursive: true }); \
+        symlinkSync(relative(dirname(destination), source), destination); \
+      } \
+    } \
+    '
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
 COPY --from=openclaw-source /tmp/openclaw-source.json /tmp/openclaw-source.json
@@ -412,7 +445,7 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
     && node /verification/scripts/check-package-dist-imports.mjs /source \
     && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts /tmp/openclaw-source.json
 
-FROM node-runtime-base AS runtime
+FROM ${RUNTIME_BASE} AS runtime
 
 ARG TARGETARCH
 ENV OPENAI_CODEX_VERSION=0.164.0
@@ -427,16 +460,8 @@ WORKDIR /app
 RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
 
 COPY --from=native-tools /out/ /
-RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
-    if [ -x /opt/devtools/bin/cargo ]; then set -- gcc libc6-dev; else set --; fi \
-    && apt-get update --error-on=any \
-    && candidate="$(apt-cache policy curl | sed -n 's/^  Candidate: //p')" \
-    && expected="$(cat /tmp/curl-packages/debian-version)" \
-    && { [ "$candidate" = "$expected" ] || { echo "Refresh the curl backport: Debian candidate is $candidate, source is $expected" >&2; exit 1; }; } \
-    && apt-get install -y --no-install-recommends tini git ca-certificates openssh-client libstdc++6 libgomp1 python3 procps "$@" /tmp/curl-packages/*.deb \
-    && mkdir -p /usr/share/doc/curl/oce \
-    && cp /tmp/curl-packages/*.sha256 /usr/share/doc/curl/oce/ \
-    && rm -rf /var/lib/apt/lists/*
+# Cargo links with the C compiler of the runtime base.
+RUN if [ -x /opt/devtools/bin/cargo ] && ! command -v cc > /dev/null; then echo 'Select a runtime base with a C compiler for Cargo' >&2; exit 1; fi
 # Version checks use throwaway state directories: gh writes a random device ID
 # and Codex a randomly named arg0 directory, which would otherwise ship.
 # Retry partial transfers too. -O lets curl reset partial files before retrying;
@@ -447,16 +472,16 @@ RUN --mount=type=secret,id=build-ca,required=false \
     architecture="${TARGETARCH:-amd64}"; \
     case "$architecture" in amd64|arm64) ;; *) exit 1 ;; esac; \
     cd /tmp; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${architecture}.tar.gz"; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_checksums.txt"; \
-    echo '414d6009dc7f9f936d70831af818d1a32aa0ff07a77646861efd207356a36b2d  gh_2.103.2_checksums.txt' | sha256sum --check --strict; \
-    grep " gh_2.103.2_linux_${architecture}.tar.gz$" gh_2.103.2_checksums.txt | sha256sum --check --strict; \
-    tar -xzf "gh_2.103.2_linux_${architecture}.tar.gz"; \
-    install -m 0755 "gh_2.103.2_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
-    rm -rf /tmp/gh_2.103.2*; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_${architecture}.tar.gz"; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_checksums.txt"; \
+    echo 'ab339c5bf27a31b17ea7f705aaaa649e96bdc5a490ae169ccf0fc66b13fe5484  gh_2.106.1_checksums.txt' | sha256sum --check --strict; \
+    grep " gh_2.106.1_linux_${architecture}.tar.gz$" gh_2.106.1_checksums.txt | sha256sum --check --strict; \
+    tar -xzf "gh_2.106.1_linux_${architecture}.tar.gz"; \
+    install -m 0755 "gh_2.106.1_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
+    rm -rf /tmp/gh_2.106.1*; \
     /usr/bin/git --version; \
     gh_state="$(mktemp -d)"; \
-    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.103.2 '; \
+    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.106.1 '; \
     rm -rf "$gh_state"
 
 COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
@@ -471,12 +496,20 @@ RUN --mount=type=secret,id=build-ca,required=false \
     node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
 
 COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
+COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-protected-content.ts /app/oce-plugins/oce-runtime-audit/protected-content.ts
 COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
 COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/openshell-bootstrap.cjs
+COPY --chmod=0444 deploy/runtime/openshell-public-git.gitconfig /usr/local/lib/oce/openshell-public-git.gitconfig
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
+COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
+COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \
@@ -505,6 +538,7 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && find /app -type d ! -perm -0555 -exec chmod a+rx {} + \
   && find /app -type f ! -perm -0444 -exec chmod a+r {} + \
   && find /app -type f -perm /0111 ! -perm -0111 -exec chmod a+x {} + \
+  && chmod -R a=rX /app/oce-plugins/oce-runtime-audit \
   && test -L /app/dist \
   && test -d /app/skills \
   && test ! -L /app/skills \
@@ -524,11 +558,13 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
-RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
-    /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
-    && skill=/usr/local/lib/oce/skills/github-repository-rest \
-    && install -D -m 0444 /tmp/github-repository-rest.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill"
+RUN /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
+    && install -d -m 0755 /usr/local/lib/oce/skills/github-repository-rest /usr/local/lib/oce/skills/direct-credentials
+# Podman can reuse a cached bind-mounted RUN after a skill changes.
+COPY --chmod=0444 deploy/runtime/repository-credentials/github-repository-rest/SKILL.md /usr/local/lib/oce/skills/github-repository-rest/SKILL.md
+COPY --chmod=0444 deploy/runtime/direct-credentials/SKILL.md /usr/local/lib/oce/skills/direct-credentials/SKILL.md
+RUN cd /usr/local/lib/oce/skills \
+    && touch -d @0 github-repository-rest/SKILL.md github-repository-rest direct-credentials/SKILL.md direct-credentials
 
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""
@@ -539,10 +575,15 @@ RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if
 
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
+    && test -r openshell-public-git.gitconfig && test ! -w openshell-public-git.gitconfig \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
     && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs \
+    && test -x openshell-direct-credentials.cjs && test ! -w openshell-direct-credentials.cjs \
+    && test -r skills/direct-credentials/SKILL.md && test ! -w skills/direct-credentials/SKILL.md \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
-    && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done
+    && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
+    && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
+    && for file in openclaw.plugin.json package.json index.mjs sink.mjs transport.ts capture-delivery.ts tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts protected-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
 
 # Keep this last: a client change then rebuilds only this layer (see repository-client-build).
 COPY --from=repository-client-build /build/.build/runtime-client/ /

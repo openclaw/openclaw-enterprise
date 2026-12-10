@@ -5,6 +5,8 @@ import type {
   AgentRevisionMetadata,
   AgentRevisionRead,
   AgentRevisionSummaryPage,
+  CredentialSourceReference,
+  DriverRegistrationRef,
   FirstDeploymentReceipt,
 } from "@openclaw-enterprise/contracts";
 import type {
@@ -25,6 +27,8 @@ export interface AgentReadRepository {
   ): Promise<Readonly<AgentRead> | undefined>;
   listAgentsForBrowsing(namespaceId: string): Promise<readonly Readonly<AgentRead>[]>;
   findAgent(namespaceId: string, agentId: string): Promise<Readonly<Agent> | undefined>;
+  /** Retained exact identity after operational Agent teardown, when supported by State. */
+  hasDeletedAgent?(namespaceId: string, agentId: string): Promise<boolean>;
   listAgents(namespaceId: string): Promise<readonly Readonly<Agent>[]>;
   /**
    * Whether an Agent in the Namespace has exactly this name: the names the unique name
@@ -68,6 +72,23 @@ export interface AgentRevisionReadRepository {
     revisionId: string,
   ): Promise<Readonly<AgentRevision> | undefined>;
   listRevisions(namespaceId: string, agentId: string): Promise<readonly Readonly<AgentRevision>[]>;
+  /** Check admitted delivery, even after an operator changes the selected launcher. */
+  staticReplacementTargets(
+    source: CredentialSourceReference,
+    includeProxy: boolean,
+  ): Promise<
+    readonly {
+      readonly agentId: string;
+      readonly revisionId: string;
+      readonly computeId: string;
+      readonly inUse: boolean;
+    }[]
+  >;
+  /** Whether a retained revision requires a different Credential Proxy. */
+  hasConflictingCredentialProxyRevision(
+    selection: Pick<DriverRegistrationRef, "id" | "implementation"> | undefined,
+    source?: CredentialSourceReference,
+  ): Promise<boolean>;
   /**
    * The Agent's revisions in revision order, as listRevisions returns them but without their
    * saved settings, so a caller that counts or picks revisions decodes only the one it uses.

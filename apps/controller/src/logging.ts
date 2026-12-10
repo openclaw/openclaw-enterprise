@@ -55,6 +55,8 @@ const ALLOWED_FIELDS = new Set([
   "clockTolerance",
   "stage",
   "firstFailureStage",
+  "channelPrepareMs",
+  "channelWaitInstalledMs",
   "httpStatus",
   "responseComplete",
   "candidateIdentified",
@@ -86,6 +88,7 @@ const ALLOWED_FIELDS = new Set([
   "pending",
   "port",
   "predecessorStoppingAtMs",
+  "predecessorHarnessStopMs",
   "prepareMs",
   "presetFile",
   "presetId",
@@ -251,11 +254,12 @@ const CODE_FIELDS = new Set([
 ]);
 const SAFE_CODE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-// Identifiers OCC assigns, kept only in their own format: the Installation a bootstrap or
-// maintenance run names, and a Configuration a refused provisioning job left behind.
+// Accept only the OCC-assigned identifier format for each field.
 const INSTALLATION_ID = new RegExp(`^ins_${UUID_V4}$`);
 const IDENTIFIER_FIELDS: ReadonlyMap<string, RegExp> = new Map([
   ["installationId", INSTALLATION_ID],
+  ["credentialClientId", new RegExp(`^ccr_${UUID_V4}$`)],
+  ["credentialSourceId", new RegExp(`^cs_${UUID_V4}$`)],
   ["orphanedConfigurationId", new RegExp(`^cfg_${UUID_V4}$`)],
 ]);
 // On authentication events, the ID the API gives a request and answers with (`req_<UUID>`, or
@@ -453,6 +457,39 @@ function sanitizedEvent(
   const eventName =
     typeof rawEvent === "string" ? (safeString(rawEvent) ?? "occ.event") : "occ.event";
   const result: Record<string, unknown> = { event: eventName };
+  if (eventName === "audit.delivery_health") {
+    if (["healthy", "delayed", "gap"].includes(String(event.state))) {
+      result.state = event.state;
+    }
+    const reason = safeCode(event.reasonCode);
+    if (reason?.startsWith("AUDIT_")) {
+      result.reasonCode = reason;
+    }
+    for (const key of [
+      "queuedEvents",
+      "queuedBytes",
+      "failedDeliveries",
+      "lostEvents",
+      "unconfirmedEvents",
+      "lostContentItems",
+      "unconfirmedContentItems",
+    ]) {
+      const value = event[key];
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+        result[key] = value;
+      }
+    }
+    for (const key of ["firstFailureAt", "lastFailureAt"]) {
+      const value = event[key];
+      if (
+        typeof value === "string" &&
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+      ) {
+        result[key] = value;
+      }
+    }
+    return result;
+  }
   for (const [key, value] of Object.entries(event)) {
     if (CODE_FIELDS.has(key)) {
       const code = safeCode(value);
@@ -484,6 +521,21 @@ function sanitizedEvent(
       continue;
     }
     if (key === "event" || !ALLOWED_FIELDS.has(key)) {
+      continue;
+    }
+    if (
+      key === "channelPrepareMs" ||
+      key === "channelWaitInstalledMs" ||
+      key === "predecessorHarnessStopMs"
+    ) {
+      if (
+        eventName === "worker.completed" &&
+        typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value >= 0
+      ) {
+        result[key] = value;
+      }
       continue;
     }
     if (key === "details") {
@@ -558,7 +610,8 @@ export function emitOccLogEvent(logger: OccLogger, event: Readonly<Record<string
   if (
     eventName.endsWith(".warning") ||
     eventName.endsWith("-warning") ||
-    WARNING_EVENTS.has(eventName)
+    WARNING_EVENTS.has(eventName) ||
+    (eventName === "audit.delivery_health" && ["delayed", "gap"].includes(String(record.state)))
   ) {
     logger.warn(record);
     return;

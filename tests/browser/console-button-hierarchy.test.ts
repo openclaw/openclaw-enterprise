@@ -186,7 +186,7 @@ test("Agents, Agent detail, Workspace, Create Agent and Logs each show at most o
         name: "Create Agent",
         url: new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin),
         ready: async () => {
-          await page.getByRole("button", { name: "Start without Preset", exact: true }).click();
+          await page.locator("#create-agent-form").waitFor();
           await page.getByRole("button", { name: "Create Agent", exact: true }).waitFor();
         },
         primary: "Create Agent",
@@ -274,10 +274,7 @@ test("Secondary buttons have an edge of at least 3:1 against their fill and the 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
 
   const checks = [
-    [
-      new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin),
-      "Start without Preset",
-    ],
+    [new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin), "Start over"],
     [detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"), "Edit Configuration"],
     [detailUrl(fixture, namespace.id, agent.id, active.revision.id, "logs"), "Download"],
   ] as const;
@@ -444,9 +441,9 @@ test("a permanently disabled button says not allowed, not busy", async (t) => {
     namespace.id,
     "API-key plugin Agent",
     nativeValues("api-key-cursor", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    { executionMode: "dedicated", modelPreset: "openai" },
   );
-  assert.equal(agent.harnessAuth?.method, "api_key");
+  assert.equal(agent.harnessAuth?.method, "credential_source");
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -487,11 +484,13 @@ async function openCreateForm(
   fixture: ConsoleFixture,
   namespace: NamespaceWire,
   name: string,
+  sourceId: string,
 ) {
   await page.goto(new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin).href);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill(name);
   await enterManualModel(page, `${name} key`, "gpt-busy-create");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
   await waitForCreateFormReads(page);
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
   assert.deepEqual(await busyState(create), {
@@ -506,7 +505,10 @@ async function openCreateForm(
 // Create Agent is busy while its own request runs, and its busy state ends with the request:
 // after a refusal, after success, and after a navigation away (finding 1961).
 test("Create Agent shows busy while its request runs and clears it on refusal, success and navigation away", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Busy create");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Busy create", {
+    dedicatedModelDelivery: () => "direct" as const,
+  });
+  const source = await fixture.createStaticSource(namespace.id, "Busy model key", "synthetic-key");
   const { page } = await newPage(t, fixture, { browser });
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -515,7 +517,7 @@ test("Create Agent shows busy while its request runs and clears it on refusal, s
   const busy = { busy: "true", cursor: "progress", disabled: true, text: "Create Agent" };
 
   // Refused by the preflight: available again, and no longer busy.
-  let create = await openCreateForm(page, fixture, namespace, "Busy refused");
+  let create = await openCreateForm(page, fixture, namespace, "Busy refused", source.id);
   const refused = await holdRequests(t, page, validateUrl, {
     method: "POST",
     once: true,
@@ -540,7 +542,7 @@ test("Create Agent shows busy while its request runs and clears it on refusal, s
 
   // Left while the request runs: leaving aborts it, so the form it left is not busy even before
   // the held request is answered.
-  create = await openCreateForm(page, fixture, namespace, "Busy left");
+  create = await openCreateForm(page, fixture, namespace, "Busy left", source.id);
   const left = await holdRequests(t, page, validateUrl, { method: "POST", once: true });
   await create.click();
   await left.requested;

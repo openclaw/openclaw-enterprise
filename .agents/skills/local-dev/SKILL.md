@@ -7,45 +7,42 @@ dependencies: [enterprise-testing, mermaid-diagrams, technical-writing]
 # Local development
 
 Use this skill for repository development changes. Read the root and applicable
-nested `AGENTS.md`, the owning current reference, and relevant source before
-editing. Keep work within the approved platform scope and preserve unrelated work.
+nested `AGENTS.md` in the checkout you will change. Use the
+[design guidance](../../../docs/contributing/design-philosophy.md) and the
+owning reference. Keep work within approved scope and preserve unrelated work.
 Run repository commands from its root; bundled `./` paths below are relative to
 this skill directory. No global skill installation is required.
-Use explicit dependency records and focused factories when extracting behavior.
-The [fixture and scenario conventions](../../../docs/testing/fixtures-and-scenarios.md)
-apply the same composition rules to test infrastructure.
 
-## HARD REQUIREMENT: OPEN-SOURCE CONTENT
+## Required boundaries
 
-THIS IS AN OPEN-SOURCE REPOSITORY. NEVER MENTION INTERNAL CODE NAMES OR
-CORPORATE INTERNAL NAMES IN CODE, COMMENTS, DOCUMENTATION, EXAMPLES, TEST
-FIXTURES, GENERATED ARTIFACTS, COMMIT MESSAGES, OR PULL REQUEST CONTENT.
-THIS REPOSITORY SHOULD NEVER CONTAIN CORPORATE INTERNAL NAMES. USE PUBLIC
-PRODUCT NAMES OR NEUTRAL, DESCRIPTIVE TERMS INSTEAD. CHECK THE ENTIRE PROPOSED
-CHANGE BEFORE HANDOFF OR PUBLICATION AND REMOVE ANY SUCH REFERENCES. DO NOT
-COPY INTERNAL CONTEXT INTO THIS REPOSITORY, EVEN AS BACKGROUND OR PROVENANCE.
+**Keep internal context private.** This repository is public. Never include
+internal names, code names or private background, even for attribution. Use
+public product names or neutral descriptions. Check the entire change before
+handoff or publication, including examples, fixtures, generated files, commits
+and PR text. Remove any such references.
 
-## HARD REQUIREMENT: KEEP IMPLEMENTATION-SPECIFIC BEHAVIOR OUT OF THE CORE
+**Keep implementation-specific behavior in its Driver or Backend.** Core code
+must use platform contracts. Never bypass them with special cases, defaults
+or direct calls for one implementation, vendor or deployment. Extend the
+owning contract when necessary. For Driver changes, follow the
+[Driver RFC rule](../../../AGENTS.md#submit-an-rfc-before-changing-a-driver-contract).
 
-IMPLEMENTATION-SPECIFIC FUNCTIONALITY MUST LIVE IN DRIVERS OR BACKENDS, NEVER
-BE HARDCODED INTO THE PLATFORM CORE. CORE CODE MUST DEPEND ON PLATFORM CONTRACTS,
-NOT SPECIAL CASES FOR A PARTICULAR IMPLEMENTATION, VENDOR, OR DEPLOYMENT.
-EXTEND THE OWNING DRIVER OR BACKEND CONTRACT WHEN NECESSARY; DO NOT BYPASS IT
-WITH IMPLEMENTATION-SPECIFIC BRANCHES, DEFAULTS, OR DIRECT CALLS IN THE CORE.
-
-IF A DEVELOPER OR AGENT PROPOSES OR INTRODUCES SUCH A VIOLATION, CALL IT OUT
-EXPLICITLY AND STOP THE SESSION'S IMPLEMENTATION WORK. IDENTIFY THE OFFENDING
-CODE OR DESIGN, EXPLAIN THE OWNERSHIP BOUNDARY IT VIOLATES, AND ASK FOR A DESIGN
-CHANGE THAT MOVES THE BEHAVIOR INTO THE APPROPRIATE DRIVER OR BACKEND.
-DO NOT IMPLEMENT, COMMIT, OR PUBLISH THE VIOLATING APPROACH. RESUME ONLY AFTER
-THE REVISED DESIGN RESOLVES THE BOUNDARY VIOLATION AND THE USER APPROVES IT.
+If a developer or agent proposes or introduces such a violation, **stop the
+session's implementation work**. Identify the code or design, explain the
+boundary and request a design that moves the behavior to its Driver or Backend.
+Do not implement, commit or publish the violation. Resume only after the revised
+design resolves it and the user approves.
 
 ## Workflow
 
-1. Identify the user-visible outcome, owning primitive, real caller, and affected
-   lifecycle. Inspect the diff and existing `docs/flows/` before choosing docs.
-2. Implement the smallest complete change through the owning contract. Preserve
-   the repository's authorization, state, and ownership invariants.
+1. Follow the caller through the current source and flow. Identify what the
+   owner promises, which inputs it can trust and what the operator sees if the
+   operation fails or runs again. Check why existing limits apply.
+2. Choose the simplest change that covers the approved behavior. Check an
+   ordinary variation. If changing one setting requires edits in several
+   components, look for a decision they should share. Preserve authorization,
+   state and ownership checks. When extracting behavior, keep dependencies
+   explicit and factories focused.
 3. Apply the flow-doc trigger below. For a qualifying change, read
    [the workflow](./references/flow-doc/workflow.md) and update the existing
    behavior flow in the same change. Use [the template](./references/flow-doc/template.md)
@@ -64,7 +61,10 @@ THE REVISED DESIGN RESOLVES THE BOUNDARY VIOLATION AND THE USER APPROVES IT.
    When changing a default image version, source pin, or bundled runtime version,
    always complete [image version verification](./references/image-version-verification.md)
    before merging. A green ordinary PR check does not replace this workflow.
-6. When publication is authorized, follow the
+6. Review the resulting path, including failure and cleanup where relevant.
+   For substantial changes, assess [design and readability](../design-review/SKILL.md)
+   separately from correctness. Remove superseded logic within scope.
+7. When publication is authorized, follow the
    [PR policy](../../../CONTRIBUTING.md#prepare-a-pull-request).
    Verify identity, repository URLs, and the push destination. Preserve existing
    remotes; their names do not establish ownership. Preserve the head repository
@@ -72,7 +72,7 @@ THE REVISED DESIGN RESOLVES THE BOUNDARY VIOLATION AND THE USER APPROVES IT.
    branch comparisons and reviews.
    Complete the [PR readiness checklist](./references/pr-readiness.md) before
    requesting review and recheck its merge requirements at the final PR head.
-7. Report changed behavior, the flow updated (or a short reason none is needed),
+8. Report changed behavior, the flow updated (or a short reason none is needed),
    checks run, and remaining verification gaps. Do not equate a structural doc
    check with proof of runtime behavior.
 

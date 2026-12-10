@@ -78,15 +78,15 @@ Codex `config.toml` or a reasoning-effort override.
 
 ### Plain console default
 
+A new Create Agent form opens with **No Preset**. Under **Preset**,
 **Start with default Preset** reads the authorized `default-codex` copy in the
-selected Namespace. Its shipped template has no variables, model, name, or
-credential; the ordinary form collects them. An operator-customized copy with
-variables opens the variable chooser first. Missing or unreadable defaults
-disable quick-start, and the text beside it says why; other readable Presets
-remain selectable. Install the file
-through `includeDefaults`, `presets.files`, or Preset POST to enable it.
-**Start without Preset** is independent of Namespace Presets; it uses the
-console's shared configuration base and ordinary creation permissions.
+selected Namespace and fills the form from it. Its shipped template has no
+variables, model, name, or credential; the form collects them. An
+operator-customized copy with variables shows them first and waits for
+**Use Preset**. Without a readable default, the shortcut does not show; other
+readable Presets remain selectable. Install the file through `includeDefaults`,
+`presets.files`, or Preset POST to enable it. **No Preset** uses the console's
+shared configuration base and ordinary creation permissions.
 
 The shipped default file also supplies the console's shared configuration base
 for empty templates, **Reset template**, and provider/Harness switches. The
@@ -129,7 +129,7 @@ It uses the Codex harness with **Service Accounts** authentication (`codex_pat`)
 The `model` variable defaults to `gpt-6-astra` and remains editable; its rendered
 model reference is `codex/gpt-6-astra`. The preset exposes only `name` and `model`
 variables. After **Use Preset**, choose a ready service account Credential Source,
-add one through TokenService, or choose a Secret in **Service account token Secret** when shown.
+or register one through TokenService.
 
 List the shipped container file as above; `includeDefaults` alone does not add it.
 
@@ -150,18 +150,19 @@ preserves already-installed same-name copies.
 OCC assigns `id`, `namespaceId`, and `createdAt`. Each Preset has a
 Namespace-unique `name` and a `template`, which may be empty.
 
-| Field                          | Purpose                                                                           |
-| ------------------------------ | --------------------------------------------------------------------------------- |
-| `variables`                    | Scalar inputs with types, descriptions, and optional defaults.                    |
-| `agent.name`                   | Suggested name; the saved Agent still needs a unique name.                        |
-| `agent.executionMode`          | Embedded or dedicated.                                                            |
-| `agent.backendId`              | Installation Backend ID, or null.                                                 |
-| `agent.harnessAuth`            | Auth method, credential binding, password token, or null; never credential bytes. |
-| `agent.initialWorkspaceFiles`  | Optional supported-file contents at creation.                                     |
-| `agent.plugins`                | Plugin selections and policies.                                                   |
-| `agent.pluginApprovers`        | Default plugin approvers for the editable draft.                                  |
-| `configuration.values`         | Native Configuration JSON for models, Harness, channels, and sandbox settings.    |
-| `configuration.secretBindings` | Namespace Secret bindings.                                                        |
+| Field                          | Purpose                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------- |
+| `variables`                    | Scalar inputs with types, descriptions, and optional defaults.                  |
+| `agent.name`                   | Suggested name; the saved Agent still needs a unique name.                      |
+| `agent.executionMode`          | Embedded or dedicated.                                                          |
+| `agent.backendId`              | Installation Backend ID, or null.                                               |
+| `agent.harnessAuth`            | Auth method, Credential Source binding or null. Omit credential values.         |
+| `agent.credentialSources`      | Bound Credential Sources, including direct `{ sourceId, environment }` entries. |
+| `agent.initialWorkspaceFiles`  | Optional supported-file contents at creation.                                   |
+| `agent.plugins`                | Plugin selections and policies.                                                 |
+| `agent.pluginApprovers`        | Default plugin approvers for the editable draft.                                |
+| `configuration.values`         | Native Configuration JSON for models, Harness, channels, and sandbox settings.  |
+| `configuration.secretBindings` | Ready static Credential Sources for Gateway environment variables.              |
 
 Templates follow [Agent](agents.md) and [Configuration](configuration.md)
 contracts. Installation Driver selection, generated identities, runtime state,
@@ -169,9 +170,11 @@ and revision IDs belong outside templates. `configuration.values` replaces
 starter JSON. Omitted settings use form defaults.
 
 [Plugin approver identities](agent-plugins.md#slack-approver-users) support
-variables. Omit `agent.pluginApprovers` to inherit the form default. Use `[]`
+variables. Omit `agent.pluginApprovers` to inherit the form default; use `[]`
 for no Slack approvers. Agent creation validates rendered approvers with the
-selected Plugin Driver.
+Plugin Driver.
+
+`agent.credentialSources` accepts `{ sourceId }` and direct Template `{ sourceId, environment }` entries. Preset saves check shape only (at most 64 entries, non-empty `sourceId`, string `environment`); [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) apply at Agent create. Presets with `agent.credentialSources` save a draft via `POST /agents` instead of guided provisioning.
 
 ### TypeScript consumers
 
@@ -206,11 +209,10 @@ takes a string message.
 ## Workspace files
 
 `template.agent.initialWorkspaceFiles` is a partial map for `AGENTS.md`, `SOUL.md`,
-`IDENTITY.md`, and `USER.md`. Values must be valid Unicode strings without NUL,
-at most 16 KiB of UTF-8 per file. Limits also apply after variable expansion.
-Omitted files keep the Console defaults; an explicit empty string creates an
-empty file. Users can review and edit the rendered contents in **Advanced settings →
-Workspace files** before creation. Password variables are not allowed in files.
+`IDENTITY.md`, and `USER.md` (valid Unicode without NUL, at most 16 KiB UTF-8
+per file, before and after expansion). Omitted files keep Console defaults;
+an empty string creates an empty file. Review and edit rendered contents on
+**Workspace files** before creation. Password variables are forbidden in files.
 
 For example, add this within `template.agent`:
 
@@ -247,8 +249,8 @@ Declare variables inside `template.variables`, then refer to them with
 This partial template needs your Installation's native settings and credentials
 before deployment.
 
-- Names match `[A-Za-z_][A-Za-z0-9_]*`; types are `string`, `number`, `boolean`, or
-  `password`. Numbers are finite; optional `description` labels inputs.
+- Names match `[A-Za-z_][A-Za-z0-9_]*`; types are `string`, `number` or
+  `boolean`. Numbers are finite. An optional `description` labels inputs.
 - String controls accept multiple lines. Unedited defaults and restored drafts
   retain exact line endings, including CRLF; edits use browser LF.
 - Defaults must match their type; omission uses them. Explicit `false`, `0`, and
@@ -266,34 +268,28 @@ before deployment.
   literal. Prefix a Preset token with a backslash to preserve it: JSON
   `"\\{{ vars.name }}"` renders as literal `{{ vars.name }}`.
 
-Password variables are masked string inputs with no stored default. They may
-appear only as a whole token in `agent.harnessAuth.secret`, with method
-`api_key` or `codex_pat`, for example:
+A Preset can preselect an authentication method, such as
+`{ "method": "codex_pat" }`. Choose or create the Source in the Agent form.
+To select a specific Source when filling the form, supply its ID directly
+or through a string variable.
 
 ```json
 {
-  "variables": { "modelSecret": { "type": "password" } },
+  "variables": { "modelSourceId": { "type": "string" } },
   "agent": {
-    "harnessAuth": { "method": "api_key", "secret": "{{ vars.modelSecret }}" }
+    "harnessAuth": {
+      "method": "credential_source",
+      "sourceId": "{{ vars.modelSourceId }}"
+    }
   }
 }
 ```
 
-Method-only `agent.harnessAuth`, such as `{ "method": "codex_pat" }`, preselects
-authentication without a binding. **Use existing Secret** lists readable same-Namespace
-metadata, requires exact `operate`, and never fetches the value. An unbound password
-enrolls a static Credential Source through TokenService when Dedicated OpenAI API-key or
-Codex-token capabilities require it; otherwise submission creates a Namespace Secret.
-Rendering creates nothing. Values never enter Preset storage, Agent JSON or Configuration
-JSON; ordinary creation requires a complete binding and handles grants.
+Never enter a key as a Preset variable. The caller needs
+`credential_source:operate` on the selected Source in the Agent's Namespace.
+Rendering creates nothing. A Source created from the Agent form persists
+even if a later save fails. See [creation recovery](../flows/platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft).
 
-API clients must replace `secret` with a supported binding, for example
-`source: <SecretRef>` after creating a Secret. Reuse confirmed credentials; after
-an unknown write, check Secrets or Credential Sources before acting again. Follow
-[creation recovery](../flows/platform-console/agent-creation.md#4-submit-provisioning-or-an-ordinary-draft);
-grant retries retain the Agent.
-
-String variables can still supply existing credential reference IDs.
 [SecretRefs](configuration/secrets.md) remain structured, unresolved references;
 ordinary Namespace and credential permissions still apply. In Preset write requests,
 `agent.harnessAuth.source` and `configuration.secretBindings.*.source` may omit
@@ -321,30 +317,26 @@ and response envelopes.
 | `PATCH` exact Preset with `name` and/or `template` | `200`, updated Preset            | `preset:update` on that Preset.                                 |
 | `DELETE` exact Preset                              | `204`                            | `preset:delete` on that Preset.                                 |
 
-An included `template` replaces it entirely, including variable definitions;
-omitted fields stay unchanged. Writes validate structure, variable syntax and
-default types, credential bindings, known cross-Namespace references, and native
-credential literals. Literal `agent.name`, `executionMode`, `backendId`, and
-`pluginApprovers` follow Agent-create rules. Declared, unescaped variable tokens,
-including those with defaults, and plugin selections wait for launch; unrelated
-braces and escaped tokens stay literal. `configuration.values.gateway.auth.password`
-may use a whole-string `string` variable, but supplied values and defaults must be
-credential references. Templates with `configuration.values` require a selected
-[Configuration Driver](drivers/configuration.md#optional-validation) that supports
-value validation.
+An included `template` replaces it entirely, including variables; omitted fields
+stay unchanged. Writes validate structure, variable syntax, defaults, credential
+bindings, cross-Namespace references, and native credential literals. Literal
+`agent.name`, `executionMode`, `backendId`, and `pluginApprovers` follow
+Agent-create rules. Unescaped variable tokens and plugin
+selections wait for launch; escaped tokens stay literal.
+`configuration.values.gateway.auth.password` accepts a whole-string `string`
+variable whose supplied value or default is a credential reference. Templates with
+`configuration.values` require a [Configuration Driver](drivers/configuration.md#optional-validation)
+with value validation.
 
-Fresh native-IAM bootstrap includes Preset CRUD permissions. On existing
-Installations, the upgrade adds those four permissions only to the unchanged
-built-in Installation administrator Role: its ID has the `role_admin_` UUID
-format, its name is exactly `Installation administrator`, it has no Namespace,
-and its permissions are exactly the 26 original grants, in any order.
+Fresh native-IAM bootstrap includes Preset CRUD grants. Upgrades add those four
+grants only to an unchanged built-in `Installation administrator` Role (`role_admin_`
+UUID, no Namespace, exact 26 original grants).
 
-Custom, renamed, reduced, or extended Roles retain their grants. Their IAM policy
-owner must explicitly grant Preset access; rerunning bootstrap does not change
-stored Roles. The public Namespace policy API supports exact-Preset access, but
-cannot edit an Installation Role or grant collection-wide `create`.
+Custom or modified Roles keep their grants; their IAM policy owner must grant Preset
+access explicitly. Rerunning bootstrap does not alter stored Roles. The Namespace
+policy API supports exact-Preset access, not Installation Roles or collection `create`.
 
-Preset access grants no permission to create Agents or use referenced Secrets.
+Preset access grants no permission to create Agents or use referenced Sources.
 After rendering, Configuration and Agent creation enforce their existing schemas,
 credential rules, and authorization before saving. Deployment rechecks admission.
 Console checks do not replace server validation. Audit records omit templates and
@@ -371,5 +363,5 @@ saves are separate; trace an [uncertain Configuration save](../flows/platform-co
 or follow [partial-save recovery](console/create-and-deploy.md#create-an-agent) after an Agent failure.
 
 The Console reads each Preset once; **Use Preset** creates an independent draft
-requiring Agent validation. **Start over** discards it and reopens the chooser
-unless a Configuration was saved or a save is uncertain.
+requiring Agent validation. **Start over** discards it and opens a new form. It and
+**Preset** are disabled once a Configuration was saved or a save is uncertain.

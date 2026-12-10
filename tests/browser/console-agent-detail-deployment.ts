@@ -9,7 +9,11 @@ import type {
   PluginFieldsOptions,
 } from "/console/agents/plugin-fields.mjs";
 import type { SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
-import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  OpenClawController,
+  type PlatformStateStore,
+} from "../../packages/occ/src/index.ts";
 import {
   CodexPluginDriver,
   OCCPluginDriver,
@@ -18,15 +22,15 @@ import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import {
   credentialSourceDeliveryBinding,
+  dedicatedModelDelivery,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
-import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import { openShellProviderStoreClient } from "../integration/sandbox-driver-credential-fixture.ts";
+import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
@@ -35,6 +39,7 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   AGENT_READ,
+  createSlackSourceConsoleFixture,
   deploymentStatusResponse,
   authorizationDenials,
   apiRequests,
@@ -47,6 +52,7 @@ import {
   expectReachableReason,
   hasFocus,
   holdRequests,
+  inViewport,
   login,
   memberWriteWithout,
   nativeValues,
@@ -838,7 +844,7 @@ test("Configuration save names the field that holds an inline model credential w
   await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
   assert.equal((await rejected).status(), 400);
   const feedback = page.getByText(
-    "Configuration field /models/providers/openai/apiKey holds a credential value inline, where a reference is required. Store the key as a Secret and select it as the Agent's model credential instead.",
+    "Configuration field /models/providers/openai/apiKey holds a credential value inline, where a reference is required. Save the key as a Credential Source and select it for the Agent's model.",
   );
   await feedback.waitFor();
   // Only the editor holds the key; the explanation never repeats it.
@@ -878,6 +884,7 @@ test("Agent deployment shows the API's reason when it rejects the saved model", 
   await login(page, fixture, url);
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
+  await page.getByLabel("Development mode").check();
   await deploy.click();
   assert.equal((await rejected).status(), 400);
   // The generic "check the entered values" text cannot tell the user which setting to fix.
@@ -891,7 +898,7 @@ test("Agent deployment shows the API's reason when it rejects the saved model", 
 
 // A draft an older release saved with a setting the pinned OpenClaw has since retired: save
 // refuses the setting, and deploy admission refuses the stored row with the same message. The
-// draft's next step says that message with Deploy held, instead of "Ready to deploy." and a
+// draft's next step says that message with Deploy held, instead of "Credentials ready." and a
 // refusal only after Deploy (finding 2810). Removing the setting makes the draft ready again.
 test("A draft that keeps a retired OpenClaw setting shows deployment's refusal before Deploy", async (t) => {
   const configurationDriver = createTestConfigurationDriver({ id: "console-configuration" });
@@ -1184,21 +1191,20 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   assert.equal(await panel.getByText("Binding removed.", { exact: false }).count(), 0);
 });
 
-test("Gateway password access saves the generated reference without changing admitted versions or Secret bindings", async (t) => {
-  const fixture = await createConsoleAppFixture(t, {
-    filesystemConfiguration: true,
-  });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Gateway password", { ready: true });
+test("Gateway password access saves the generated reference without changing admitted versions or Source bindings", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Gateway password",
+  );
   const values = adminConfiguration(
     nativeAdminValues("gateway-password", "http://127.0.0.1:18789"),
   );
   values.gateway.auth.rateLimit = { maxAttempts: 5 };
   const agent = await fixture.createAgent(namespace.id, "Gateway password Agent", values);
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const secret = await fixture.createSecret(namespace.id, "External API token", "fixture-token");
+  const { source } = await enroll("External API token", "synthetic");
   const secretBindings = {
-    EXTERNAL_API_TOKEN: { source: secret.ref, delivery: { type: "env" } },
+    EXTERNAL_API_TOKEN: { source: source.ref, delivery: { type: "env" } },
   };
   await fixture.updateConfiguration(namespace.id, agent.configurationId, values, {
     secretBindings,
@@ -1353,7 +1359,7 @@ for (const viewport of [
       )
       .waitFor();
     assert.equal(await enable.count(), 0);
-    await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+    await card.getByText("Credentials ready.", { exact: true }).waitFor();
     assert.equal(await card.getByText(reason).count(), 0);
     await expectNoHorizontalScroll(page);
   });
@@ -1431,7 +1437,7 @@ for (const viewport of [
         "Gateway password access is enabled in the saved Configuration. Deploy a new version to apply it.",
       )
       .waitFor();
-    await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+    await card.getByText("Credentials ready.", { exact: true }).waitFor();
     assert.equal(await card.getByText(reason).count(), 0);
     await expectNoHorizontalScroll(page);
   });
@@ -1550,7 +1556,7 @@ for (const viewport of [
         fixed: values,
       },
       // A model provider key spelling is the only problem: deploy refuses it after the other
-      // stored-row rules, so the page holds Deploy instead of showing Ready to deploy (3093).
+      // stored-row rules, so the page holds Deploy instead of showing Credentials ready (3093).
       {
         name: "Provider key",
         stored: {
@@ -1562,7 +1568,7 @@ for (const viewport of [
         fixed: values,
       },
       // A plugins.deny item that is not text is the only problem: deploy refuses it last of the
-      // stored-row rules, so the page holds Deploy instead of showing Ready to deploy (3102).
+      // stored-row rules, so the page holds Deploy instead of showing Credentials ready (3102).
       {
         name: "Plugin list",
         stored: {
@@ -1732,7 +1738,7 @@ test("A member without Agent create sends no Compute preflight for a plugin entr
     member.credentials,
   );
   const card = page.locator(".agent-draft-actions");
-  await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await card.getByText("Credentials ready.", { exact: true }).waitFor();
   await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
   const reason = pluginEntryKeyVariantRefusal("plugins.entries.File-Transfer", "file-transfer");
   assert.equal(await card.getByText(reason, { exact: true }).count(), 0);
@@ -1816,7 +1822,7 @@ for (const viewport of [
         detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
       );
       const card = page.locator(".agent-draft-actions");
-      await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+      await card.getByText("Credentials ready.", { exact: true }).waitFor();
       await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
       assert.equal(await card.getByText(reason, { exact: true }).count(), 0);
       assert.deepEqual(
@@ -1902,7 +1908,7 @@ for (const viewport of [
         detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
       );
       const card = draftActions(page);
-      await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+      await card.getByText("Credentials ready.", { exact: true }).waitFor();
       await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
       assert.equal(
         await card.getByText(KUBERNETES_WORKSPACE_NODE_PASSWORD_REFUSAL, { exact: true }).count(),
@@ -1993,7 +1999,7 @@ for (const viewport of [
         detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
       );
       const card = page.locator(".agent-draft-actions");
-      await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+      await card.getByText("Credentials ready.", { exact: true }).waitFor();
       await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
       assert.equal(
         await card.getByText(KUBERNETES_ALLOW_USERS_REFUSAL, { exact: true }).count(),
@@ -2087,13 +2093,15 @@ for (const viewport of [
 }
 
 test("Agent detail preserves admitted revision history while draft edits change current configuration", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Revision history", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "External API token", "hidden-token");
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Revision history",
+    { filesystemConfiguration: false },
+  );
+  const { source } = await enroll("External API token", "synthetic");
   const secretBindings = {
     EXTERNAL_API_TOKEN: {
-      source: secret.ref,
+      source: source.ref,
       delivery: { type: "env" },
     },
   };
@@ -2117,9 +2125,12 @@ test("Agent detail preserves admitted revision history while draft edits change 
     ),
   );
   assert.equal(draft.generation, 3);
-  // The draft is deployable: deployment checks the Agent's grant on every bound Secret, and an
-  // administrator's console reads it, Slack or not (finding 3018).
-  await fixture.grantAgentSecretOperate(agent, secret.ref);
+  grantRole(fixture.policy, agent.servicePrincipalId, {
+    id: `gateway-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: source.id },
+  });
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
@@ -2358,11 +2369,9 @@ test("Agent detail preserves admitted revision history while draft edits change 
   const current = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
   assert.equal(asObject(current.data).harnessAuth, null);
   await page.getByLabel("Viewing version").selectOption(first.revision.id);
+  assert.equal(first.revision.harnessAuth?.method, "credential_source");
   await page
-    .getByRole("link", {
-      name: "Auth Revisioned Agent",
-      exact: true,
-    })
+    .getByText(`Credential Source · ${first.revision.harnessAuth.sourceId}`, { exact: true })
     .waitFor();
   // Cancel discards the retained baseline too: reopening uses the freshly read saved document.
   await page.getByRole("button", { name: "Edit current Configuration" }).click();
@@ -2401,6 +2410,7 @@ async function createNativeModelConsoleFixture(
   t: TestContext,
   name: string,
   grants: readonly SandboxNetworkGrant[],
+  deliveryUnavailable?: () => boolean,
 ) {
   const installation = {
     ...buildSandboxInstallation(),
@@ -2413,14 +2423,23 @@ async function createNativeModelConsoleFixture(
     computeId: "console-native-compute",
     tokenServiceId: "occ",
     core,
-    gatewayClient: completeOpenShellGatewayClient(openShellProviderStoreClient()),
+    gatewayClient: workspaceGatewayClient(),
   });
   // Kubernetes API is controlled; the actual selected Drivers and admission route are used.
+  assert.ok(runtime.secretDriver);
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
+    ...(deliveryUnavailable && {
+      dedicatedModelDelivery(sandbox: Parameters<typeof dedicatedModelDelivery>[0]) {
+        if (deliveryUnavailable()) {
+          throw new DependencyUnavailableError();
+        }
+        return dedicatedModelDelivery(sandbox);
+      },
+    }),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -2626,13 +2645,75 @@ test("Agent detail saves plugin changes for the next revision without changing a
     "Checking plugin catalog availability…",
   );
   assert.equal(pathRequests(requests, "POST", pluginListPath).length, 0);
-  const prefetched = page.waitForResponse(
-    (response) =>
-      response.url() === `${fixture.origin}${pluginListPath}` &&
-      response.request().method() === "POST",
-  );
-  capabilitiesRead.release();
-  assert.equal((await prefetched).status(), 200);
+  // Both opening the draft and saving it build a fresh picker. Hold its first page so the
+  // reader can Tab to Save, and on the second visit deliberately scroll away from it.
+  async function checkLateSetup(load: () => void | Promise<void>, visit: "open" | "save") {
+    const viewport = page.viewportSize();
+    assert.ok(viewport);
+    await page.setViewportSize({ width: 320, height: 568 });
+    const catalogUrl = `${fixture.origin}${pluginListPath}`;
+    const catalog = await holdRequests(t, page, catalogUrl, { method: "POST", once: true });
+    const start = requests.length;
+    await load();
+    await catalog.requested;
+    const reminder = page.locator(".plugin-setup-reminder");
+    assert.equal(await reminder.isVisible(), false);
+    const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+    assert.equal(await save.getAttribute("aria-disabled"), "true");
+
+    // Bring the actions into view before tabbing to Save from the preceding summary.
+    await page
+      .getByRole("button", { name: "Discard changes", exact: true })
+      .evaluate((node) => node.scrollIntoView({ block: "end" }));
+    await page.getByText("Plugin selections JSON", { exact: true }).press("Tab");
+    await nextFrames(page);
+    assert.ok(await inViewport(save), "the whole Save button starts in view");
+    const focused = await save.evaluateHandle((node) => node);
+    const keyboardFocus = () => focused.evaluate((node) => node.matches(":focus-visible"));
+    assert.ok(await keyboardFocus(), "Tab reached Save");
+    if (visit === "save") {
+      const height = await page.evaluate(() => document.documentElement.scrollHeight);
+      await save.hover();
+      await page.mouse.wheel(0, -height);
+      await page.waitForFunction(() => globalThis.scrollY === 0);
+      assert.ok(
+        await save.evaluate((node) => node.getBoundingClientRect().top >= globalThis.innerHeight),
+      );
+      assert.ok(await keyboardFocus(), "scrolling left keyboard focus on Save");
+    }
+
+    const prefetched = page.waitForResponse(
+      (response) => response.url() === catalogUrl && response.request().method() === "POST",
+    );
+    catalog.release();
+    const response = await prefetched;
+    assert.equal(response.status(), 200);
+    const data = asObject(asObject(await response.json()).data);
+    const message = text(asObject(data.setup).message);
+    await reminder
+      .getByText("Check plugin access and credentials before deployment", { exact: true })
+      .waitFor();
+    await reminder.getByText(message, { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await reminder.getAttribute("open"), null);
+    await nextFrames(page);
+    assert.ok(await keyboardFocus(), "the same Save button keeps keyboard focus");
+    if (visit === "save") {
+      assert.equal(await page.evaluate(() => globalThis.scrollY), 0, "respect the reader's scroll");
+    } else {
+      assert.ok(await inViewport(save), "late setup guidance keeps the whole focused Save in view");
+    }
+    await focused.dispose();
+    assert.deepEqual(
+      nonAuthWriteRequests(requests.slice(start)).map(({ method, path }) => [method, path]),
+      [
+        ...(visit === "save" ? [["PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`]] : []),
+        ["POST", pluginListPath],
+      ],
+      "no writes beyond the requested save",
+    );
+    await page.setViewportSize(viewport);
+  }
+  await checkLateSetup(capabilitiesRead.release, "open");
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   assert.equal(await dialog.isVisible(), false);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -2834,8 +2915,10 @@ test("Agent detail saves plugin changes for the next revision without changing a
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}` &&
       response.request().method() === "PATCH",
   );
-  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
-  assert.equal((await saveResponse).status(), 200);
+  await checkLateSetup(async () => {
+    await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+    assert.equal((await saveResponse).status(), 200);
+  }, "save");
   assert.deepEqual(
     pathRequests(requests, "PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`).map(
       ({ body }) => asObject(body).plugins,
@@ -2865,6 +2948,7 @@ test("Agent detail saves plugin changes for the next revision without changing a
       response.url().endsWith(`/agents/${agent.id}/deploy`) &&
       response.request().method() === "POST",
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   assert.equal((await deploy).status(), 202);
   await page.waitForURL(
@@ -3141,7 +3225,7 @@ test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugi
     { executionMode: "dedicated" },
   );
   assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "api_key");
+  assert.equal(agent.harnessAuth.method, "credential_source");
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
@@ -3193,7 +3277,7 @@ test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, und
     { executionMode: "dedicated" },
   );
   assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "api_key");
+  assert.equal(agent.harnessAuth.method, "credential_source");
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
@@ -3216,7 +3300,7 @@ test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, und
   );
 });
 
-test("Agent draft browses the curated catalog without a saved Secret", async (t) => {
+test("Agent draft browses the curated catalog without a saved credential", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
@@ -3291,12 +3375,12 @@ test("Dedicated OpenClaw credentials and plugins do not offer Codex-only control
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
   await login(page, fixture, url);
-  await page.getByLabel("API key Secret", { exact: true }).waitFor();
+  await page.getByLabel("Model credential", { exact: true }).waitFor();
   assert.equal(
     await page.getByLabel("Authentication source").locator('option[value="codex_pat"]').count(),
     0,
   );
-  await waitForEnabled(page.getByLabel("API key Secret", { exact: true }));
+  await waitForEnabled(page.getByLabel("Model credential", { exact: true }));
 
   // A credentialless Codex catalog does not make an OpenClaw harness compatible with its plugins.
   const capabilities = page.waitForResponse(
@@ -3326,9 +3410,13 @@ test("Harness controls submit the latest request directly and recover from desti
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
   };
-  const { fixture, namespace } = await createNativeModelConsoleFixture(t, "Native model route", [
-    grant,
-  ]);
+  let deliveryUnavailable = false;
+  const { fixture, namespace } = await createNativeModelConsoleFixture(
+    t,
+    "Native model route",
+    [grant],
+    () => deliveryUnavailable,
+  );
   const base = `/namespaces/${namespace.id}`;
   const source = await fixture.request("POST", `${base}/credential-sources`, {
     body: {
@@ -3443,6 +3531,57 @@ test("Harness controls submit the latest request directly and recover from desti
   await page.keyboard.press("Enter");
   await refocusHeld(t, page);
   assert.equal(await json.innerText(), JSON.stringify(revision.harness.configuration, null, 2));
+
+  // A transient delivery-capability failure omits the optional permission hint. The saved
+  // revision still owns its requested destination; the UI must not replace it with defaults.
+  deliveryUnavailable = true;
+  const { page: recovering } = await newPage(t, fixture);
+  const recoveryRequests = apiRequests(recovering, fixture.origin);
+  const permissions = recovering.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
+  await login(
+    recovering,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+  );
+  assert.equal((await (await permissions).json()).data.modelDelivery, undefined);
+  await recovering.getByText("Harness destination", { exact: true }).click();
+  const retained = recovering.getByLabel("Harness settings", { exact: true });
+  assert.equal(await retained.inputValue(), "retain");
+  await recovering
+    .getByText(`Requested destination: ${modelProvider.baseUrl}`, { exact: true })
+    .waitFor();
+  await recovering
+    .getByText(/Model credential delivery could not be checked\. Refresh this Agent/)
+    .waitFor();
+  assert.equal(
+    pathRequests(recoveryRequests, "GET", `${base}/credential-sources/${source.data.id}`).length,
+    0,
+  );
+
+  // Restoring the selected capability and refreshing preserves the previous request. The real
+  // deploy endpoint admits the retained override; no Source discovery read was needed while down.
+  deliveryUnavailable = false;
+  await recovering.reload();
+  await recovering.getByText("Harness destination", { exact: true }).click();
+  assert.equal(
+    await recovering.getByLabel("Harness settings", { exact: true }).inputValue(),
+    "retain",
+  );
+  const recoveryDeploy = recovering.getByRole("button", {
+    name: "Deploy new version",
+    exact: true,
+  });
+  await waitForEnabled(recoveryDeploy);
+  const recovered = recovering.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url() === fixture.origin + path + "/deploy",
+  );
+  await recoveryDeploy.click();
+  const recoveredResponse = await recovered;
+  assert.equal(recoveredResponse.status(), 202, await recoveredResponse.text());
+  assert.equal(
+    recoveredResponse.request().postDataJSON().harnessOverrides.modelProvider.baseUrl,
+    modelProvider.baseUrl,
+  );
 
   // Without an override, a version reader can still inspect the resolved destination.
   const defaults = await fixture.deployAgent(namespace.id, agent.id);

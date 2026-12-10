@@ -25,7 +25,12 @@ export const WorkspaceResourceMissing = {
 };
 export const WorkspaceUnreachable = {
   ...story("workspaceUnreachable"),
-  name: "Gateway unreachable",
+  name: "File reads fail",
+};
+
+export const WorkspaceRetry = {
+  ...story("workspaceRetry"),
+  name: "Retry a failed read",
 };
 export const WorkspaceUnknown = { ...story("workspaceUnknown"), name: "Write outcome unknown" };
 

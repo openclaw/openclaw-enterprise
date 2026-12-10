@@ -13,7 +13,8 @@ and owns [authorization](authorization.md).
 See [administrator sign-in](authentication/service-api-keys.md#sign-in-as-a-human-administrator),
 [service keys](authentication/service-api-keys.md) and [OIDC sign-in](../guides/deploy/oidc-sign-in.md).
 The [Console](console.md) at `/console/` uses the session endpoints under `/api/auth/`.
-OCC offers no unrestricted public signup or Controller API bearer authentication.
+OCC offers no public signup or Controller API bearer authentication.
+[SCIM](../guides/deploy/scim-users.md) accepts a directory bearer only under `/scim/v2`.
 
 ## Installation and account ownership
 
@@ -30,8 +31,10 @@ its authority survives human account deletion.
 
 Fresh bootstrap also creates the initial [`default` Namespace](namespaces.md#initial-namespace)
 under the bootstrap Principal's ordinary Namespace creation permission.
-Installation/IAM state, the Namespace, its queued reconciliation, and bootstrap
-audit commit together. Worker provisioning is asynchronous.
+Installation, grants, Namespace, work and one [bootstrap event](../flows/audit-ledger.md)
+commit together even with audit off. Provisioning runs later. On failure,
+[reconcile the attempt](authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
+Credentials can survive rollback.
 
 Fresh development and production initialization require
 `OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE` and `OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE`:
@@ -121,28 +124,23 @@ tab's requests with `x-occ-session-key`. Foreign, malformed, or duplicated keys
 return `401`; rejected sign-out preserves sessions and cookies. Omitting the
 header leaves requests unchanged.
 
-Session inspection never sets cookies; late old-session responses cannot clear
-newer sign-in cookies.
-
-Password-only sign-out confirms session deletion before clearing its cookie. A
-storage failure returns `503 DEPENDENCY_UNAVAILABLE` without clearing the cookie;
-retry sign-out after storage recovers.
+Session inspection leaves cookies alone. With PostgreSQL, password-only
+sign-out commits session deletion and its logout record, then clears its
+cookie. On `503 DEPENDENCY_UNAVAILABLE`, the cookie remains available for retry.
 
 Password-only sessions expire seven days after sign-in; use does not extend
 them. With Google or OIDC sign-in enabled, every session expires after
 eight hours ([session controls](authentication/external-sign-in.md#session-and-recovery-controls)).
-Password-only has no online way to end another account's session: removing its
-IAM bindings and Group memberships refuses permissioned requests from the next
-one (native admin WebSockets within about 25 s), and `purge-sessions --user
-<userId> --writers-stopped` ([stopped maintenance](../guides/deploy/auth-maintenance.md#choose-the-operation))
-ends it.
+To end another password-only session, use `purge-sessions --user
+<userId> --writers-stopped` during [stopped maintenance](../guides/deploy/auth-maintenance.md#choose-the-operation).
+Removing IAM bindings and Group memberships refuses the next permissioned request
+and takes effect within about 25 s for native admin WebSockets.
 
 Sign-in takes `{"email": "...", "password": "..."}`. The session arrives only
 through `Set-Cookie`.
 
 Sign-in rejects NUL or unpaired-surrogate emails with `400 INVALID_REQUEST`
-before account or known-device State reads. Both profiles retain denial audits
-and budget accounting, including recovery-only and counted `503` audit failures.
+before account or known-device State reads. Both profiles track failures and attempt to record denials.
 Limited attempts remain `429`; passwords are unchanged. Stored U+FFFD email is
 unsupported: password-only returns `400 FORBIDDEN` without a session. Guarded
 credential checks can create a session and cookie, but HTTP session inspection
@@ -166,17 +164,17 @@ the auth secret; `untracked` events have no key and no hash. The email and
 address are never logged. The bundled Collector
 exports the event and lane, not the hash.
 
-Password checks attempt an `authentication.login` audit: success names the
-account's Principal and `userId`; wrong passwords and unknown emails produce
-`denied`/`INVALID_CREDENTIALS` without account identity. Audit writes fail closed.
-Failed success audits return `503` without a cookie; uncertain session creation
-or cleanup may leave a server-side session. Failed denial audits still count
-against tracked budgets, returning `503` or, in the slow lane, `429`. Untracked
-or exhausted lanes are paced without necessarily adding failure entries.
-Unconfirmed audit writes have unknown persistence outcomes. Admission `429`s
-before password checking are unaudited and reported by
-`authentication.sign-in-limited`. Slow-lane administrator checks remain audited;
-wrong passwords return `429`.
+An `authentication.login` success names the account's Principal and `userId`.
+Wrong passwords and unknown emails record `denied` with reason
+`INVALID_CREDENTIALS` and omit account identity. PostgreSQL stages the
+success event while creating the session. If OCC cannot confirm commit, it returns
+`503` without a cookie and the outcome remains unknown.
+
+Synchronous denial reporting failures count and return `503` (slow lane `429`).
+Later audit loss cannot change the response. OCC paces untracked or exhausted lanes and may omit
+their denial records. When the limiter refuses a request before checking the
+password, it reports `authentication.sign-in-limited`. With Control Plane
+audit on, OCC records the HTTP result. Slow-lane administrator checks return `429` for wrong passwords.
 
 ### Known devices
 
@@ -220,8 +218,8 @@ Reissuance at sign-in still requires password state. A new browser gets no exemp
 
 ## External sign-in for existing accounts
 
-An Installation can let enrolled existing accounts sign in with Google or one
-generic OIDC issuer.
+An Installation can let enrolled accounts sign in with Google, one or more
+generic OIDC providers, or both.
 [External sign-in and account controls](authentication/external-sign-in.md)
 defines the single-controller profile, provider flow, session binding, the
 recovery user, the administrator account API, and sign-in limits.
@@ -266,8 +264,9 @@ activity does not renew the console session.
 `POST /api/auth/accounts` requires a human session and the selected IAM Driver's
 `administer` grant on the server-owned singleton Installation. Emails are
 lowercase and unique. Passwords require 12–128 characters. OCE skips email
-verification. Attach external identities explicitly or use
-[OIDC enrollment](authentication/team-enrollment.md) for unknown identities.
+verification. Attach external identities explicitly, use
+[OIDC enrollment](authentication/team-enrollment.md) for unknown identities, or
+provision directory users through [SCIM](../guides/deploy/scim-users.md).
 
 Before hashing, each controller allows 10 attempts per authorized administrator
 Principal across sessions and target emails, refilling one every six seconds.

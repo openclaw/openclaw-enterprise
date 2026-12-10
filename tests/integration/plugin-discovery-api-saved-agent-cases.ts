@@ -18,13 +18,11 @@ import {
   createFixture,
   createSavedAgent,
   remoteId,
-  secretValueReadCount,
 } from "./plugin-discovery-api-fixture.ts";
 
 export async function authorizesBeforeDriverSupport(t: TestContext) {
   const fixture = await createFixture(t, { supported: false });
   const { path } = await createSavedAgent(fixture);
-  const secretReadsBefore = secretValueReadCount(fixture.secretDriver);
   const actor = await fixture.createAccountWithPolicy("ungranted-plugin-editor", () => {});
   const session = await fixture.signIn(actor.credentials);
 
@@ -36,12 +34,10 @@ export async function authorizesBeforeDriverSupport(t: TestContext) {
     assertApiError(denied, 403, "FORBIDDEN");
   }
   assert.deepEqual(fixture.calls, []);
-  assert.equal(secretValueReadCount(fixture.secretDriver) - secretReadsBefore, 0);
 }
 
 export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
-  const secretDriver = createTestSecretDriver();
-  const fixture = await createDiscoveryConsole(t, { secretDriver });
+  const fixture = await createDiscoveryConsole(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Curated Agent plugins", { ready: true });
   const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
@@ -54,7 +50,6 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
     { executionMode: "dedicated" },
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/plugins`;
-  const secretReadsBefore = secretValueReadCount(secretDriver);
   const editor = await fixture.createAccountWithPolicy("curated-plugin-editor", (principal) => {
     grantRole(fixture.policy, principal.id, {
       id: "curated-plugin-editor-role",
@@ -82,11 +77,11 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
       discoveryCredential: "none",
+      hostedCredential: "api_key",
     },
   );
-  assert.equal(secretValueReadCount(secretDriver) - secretReadsBefore, 0);
 
-  // Agent read/update suffices for static discovery; no Secret operate grant or model-key read is used.
+  // Agent read/update suffices for static discovery; no Source operate grant or model-key read is used.
   const catalog = await fixture.request("POST", path, { session, body: {} });
   assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
   const linear = fixture
@@ -124,7 +119,6 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
       .message,
     /does not offer: codex-plugin:linear\. Use codex-plugin:linear@openai-curated-remote\.$/,
   );
-  assert.equal(secretValueReadCount(secretDriver) - secretReadsBefore, 0);
 
   const embedded = await fixture.createAgent(
     namespace.id,
@@ -138,7 +132,6 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
     { body: {} },
   );
   assert.equal(unsupported.status, 501, JSON.stringify(unsupported.body));
-  assert.equal(secretValueReadCount(secretDriver) - secretReadsBefore, 0);
 
   const role = fixture.policy.roles.find((item) => item.id === "curated-plugin-editor-role");
   assert.ok(role);
@@ -160,7 +153,6 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
   assertApiError(deleting, 409, "AGENT_DELETING");
   const capabilitiesDeleting = await fixture.request("GET", `${path}/capabilities`, { session });
   assertApiError(capabilitiesDeleting, 409, "AGENT_DELETING");
-  assert.equal(secretValueReadCount(secretDriver) - secretReadsBefore, 0);
 }
 
 export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
@@ -171,12 +163,20 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
   const driver = new CodexPluginDriver();
   fixture.controller.registerDriver(driver);
   fixture.controller.selectDriver("plugin", driver.id);
-  const secret = await fixture.createSecret(namespace.id, "Hosted Agent token", accessToken);
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Hosted Agent token",
+    accessToken,
+    "codex-pat",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Hosted Agent",
     createHarnessConfiguration("codex", "gpt-5.1"),
-    { executionMode: "dedicated", harnessAuth: { method: "codex_pat", source: secret.ref } },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+    },
   );
   const editor = await fixture.createAccountWithPolicy("hosted-policy-editor", (principal) => {
     grantRole(fixture.policy, principal.id, {
@@ -188,7 +188,10 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
     });
   });
   const session = await fixture.signIn(editor.credentials);
-  const secretReadsBefore = secretValueReadCount(secretDriver);
+  const resolutions = t.mock.method(
+    fixture.controller.selectedDriver("token_service"),
+    "resolveCredential",
+  );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/plugins`;
 
   const installation = await fixture.request("GET", "/installation", { session });
@@ -206,11 +209,10 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
       discoveryCredential: "required",
+      hostedCredential: "codex_account",
     },
   );
-  assert.equal(secretValueReadCount(secretDriver) - secretReadsBefore, 0);
   const catalog = await fixture.request("POST", path, { session, body: {} });
-  assert.equal(catalog.status, 409, JSON.stringify(catalog.body));
-  assert.match(JSON.stringify(catalog.body), /Re-enroll a service account token/);
-  assert.equal(secretValueReadCount(secretDriver) - secretReadsBefore, 0);
+  assert.equal(catalog.status, 403, JSON.stringify(catalog.body));
+  assert.equal(resolutions.mock.calls.length, 0);
 }

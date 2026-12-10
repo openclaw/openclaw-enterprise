@@ -1,5 +1,4 @@
 import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
-import type { Secret } from "./index.ts";
 import type {
   CredentialReadLifetime,
   CredentialSourceControl,
@@ -80,11 +79,6 @@ export interface PreparedTokenIssuer {
     route: EgressRoute,
     control: Pick<CredentialSourceControl, "sender" | "resolver">,
   ): PreparedTokenSource | undefined;
-  configure(
-    source: PreparedTokenSource,
-    issuer: Readonly<Secret>,
-    signal: AbortSignal,
-  ): Promise<void>;
   withdraw(source: PreparedTokenSource, signal: AbortSignal): Promise<void>;
   ready(source: PreparedTokenSource, signal: AbortSignal): Promise<boolean>;
   resolve(
@@ -100,12 +94,6 @@ export interface TokenResolveOptions extends CredentialReadLifetime {
 
 export type PreparedTokenKind = "github_app_installation" | "prepared_source";
 
-export interface PreparedTokenRegistration {
-  readonly kind: PreparedTokenKind;
-  readonly source: PreparedTokenSource;
-  readonly secret: Readonly<Secret>;
-}
-
 /** The installed provider generation and admitted grant remain bound to this handle across renewal. */
 export interface PreparedTokenRef {
   readonly kind: PreparedTokenKind;
@@ -114,12 +102,11 @@ export interface PreparedTokenRef {
 
 /** Registration binds an immutable grant to its issuer secret. Its reference survives renewal. */
 export interface TokenService {
-  register(registration: PreparedTokenRegistration, signal: AbortSignal): Promise<PreparedTokenRef>;
   resolve(
     reference: PreparedTokenRef,
     options: TokenResolveOptions,
   ): Promise<PreparedTokenSelection | undefined>;
-  issuer(provider: EgressRef): Omit<PreparedTokenIssuer, "configure" | "resolve"> | undefined;
+  issuer(provider: EgressRef): Omit<PreparedTokenIssuer, "resolve"> | undefined;
 }
 
 /** Private OAuth lifecycle reference derived from a Source identity. */
@@ -138,12 +125,23 @@ export interface OAuthConnectionRegistration {
   readonly clientId: string;
 }
 
+/** A refresh transport must win custody and mark the first possible write before sending. */
+export interface OAuthRefreshAttempt {
+  /** Wait for the exclusive grant claim once the connection is ready. */
+  claim(): Promise<void>;
+  /** Call synchronously before writing. A refusal must stop the request. */
+  sending(): void;
+}
+
 /** Server-owned registration and its private credential reader, resolved for one account. */
 export interface OAuthConnectionClient {
   readonly registration: OAuthConnectionRegistration;
   readonly readSecret?: (signal: AbortSignal) => Promise<string>;
   /** Sends only to the token endpoint vetted for the original consent version. */
-  readonly fetchToken?: (init: RequestInit) => Promise<Response>;
+  readonly fetchToken: (request: {
+    readonly init: RequestInit;
+    readonly attempt: OAuthRefreshAttempt;
+  }) => Promise<Response>;
 }
 
 /** Trusted handoff from code exchange. The Token Service retains the reusable grant. */
