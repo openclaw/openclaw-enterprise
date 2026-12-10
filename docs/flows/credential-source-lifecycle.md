@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-10
-last_updated_session: authoring-run/9216dce1-e82d-49db-806b-beb8ba59f5fe
+last_updated_session: authoring-run/431737e7-be53-44bb-80b5-8577d7edbef5
 ---
 
 # Credential source lifecycle flow
@@ -12,11 +12,11 @@ OpenClaw Control Plane (OCC) saves [authorized Source policies](../reference/cre
 
 ## Entry Points
 
-- Trigger: register, bind, deploy, withdraw, update, retry delivery for, or retire a managed credential Source.
+- Trigger: registration, deployment, withdrawal, update, delivery retry or retirement.
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 - Source: `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 - Source: `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`
-- Context: a ready Namespace, selected TokenService, Sandbox and Credential Proxy, and the caller's and Agent's required Source permissions.
+- Context: ready Namespace, selected TokenService, Sandbox, Credential Proxy and required caller and Agent permissions.
 
 ## Flow
 
@@ -76,23 +76,22 @@ records the Secret ID. Worker removes orphans without reading values. Possible
 late writes retain reservations until cleanup or confirmed Workspace removal.
 
 For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
-checks scope, method, issuer and token URL. Both Drivers accept Installation
-or Namespace public Clients. [Source metadata](../reference/credential-sources.md#read-and-list-sources)
-pins the Client and Template version.
-[Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
+checks scope, method, issuer and token URL. Both Drivers support Installation
+and Namespace public Clients. [Metadata](../reference/credential-sources.md#read-and-list-sources)
+pins Client and Template version. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
 
-Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts)
-account, consent and scopes. [OpenShell enrollment](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
-commits Provider identity, then [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
-Workspace, Provider and Client before enabling [Gateway renewal](../reference/credential-sources/openshell.md#oauth-accounts)
-with the saved URL and MCP resource. The Driver checks the renewal strategy
-against the Source type during registration, rotation and status reads.
-A matching credential name alone cannot confirm which grant the Gateway uses.
+Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts) account, consent and scopes.
+[OpenShell](../../apps/controller/src/drivers/token-service/openshell/driver.ts) saves Provider identity and
+[rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts) Workspace, Provider and Client before
+[renewal](../reference/credential-sources/openshell.md#oauth-accounts) with the saved URL and MCP resource.
+At enrollment, rotation and status read, a grant inconsistent with the Source
+type is a conflict. Gateway outages remain dependency failures.
+Withdrawal works without a usable token.
 
 `packages/occ/src/oauth-consent.ts:publishOAuthSource` rechecks session and authority,
 then atomically records consent, grants creator access and publishes `ready`.
-Browser consent grants exact Source access. Device login uses its configured role.
-Failed registrations remain unusable but removable.
+Browser grants target the Source. Device login uses its configured role.
+Failed registrations remain removable but unusable.
 
 #### Device authorization and configuration
 
@@ -253,6 +252,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-10 04:25: Distinguish renewal conflicts from Gateway failures. (authoring-run/431737e7-be53-44bb-80b5-8577d7edbef5 - 0b6563cdb6d9b821b4264e43812eef768c820409)
 - 2026-12-10 01:26: Check the renewal strategy against the Source type. (authoring-run/9216dce1-e82d-49db-806b-beb8ba59f5fe - e26fb623191003142881d13f40e2406d798efada)
 - 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)
 - 2026-12-08 07:21: Trace protected startup copies and independent delivery retries. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)

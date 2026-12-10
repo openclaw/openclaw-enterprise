@@ -3136,11 +3136,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       },
       signal,
     );
-    const status = refreshStatus(response.status, "ConfigureProviderRefresh");
-    if (status.strategy !== request.strategy) {
-      throw new OpenShellGatewayFailure("OpenShell configured a different refresh strategy.");
-    }
-    return status;
+    return refreshStatus(response.status, "ConfigureProviderRefresh");
   }
 
   async rotateProviderCredential(
