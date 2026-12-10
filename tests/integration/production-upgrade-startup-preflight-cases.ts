@@ -900,7 +900,8 @@ exec "$0.fixture" "$@"
       assert.equal(existsSync(`${f.evidence}.migration-state.json`), false);
     }
     await writeFile(statePath, JSON.stringify(migrationReady));
-    const { stdout } = await attempt();
+    const { stdout, stderr } = await attempt();
+    assert.match(stderr, /Upgrade: Checking database migration history\./);
     assert.match(stdout, /Database migration verified and its Jobs and Pods are gone/);
     await assertHeld(2);
   });
@@ -1214,7 +1215,11 @@ exec "$0.fixture" "$@"
             },
           }),
         );
-        await assert.rejects(attempt(), /verification Job did not report completed history/);
+        await assert.rejects(attempt(), {
+          code: 1,
+          stderr:
+            /Upgrade: Checking database migration history\..*verification Job did not report completed history/s,
+        });
         const apply = await readEvidenceObject(
           f,
           "migration-deploy-apply/preflight-migration-job.json",
@@ -1272,7 +1277,10 @@ exec "$0.fixture" "$@"
         const originalValues = await stat(values);
         const journal = f.evidence + ".migration-state.json";
         const verified = await readFile(journal);
-        await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+        await assert.rejects(f.run(...resume), {
+          code: 1,
+          stderr: /Upgrade: Rechecking candidate startup\..*pending migrations/s,
+        });
         const held = await f.state();
         assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
         assert.equal(existsSync(join(f.evidence, "helm-started")), false);
@@ -1431,7 +1439,10 @@ exec "$0.fixture" "$@"
 `,
           { mode: 0o700 },
         );
-        await assert.rejects(f.run(...resume), apiChanged);
+        const failure = await runForFailure(f.run, ...resume);
+        assert.equal(failure.code, apiChanged.code);
+        assert.match(failure.stderr, apiChanged.stderr);
+        assert.match(failure.stderr, /Upgrade: Rechecking candidate startup\./);
         assert.ok(existsSync(marker), "expected the generation change after writer drain");
         assert.deepEqual(await progress(), {
           attempts: beforeRetry.attempts + 1,
@@ -1503,6 +1514,7 @@ exec "$0.fixture" "$@"
         await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
           const message = error.stderr ?? "";
           assert.equal(message.includes("MIGRATION_DATABASE_BUSY"), log === busy);
+          assert.doesNotMatch(message, /Upgrade: Checking database migration history\./);
           assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
           assert.match(message, /Do not replay the Job/);
           assert.equal(message.includes(marker), false);
