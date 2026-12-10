@@ -1,6 +1,6 @@
 ---
 name: github-repository-rest
-description: Read this skill first for GitHub Actions logs and artifacts, commit checks and statuses, private issues and pull requests, or to open a pull request or draft PR. Use gh api with the managed credential placeholder.
+description: Read this skill first for GitHub Actions logs and artifacts, commit checks and statuses, private issues and pull requests, or to open a pull request or draft PR. Use gh api for publication and downloads with the managed credential placeholder.
 ---
 
 ## Prepare the credential placeholder
