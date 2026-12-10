@@ -819,7 +819,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const work = await state.read((view) => view.operations.findWork(key));
         return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
       });
-    const request = (host: string, method: "GET" | "POST" | "PATCH" | "DELETE", path: string) => ({
+    const request = (
+      host: string,
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+      path: string,
+    ) => ({
       subject: "agent",
       host,
       ports: [{ from: 443, to: 443 }],
@@ -1413,57 +1417,25 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     // Only the configured API endpoint admits REST on this revision.
     const api = omit !== "api.github.com";
     const gitPath = `/${fixtureRepository}.git`;
+    const writeSubtree = (family: "issues" | "pulls") =>
+      (["POST", "PATCH", "PUT", "DELETE"] as const).map((method) =>
+        request("api.github.com", method, `/repos/${fixtureRepository}/${family}/**`),
+      );
     const repository = [
       request("github.com", "GET", `${gitPath}/info/refs`),
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
       ...(!reader ? [request("github.com", "POST", `${gitPath}/git-receive-pack`)] : []),
+      // One Write repository: each creation route carries its write subtree.
       ...(api && !reader
         ? [
             request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`),
-            request("api.github.com", "PATCH", `/repos/${fixtureRepository}/pulls/{number}`),
-            request(
-              "api.github.com",
-              "POST",
-              `/repos/${fixtureRepository}/pulls/{number}/requested_reviewers`,
-            ),
-            request(
-              "api.github.com",
-              "DELETE",
-              `/repos/${fixtureRepository}/pulls/{number}/requested_reviewers`,
-            ),
-            request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls/{number}/reviews`),
-            request(
-              "api.github.com",
-              "POST",
-              `/repos/${fixtureRepository}/pulls/{number}/comments`,
-            ),
+            ...writeSubtree("pulls"),
           ]
         : []),
       ...(api && !reader && scenario.kind === "discovery"
         ? [
             request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`),
-            request(
-              "api.github.com",
-              "POST",
-              `/repos/${fixtureRepository}/issues/{number}/comments`,
-            ),
-            request("api.github.com", "PATCH", `/repos/${fixtureRepository}/issues/{number}`),
-            request("api.github.com", "POST", `/repos/${fixtureRepository}/issues/{number}/labels`),
-            request(
-              "api.github.com",
-              "DELETE",
-              `/repos/${fixtureRepository}/issues/{number}/labels`,
-            ),
-            request(
-              "api.github.com",
-              "POST",
-              `/repos/${fixtureRepository}/issues/{number}/assignees`,
-            ),
-            request(
-              "api.github.com",
-              "DELETE",
-              `/repos/${fixtureRepository}/issues/{number}/assignees`,
-            ),
+            ...writeSubtree("issues"),
           ]
         : []),
       ...(api && scenario.kind === "discovery" && !checksReader
@@ -2550,6 +2522,60 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             });
           } else {
             assert.equal(token.permissions.issues, api ? "write" : undefined);
+            if (api && scenario.kind === "discovery") {
+              // SQL admits the Box write subtrees only for the Agent subject, beside their creation route.
+              const storedSpec = (
+                await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
+                  revisionId,
+                ])
+              ).rows[0].admitted_spec;
+              type StoredRule = {
+                subject?: string;
+                binary?: string;
+                requestPolicy?: { method?: string; path?: string };
+              };
+              const valid = async (edit: (rules: StoredRule[]) => StoredRule[]) => {
+                const mutated = structuredClone(storedSpec);
+                const policy = mutated.credential_deployment;
+                const injection = policy.injectionPolicies.find(
+                  (p: { bindingRef: string }) => p.bindingRef === "repository",
+                );
+                policy.networkAccessPolicy.allowed = edit(policy.networkAccessPolicy.allowed);
+                injection.allowedRequests = edit(injection.allowedRequests);
+                const { rows } = await pool.query(
+                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+                  [JSON.stringify(mutated), namespaceId],
+                );
+                return rows[0].valid as boolean;
+              };
+              const issues = `/repos/${fixtureRepository}/issues`;
+              assert.equal(await valid((rules) => rules), true);
+              assert.equal(
+                await valid((rules) =>
+                  rules.filter(
+                    (rule) =>
+                      !(
+                        rule.requestPolicy?.method === "POST" && rule.requestPolicy.path === issues
+                      ),
+                  ),
+                ),
+                false,
+                "an issues write subtree needs issue creation",
+              );
+              assert.equal(
+                await valid((rules) =>
+                  rules.map((rule) => {
+                    if (rule.requestPolicy?.path !== `${issues}/**`) return rule;
+                    const { subject: _agent, ...workload } = rule;
+                    return rule.requestPolicy.method === "GET"
+                      ? rule
+                      : { ...workload, binary: "/**" };
+                  }),
+                ),
+                false,
+                "a Strands Box write subtree is for the Agent subject only",
+              );
+            }
           }
           if (scenario.reduction === "installation") {
             // The same repository is granted Read under a Namespace-scoped Client.

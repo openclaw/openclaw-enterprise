@@ -8444,7 +8444,8 @@ test("OpenShell renders Write as issue and pull request write subtrees beside th
       },
       bindings: bindingsFor(grants),
       grants,
-      ceiling: grants,
+      // The Installation allows Write on both; the mixed Agent selects Read on one.
+      ceiling: grants.map(({ repository }) => ({ repository, access: "write" as const })),
       sandbox,
     });
     assert.ok(admitted);

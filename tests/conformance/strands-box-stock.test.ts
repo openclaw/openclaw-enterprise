@@ -1298,7 +1298,7 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
   for (const [method, path] of [
     ["POST", "/repositories/42/issues/**"],
     ["HEAD", "/repositories/42/pulls/**"],
-    ["POST", "/repos/acme/app/issues/**"],
+    ["HEAD", "/repos/acme/app/issues/**"],
     ["GET", "/repos/ACME/App/issues/**"],
     ["GET", "/repos/acme/app.git/pulls/**"],
     ["GET", "/repositories/042/issues/**"],
