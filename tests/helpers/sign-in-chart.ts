@@ -15,17 +15,14 @@ const helm = process.env.OCC_HELM_BIN ?? "helm";
 
 export { chartTooling } from "./production-chart.ts";
 
-type SignInValues = Readonly<Record<string, ChartValues[string] | readonly unknown[]>>;
-
-function templateArguments(overrides: SignInValues, chart = productionChartPath): string[] {
-  const overrideArgs: string[] = [];
+function templateArguments(
+  overrides: ChartValues,
+  chart = productionChartPath,
+  valuesFiles: readonly string[] = [],
+): string[] {
+  const overrideArgs = valuesFiles.flatMap((file) => ["--values", file]);
   for (const [key, value] of Object.entries(overrides)) {
-    // Helm's --set cannot represent an empty list.
-    if (Array.isArray(value)) {
-      overrideArgs.push("--set-json", `${key}=${JSON.stringify(value)}`);
-    } else {
-      overrideArgs.push("--set", `${key}=${value}`);
-    }
+    overrideArgs.push("--set", `${key}=${value}`);
   }
   return productionValuesTemplateArgs(chart, overrideArgs);
 }
@@ -60,9 +57,14 @@ function string(value: unknown, label: string): string {
   return value;
 }
 
-/** Renders the example install with overrides and returns its named resources. */
-export async function renderChart(overrides: SignInValues = {}): Promise<ChartResource[]> {
-  const { stdout } = await renderTemplate(templateArguments(overrides));
+/** Renders the example install with optional `--values` files and `--set` overrides. */
+export async function renderChart(
+  overrides: ChartValues = {},
+  valuesFiles: readonly string[] = [],
+): Promise<ChartResource[]> {
+  const { stdout } = await renderTemplate(
+    templateArguments(overrides, productionChartPath, valuesFiles),
+  );
   let parsed: unknown[];
   try {
     parsed = await parseProductionChart(stdout);

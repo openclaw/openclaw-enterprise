@@ -1,7 +1,7 @@
 # Operate OIDC sign-in
 
-The chart examples use the namespace and Secret from
-[OIDC setup](oidc-sign-in.md#configure-the-chart). Use your own names.
+Use the namespace and API Deployment from your [OIDC setup](oidc-sign-in.md#configure-the-chart).
+The examples use `openclaw-system` and `openclaw-enterprise-api`.
 
 ## Check settings before an image upgrade
 
@@ -33,7 +33,8 @@ rules.
 1. Verify recovery password access, save current settings/mappings privately,
    [identify existing methods](#identify-an-attached-method), register new
    callbacks, and plan a working sign-in per user (stage two trusted instances
-   as named providers with a [compatible Console](oidc-sign-in.md) if needed).
+   as named providers with a [compatible Console](oidc-sign-in.md) if needed;
+   for Helm, [prepare the complete values](#manage-multiple-oidc-providers) now).
 2. Restrict ingress, pause provisioning, settle in-flight writes (discard
    queued ones), and drain/stop the old controller per the
    [stopped change procedure](production-installation.md#enable-external-browser-sign-in).
@@ -52,6 +53,34 @@ retired (to end sessions only,
 To rule out earlier unconsumed attempts, keep callbacks closed for 5 minutes
 after the last old start. Before any **switch to flat settings**, verify the
 sole issuer and client ID before rebuilding provisioning requests.
+
+## Manage multiple OIDC providers
+
+For each change or rollback, prepare one complete protected Helm values file.
+If you use a profile, update its source and preserve any Helm overrides.
+Keep the recovery ID, password policy, required CA trust and unrelated settings.
+
+Helm merges maps. Even `providers: {}` can retain entries from earlier files
+or reused release values. Run `helm template --is-upgrade` offline with the
+intended chart, release name, namespace and this file alone. Keep the output
+private. Check the API Deployment for the expected keys, callback settings, Secret
+references and recovery ID. Stop on any difference.
+
+During the [stopped change](#change-or-restore-providers), run
+`helm upgrade --reset-values` with that chart and complete file. Wait for the
+API rollout. Verify every remaining route and recovery access before reopening.
+
+### Remove an OIDC provider
+
+If this is the last external provider, use [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in).
+Otherwise, follow [Change or restore providers](#change-or-restore-providers).
+Prepare these values for the removal step.
+
+- With other OIDC providers, delete the retired entry. Preserve the remaining
+  [quoted keys and settings](../../reference/settings/oidc.md#multiple-oidc-providers).
+- With Google alone, preserve its Secret and domain restrictions. Replace
+  `auth.oidc` with `{enabled: false}`. Expect no `OCC_AUTH_OIDC_*` variables
+  or OIDC CA mount. In a profile, omit `controlPlane.oidc`.
 
 ## Identify an attached method
 
@@ -74,13 +103,23 @@ rotated provider must restart while other providers' attempts continue.
 1. Create the new secret in the IdP (use a grace period if supported, or run
    steps 2–3 together; a rejected secret reports `PROVIDER_UNAVAILABLE` and logs
    `client_rejected`).
-2. Save the new secret to the protected file and patch the Secret in place:
+2. Save the new secret to the protected file without a trailing newline (for a
+   named provider, use its `secretName` and `clientSecretKey` under
+   `auth.oidc.providers.<key>`) and patch the mutable Secret in place (for an
+   immutable Secret, create a replacement with the same client ID and update
+   `secretName` through the [stopped change procedure](#change-or-restore-providers),
+   skipping step 3):
 
    ```bash
-   kubectl -n openclaw-system create secret generic occ-oidc-login \
-     --from-file=client-id=/secure/occ/oidc-client-id \
-     --from-file=client-secret=/secure/occ/oidc-client-secret \
-     --dry-run=client -o yaml | kubectl apply -f -
+   set -o pipefail
+   name=occ-oidc-login
+   key=client-secret
+   file=/secure/occ/oidc-client-secret
+   jq -en --arg key "$key" --rawfile value "$file" '
+     select($value != "") |
+     [{op: "replace", path: ("/data/" + $key), value: ($value | @base64)}]
+   ' | kubectl -n openclaw-system patch secret "$name" \
+         --type=json --patch-file=/dev/stdin
    ```
 
 3. Restart the API and wait for rollout (brief `503` during `Recreate`):
@@ -128,9 +167,9 @@ the configured hostname and the API's trusted CAs. With valid settings, restored
 connectivity needs no API restart.
 
 For stable private IdP endpoints, point
-[`auth.oidc.tokenUrl` and `auth.oidc.jwksUrl`](../../reference/settings/oidc.md#single-oidc-provider)
+[`tokenUrl` and `jwksUrl`](../../reference/settings/oidc.md) for that provider
 to them while keeping the authorization URL, issuer and client ID fixed, then
-apply [chart values](oidc-sign-in.md#configure-the-chart) during maintenance.
+apply the change through the [stopped change procedure](#change-or-restore-providers).
 After either repair, verify fresh browser sign-in and recovery password sign-in.
 
 For `client_rejected`, check the client ID, secret, authentication method and

@@ -30,6 +30,7 @@ have no supported in-place upgrade command.
 - [ ] Before maintenance, render the candidate chart with live values
       (`helm template --is-upgrade`) and
       [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
+      [Check OIDC values for dollar signs](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
       The image helper renders again and runs startup preflight before Stop.
 - [ ] Classify the release as controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker

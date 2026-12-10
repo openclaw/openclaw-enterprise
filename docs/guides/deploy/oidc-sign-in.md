@@ -9,12 +9,10 @@ see [oidc-upgrade.md](oidc-upgrade.md).
 
 OIDC works alone or alongside Google under the same
 [session and recovery controls](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
-Helm and the installation profile configure one unnamed provider; configure
-[named providers](../../reference/settings/oidc.md#multiple-oidc-providers)
-directly in the API environment after installing a Console that reads
-`oidcProviders` (a Console reading only `oidcSignIn` cannot offer keyed routes)
-and checking [startup rules](../../reference/settings/oidc.md#startup-checks-for-both-configurations)
-and [provider changes](oidc-operations.md#change-or-restore-providers).
+Use flat settings for one unnamed provider or
+[named settings](#multiple-oidc-providers) for up to eight. Before upgrading,
+check the [startup rules](../../reference/settings/oidc.md#startup-checks-for-both-configurations)
+and [chart values](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
 
 ## Requirements
 
@@ -34,7 +32,7 @@ Create a confidential web client per provider (authorization code flow, no
 implicit grant, PKCE `S256` and nonce) and register the exact redirect URI on
 `OCC_AUTH_BASE_URL`:
 
-- Flat configuration (or one named provider with `LEGACY_CALLBACK=true`):
+- Flat configuration (or one named provider with [`legacyCallback: true`](../../reference/settings/oidc.md#multiple-oidc-providers) / `LEGACY_CALLBACK=true`):
   `/api/auth/providers/oidc/callback`.
 - Other named providers: `/api/auth/providers/oidc/<key>/callback` (for example
   `https://occ.example.com/api/auth/providers/oidc/staff/callback`).
@@ -54,16 +52,15 @@ carefully because the client secret is sent there.
 | IdP      | Values that fit                                                                                                                                                                                    |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Google   | [Public metadata](https://accounts.google.com/.well-known/openid-configuration) uses issuer `https://accounts.google.com`, token host `oauth2.googleapis.com`, and JWKS host `www.googleapis.com`. |
-| Keycloak | Issuer `https://<host>/realms/<realm>`; endpoints `…/protocol/openid-connect/{auth,token,certs}`; a confidential client. Verified in CI; see [Keycloak](oidc-keycloak.md).                         |
+| Keycloak | Issuer `https://<host>/realms/<realm>`; endpoints `…/protocol/openid-connect/{auth,token,certs}`; a confidential client. See [Keycloak](oidc-keycloak.md) for the single-provider CI checks.       |
 | Okta     | Org server `https://<org>.okta.com` with `/oauth2/v1/…`, or a custom server `https://<org>.okta.com/oauth2/<id>` with `/oauth2/<id>/v1/…`.                                                         |
 | Auth0    | Issuer `https://<tenant>.auth0.com/` (with the trailing slash) or the custom domain for all four values; the application must sign with RS256.                                                     |
 | Entra ID | Tenant **v2** only: `https://login.microsoftonline.com/<tenant>/v2.0`, `/oauth2/v2.0/{authorize,token}`, `/discovery/v2.0/keys`. The v1 issuer `sts.windows.net` does not match.                   |
 
 ## Configure the chart
 
-For named providers, skip this section and continue to [activation](#enable-and-check-sign-in).
-
-Create a dedicated Secret distinct from every other Secret the chart reads:
+Create a dedicated Secret for each provider, distinct from every other Secret
+the chart reads. The example uses the flat defaults:
 
 ```bash
 kubectl -n openclaw-system create secret generic occ-oidc-login \
@@ -71,7 +68,8 @@ kubectl -n openclaw-system create secret generic occ-oidc-login \
   --from-file=client-secret=/secure/occ/oidc-client-secret
 ```
 
-Then set these values:
+For flat settings, use these values. For [named providers](#multiple-oidc-providers),
+skip this example.
 
 ```yaml
 auth:
@@ -93,6 +91,13 @@ Enable [native browser access](native-admin.md) separately if needed. See
 [OIDC controller settings](../../reference/settings/oidc.md#helm-egress-and-ca-trust)
 for chart validation rules and egress; check DNS, routing, TLS trust and
 destination ingress if the provider is unreachable.
+
+## Multiple OIDC providers
+
+Use the [Helm example and profile settings](../../reference/settings/oidc.md#multiple-oidc-providers).
+Install a Console that reads `oidcProviders` before enabling named providers.
+A Console that reads only `oidcSignIn` cannot offer keyed routes. For an existing
+installation, [switch provisioning to named requests](oidc-upgrade.md#upgrade-from-single-provider-to-multiple-oidc-providers).
 
 ## Enable and check sign-in
 
@@ -226,9 +231,11 @@ sessions. Set `USER_ID` and the verified `SUBJECT` (1–255 printable ASCII
 characters without spaces), keep provider config fixed until confirmed, and
 never send the client secret.
 
-For a **named provider**, use its key from `OCC_AUTH_OIDC_PROVIDERS` (even with
-the legacy callback) and the exact trimmed `ISSUER` and `CLIENT_ID` from its
-[settings](../../reference/settings/oidc.md#multiple-oidc-providers):
+For a **named provider**, use its key (even with the legacy callback) and the
+exact trimmed `ISSUER` and `CLIENT_ID` from its
+[settings](../../reference/settings/oidc.md#multiple-oidc-providers) (in Helm,
+`auth.oidc.providers.<key>.issuer` and the `clientIdKey` in its `secretName`;
+for direct API settings, `OCC_AUTH_OIDC_<KEY>_ISSUER` and `_CLIENT_ID`):
 
 ```bash
 PROVIDER=oidc/partner

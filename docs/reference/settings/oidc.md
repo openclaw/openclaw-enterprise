@@ -2,14 +2,19 @@
 
 Generic OpenID Connect sign-in requires the
 [single-controller external sign-in profile](../authentication/external-sign-in.md#external-sign-in-profile)
-and `OCC_AUTH_RECOVERY_USER_ID`. Configure one unnamed provider with the flat
-variables below, or set [named providers](#multiple-oidc-providers) in the API
-environment. The Helm chart and installation profile configure only the unnamed
-provider. For setup, see [Enable OIDC sign-in](../../guides/deploy/oidc-sign-in.md).
+and `OCC_AUTH_RECOVERY_USER_ID`. Choose one unnamed provider (flat settings)
+or [one to eight named providers](#multiple-oidc-providers). Use Helm values,
+an [installation profile](../../guides/deploy/installation-profiles.md#external-sign-in-and-trusted-proxies)
+or the API environment. See [Enable OIDC sign-in](../../guides/deploy/oidc-sign-in.md).
+
+In Helm and profiles, enter dollar signs literally. Before a chart upgrade,
+[check older values for expansion](../../guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
 
 ## Single OIDC provider
 
 In Helm, set `auth.oidc.enabled` to `true` and supply these values.
+The default Secret is `occ-oidc-login`. For either configuration, `clientIdKey`
+and `clientSecretKey` select distinct keys (defaults `client-id` and `client-secret`).
 
 | Variable                                                     | Helm value                                          | Behavior                                                                                                               |
 | ------------------------------------------------------------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -63,22 +68,66 @@ only from the configured JWKS URL, and refuses HTTP redirects.
 
 SCIM requires flat OIDC settings. A named provider cannot select the directory identity, even if it keeps the legacy callback.
 
-Set `OCC_AUTH_OIDC_PROVIDERS` to one to eight distinct keys in display order,
-for example `corp,partner-team`. Separate keys with commas and no spaces.
-Each key must match `^[a-z][a-z0-9-]{0,31}$`. Startup rejects a mix of flat
-and named provider variables, or two providers with the same issuer and client ID.
+Set `auth.oidc.enabled: true` and put the provider settings under
+`auth.oidc.providers.<key>`. Each key must match `^[a-z][a-z0-9-]{0,31}$`.
+Leave flat provider fields at their chart defaults. Named scope overrides are available only in direct API configuration. An empty provider map
+selects flat settings when OIDC is enabled.
+
+**Quote every provider key in Helm YAML.** Helm can read bare `on` and `yes`
+as the same boolean before validation. This can rename a route or drop a provider.
+The JSON profile renderer quotes ambiguous keys when it writes YAML.
+
+```yaml
+auth:
+  recoveryUserId: "<recovery administrator user ID>"
+  oidc:
+    enabled: true
+    providers:
+      "primary":
+        issuer: https://sso.example.com/realms/acme
+        authorizationUrl: https://sso.example.com/realms/acme/protocol/openid-connect/auth
+        tokenUrl: https://sso.example.com/realms/acme/protocol/openid-connect/token
+        jwksUrl: https://sso.example.com/realms/acme/protocol/openid-connect/certs
+        secretName: occ-oidc-login
+        displayName: Acme SSO
+        legacyCallback: true
+      "partner":
+        issuer: https://partner.idp.example.com
+        authorizationUrl: https://partner.idp.example.com/authorize
+        tokenUrl: https://partner.idp.example.com/token
+        jwksUrl: https://partner.idp.example.com/jwks
+        secretName: occ-oidc-partner
+```
+
+Each entry requires `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl` and
+a dedicated `secretName`. The [single-provider rules](#single-oidc-provider)
+apply to endpoints and credentials. You can override the Secret keys,
+`tokenAuth` and `displayName`, and set `enrollment` per provider. Omit unused
+overrides. Named entries reject empty authentication methods and blank labels.
+Only a named entry accepts the boolean `legacyCallback`. In this example,
+`primary` keeps the original browser route. `partner` uses `oidc/partner`.
+
+In a profile, use the same entries under `controlPlane.oidc.providers` and set
+`controlPlane.recoveryUserId`. Omit `enabled`. The renderer enables OIDC.
+Configure [shared CA trust](#helm-egress-and-ca-trust) in the Helm values.
+
+Helm sets `OCC_AUTH_OIDC_PROVIDERS` in sorted key order (`partner,primary`
+above). For a direct API configuration, list the keys in display order.
+Separate keys with commas and no spaces.
+Startup rejects a mix of flat and named provider variables, or two providers
+with the same issuer and client ID.
 
 Use the prefix `OCC_AUTH_OIDC_<KEY>_` for each provider. Uppercase the key and
 replace `-` with `_`. For example, `partner-team` uses
-`OCC_AUTH_OIDC_PARTNER_TEAM_ISSUER`. Apply the single-provider rules above
-with these suffixes.
+`OCC_AUTH_OIDC_PARTNER_TEAM_ISSUER`. Use these suffixes.
 
 - Set `ISSUER`, `AUTHORIZATION_URL`, `TOKEN_URL`, `JWKS_URL`, `CLIENT_ID` and
   `CLIENT_SECRET`. Supply the credentials through protected settings.
 - Optionally set `TOKEN_AUTH`, `SCOPES` and the `ENROLLMENT` JSON policy for this provider.
   `DISPLAY_NAME` defaults to the key. An explicit blank label fails startup.
 - `LEGACY_CALLBACK` accepts `true` or `false` (default). At most one provider
-  can set `true`. This selects `oidc` in place of `oidc/<key>` for all three
+  can set `true` (`legacyCallback: true` in Helm or a profile). This selects
+  `oidc` in place of `oidc/<key>` for all three
   [browser routes](../authentication/external-sign-in.md#browser-callback-and-audit).
   Still use the key when [attaching identities](../../guides/deploy/oidc-sign-in.md#attach-and-detach).
 
@@ -89,11 +138,12 @@ Rendering rejects invalid endpoint settings,
 a Secret shared with Google or another chart credential Secret, or an HTTP base URL.
 OIDC supports native Agent access.
 
-`auth.oidc.caSecretName` and `auth.oidc.caSecretKey` optionally select a public PEM
-CA bundle from a Secret in the release namespace. Both default to empty; set both
-or neither, and only while OIDC is enabled. The CA Secret must not be a credential
-Secret the chart reads or `database.caSecretName`; it may share a public trust bundle
-Secret with `gatewayRouting.private.caSecretName` or `repositoryCredentials.publicCaSecretName`.
+`auth.oidc.caSecretName` and `auth.oidc.caSecretKey` select an optional public PEM
+CA bundle from a Secret in the release namespace. All providers share it.
+Both settings default to empty. Set both or neither, and only while OIDC is enabled.
+The CA Secret must differ from credential Secrets and `database.caSecretName`.
+It can share a public trust bundle Secret with `gatewayRouting.private.caSecretName`
+or `repositoryCredentials.publicCaSecretName`.
 Helm rejects invalid names, keys, shared credential Secrets and partial
 configuration. Required Secret projection and the `assemble-api-ca` init container
 gate API startup. Each input must contain only parseable PEM CA certificates, at
