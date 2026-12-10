@@ -218,8 +218,8 @@ Reissuance at sign-in still requires password state. A new browser gets no exemp
 
 ## External sign-in for existing accounts
 
-An Installation can let enrolled existing accounts sign in with Google or one
-generic OIDC issuer.
+An Installation can let enrolled accounts sign in with Google, one or more
+generic OIDC providers, or both.
 [External sign-in and account controls](authentication/external-sign-in.md)
 defines the single-controller profile, provider flow, session binding, the
 recovery user, the administrator account API, and sign-in limits.

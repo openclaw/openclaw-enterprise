@@ -284,6 +284,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "prePullRequestCreationAnyExecutable";
   }
   if (count === 135 && completedCount > 135) {
+    return "preGitHubChecksAndStatusesReads";
+  }
+  if (count === 136 && completedCount > 136) {
+    return "preGitHubWriteSubtrees";
+  }
+  if (count === 137 && completedCount > 137) {
     return "preAuditMetadataRetention";
   }
   if (count === completedCount) {

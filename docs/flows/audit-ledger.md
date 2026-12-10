@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-09"
-last_updated_session: "authoring-run/98d83b8b-7eed-49cc-9acd-910599c929bc"
+updated: "2026-12-10"
+last_updated_session: "authoring-run/1fb0d357-57a3-4e35-84dd-56a523421ee6"
 ---
 
 # Audit ledger flow
@@ -226,7 +226,7 @@ the native Credential Proxy does not issue those receipts.
 and Installation administration, serializes retention updates, checks the
 version and requires confirmation before shortening retention. Policy and
 receipt commit together. Only the matching receipt can use the reserve in
-`migrations/0139_audit_metadata_retention.sql:guard_control_plane_audit_append`.
+`migrations/0140_audit_metadata_retention.sql:guard_control_plane_audit_append`.
 
 Commit wakes `packages/occ/src/state/postgres-audit-lifecycle.ts:PostgresAuditLifecycle`.
 Expiry holds the policy through commit, uses indexed cutoffs and rechecks
@@ -262,6 +262,7 @@ single lookup checks the same Agent grant and retained denies.
 
 ## Changelog
 
+- 2026-12-10 09:39: Update the retention receipt guard source after integrating the latest migrations. (authoring-run/1fb0d357-57a3-4e35-84dd-56a523421ee6 - bf6180d241bea54031d2cfc24e8c108b0d92152f)
 - 2026-12-09 23:55: Document audit receipt headroom, indexed expiry and deferred cleanup. (authoring-run/98d83b8b-7eed-49cc-9acd-910599c929bc - 8e4044b65f3ed03d29938d8906d8d302fc07e144)
 
 - 2026-12-09 22:36: Trace versioned metadata retention, PostgreSQL capacity, and controller cleanup health. (authoring-run/daa45516-5775-4dbe-b18e-a1e64729eda7 - f2afc07ae4a3cbd04fcfd72519f0e02e991e4585)

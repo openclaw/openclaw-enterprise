@@ -84,8 +84,9 @@ SELECT occ.audit_metadata_used_bytes() AS used_bytes,
 
 If allocation stays high, check for transactions that hold old snapshots and
 check vacuum progress. If the database has enough disk space, raise
-`occ.control_plane_audit_max_bytes` in bytes, restart the API and worker to
-refresh their connections, and check the affected threshold again.
+`occ.control_plane_audit_max_bytes` to a positive integer of up to 16 digits
+in bytes. Restart the API and worker to refresh their connections, then check
+the affected threshold again.
 For persistent allocated space, plan database compaction with the database
 administrator. A table rewrite such as `VACUUM FULL` needs an exclusive lock
 and temporary disk space. Check that current evidence stays readable and that
