@@ -132,21 +132,29 @@ function confirmsChange(
   );
 }
 
-function reconcile(
+export function reconcile(
   status: ScimConfigurationStatus,
   previous: ScimConfigurationStatus,
   operation: Operation,
   httpStatus: number | undefined,
 ): Notice {
   if (
-    operation === "disable" &&
+    previous.configured &&
     previous.enabled &&
     !status.configured &&
     !status.availability.available &&
-    httpStatus !== 403 &&
-    httpStatus !== 409
+    status.availability.reason !== "provider_mismatch"
   ) {
-    return { tone: "success", text: operations.disable.message };
+    if (operation === "disable" && httpStatus !== 403 && httpStatus !== 409) {
+      return { tone: "success", text: operations.disable.message };
+    }
+    return {
+      tone: "warning",
+      text:
+        httpStatus === 409
+          ? "SCIM configuration changed. Review the latest status before trying again."
+          : "Could not confirm the change. Review the latest status before issuing another request.",
+    };
   }
   if (
     status.version < previous.version ||

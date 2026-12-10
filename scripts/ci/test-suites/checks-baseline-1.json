@@ -139,6 +139,7 @@
     "tests/conformance/workspace-node-setup.test.ts",
     "tests/conformance/console-api-client.test.ts",
     "tests/conformance/console-carry.test.ts",
+    "tests/conformance/console-scim-settings.test.ts",
     "tests/conformance/console-namespace-name.test.ts",
     "tests/conformance/console-agent-name-runs.test.ts",
     "tests/conformance/console-json-errors.test.ts",
@@ -190,6 +191,9 @@
     },
     {
       "path": "tests/conformance/console-carry.test.ts"
+    },
+    {
+      "path": "tests/conformance/console-scim-settings.test.ts"
     },
     {
       "path": "tests/conformance/console-namespace-name.test.ts"
