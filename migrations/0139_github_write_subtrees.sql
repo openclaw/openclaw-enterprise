@@ -216,11 +216,17 @@ BEGIN
                   WHERE requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository') || '/' || f.family || '/**'
                     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(repository_grants) g
                       WHERE g->>'access' IS DISTINCT FROM 'write'
-                        OR COALESCE(g #>> ARRAY['apiLimits', f.api], g #>> '{apiLimits,default}', 'write') <> 'write')
-                    -- A write subtree rides its creation route: same caller, same header.
-                    AND (injection->'allowedRequests') @> jsonb_build_array(requested || jsonb_build_object(
-                      'requestPolicy', jsonb_build_object('type', 'http', 'method', 'POST',
-                        'path', '/repos/' || (value->>'repository') || '/' || f.family))))))
+                        OR COALESCE(g #>> ARRAY['apiLimits', f.api], g #>> '{apiLimits,default}', 'write') <> 'write'
+                        OR COALESCE(g #>> '{apiLimits,pull_requests}', g #>> '{apiLimits,default}', 'write') <> 'write')
+                    -- A write subtree rides its family's creation route, pull request creation and its
+                    -- family's reads: same caller, same header.
+                    AND (injection->'allowedRequests') @> jsonb_build_array(
+                      requested || jsonb_build_object('requestPolicy', jsonb_build_object('type', 'http',
+                        'method', 'POST', 'path', '/repos/' || (value->>'repository') || '/' || f.family)),
+                      requested || jsonb_build_object('requestPolicy', jsonb_build_object('type', 'http',
+                        'method', 'POST', 'path', '/repos/' || (value->>'repository') || '/pulls')),
+                      requested || jsonb_build_object('requestPolicy', jsonb_build_object('type', 'http',
+                        'method', 'GET', 'path', '/repos/' || (value->>'repository') || '/' || f.family || '/**'))))))
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(policy #> '{networkAccessPolicy,allowed}') AS n(rule)
                 WHERE rule = (requested - 'presentation'))
             ELSE false
