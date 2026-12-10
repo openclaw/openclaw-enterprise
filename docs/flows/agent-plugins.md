@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/29935661-e241-48de-a5ce-c36043d6922b
+last_updated_session: authoring-run/8d81bd25-8a97-419a-b7eb-6de2e1d8f401
 ---
 
 # Agent Plugin Deployment Flow
@@ -128,7 +128,7 @@ On save, OCC checks `operate`, Template and slot eligibility for [Driver-reporte
 Worker checks the pinned Driver.
 
 - **CLI packages.** Gateway loads skills. The [Google Plugin](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates discovery from credential requests. [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects requests with the Source Template. A Gmail GET subtree includes messages and attachments. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the selected projection to its Provider key. The worker passes that placeholder in tool data to the `gog` launcher. OpenShell injects the bearer on admitted requests. See [Google enforcement limits](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
-- **Imports.** Compute verifies pins. OpenClaw registers Gateway skills. [Codex startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) installs skills and verifies public and managed MCP tool lists. Only managed servers receive credential aliases.
+- **Imports.** Compute verifies pins. OpenClaw registers Gateway skills. [Codex startup](../../apps/controller/src/drivers/compute/kubernetes/codex-imported-plugins-runtime.ts) installs skills and verifies public and managed MCP tool lists. Only managed servers receive credential aliases. A public server can advertise OAuth if anonymous discovery returns the admitted tools.
 - **Hosted MCP.** Digest and name identify servers. Worker advertises selected tools. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
 - **Hosted Codex plugins.** OCC adds [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests) to OAuth or PAT model bindings with `hostedAccountPresentation`. OpenShell denies `HEAD`. Codex installs enabled packages and verifies policy.
 
@@ -309,6 +309,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 16:44: Verify anonymous tools when a public server advertises OAuth. (authoring-run/8d81bd25-8a97-419a-b7eb-6de2e1d8f401 - cb20e623d7155381c3fbb3cc637bf507106587d4)
 
 - 2026-12-09 17:59: Trace local Codex plugin installation. (authoring-run/29935661-e241-48de-a5ce-c36043d6922b - 9fc597528a3c6690345ffac031b5953c7c912960)
 

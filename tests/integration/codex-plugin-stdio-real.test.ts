@@ -462,7 +462,13 @@ const peer = require("node:https").createServer(${JSON.stringify({ key, cert })}
     assert.ok(isPublic, "a managed bearer must suppress OAuth discovery");
     assert.equal(req.method, "GET");
     assert.ok(req.url.includes("/.well-known/"));
-    res.writeHead(404).end();
+    const issuer = "https://catalog.fixture.test:9443";
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(req.url.includes("oauth-protected-resource")
+      ? { resource: issuer + "/mcp", authorization_servers: [issuer] }
+      : { issuer, authorization_endpoint: issuer + "/authorize", token_endpoint: issuer + "/token",
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"] }));
     return;
   }
   if (req.method !== "POST") { res.writeHead(405).end(); return; }
@@ -539,7 +545,7 @@ ${CODEX_IMPORTED_PLUGINS_RUNTIME}
     const status = await request("mcpServerStatus/list", { threadId: thread.id });
     for (const [server, allowed, other, auth] of [
       ["secondary", "read_note", "list_titles", "bearerToken"],
-      ["probe", "list_titles", "read_note", "unsupported"],
+      ["probe", "list_titles", "read_note", "notLoggedIn"],
     ]) {
       const entry = status.data.find(item => item.pluginId === pluginId && item.name === server);
       assert.equal(entry.authStatus, auth);

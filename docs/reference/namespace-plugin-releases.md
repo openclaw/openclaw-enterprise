@@ -134,7 +134,8 @@ each server. Use distinct server names. A model API key grants no MCP access.
 
 **Codex** requires at least one tool per connected server and supports
 enablement only. Public servers work without a Sandbox. Codex can probe
-OAuth metadata anonymously. Startup refuses cached MCP credentials.
+OAuth metadata anonymously. When the endpoint offers OAuth, Codex can report
+`notLoggedIn` and still list the selected tools anonymously. Startup refuses cached MCP credentials.
 
 **OpenClaw** uses its regular worker Sandbox. For public servers the Gateway
 checks the exact server and tool names even when no approval is required.
