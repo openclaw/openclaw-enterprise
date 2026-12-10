@@ -12,9 +12,24 @@
   "skillSha256": "6382a20bc2128e92acdcc96b6e13813d3979fdc8bfb32bc8df7f9502948ff699",
   "credentials": {
     "account": {
-      "label": "Microsoft work or school account",
-      "issuer": "https://login.microsoftonline.com/organizations/v2.0",
-      "tokenEndpoint": "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+      "label": "Microsoft account",
+      "endpoints": [
+        {
+          "issuer": "https://login.microsoftonline.com/organizations/v2.0",
+          "authorizationUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+          "tokenUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/token"
+        },
+        {
+          "issuer": "https://login.microsoftonline.com/consumers/v2.0",
+          "authorizationUrl": "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+          "tokenUrl": "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
+        },
+        {
+          "issuer": "https://login.microsoftonline.com/common/v2.0",
+          "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+          "tokenUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+        }
+      ],
       "delivery": {
         "role": "harness",
         "env": "OUTLOOK_MAIL_TOKEN",

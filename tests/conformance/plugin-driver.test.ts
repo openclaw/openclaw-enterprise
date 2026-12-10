@@ -173,6 +173,102 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   );
 });
 
+test("Outlook lists and accepts only complete Microsoft OAuth endpoint sets", async () => {
+  // A trusted issuer alone must not make a different consent or token endpoint eligible.
+  const outlookId = "occ-plugin:outlook-mail@1.0.0";
+  const driver = new OCCPluginDriver();
+  const createdAt = "2026-12-09T00:00:00.000Z";
+  const outlook = {
+    ownerCapability: "token_service",
+    type: "oauth2-refresh-token",
+    state: "ready",
+    id: "cs_" + randomUUID(),
+    namespaceId: "ns_" + randomUUID(),
+    tokenServiceInstanceId: randomUUID(),
+    name: "Outlook",
+    createdAt,
+    connectionTemplateId: "ctp_" + randomUUID(),
+    credentialClientId: "ccr_" + randomUUID(),
+    consent: {
+      kind: "connection_template",
+      ownerPrincipalId: "pr_user",
+      version: 1,
+      requestedScopes: [],
+      grantedScopes: [],
+    },
+  } as const satisfies CredentialSource;
+  function entra(authority: string) {
+    const base = "https://login.microsoftonline.com/" + authority;
+    return {
+      issuer: base + "/v2.0",
+      authorizationUrl: base + "/oauth2/v2.0/authorize",
+      tokenUrl: base + "/oauth2/v2.0/token",
+    };
+  }
+  const personal = entra("consumers");
+  const organization = entra("organizations");
+  const mixed = entra("common");
+  for (const [endpoints, accepted] of [
+    [personal, true],
+    [organization, true],
+    [mixed, true],
+    [{ ...personal, issuer: mixed.issuer }, false],
+    [{ ...organization, authorizationUrl: personal.authorizationUrl }, false],
+    [{ ...mixed, tokenUrl: organization.tokenUrl }, false],
+    [{ ...personal, tokenUrl: "https://untrusted.example/token" }, false],
+    [{ ...personal, authorizationUrl: "https://untrusted.example/authorize" }, false],
+    [entra("other"), false],
+  ] as const) {
+    const versions = new Map<string, ConnectionTemplateVersion>([
+      [
+        outlook.id,
+        {
+          configured: true,
+          useSharedCallback: false,
+          version: 1,
+          createdAt,
+          scopes: [],
+          authorizationParameters: {},
+          ...endpoints,
+          templateId: outlook.connectionTemplateId,
+          mode: "manual",
+          destinations: [
+            {
+              host: "graph.microsoft.com",
+              port: 443,
+              path: "/v1.0/me/mailFolders/inbox/messages",
+              methods: ["GET"],
+            },
+          ],
+        },
+      ],
+    ]);
+    const slot = driver.credentials
+      .choices([outlook], versions)
+      .find(({ pluginId }) => pluginId === outlookId);
+    assert.ok(slot);
+    assert.deepEqual(
+      slot.sources.map(({ id }) => id),
+      accepted ? [outlook.id] : [],
+    );
+    const selection = {
+      enabled: true,
+      driverPolicy: { releaseSha256: slot.releaseSha256, credentials: { account: outlook.id } },
+    };
+    const validation = driver.credentials.validate(
+      { [outlookId]: selection },
+      [outlook],
+      undefined,
+      versions,
+    );
+    if (accepted) {
+      await validation;
+    } else {
+      await assert.rejects(async () => validation, /Select a ready Outlook Mail account/);
+    }
+  }
+});
+
 test("released Google and Slack slots accept authorized typed Template Sources without inspecting credential material", async () => {
   const driver = new OCCPluginDriver();
   const googleId = "occ-plugin:google@1.1.0";

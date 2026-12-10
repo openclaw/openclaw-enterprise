@@ -35,7 +35,18 @@ function compatibleTemplate(
     return false;
   }
   if (slot.recipient?.mode === "manual") {
-    return version.mode === "manual" && version.tokenUrl === slot.recipient.tokenUrl;
+    if (version.mode !== "manual") {
+      return false;
+    }
+    if ("endpoints" in slot.recipient) {
+      return slot.recipient.endpoints.some(
+        (endpoint) =>
+          endpoint.issuer === version.issuer &&
+          endpoint.authorizationUrl === version.authorizationUrl &&
+          endpoint.tokenUrl === version.tokenUrl,
+      );
+    }
+    return version.tokenUrl === slot.recipient.tokenUrl;
   }
   if (slot.recipient?.mode === "mcp_discovery") {
     return (
@@ -134,6 +145,15 @@ export function pluginConnectionControl(
       { className: "hint", role: "status" },
       "Loading compatible templates…",
     );
+    const refresh = () =>
+      button(
+        "Refresh templates",
+        () => {
+          dialog.close();
+          choose();
+        },
+        { size: "sm" },
+      );
     const cancel = button("Cancel", () => dialog.close());
     const connect = button(
       connections.grantOnCreate ? "Connect account" : "Connect and attach",
@@ -182,15 +202,6 @@ export function pluginConnectionControl(
           const templates = (answer as ConnectionTemplate[]).filter(
             (template): template is OAuthTemplate => compatibleTemplate(slot, template),
           );
-          const refresh = () =>
-            button(
-              "Refresh templates",
-              () => {
-                dialog.close();
-                choose();
-              },
-              { size: "sm" },
-            );
           content.replaceChildren();
           if (!templates.length) {
             status.textContent =
@@ -206,7 +217,7 @@ export function pluginConnectionControl(
                 settings.searchParams.set("mcpServerUrl", slot.serverUrl);
               } else if (slot.recipient?.mode === "mcp_discovery") {
                 settings.searchParams.set("mcpServerUrl", slot.recipient.serverUrl);
-              } else if (slot.recipient?.mode === "manual") {
+              } else if (slot.recipient?.mode === "manual" && "tokenUrl" in slot.recipient) {
                 settings.searchParams.set("tokenUrl", slot.recipient.tokenUrl);
               }
               content.append(
@@ -369,6 +380,7 @@ export function pluginConnectionControl(
               signal: active.signal,
               body: {
                 connectionTemplateId: selected!.id,
+                expectedTemplateVersion: selected!.current.version,
                 oauthClientId: selectedClient!.id,
                 ...(selectedScopes === undefined ? {} : { selectedScopes }),
               },
@@ -425,7 +437,12 @@ export function pluginConnectionControl(
             );
           } else if (dialog.open) {
             status.textContent = connectionError(cause);
-            connect.textContent = "Try again";
+            if (requestFailure(cause).status === 409) {
+              content.replaceChildren(refresh());
+              connect.remove();
+            } else {
+              connect.textContent = "Try again";
+            }
           } else {
             connections.report(slot, connectionError(cause), true);
           }
@@ -451,6 +468,9 @@ function connectionError(cause: unknown) {
   }
   if (failure.status === 403) {
     return "You need permission to create credentials in this Namespace to connect an account.";
+  }
+  if (failure.status === 409 && failure.code === "RESOURCE_CONFLICT") {
+    return "Check the connection settings. Refresh the templates and try again.";
   }
   if (cause instanceof Error && !failure.status) {
     return cause.message;

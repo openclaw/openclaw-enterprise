@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/d0906e9c-95d9-48bf-9e87-f763af0e30d8
+last_updated_session: authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4
 ---
 
 # Agent Plugin Deployment Flow
@@ -89,11 +89,13 @@ Selection requires Namespace `read`.
 
 For managed MCP, `getCatalogPlugin` filters tool aliases. OCC checks unique IDs and ownership. Account changes clear selected tools. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
-A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or checks the saved Agent and slot before PATCH, then confirms by GET. Console applies the binding to the draft and its clean copy, keeping other edits unsaved. The page retains the confirmed selections across tabs. Retry, account changes, or Save cancel pending attachment before dispatch. Check saved state after an uncertain PATCH.
+For HTTP skills, [Console](../../apps/controller/src/console/agents/plugin-connection.mts) and the [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) match the Template’s issuer, authorization URL and token URL to one release entry.
+
+A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or rechecks the saved Agent and slot before PATCH, then confirms by GET. It updates the draft and clean copy across tabs without saving other edits. Retry, account changes or Save cancel pending attachment before dispatch. After an uncertain PATCH, check saved state.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
-A saved catalog/details `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs. Failure or cancellation preserves both tabs' guidance and IDs. Success hides the button until another denial. **Load plugins**, then reload tools with an eligible Source.
+A saved catalog/details `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs. Failure or cancellation preserves both tabs' guidance and IDs. Success hides the button. Reload plugins, then tools with an eligible Source.
 
 After recovery, **Recheck accounts** checks empty slots on enabled cards. Both rechecks cancel discovery and clear results while preserving drafts and approvers. `409 AGENT_DELETING` blocks recovery.
 
@@ -120,7 +122,7 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-On save, OCC checks `operate`, Template and slot eligibility for [Driver-reported Sources](../../packages/occ/src/plugin-credential-bindings.ts). Deployment rechecks caller and Agent authority, intersects reviewed requests with the approved Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
+OCC checks `operate`, Template and slot eligibility for [selected Sources](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority, intersects reviewed requests with the Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
 Worker checks Driver–Harness compatibility. Both runtimes verify Compute descriptors.
 
@@ -313,6 +315,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-09 18:32: Trace OAuth endpoint selection for HTTP skills. (authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4 - 2c527f8dfbe7a318c16b8a031f32342ed48ed23c)
 - 2026-12-09 17:40: Trace account delivery for bundled HTTP skills. (authoring-run/d0906e9c-95d9-48bf-9e87-f763af0e30d8 - 3a5dc855cf4aa5dba5b8dccd2230c8bcff6bca2f)
 
 - 2026-12-08 23:11: Trace Codex package inspection before publication. (authoring-run/320a820f-86bd-47eb-9e0e-5bbca9334a33 - 96c2c856147ef3f2f4dbc4c9f6c562ecb08924f3)

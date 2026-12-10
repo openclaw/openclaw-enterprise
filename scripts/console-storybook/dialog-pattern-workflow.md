@@ -34,6 +34,10 @@ simulated data.
    Workspace appears and its policy controls are visible. This component fixture
    supplies catalog data directly. The saved-Agent browser test checks discovery
    through the Controller for a dedicated Agent using the default Harness.
+   In **Pages / Agent detail / Choose an Outlook Mail template**, choose
+   **Connect account**. The Template list excludes **Mixed endpoints**.
+   **Work or school** has no client. Select **Personal** to see the simulated
+   Outlook client, required scopes and enabled **Connect and attach** button.
    In **Pages / Create Agent / Short window plugin picker** (1440×480), expand
    and collapse **Access and credential setup**. Scroll the catalog browser:
    plugin names stay readable, Calendar opens its details, and pagination is

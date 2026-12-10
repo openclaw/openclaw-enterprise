@@ -225,7 +225,10 @@ To connect through the API, follow these steps.
    and `current.redirectUri` is present.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
-   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. A manual
+   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. To start
+   consent only with the settings you reviewed, send `current.version` as
+   `expectedTemplateVersion`. If the version changed, OCC returns `409`.
+   Refresh the list and review the new settings. A manual
    Template with configured scopes uses the full list, so omit `selectedScopes`.
    For MCP, send `selectedScopes` with every required scope and stay within
    any configured list. If there are no required or configured scopes, omit

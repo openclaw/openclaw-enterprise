@@ -45,18 +45,26 @@ Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
 `443` for `/**` in the Installation network ceiling. Any process in the
 Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#outlook-mail-requests).
 
-1. Create a [manual OAuth Template](../../reference/connection-templates.md#create-a-template)
-   for Microsoft work or school accounts. Set the issuer to
-   `https://login.microsoftonline.com/organizations/v2.0`, authorization URL to
-   `https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize`
-   and token URL to `https://login.microsoftonline.com/organizations/oauth2/v2.0/token`.
-   Request `https://graph.microsoft.com/Mail.Read` and `offline_access`.
-2. Allow `GET` to `graph.microsoft.com` on port `443` at
+1. Create a [manual OAuth Template](../../reference/connection-templates.md#create-a-template).
+   For a personal Microsoft account, use these URLs. For work or school accounts,
+   replace `consumers` with `organizations` in all three URLs. Use `common`
+   in all three if your Microsoft Entra app accepts both account types.
+
+   | Setting           | Personal Microsoft account                                          |
+   | ----------------- | ------------------------------------------------------------------- |
+   | Issuer URL        | `https://login.microsoftonline.com/consumers/v2.0`                  |
+   | Authorization URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` |
+   | Token URL         | `https://login.microsoftonline.com/consumers/oauth2/v2.0/token`     |
+
+2. Request `https://graph.microsoft.com/Mail.Read` and `offline_access`.
+   Allow `GET` to `graph.microsoft.com` on port `443` at
    `/v1.0/me/mailFolders/inbox/messages`. Append `/**` to read messages by ID.
-3. Register the Template's callback as a Web redirect URI in a Microsoft Entra
-   app that accepts accounts from any organizational directory. Grant delegated
-   `Mail.Read`. [Register the Client](../../reference/connection-templates.md#register-a-client)
-   with the same issuer and token URL and use `client_secret_post`.
+   Leave **Use shared callback URL** off and save the Template.
+3. Copy the saved [Callback URL](../../reference/connection-templates.md#register-the-callback)
+   into the Entra app as a **Web** redirect URI. Check that the app supports
+   the account type and has delegated Microsoft Graph `Mail.Read` permission.
+   In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
+   Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
 4. [Select Outlook Mail and connect the account](#select-a-plugin-and-account).
    After deployment, ask for the subjects of the five most recent inbox messages.
    To check reads by ID, ask the Agent to summarize one of them.

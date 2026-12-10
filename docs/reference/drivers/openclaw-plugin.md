@@ -127,7 +127,11 @@ and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 ### Outlook Mail requests
 
 The [reviewed release](../../../apps/controller/plugins/oce-outlook-mail/ai.openclaw.oce/release.json)
-permits `GET graph.microsoft.com:443/v1.0/me/mailFolders/inbox/messages/**`.
+accepts a manual Microsoft Entra Template for personal accounts (`consumers`),
+work or school accounts (`organizations`), or both (`common`). The issuer,
+authorization URL and token URL must match one complete set in the release.
+
+The skill requests `GET graph.microsoft.com:443/v1.0/me/mailFolders/inbox/messages/**`.
 OCC intersects this rule with the current manual OAuth Template and checks
 the Installation network ceiling. OpenShell denies `HEAD` and injects the
 bearer only on approved requests. Every process in the Sandbox can use the

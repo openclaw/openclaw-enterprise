@@ -17,6 +17,7 @@ import type { agentSaveGap } from "../../../../apps/controller/src/console/agent
 import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
+import { outlookEndpoints } from "../connection-template-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
@@ -307,6 +308,7 @@ export function createAgentDetailScenarios({
   const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
 
   const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
+  const outlook = { id: "occ-plugin:outlook-mail@1.0.0", name: "Outlook Mail", tools: [] };
   const googleWorkspaceEntry = {
     id: "occ-plugin:google@1.1.0",
     name: "Google Workspace",
@@ -1844,6 +1846,43 @@ export function createAgentDetailScenarios({
           "Choose Install without an account. The Agent-only account is no longer selectable; restoring it requires credential access.",
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
+      },
+      outlookTemplates: {
+        ...slackMcpBase,
+        name: "Choose an Outlook Mail template",
+        oauthCatalog: "outlook",
+        credentialSources: [],
+        agentPlugins: { [outlook.id]: { enabled: true } },
+        pluginCapabilities: {
+          ...slackMcpBase.pluginCapabilities,
+          policyScopeByPlugin: { [outlook.id]: "enablement_only" },
+          credentialSlots: [
+            {
+              pluginId: outlook.id,
+              releaseSha256: "a".repeat(64),
+              id: "account",
+              label: "Microsoft account",
+              issuers: outlookEndpoints.map(({ issuer }) => issuer),
+              recipient: { mode: "manual", endpoints: outlookEndpoints },
+              sources: [],
+            },
+          ],
+        },
+        pluginDiscovery: {
+          pages: { initial: { plugins: [outlook], nextCursor: null } },
+          details: {},
+        },
+        actions: [
+          click("Configure plugins"),
+          { selector: 'button[aria-label="Outlook Mail"]', click: true },
+        ],
+        description:
+          "The Namespace has three matching Microsoft Templates and one with mixed endpoints.",
+        steps: [
+          "Choose Connect account. Check that Mixed endpoints is absent.",
+          "Choose Work or school to see the missing client message. Choose Personal to review the available client and required permissions.",
+        ],
+        gap: "The catalog and OAuth settings are simulated. This preview cannot complete Microsoft sign-in or read mail.",
       },
       pluginAccountConsent: {
         ...accountConsent,

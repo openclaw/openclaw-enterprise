@@ -426,7 +426,7 @@ test(
     // reviewed inbox subtree to the collection, even though the Template permits POST too.
     const outlook = managedHttpInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0");
     assert.ok(outlook);
-    const authority = "https://login.microsoftonline.com/organizations";
+    const authority = "https://login.microsoftonline.com/consumers";
     const outlookIssuer = authority + "/v2.0";
     const outlookTokenUrl = authority + "/oauth2/v2.0/token";
     const inbox = {

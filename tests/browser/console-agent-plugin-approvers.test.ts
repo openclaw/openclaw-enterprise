@@ -25,6 +25,7 @@ import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import {
   type LookupBody,
@@ -6166,4 +6167,125 @@ test("driver policy controls distinguish saved types, empty strings, and inherit
     });
     assert.equal(await input.inputValue(), retained);
   }
+});
+
+test("Outlook Mail offers only Templates with a complete trusted Entra endpoint set", async (t) => {
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace: resource } = await createReadyConsoleNamespace(t, "Mail accounts", {
+    publicOrigin: true,
+    wrapState(store: PlatformStateStore) {
+      state = store;
+      return store;
+    },
+  });
+  assert.ok(state);
+  await installDeviceTokenService(
+    fixture.controller,
+    state,
+    fixture.controller.selectedDriver("secret"),
+  );
+  const namespace = entity(resource);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-outlook"),
+  ]) {
+    fixture.controller.registerDriver(driver);
+    fixture.controller.selectDriver(driver.capability, driver.id);
+  }
+  const agent = agentEntity(
+    await fixture.createAgent(namespace.id, "Mail reader", nativeValues("mail"), {
+      executionMode: "dedicated",
+      harnessAuth: null,
+    }),
+  );
+  // Each URL in the mixed Templates is valid on its own. The picker must match all
+  // three URLs to a single authority before it lets a user start sign-in.
+  const base = "https://login.microsoftonline.com/";
+  const settings = {
+    mode: "manual",
+    scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+    destinations: [
+      {
+        host: "graph.microsoft.com",
+        port: 443,
+        path: "/v1.0/me/mailFolders/inbox/messages",
+        methods: ["GET"],
+      },
+    ],
+  };
+  for (const [displayName, issuer, authorize, token] of [
+    ["Personal", "consumers", "consumers", "consumers"],
+    ["Both", "common", "common", "common"],
+    ["Work", "organizations", "organizations", "organizations"],
+    ["Mixed sign-in", "consumers", "common", "consumers"],
+    ["Mixed token", "consumers", "consumers", "organizations"],
+    ["Mixed issuer", "organizations", "consumers", "consumers"],
+  ] as const) {
+    const created = await fixture.request("POST", "/connection-templates", {
+      body: {
+        namespaceId: namespace.id,
+        displayName,
+        ...settings,
+        issuer: base + issuer + "/v2.0",
+        authorizationUrl: base + authorize + "/oauth2/v2.0/authorize",
+        tokenUrl: base + token + "/oauth2/v2.0/token",
+      },
+    });
+    assert.equal(created.status, 201);
+  }
+  const issuer = base + "consumers/v2.0";
+  const tokenUrl = base + "consumers/oauth2/v2.0/token";
+  const client = await fixture.request("POST", "/credential-clients", {
+    body: {
+      kind: "oauth2",
+      namespaceId: namespace.id,
+      displayName: "Personal mail",
+      issuer,
+      allowedTokenUrls: [tokenUrl],
+      tokenEndpointAuthMethod: "client_secret_post",
+      clientId: crypto.randomUUID(),
+      clientSecret: crypto.randomUUID(),
+    },
+  });
+  assert.equal(client.status, 201);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: "Outlook Mail", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Outlook Mail", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
+  const connect = page.getByRole("dialog", { name: "Connect an account" });
+  const picker = connect.getByRole("combobox", { name: /Connection template/ });
+  async function availableTemplates() {
+    await picker.waitFor();
+    return (await picker.locator('option:not([value=""])').allTextContents()).sort();
+  }
+  assert.deepEqual(await availableTemplates(), ["Both", "Personal", "Work"]);
+  await picker.selectOption({ label: "Personal" });
+  await connect.getByRole("combobox", { name: /OAuth client/ }).waitFor();
+
+  // A concurrent edit keeps the Client eligible but changes the sign-in destination.
+  // Never let the browser contact the replacement authority, even on regression.
+  const authorizationUrl = "https://redirect.example.org/authorize";
+  await page.context().route(authorizationUrl + "**", (route) => route.abort());
+  const changed = await fixture.request(
+    "PATCH",
+    "/connection-templates/" + (await picker.inputValue()),
+    {
+      body: { ...settings, issuer, authorizationUrl, tokenUrl },
+    },
+  );
+  assert.equal(changed.status, 200);
+  const started = responseTo(
+    page,
+    "POST",
+    fixture.origin + "/namespaces/" + namespace.id + "/connections",
+  );
+  await connect.getByRole("button", { name: "Connect and attach" }).click();
+  const response = await started;
+  assert.equal(response.status(), 409);
+  await connect.getByText(/Refresh the templates and try again/).waitFor();
+  await connect.getByRole("button", { name: "Refresh templates" }).click();
+  assert.deepEqual(await availableTemplates(), ["Both", "Work"]);
 });

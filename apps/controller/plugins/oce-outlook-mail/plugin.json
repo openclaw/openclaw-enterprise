@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "oce-outlook-mail",
   "version": "1.0.0",
-  "description": "Read the connected Microsoft work or school account's Outlook inbox. Any process in the Sandbox can use the approved mail routes.",
+  "description": "Read the Outlook inbox of a personal, work or school Microsoft account. Any process in the Sandbox can use the approved mail routes.",
   "author": { "name": "OpenClaw Enterprise" },
   "license": "MIT",
   "extensions": {

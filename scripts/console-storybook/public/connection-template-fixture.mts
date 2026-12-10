@@ -1,5 +1,19 @@
 import { fixtureError as error, fixtureResponse as response } from "./preview-rules.mts";
 
+function entraEndpoints(audience: string) {
+  const base = "https://login.microsoftonline.com/" + audience;
+  return {
+    issuer: base + "/v2.0",
+    authorizationUrl: base + "/oauth2/v2.0/authorize",
+    tokenUrl: base + "/oauth2/v2.0/token",
+  };
+}
+export const outlookEndpoints = [
+  entraEndpoints("organizations"),
+  entraEndpoints("consumers"),
+  entraEndpoints("common"),
+] as const;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -230,6 +244,53 @@ export function createConnectionTemplateFixture(
         },
       ]
     : [];
+  if (mode === "outlook") {
+    const [work, personal, both] = outlookEndpoints;
+    const accounts = [
+      ["Work or school", work],
+      ["Personal", personal],
+      ["Personal or work", both],
+      ["Mixed endpoints", { ...personal, authorizationUrl: work.authorizationUrl }],
+    ] as const;
+    for (const [name, endpoints] of accounts) {
+      const id = nextId("ctp");
+      templates.push({
+        id,
+        displayName: name,
+        namespaceId,
+        createdAt,
+        current: {
+          templateId: id,
+          version: 1,
+          mode: "manual",
+          ...endpoints,
+          ...callbackSettings(false, endpoints.issuer),
+          scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+          destinations: [
+            {
+              host: "graph.microsoft.com",
+              port: 443,
+              path: "/v1.0/me/mailFolders/inbox/messages",
+              methods: ["GET"],
+            },
+          ],
+          authorizationParameters: {},
+          createdAt,
+        },
+      });
+    }
+    oauthClients.push({
+      kind: "oauth2",
+      id: nextId("ccr"),
+      displayName: "Personal Outlook (simulated)",
+      namespaceId,
+      issuer: personal.issuer,
+      allowedTokenUrls: [personal.tokenUrl],
+      clientId: "personal-outlook",
+      tokenEndpointAuthMethod: "client_secret_post",
+      createdAt,
+    });
+  }
   if (mode === "plugin-consent-multiple-clients") {
     oauthClients.push({
       ...oauthClients[0],
