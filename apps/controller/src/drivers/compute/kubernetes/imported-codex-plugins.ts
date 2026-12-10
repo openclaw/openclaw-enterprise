@@ -52,7 +52,7 @@ function selectedPlugins(
 ) {
   if (Object.keys(selections).length && !isImportedPluginSelectionSet(selections)) {
     throw new ConfigurationHarnessError(
-      "Select only imported plugins for Codex. Each connected MCP server needs at least one tool and no per-tool approval overrides.",
+      "Select only imported plugins for Codex. Codex requires explicit tool lists without per-tool approval overrides.",
     );
   }
   // This also rejects duplicate aliases in Codex's flat MCP server namespace.

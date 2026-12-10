@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/29935661-e241-48de-a5ce-c36043d6922b
+last_updated_session: authoring-run/64eb77ff-3ce4-4c22-9ecd-a9af4abb98d3
 ---
 
 # Agent Plugin Deployment Flow
@@ -86,13 +86,13 @@ Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` r
 
 ### Credential-scoped discovery
 
-[Create discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create`; catalog `credentialSlots` expose eligible readable Sources. Managed MCP details use `managedConnection` and require caller Source `operate`. Saved discovery requires Agent `read`/`update`; delegation requires a Driver-validated saved release, slot, Source and Template plus Agent Source `operate`.
+[Discovery](../reference/drivers/plugin.md#selection-and-catalogs) requires Agent `create` or saved Agent `read` and `update`. `credentialSlots` list eligible readable Sources. Managed `managedConnection` requires Source `operate` by the caller or delegated Agent after Driver validation of saved release, slot, Source and Template.
 
-`plugin-discovery.ts:withPluginDiscoveryCredential` checks caller and saved-Agent Source access. OCC resolves the bearer through TokenService and passes it and consent account metadata to PluginDriver. OCC rechecks authority before dispatch; cancellation discards late credentials.
+`plugin-discovery.ts:withPluginDiscoveryCredential` verifies caller and saved-Agent access before TokenService resolution and PluginDriver dispatch. Cancellation discards late credentials.
 
 For MCP, [discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` at the published endpoint. Public requests omit credentials. `getCatalogPlugin` filters tools. OCC checks IDs and ownership. Changing access clears selections. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
-A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or checks the saved Agent and slot before PATCH, then confirms by GET. Console applies the binding to the draft and its clean copy, keeping other edits unsaved. The page retains the confirmed selections across tabs. Retry, account changes, or Save cancel pending attachment before dispatch. Check saved state after an uncertain PATCH.
+A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns a Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or checks Agent and slot before PATCH. GET confirms the binding across tabs without saving unrelated edits. Retry, account changes and Save cancel pending attachment before dispatch. Verify uncertain writes by GET.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
@@ -109,7 +109,7 @@ MCP/scheduled tasks. Invalid `plugin/list` stops optional stdio
 
 `apps/controller/src/index.ts:createFastifyApp`
 
-[`getAgentForBrowsing`](../../packages/occ/src/agent-queries.ts) checks exact Agent `read`. [Create and PATCH](../../packages/occ/src/agent-drafts.ts) save `plugins`, Driver identity and audit together. Omitted selections persist. `{}` clears them. Nonempty maps replace them. Clear unknown or differently owned selections before switching catalogs.
+[`getAgentForBrowsing`](../../packages/occ/src/agent-queries.ts) checks exact Agent `read`. [Create and PATCH](../../packages/occ/src/agent-drafts.ts) save `plugins`, Driver identity and audit together. [Admission](../../packages/occ/src/agent-plugin-validation.ts) skips empty tool lists before granting credentials. Skills remain enabled. Omitted selections persist. `{}` clears them. Nonempty maps replace them. Clear unknown or differently owned selections before switching catalogs.
 
 `validateAgentPlugins` checks writes against the Harness catalog and Configuration. Deployment rechecks Configuration. OpenClaw checks `tools.deny`, the sole `agents.entries` tool list, primary-provider `byProvider` lists and their combination. It refuses entries denying `*` and selections hidden by the sole entry’s profile and `alsoAllow`. [Gateway settings](../reference/drivers/plugin-bundled.md#native-mappings-and-limits) take priority in [`openClawPluginSettingConflict`](../../apps/controller/src/drivers/plugin/openclaw-plugin-settings.ts). Incompatible selections or controls return `400 INVALID_REQUEST`.
 
@@ -309,6 +309,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 16:48: Omit inactive servers and credentials from deployment. (authoring-run/64eb77ff-3ce4-4c22-9ecd-a9af4abb98d3 - cb5c340d784f5e5c65ef4ee3749f55c0a1f1ac20)
 
 - 2026-12-09 17:59: Trace local Codex plugin installation. (authoring-run/29935661-e241-48de-a5ce-c36043d6922b - 9fc597528a3c6690345ffac031b5953c7c912960)
 

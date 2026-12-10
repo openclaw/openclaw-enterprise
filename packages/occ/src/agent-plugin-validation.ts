@@ -84,7 +84,7 @@ export function pluginCatalogHarnessId(
   }
   if (!isImportedPluginSelectionSet(plugins)) {
     throw new ConfigurationHarnessError(
-      "Remove native plugins and per-tool approval overrides. For each Codex MCP server, select at least one tool and choose either a Source or explicit public access.",
+      "Remove native plugins and per-tool approval overrides. For each Codex MCP server, list the enabled tools and choose either a Source or explicit public access.",
     );
   }
   return "openclaw";
@@ -117,19 +117,6 @@ export function validatePluginSettings(
   }
   try {
     driver.validatePolicies(plugins ?? {}, approvers, releases);
-    if (codexImports) {
-      for (const [pluginId, selection] of Object.entries(plugins)) {
-        if (
-          selection.enabled &&
-          !releases?.[pluginId]?.skills.length &&
-          !Object.keys(asRecord(selection.driverPolicy?.servers) ?? {}).length
-        ) {
-          throw new ConfigurationHarnessError(
-            "Connect at least one server for an MCP-only Codex plugin.",
-          );
-        }
-      }
-    }
   } catch (error) {
     if (source === "stored" && error instanceof PluginPolicyValidationError) {
       throw error.withoutRequestPath();
@@ -148,6 +135,33 @@ export function validatePluginSettings(
       );
     }
   }
+}
+
+/** Keep saved account choices on the draft. A revision only needs servers with enabled tools. */
+export function revisionPluginSelections(
+  plugins: PluginDesiredState,
+  releases: Readonly<Record<string, InspectedPluginPackage>>,
+): PluginDesiredState {
+  return Object.fromEntries(
+    Object.entries(plugins).map(([id, selection]) => {
+      const release = releases[id];
+      if (!release || !selection.enabled) return [id, selection];
+      const servers = Object.entries(asRecord(selection.driverPolicy?.servers) ?? {});
+      const active = servers.filter(([, binding]) => {
+        const names = asRecord(binding)?.toolNames;
+        return Array.isArray(names) && names.length > 0;
+      });
+      if (!active.length) return [id, { enabled: release.skills.length > 0 }];
+      if (active.length === servers.length) return [id, selection];
+      return [
+        id,
+        {
+          ...selection,
+          driverPolicy: { ...selection.driverPolicy, servers: Object.fromEntries(active) },
+        },
+      ];
+    }),
+  );
 }
 
 export async function validatePluginCredentialSources(

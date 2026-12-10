@@ -1086,9 +1086,26 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   await bindHarnessKey(fixture, namespace.id, codex);
   const skills = await update(codex, { [pluginId]: { enabled: true } });
   assert.equal(skills.status, 200, JSON.stringify(skills.body));
-  const empty = await update(codex, { [`occ-import:${remote.data.digest}`]: { enabled: true } });
-  assertApiError(empty, 400, "INVALID_REQUEST");
-  assert.match(empty.body.error.message, /Connect at least one server/);
+  // Keep the draft for editing, but never render an empty allowlist as unrestricted access.
+  const off = { public: true, toolNames: [] };
+  const inactive = {
+    ...importedMcp(digest, "notes", off),
+    ...importedMcp(remote.data.digest, "remote", off),
+  };
+  for (const target of [agent.data, codex]) {
+    const edited = await update(target, inactive);
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.deepEqual(edited.data.plugins, inactive);
+    const deployed = await admitted(target);
+    assert.deepEqual(deployed.plugins.plugins, {
+      [pluginId]: { enabled: true },
+      ["occ-import:" + remote.data.digest]: { enabled: false },
+    });
+    assert.deepEqual(Object.keys(deployed.plugins.importedReleases), [pluginId]);
+    assert.ok(
+      !deployed.credentialDeployment?.bindings.some(({ consumer }) => consumer.kind === "plugin"),
+    );
+  }
   const pinned = await admitted(codex);
   assert.equal(pinned.plugins.driver.id, "occ-plugin");
   assert.equal(pinned.plugins.importedReleases[pluginId].digest, digest);

@@ -417,13 +417,8 @@ function importedServerBindings(
       ...(tools && { tools: tools as Readonly<Record<string, PluginToolPolicy>> }),
     };
     if (binding.public === true) {
-      if (
-        !binding.toolNames.length ||
-        Object.keys(binding).some((key) => !["public", "toolNames", "tools"].includes(key))
-      ) {
-        throw new ConfigurationHarnessError(
-          "A public MCP server requires selected tools and cannot use a Source.",
-        );
+      if (Object.keys(binding).some((key) => !["public", "toolNames", "tools"].includes(key))) {
+        throw new ConfigurationHarnessError("A public MCP server cannot use a Source.");
       }
       return [name, { public: true, ...toolPolicy }] as const;
     }

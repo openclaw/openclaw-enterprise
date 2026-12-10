@@ -94,6 +94,7 @@ import {
 import {
   pluginOwner,
   pluginCatalogHarnessId,
+  revisionPluginSelections,
   validatePluginSettings,
   type createAgentPluginValidation,
 } from "./agent-plugin-validation.ts";
@@ -1596,22 +1597,26 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               lockedAgent.plugins,
             )
           : undefined;
+      const activePlugins =
+        lockedAgent.plugins && releases
+          ? revisionPluginSelections(lockedAgent.plugins, releases)
+          : lockedAgent.plugins;
       // Store only the endpoint metadata required by credential delivery. The worker
       // reads skill files by Namespace and release digest when preparing a revision.
       const importedReleases = Object.fromEntries(
         Object.entries(releases ?? {})
-          .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
+          .filter(([id]) => activePlugins?.[id]?.enabled)
           .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
       );
       const pluginState =
-        driver && lockedAgent.plugins
+        driver && activePlugins
           ? immutableCopy({
               driver: pluginOwner(driver, lockedAgent),
-              plugins: lockedAgent.plugins,
+              plugins: activePlugins,
               ...(Object.keys(importedReleases).length && { importedReleases }),
             } satisfies PluginRevisionState)
           : undefined;
-      const selectedPlugins = selectedPluginBindings(driver, lockedAgent.plugins);
+      const selectedPlugins = selectedPluginBindings(driver, activePlugins);
       const credentialAgent =
         repository === undefined ||
         lockedAgent.credentialSources?.some(({ sourceId }) => sourceId === repository.sourceId)
@@ -1674,7 +1679,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
         state,
         principalId,
-        credentialAgent,
+        activePlugins ? { ...credentialAgent, plugins: activePlugins } : credentialAgent,
         sandbox,
         driver,
         revisionHarness,
@@ -1757,7 +1762,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
         validatePluginSettings(
           driver,
-          pluginState.plugins,
+          lockedAgent.plugins,
           lockedAgent.pluginApprovers,
           admittedConfiguration,
           "stored",

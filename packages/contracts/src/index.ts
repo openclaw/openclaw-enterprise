@@ -1066,7 +1066,7 @@ export function importedPluginDigest(id: string): string | undefined {
   return /^occ-import:([a-f0-9]{64})$/u.exec(id)?.[1];
 }
 
-/** Codex requires explicit tool allowlists and cannot enforce OpenClaw approval overrides.
+/** Codex uses explicit tool allowlists and cannot enforce OpenClaw approval overrides.
  * The OCC Driver still validates the exact release, server, Source and literal tool names. */
 export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boolean {
   const entries = Object.entries(plugins);
@@ -1091,7 +1091,6 @@ export function isImportedPluginSelectionSet(plugins: PluginDesiredState): boole
           const server = asRecord(binding);
           return (
             Array.isArray(server?.toolNames) &&
-            server.toolNames.length > 0 &&
             server.tools === undefined &&
             (server.public === true
               ? !Object.hasOwn(server, "sourceId")

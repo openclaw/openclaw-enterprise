@@ -37,8 +37,9 @@ between Namespace releases and the hosted `codex-plugin` catalog.
   non-executable UTF-8 text files without NUL bytes. Supporting files can contain
   up to 256 KiB each. Conflicting skill names prevent deployment.
 - To connect a server, choose its [access and tools](#hosted-mcp-servers).
-  A release with only MCP servers needs at least one connection. A mixed
-  release can run with all servers disconnected.
+  Save `toolNames: []` to keep the draft connection without deploying it.
+  Skills stay active. An MCP-only release with no enabled tools is inactive
+  in the next revision.
 
 Compute verifies the published digest and builds a local `oce-imports` marketplace.
 Each plugin gets a generated manifest, its skill directories and a `.mcp.json`
@@ -123,7 +124,7 @@ each server. Use distinct server names. A model API key grants no MCP access.
   To list available tools, send `"managedConnection": {"slot": "docs", "public": true}`
   with the plugin ID to the [details endpoint](drivers/plugin.md#selection-and-catalogs).
   Use the published server name for `slot`. Save only the tool IDs you choose.
-  Select at least one tool. A server may still require authentication.
+  A server may still require authentication.
   Public access needs no Source or credential proxy. The Agent's network
   policy must allow the endpoint. Use a different host or port from any
   credential route.

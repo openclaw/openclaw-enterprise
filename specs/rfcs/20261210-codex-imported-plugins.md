@@ -24,7 +24,7 @@ Use one discovery operation for imported MCP servers across Harnesses. Keep the 
 
 Discovery grants no deployment rights. Dedicated OpenClaw and Codex Agents can select public and managed servers in the same release. OpenClaw keeps its Gateway approval policies for either type of server. Codex supports explicit tool enablement only.
 
-Reject ambiguous selections, empty tool lists and unsupported per-tool approval overrides. Recheck the pinned server declaration during deployment. A failed public request must never trigger use of an account. The Agent's existing network policy still governs access.
+Reject ambiguous selections and unsupported per-tool approval overrides. An empty tool list keeps the draft choice but contributes no server or credential to the revision. Keep any skills active. Disable the release in that revision if it has no skills or selected tools. Recheck the pinned server declaration during deployment. A failed public request must never trigger use of an account. The Agent's existing network policy still governs access.
 
 ## Deliver a revision
 
