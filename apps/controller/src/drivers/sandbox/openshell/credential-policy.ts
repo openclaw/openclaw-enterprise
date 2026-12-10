@@ -16,7 +16,11 @@ import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/util
 
 import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
-import { importedMcpInstall, managedMcpInstalls } from "../../plugin/managed-catalog.ts";
+import {
+  importedMcpInstall,
+  managedPluginRequestAllowed,
+  managedMcpInstalls,
+} from "../../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import {
@@ -405,12 +409,11 @@ export function compileOpenShellCredentialPolicy(
     let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
       requireExecutable(request);
-      // Plugin and managed MCP routes stay on the executable of their install.
-      if (plugin && request.binary === ANY_EXECUTABLE) {
-        credentialPolicyFailure();
-      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
+      if (plugin && !managedPluginRequestAllowed(plugin, environment, request)) {
+        credentialPolicyFailure();
+      }
       // Only the OCC issuer admits repository API reads on the current live App path.
       if (
         nativeSourceOwner &&

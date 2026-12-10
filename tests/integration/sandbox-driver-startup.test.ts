@@ -2,6 +2,7 @@ import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-s
 import {
   stagedManagedMcpPolicy,
   verifyStagedHarnessActivation,
+  verifyPluginDirectReader,
   verifyManagedGoogleWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
@@ -60,6 +61,11 @@ test("OpenShell qualifies and stages the managed MCP session and selected tool p
     await stagedManagedMcpPolicy(true);
   });
 });
+
+test(
+  "OpenShell passes the plugin account to the worker credential reader for all-executable routes",
+  verifyPluginDirectReader,
+);
 
 test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
   await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
