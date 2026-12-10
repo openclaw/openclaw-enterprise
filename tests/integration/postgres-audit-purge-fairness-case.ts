@@ -29,6 +29,14 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
     const namespace = (
       await client.query("SELECT id FROM occ.namespaces WHERE status='ready' LIMIT 1")
     ).rows[0].id as string;
+    // Leave more conflict markers than one purge batch on the second Agent.
+    await client.query(
+      "INSERT INTO occ.audit_review_withholding SELECT $1, $2, lpad(to_hex(i), 64, '0') FROM generate_series(1, 101) i",
+      [namespace, second],
+    );
+    const revision = `rev_${randomUUID()}`;
+    const revisionEvidence = () =>
+      client.query("SELECT 1 FROM occ.audit_events WHERE resource_id=$1", [revision]);
     for (const agent of [first, second]) {
       await client.query(
         "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now(),'mutation','fixture','openclaw.agents.update',$2,'agent',$3,'success')",
@@ -38,6 +46,19 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
         "INSERT INTO occ.deleted_agents(agent_id,namespace_id,name,deleted_by_actor_id,deleted_at) VALUES($1,$2,'Fairness fixture','fixture',now())",
         [agent, namespace],
       );
+      if (agent === first) {
+        // A conflicting metadata hint must never override the archived revision owner.
+        await client.query("INSERT INTO occ.deleted_agent_revisions VALUES ($1,$2,$3)", [
+          namespace,
+          first,
+          revision,
+        ]);
+        await client.query(
+          `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details)
+           VALUES($1,now(),'mutation','fixture','reconcile',$2,'agent_revision',$3,'success',$4)`,
+          [`aud_${randomUUID()}`, namespace, revision, { agentId: second }],
+        );
+      }
       await client.query("SELECT occ.request_agent_audit_deletion($1,$2,'fixture')", [
         namespace,
         agent,
@@ -88,6 +109,12 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
       ).rows[0].completed_at,
       null,
     );
+    assert.equal(
+      (await client.query("SELECT 1 FROM occ.audit_review_withholding WHERE agent_id=$1", [second]))
+        .rowCount,
+      0,
+    );
+    assert.equal((await revisionEvidence()).rowCount, 1);
     // The second job completed, advancing lastSuccessAt, while the first is still backed off.
     await waitForPurge("waiting");
     const waiting = (await fixture.inject("GET", healthPath)).json().data.cleanup.purge;
@@ -133,6 +160,7 @@ export async function checkPurgeFairness(fixture: Fixture, migrationUrl: string)
           )
         ).rows[0].done,
     );
+    assert.equal((await revisionEvidence()).rowCount, 0);
     await waitForPurge("idle");
     const idle = (await fixture.inject("GET", healthPath)).json().data.cleanup.purge;
     assert.equal(idle.state, "idle");

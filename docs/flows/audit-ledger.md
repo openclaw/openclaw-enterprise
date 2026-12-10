@@ -148,6 +148,10 @@ reads the selected runtime details from those same rows by Agent scope and event
 in order, including the extra row used for pagination, then projects the public fields.
 A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
 
+When automatic review evidence conflicts, State records its scoped digest.
+Both reads withhold the explanation through expiry and replay. Only an
+authorized Agent audit purge removes the digest.
+
 ### 6. Runtime producers deliver observations in the background
 
 Kubernetes Compute enables conversation access for the audit plugin on new

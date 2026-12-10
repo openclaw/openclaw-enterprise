@@ -4,7 +4,10 @@ import type { TestContext } from "node:test";
 import type { AgentAuditPage, AgentRevision } from "../../packages/contracts/src/index.ts";
 
 import { auditMessageRoute } from "../../apps/controller/src/gateway/audit-message-route.ts";
-import { runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
+import {
+  createRuntimeAuditReplaySigner,
+  runtimeAuditReplayVerifier,
+} from "../../packages/audit/src/index.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
@@ -504,6 +507,118 @@ export async function checkClassifierReads(
     await send(verdict(original.scope, original.approvalId, alternative));
     await hiddenWithoutLookup(original.approvalId, 1);
   }
+
+  await t.test("expiry and signed replay cannot restore a conflicting review", async () => {
+    const scope = { ...call, toolCallId: randomUUID() };
+    const approvalId = randomUUID();
+    const messageId = randomUUID();
+    transcript.messages.set(
+      messageId,
+      result(messageId, scope.toolCallId, [review(approvalId, approved)]),
+    );
+
+    // The conflict arrives last but expires first. Use a window before the pagination fixture.
+    const decision = {
+      ...verdict(scope, approvalId, "deny"),
+      occurredAt: "2020-01-01T00:00:00.002Z",
+    };
+    const link = {
+      ...reasonLink(scope, approvalId, messageId, "denied"),
+      occurredAt: "2020-01-01T00:00:00.003Z",
+    };
+    const sign = createRuntimeAuditReplaySigner(token);
+    const signed = [decision, link].map((event) => {
+      const fields = {
+        revisionId: revision.id,
+        source: "codex",
+        endpoint,
+        body: JSON.stringify(event),
+      };
+      return { version: 1, ...fields, ...sign(fields) };
+    });
+    const ids = async () =>
+      (
+        await pool.query<{ id: string }>(
+          `SELECT id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2
+          AND details->>'approvalId'=$3 ORDER BY occurred_at`,
+          [revision.namespaceId, revision.agentId, approvalId],
+        )
+      ).rows.map(({ id }) => id);
+    await send(decision);
+    await send(link);
+    const pair = await ids();
+    assert.equal(pair.length, 2);
+    const id = pair[1]!;
+    const visibility = async () => {
+      const page = await inject("GET", `${auditPath}?end=${link.occurredAt}&limit=100`);
+      assert.equal(page.statusCode, 200, page.body);
+      const data: AgentAuditPage = page.json().data;
+      assert.equal(data.nextCursor, null);
+      const before = transcript.fetched.length;
+      const reply = await open(id);
+      return {
+        listed: data.events.some((event) => event.id === id),
+        status: reply.statusCode,
+        reason: reply.json().data?.message?.classifierReason,
+        lookups: transcript.fetched.length - before,
+      };
+    };
+    assert.deepEqual(await visibility(), {
+      listed: true,
+      status: 200,
+      reason: approved,
+      lookups: 1,
+    });
+    await send({
+      ...verdict(scope, approvalId, "allow-once"),
+      occurredAt: "2020-01-01T00:00:00.001Z",
+    });
+    assert.equal((await ids()).length, 3);
+    const hidden = { listed: false, status: 404, reason: undefined, lookups: 0 };
+    assert.deepEqual(await visibility(), hidden);
+
+    // Keep the temporary policy invisible to the background worker while committing real expiry.
+    const expire = async (count: number) => {
+      const client = await pool.connect();
+      const version = randomUUID();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          `INSERT INTO occ.audit_metadata_retention_policy (installation_id,version,retention_days,updated_by)
+           SELECT id,$1,1,$2 FROM occ.installation`,
+          [version, fixture.principal.id],
+        );
+        const batch = await client.query("SELECT occ.expire_audit_metadata($1) AS n", [count]);
+        assert.equal(batch.rows[0].n, count);
+        await client.query(
+          "UPDATE occ.audit_metadata_retention_policy SET retention_days=NULL WHERE version=$1",
+          [version],
+        );
+        await client.query("COMMIT");
+      } finally {
+        client.release(true);
+      }
+      await withPool(migrationUrl, (migrator) =>
+        migrator.query("DELETE FROM occ.audit_metadata_retention_policy WHERE version=$1", [
+          version,
+        ]),
+      );
+    };
+    await expire(1);
+    assert.deepEqual(await ids(), pair);
+    const afterExpiry = await visibility();
+    await expire(2);
+    assert.deepEqual(await ids(), []);
+    for (const event of signed) {
+      assert.equal(await post(event, token, "codex", "/internal/runtime-audit/replay"), 204);
+    }
+    assert.deepEqual(await ids(), pair);
+    assert.deepEqual(
+      { afterExpiry, afterReplay: await visibility() },
+      { afterExpiry: hidden, afterReplay: hidden },
+    );
+    assert.equal((await readByApproval(safeId)).statusCode, 200);
+  });
 
   // Near-future skewed conflicting verdict (within +60s ingestion skew) immediately revokes eligibility.
   const futureConflict = await provision("approved", "approved");

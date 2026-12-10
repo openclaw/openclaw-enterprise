@@ -541,6 +541,15 @@ means indefinite retention.
 - `updated_by`
 - `updated_at`
 
+### `audit_review_withholding`
+
+Keeps conflicting automatic review explanations hidden through expiry and replay.
+An authorized Agent audit purge removes these records.
+
+- `namespace_id`
+- `agent_id`
+- `identity_sha256`
+
 ### `audit_otlp_approvals`
 
 Approves [audit export](../../guides/topics/audit-export.md) for one Agent, principal and Collector.

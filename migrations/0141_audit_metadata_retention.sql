@@ -1,3 +1,133 @@
+-- Retain only a digest when contradictory review evidence must continue to hide a reason.
+CREATE TABLE occ.audit_review_withholding (
+  namespace_id text NOT NULL,
+  agent_id text NOT NULL,
+  identity_sha256 text NOT NULL CHECK (identity_sha256 ~ '^[a-f0-9]{64}$'),
+  PRIMARY KEY (namespace_id,agent_id,identity_sha256)
+);
+--> statement-breakpoint
+REVOKE ALL ON occ.audit_review_withholding FROM PUBLIC,occ_app;
+--> statement-breakpoint
+GRANT SELECT ON occ.audit_review_withholding TO occ_app;
+--> statement-breakpoint
+CREATE FUNCTION occ.audit_review_identity(p_details jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path=pg_catalog,pg_temp AS $$
+  SELECT encode(sha256(convert_to(jsonb_build_array(p_details->>'agentRevisionId',p_details->>'approvalId',p_details->>'runtimeSource',p_details->>'sessionId',p_details->>'turnId',p_details->>'toolCallId',p_details->>'toolName')::text,'UTF8')),'hex')
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.audit_review_identity(jsonb) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION occ.audit_review_identity(jsonb) TO occ_app;
+--> statement-breakpoint
+-- Use the same conflict rule for existing history and new evidence. Keep the
+-- revision and approval columns visible so single-review checks use audit_events_auto_review_idx.
+CREATE VIEW occ.audit_review_conflicts AS
+SELECT namespace_id, resource_id, revision, approval, identity_sha256 FROM (
+  SELECT namespace_id, resource_id, details->>'agentRevisionId' AS revision,
+    details->>'approvalId' AS approval, occ.audit_review_identity(details) AS identity_sha256,
+    count(*) FILTER (WHERE action='openclaw.runtime.approval.resolved') AS verdicts,
+    count(DISTINCT ROW(details->>'transcriptMessageId',details->>'reviewStatus'))
+      FILTER (WHERE action='openclaw.runtime.tool_content.linked') AS links,
+    min(details->>'reviewStatus') FILTER (WHERE action='openclaw.runtime.tool_content.linked') AS status,
+    min(CASE details->>'decision' WHEN 'allow-once' THEN 'approved' WHEN 'deny' THEN 'denied'
+        WHEN 'expired' THEN 'timed_out' WHEN 'cancelled' THEN 'aborted' END)
+      FILTER (WHERE action='openclaw.runtime.approval.resolved') AS expected
+  FROM occ.audit_events
+  WHERE namespace_id IS NOT NULL AND resource_kind='agent' AND kind='runtime_activity' AND (
+    (action='openclaw.runtime.approval.resolved' AND details->>'observedBy'='runtime' AND details->>'reviewerType'='auto')
+    OR (action='openclaw.runtime.tool_content.linked' AND details->>'contentKind'='classifierReason')
+  )
+    AND details ?& ARRAY['agentRevisionId','approvalId','runtimeSource','sessionId','turnId','toolCallId','toolName']
+  GROUP BY namespace_id, resource_id, revision, approval, identity_sha256
+) reviews
+WHERE verdicts>1 OR links>1 OR status='conflict' OR (verdicts>0 AND links>0 AND status IS DISTINCT FROM expected);
+--> statement-breakpoint
+REVOKE ALL ON occ.audit_review_conflicts FROM PUBLIC,occ_app;
+--> statement-breakpoint
+CREATE FUNCTION occ.guard_audit_review_withholding() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
+DECLARE identity text := occ.audit_review_identity(NEW.details);
+BEGIN
+  -- Serialize observations of one review even if two transactions each see
+  -- their own first verdict. Re-read after locking under READ COMMITTED.
+  PERFORM pg_advisory_xact_lock(hashtextextended('occ.audit-review:'||NEW.namespace_id||':'||NEW.resource_id||':'||identity,0));
+  INSERT INTO occ.audit_review_withholding(namespace_id,agent_id,identity_sha256)
+    SELECT namespace_id,resource_id,identity_sha256 FROM occ.audit_review_conflicts
+    WHERE namespace_id=NEW.namespace_id AND resource_id=NEW.resource_id
+      AND revision=NEW.details->>'agentRevisionId' AND approval=NEW.details->>'approvalId'
+      AND identity_sha256=identity
+    ON CONFLICT DO NOTHING;
+  RETURN NEW;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.guard_audit_review_withholding() FROM PUBLIC,occ_app;
+--> statement-breakpoint
+CREATE TRIGGER audit_review_withholding AFTER INSERT ON occ.audit_events
+FOR EACH ROW WHEN (NEW.resource_kind='agent' AND NEW.kind='runtime_activity' AND (
+    (NEW.action='openclaw.runtime.approval.resolved' AND NEW.details->>'observedBy'='runtime' AND NEW.details->>'reviewerType'='auto')
+    OR (NEW.action='openclaw.runtime.tool_content.linked' AND NEW.details->>'contentKind'='classifierReason')
+  ))
+EXECUTE FUNCTION occ.guard_audit_review_withholding();
+--> statement-breakpoint
+INSERT INTO occ.audit_review_withholding(namespace_id,agent_id,identity_sha256)
+  SELECT namespace_id,resource_id,identity_sha256 FROM occ.audit_review_conflicts;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION occ.purge_agent_audit_batch(p_limit integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
+DECLARE job occ.agent_audit_deletion_jobs; ids text[]; removed integer;
+BEGIN
+  IF p_limit IS NULL OR p_limit<1 OR p_limit>1000 THEN RAISE EXCEPTION 'invalid purge batch'; END IF;
+  SELECT * INTO job FROM occ.agent_audit_deletion_jobs WHERE completed_at IS NULL AND blocked_reason IS NULL AND next_attempt_at<=clock_timestamp()
+    ORDER BY next_attempt_at,requested_at,agent_id LIMIT 1 FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('occ-agent-audit-purge:'||job.agent_id,0)) THEN
+    UPDATE occ.agent_audit_deletion_jobs SET next_attempt_at=clock_timestamp()+interval '1 second' WHERE agent_id=job.agent_id; RETURN -1;
+  END IF;
+  BEGIN
+    SELECT array_agg(id) INTO ids FROM (SELECT e.id FROM occ.audit_events e WHERE e.namespace_id=job.namespace_id AND
+      ((e.resource_kind='agent' AND e.resource_id=job.agent_id) OR (e.resource_kind='agent_revision' AND
+        coalesce((SELECT r.agent_id FROM occ.deleted_agent_revisions r WHERE r.namespace_id=job.namespace_id AND r.revision_id=e.resource_id),e.details->>'agentId')=job.agent_id))
+      ORDER BY e.occurred_at,e.id LIMIT p_limit FOR UPDATE OF e SKIP LOCKED) due;
+    IF ids IS NOT NULL THEN
+      -- Lock descriptors before payloads to match expire_audit_content lock order.
+      PERFORM 1 FROM occ.audit_content_descriptors WHERE event_id=ANY(ids) ORDER BY event_id,ordinal FOR UPDATE;
+      DELETE FROM occ.audit_content_payloads p USING occ.audit_content_descriptors d WHERE d.event_id=ANY(ids) AND p.ref=d.ref;
+      DELETE FROM occ.audit_content_descriptors WHERE event_id=ANY(ids);
+      PERFORM set_config('occ.audit_retention_delete','on',true);
+      DELETE FROM occ.audit_events WHERE id=ANY(ids); GET DIAGNOSTICS removed=ROW_COUNT;
+      PERFORM set_config('occ.audit_retention_delete','off',true);
+      UPDATE occ.agent_audit_deletion_jobs SET next_attempt_at=clock_timestamp() WHERE agent_id=job.agent_id;
+      RETURN removed;
+    END IF;
+    IF EXISTS(SELECT 1 FROM occ.audit_events e WHERE e.namespace_id=job.namespace_id AND
+      ((e.resource_kind='agent' AND e.resource_id=job.agent_id) OR (e.resource_kind='agent_revision' AND
+        coalesce((SELECT r.agent_id FROM occ.deleted_agent_revisions r WHERE r.namespace_id=job.namespace_id AND r.revision_id=e.resource_id),e.details->>'agentId')=job.agent_id))) THEN
+      UPDATE occ.agent_audit_deletion_jobs SET next_attempt_at=clock_timestamp()+interval '1 second' WHERE agent_id=job.agent_id; RETURN -1;
+    END IF;
+    -- Ordinary expiry must not clear a conflict. Once the Agent's evidence is
+    -- inaccessible and exhausted, clear its withholding records in bounded batches.
+    DELETE FROM occ.audit_review_withholding hidden
+      WHERE hidden.namespace_id=job.namespace_id AND hidden.agent_id=job.agent_id
+        AND hidden.identity_sha256 IN (
+          SELECT w.identity_sha256 FROM occ.audit_review_withholding w
+          WHERE w.namespace_id=job.namespace_id AND w.agent_id=job.agent_id
+          ORDER BY w.identity_sha256 LIMIT p_limit
+        );
+    GET DIAGNOSTICS removed=ROW_COUNT;
+    IF removed>0 THEN
+      UPDATE occ.agent_audit_deletion_jobs SET next_attempt_at=clock_timestamp() WHERE agent_id=job.agent_id;
+      RETURN removed;
+    END IF;
+    UPDATE occ.deleted_agents SET audit_disposition='deleted' WHERE namespace_id=job.namespace_id AND agent_id=job.agent_id;
+    UPDATE occ.agent_audit_deletion_jobs SET completed_at=clock_timestamp() WHERE agent_id=job.agent_id;
+    RETURN 0;
+  EXCEPTION WHEN lock_not_available OR query_canceled THEN
+    UPDATE occ.agent_audit_deletion_jobs SET next_attempt_at=clock_timestamp()+interval '1 second' WHERE agent_id=job.agent_id; RETURN -1;
+  WHEN OTHERS THEN
+    UPDATE occ.agent_audit_deletion_jobs SET next_attempt_at=clock_timestamp()+interval '1 second' WHERE agent_id=job.agent_id; RETURN -2;
+  END;
+END $$;
+--> statement-breakpoint
 -- Preserve the version when an Installation returns to indefinite retention,
 -- cap finite retention so expiry timestamp subtraction cannot underflow, and
 -- revoke unused DELETE permission from the application role.
