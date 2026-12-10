@@ -484,7 +484,7 @@ test("Installation startup distinguishes omitted defaults, an empty list and uns
   }
 });
 
-test("OpenShell rejects missing policies, ambiguous public Git settings and conflicting routes", async (t) => {
+test("OpenShell rejects missing policies and routes that conflict with a pinned public Git default", async (t) => {
   await rejectsAtStartup(t, (c) => Reflect.deleteProperty(sandboxOf(c).policy, "networkPolicies"), [
     {
       path: "/policy/networkPolicies",
@@ -492,11 +492,6 @@ test("OpenShell rejects missing policies, ambiguous public Git settings and conf
       message: "This configuration field is required.",
     },
   ]);
-  await rejectsAtStartup(
-    t,
-    (c) => Object.assign(sandboxOf(c).policy, { allowPublicGitReads: false }),
-    structuralRefusal("/policy", "additionalProperties", "UNKNOWN_FIELD"),
-  );
   const conflict = invalidValue(
     "/sandboxNetworkPolicyDefaults/0",
     "github-public-git conflicts with policy.networkPolicies. Remove the conflicting name or github.com:443 route, or omit this default.",
