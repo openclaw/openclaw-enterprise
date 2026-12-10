@@ -23,6 +23,7 @@ import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
 import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
 import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
+import { checkRuntimeCapturePolicyRead } from "./postgres-runtime-capture-policy-case.ts";
 import { checkRuntimeProtectedContent } from "./postgres-runtime-protected-content-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
@@ -630,6 +631,10 @@ test(
         await checkDeletedAgentAudit(fixture, verifiedMigrationUrl, databaseUrl!);
         await checkPurgeFairness(fixture, verifiedMigrationUrl);
       },
+    );
+    await t.test(
+      "runtime capture policy polling uses one lock-free read and enforces grant and override rules",
+      async (child) => checkRuntimeCapturePolicyRead(child, fixture, verifiedMigrationUrl),
     );
   },
 );

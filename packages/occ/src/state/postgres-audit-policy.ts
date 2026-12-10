@@ -32,6 +32,19 @@ function installationPolicyFromRow(row: Row): InstallationAuditCapturePolicy {
     : { enabled: false, ...controls };
 }
 
+export function effectiveCapturePolicyFromRow(row: Row | undefined): EffectiveCapturePolicy {
+  if (!row || typeof row.version !== "string") {
+    return effectiveCapturePolicy();
+  }
+  const policy = installationPolicyFromRow(row);
+  return effectiveCapturePolicy(
+    { version: row.version, policy },
+    typeof row.namespace_version === "string"
+      ? { version: row.namespace_version, policy: { enabled: row.namespace_enabled === true } }
+      : undefined,
+  );
+}
+
 export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
   async function installation(
     installationId: string,
@@ -199,17 +212,7 @@ export async function loadEffectiveCapturePolicy(
           ON n.installation_id=i.installation_id AND n.namespace_id=$2 WHERE i.installation_id=$1`,
         [installationId, namespaceId],
       );
-      const row = result.rows[0] as Row | undefined;
-      if (!row) {
-        return effectiveCapturePolicy();
-      }
-      const policy = installationPolicyFromRow(row);
-      return effectiveCapturePolicy(
-        { version: String(row.version), policy },
-        typeof row.namespace_version === "string"
-          ? { version: row.namespace_version, policy: { enabled: row.namespace_enabled === true } }
-          : undefined,
-      );
+      return effectiveCapturePolicyFromRow(result.rows[0] as Row | undefined);
     },
     { abortedMessage: "Audit policy lookup expired" },
   );
