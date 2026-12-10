@@ -533,14 +533,23 @@ export const DiscoverAgentPluginsBody = Type.Union([
   ),
 ]);
 
+const mcpSlot = Type.String({ minLength: 1, maxLength: 64 });
+const mcpDiscoveryConnection = Type.Union([
+  Type.Object({ slot: mcpSlot, sourceId: CredentialSourceId }, { additionalProperties: false }),
+  Type.Object(
+    { slot: mcpSlot, public: Type.Literal(true) },
+    {
+      additionalProperties: false,
+      description: "List tools without credentials for a public slot on a dedicated Codex import.",
+    },
+  ),
+]);
+
 export const DiscoverAgentPluginDetailsBody = Type.Union([
   Type.Object(
     {
       ...PluginCatalogDetailsFields,
-      managedConnection: Type.Object(
-        { slot: Type.String({ minLength: 1, maxLength: 64 }), sourceId: CredentialSourceId },
-        { additionalProperties: false },
-      ),
+      managedConnection: mcpDiscoveryConnection,
     },
     { additionalProperties: false },
   ),
@@ -574,13 +583,7 @@ export const DiscoverSavedAgentPluginDetailsBody = Type.Union([
   Type.Object(
     {
       pluginId: Type.String({ minLength: 1, maxLength: 256 }),
-      managedConnection: Type.Object(
-        {
-          slot: Type.String({ minLength: 1, maxLength: 64 }),
-          sourceId: CredentialSourceId,
-        },
-        { additionalProperties: false },
-      ),
+      managedConnection: mcpDiscoveryConnection,
     },
     { additionalProperties: false },
   ),
@@ -1287,6 +1290,7 @@ export type IAMAccessBindingId = Type.Static<typeof IAMAccessBindingId>;
 export type IAMServicePrincipalId = Type.Static<typeof IAMServicePrincipalId>;
 export type ConfigurationGeneration = Type.Static<typeof ConfigurationGeneration>;
 export type AgentId = Type.Static<typeof AgentId>;
+export type DiscoverAgentPluginDetailsBody = Type.Static<typeof DiscoverAgentPluginDetailsBody>;
 export type DiscoverSavedAgentPluginDetailsBody = Type.Static<
   typeof DiscoverSavedAgentPluginDetailsBody
 >;

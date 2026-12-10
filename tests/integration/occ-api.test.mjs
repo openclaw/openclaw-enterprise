@@ -1210,12 +1210,56 @@ test("a publisher selects a local Codex marketplace package and retains its revi
   );
 });
 
-test("dedicated Codex admits an explicitly public imported MCP server without OpenShell or a plugin Source", async () => {
+test("dedicated Codex admits an explicitly public imported MCP server without OpenShell or a plugin Source", async (t) => {
   const computeDriver = createTestKubernetesComputeDriver("compute-public-mcp", {
     gatewayRuntime: true,
   });
   computeDriver.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
-  const controller = await configuredController({ computeDriver });
+  const lookups = [];
+  const requests = [];
+  const controller = await configuredController({
+    computeDriver,
+    // Only the external peer is controlled. The controller uses its normal MCP client and routes.
+    managedMcpDiscoveryTransport: {
+      async resolveHost(host) {
+        lookups.push(host);
+        return [{ address: "1.1.1.1", family: 4 }];
+      },
+      async fetch(target, request) {
+        const headers = new Headers(request.headers);
+        requests.push({
+          url: String(target),
+          credentials: ["authorization", "proxy-authorization", "cookie"].filter((key) =>
+            headers.has(key),
+          ),
+        });
+        if (request.method !== "POST") {
+          return new Response(null, { status: 405 });
+        }
+        const { id, method } = JSON.parse(request.body);
+        if (method === "notifications/initialized") {
+          return new Response(null, { status: 202 });
+        }
+        if (method !== "initialize" && method !== "tools/list") {
+          return new Response(null, { status: 400 });
+        }
+        const result =
+          method === "initialize"
+            ? {
+                protocolVersion: "2025-11-25",
+                capabilities: { tools: {} },
+                serverInfo: { name: "Library", version: "1" },
+              }
+            : {
+                tools: ["search_books", "unsupported.name"].map((name) => ({
+                  name,
+                  inputSchema: { type: "object" },
+                })),
+              };
+        return Response.json({ jsonrpc: "2.0", id, result });
+      },
+    },
+  });
   await bootstrap(controller);
   const { fixture } = controller;
   fixture.controller.installPluginDrivers([new OCCPluginDriver()]);
@@ -1251,6 +1295,46 @@ test("dedicated Codex admits an explicitly public imported MCP server without Op
   assert.equal(published.status, 200, JSON.stringify(published.body));
 
   const pluginId = `occ-import:${digest}`;
+  const publicConnection = { slot: "books", public: true };
+  const discover = (path, overrides = {}) =>
+    controller.request("POST", path + "/plugins/details", {
+      body: {
+        ...(path === agents && { harnessId: "codex" }),
+        pluginId,
+        managedConnection: publicConnection,
+        ...overrides,
+      },
+    });
+  const discoverPublicTools = async (path) => {
+    const denied = { managedConnection: { slot: "loans", public: true } };
+    const mixed = { managedConnection: { ...publicConnection, sourceId: "cs_" + randomUUID() } };
+    assertApiError(await discover(path, denied), 409, "RESOURCE_CONFLICT");
+    assertApiError(await discover(path, mixed), 400, "INVALID_REQUEST");
+    assert.deepEqual(lookups, []);
+    assert.deepEqual(requests, []);
+
+    const details = await discover(path);
+    assert.equal(details.status, 200, JSON.stringify(details.body));
+    assert.equal(details.data.id, pluginId);
+    assert.deepEqual(
+      details.data.tools.map(({ name }) => name),
+      ["search_books"],
+    );
+    assert.deepEqual(lookups.splice(0), ["books.example.org"]);
+    assert.ok(requests.length);
+    for (const request of requests.splice(0)) {
+      assert.deepEqual(request, { url: "https://books.example.org/mcp", credentials: [] });
+    }
+  };
+  // Creation has no model credential or plugin Source. Reject invalid targets before DNS.
+  assertApiError(await discover(agents, { harnessId: "openclaw" }), 409, "RESOURCE_CONFLICT");
+  assertApiError(
+    await discover(agents, { pluginId: "occ-import:" + "0".repeat(64) }),
+    400,
+    "INVALID_REQUEST",
+  );
+  await discoverPublicTools(agents);
+
   const select = (binding, slot = "books") => ({
     [pluginId]: {
       enabled: true,
@@ -1302,6 +1386,17 @@ test("dedicated Codex admits an explicitly public imported MCP server without Op
   assert.equal(created.status, 201, JSON.stringify(created.body));
   // The model login is independent. No credential is provisioned for the imported plugin.
   await bindHarnessKey(fixture, namespace.id, created.data);
+  const resolve = t.mock.method(
+    fixture.controller.selectedDriver("token_service"),
+    "resolveCredential",
+  );
+  await discoverPublicTools(`${agents}/${created.data.id}`);
+  assert.equal(
+    resolve.mock.callCount(),
+    0,
+    "public discovery must not resolve the model credential",
+  );
+  resolve.mock.restore();
   const deployed = await controller.request("POST", `${agents}/${created.data.id}/deploy`, {
     body: { development: true },
   });

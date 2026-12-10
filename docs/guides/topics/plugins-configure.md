@@ -75,11 +75,12 @@ Gateway can select a same-name workspace skill over the imported skill.
    **Configure plugins** and add the release. On dedicated Codex with an API
    key or only `occ-plugin` enabled, the picker shows Namespace releases.
    Clear all hosted selections, including disabled ones, before switching catalogs.
-   Skills work without a connected server. For managed access, choose an
-   account and select **Load tools**. For public access on Codex, choose
-   **Public (no credentials)** when offered and enter one exact tool name
-   per line. Codex requires at least one tool per connected server and cannot
-   apply per-tool approvals. An MCP-only release needs a connected server.
+   Skills work without a connected server. For each MCP server, choose an account
+   or, on Codex when offered, **Public (no credentials)**. Select **Load tools**
+   and enable the tools the Agent may use. If the server rejects public access,
+   choose an account and load tools again. Codex requires at least one tool
+   per connected server and cannot apply per-tool approvals. An MCP-only
+   release needs a connected server.
    See [MCP access and tools](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.

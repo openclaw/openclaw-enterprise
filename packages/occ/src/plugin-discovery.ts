@@ -56,11 +56,13 @@ export type PluginDiscoveryCredential = {
   readonly credentialSource?: CredentialSourceReference;
 };
 
-export type ManagedMcpConnection = { readonly slot: string; readonly sourceId: string };
+export type ManagedMcpConnection =
+  | { readonly slot: string; readonly sourceId: string }
+  | { readonly slot: string; readonly public: true };
 
 export type ManagedMcpToolReader = (
   endpoint: string,
-  accessToken: string,
+  accessToken: string | null,
   signal?: AbortSignal,
   options?: {
     readonly allowedMethods: readonly ("POST" | "GET" | "DELETE")[];
@@ -1154,8 +1156,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     readTools: ManagedMcpToolReader,
     signal?: AbortSignal,
   ): Promise<PluginCatalogEntry> {
-    const sourceRef = { kind: "credential_source" as const, id: connection.sourceId, namespaceId };
     const authorizeSource = async (
+      sourceRef: CredentialSourceReference,
       state: PlatformReadView,
       driver: PluginDriver,
       agent?: Readonly<Agent>,
@@ -1181,7 +1183,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         await authorize(principalId, "operate", sourceRef);
       }
     };
-    const qualifySource = async (state: PlatformReadView, namespace: Readonly<Namespace>) => {
+    const qualifySource = async (
+      state: PlatformReadView,
+      namespace: Readonly<Namespace>,
+      sourceRef: CredentialSourceReference,
+    ) => {
       const source = await state.credentialSources.findCredentialSource(namespace.id, sourceRef.id);
       if (
         namespace.status !== "ready" ||
@@ -1212,8 +1218,51 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         pluginId,
         harness.id === "codex",
       );
-      await authorizeSource(state, driver, agent, release);
-      return { ...(await qualifySource(state, namespace)), driver, harness, release };
+      if ("public" in connection) {
+        // Resolve the endpoint only from a readable, immutable Namespace release.
+        // An empty or inaccessible Source must never trigger anonymous discovery.
+        const server = release?.mcpServers.find(({ name }) => name === connection.slot);
+        if (
+          connection.public !== true ||
+          "sourceId" in connection ||
+          namespace.status !== "ready" ||
+          harness.id !== "codex" ||
+          harness.mode !== "dedicated" ||
+          !server ||
+          server.bearerEnv !== undefined
+        ) {
+          throw new ResourceStateConflictError(
+            "Public tool discovery is unavailable for this MCP server.",
+          );
+        }
+        return { driver, harness, release, endpoint: server.url, account: undefined };
+      }
+      const sourceRef = {
+        kind: "credential_source" as const,
+        id: connection.sourceId,
+        namespaceId,
+      };
+      await authorizeSource(sourceRef, state, driver, agent, release);
+      const { source, template } = await qualifySource(state, namespace, sourceRef);
+      const discovery = driver.credentials?.mcpToolDiscovery?.(
+        pluginId,
+        connection.slot,
+        source,
+        template,
+        release,
+      );
+      if (!discovery) {
+        throw new ResourceStateConflictError(
+          "Choose a ready, compatible credential source for this Plugin slot.",
+        );
+      }
+      return {
+        driver,
+        harness,
+        release,
+        endpoint: discovery.endpoint,
+        account: { sourceRef, source, template },
+      };
     };
     const readNamespaceTarget = async <R>(use: (target: PluginTarget) => Promise<R>) => {
       if (!("harnessId" in context)) {
@@ -1245,23 +1294,12 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             importedPluginDigest(pluginId) ? "namespace" : undefined,
           )
         : { ...(await readNamespaceTarget(inspect)), recheck: () => readNamespaceTarget(inspect) };
-    const discovery = target.driver.credentials?.mcpToolDiscovery?.(
-      pluginId,
-      connection.slot,
-      target.source,
-      target.template,
-      target.release,
-    );
-    if (!discovery) {
-      throw new ResourceStateConflictError(
-        "Choose a ready, compatible credential source for this Plugin slot.",
-      );
-    }
-    const endpoint = new URL(discovery.endpoint);
+    const endpoint = new URL(target.endpoint);
     const mcpMethods = ["POST", "GET", "DELETE"] as const;
-    const template = target.template;
+    const { account } = target;
+    const template = account?.template;
     const allowedMethods =
-      template.mode === "static"
+      template?.mode === "static"
         ? mcpMethods.filter((method) =>
             template.destinations.some(
               (destination) =>
@@ -1293,9 +1331,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         !isDeepStrictEqual(current.release, target.release) ||
         current.harness.id !== target.harness.id ||
         current.harness.mode !== target.harness.mode ||
-        current.source.tokenServiceInstanceId !== target.source.tokenServiceInstanceId ||
-        current.template.templateId !== template.templateId ||
-        current.template.version !== template.version
+        current.endpoint !== target.endpoint ||
+        current.account?.source.tokenServiceInstanceId !== account?.source.tokenServiceInstanceId ||
+        current.account?.template.templateId !== template?.templateId ||
+        current.account?.template.version !== template?.version
       ) {
         throw new ResourceStateConflictError(
           "The Agent's plugin credential or catalog changed. Refresh and retry.",
@@ -1306,27 +1345,31 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     let result: PluginCatalogEntry;
     try {
       await validateCurrent();
-      const source = target.source;
-      const owner = dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
-      const deadline = AbortSignal.timeout(30_000);
-      const operation = signal ? AbortSignal.any([signal, deadline]) : deadline;
-      const resolved = await driverOperation(
-        () =>
-          owner.resolveCredential(
-            { sourceRef, tokenServiceInstanceId: source.tokenServiceInstanceId },
-            operation,
-          ),
-        "TokenService",
-      );
-      operation.throwIfAborted();
-      await validateCurrent();
+      let authentication: PluginDiscoveryAuthentication = {};
+      if (account) {
+        const { source, sourceRef } = account;
+        const owner = dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
+        const deadline = AbortSignal.timeout(30_000);
+        const operation = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        const resolved = await driverOperation(
+          () =>
+            owner.resolveCredential(
+              { sourceRef, tokenServiceInstanceId: source.tokenServiceInstanceId },
+              operation,
+            ),
+          "TokenService",
+        );
+        operation.throwIfAborted();
+        await validateCurrent();
+        if (!resolved.credential) {
+          throw new PluginDiscoveryError("credentials_rejected");
+        }
+        authentication = { accessToken: resolved.credential };
+      }
       result = await invokePluginDiscovery(
         target.driver,
         async ({ accessToken }) => {
-          if (!accessToken) {
-            throw new PluginDiscoveryError("credentials_rejected");
-          }
-          const names = await readTools(discovery.endpoint, accessToken, signal, {
+          const names = await readTools(target.endpoint, accessToken ?? null, signal, {
             allowedMethods,
             beforeRequest: validateCurrent,
           });
@@ -1354,7 +1397,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           }
           return described;
         },
-        { accessToken: resolved.credential },
+        authentication,
         signal,
       );
     } catch (error) {
