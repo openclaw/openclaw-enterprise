@@ -304,14 +304,8 @@ TLS and SHA-256 checks stay enabled.
 
 ### Private certificate profile
 
-The `private-gateway-certificate` QA scenario creates a disposable P-384
-intermediate beneath the installation's existing CA. It keeps the installed
-trust anchor, verifies the issued leaf's SHA-384 signature and native access,
-then renews the leaf. Cleanup restores and verifies the original issuance path
-before deleting the qualification issuer and its signing Secret. It never reads
-a private key. If recovery fails, the fixture retains the owned installation.
-See [chart, installed QA and secretless qualification](../flows/private-gateway-certificate.md#debugging-and-verification)
-for the exact proof and remaining version-specific limits.
+Run the [private-gateway-certificate scenario](../flows/private-gateway-certificate.md#debugging-and-verification)
+for issuance, renewal, and recovery.
 
 ### Native workspace identity
 
@@ -322,8 +316,8 @@ and `OCC_TEST_WORKSPACE_ENVOY_IMAGE`:
 node --test tests/integration/workspace-files-native.test.ts
 ```
 
-This checks file access without model calls. It does not prove Kubernetes
-routing policies, PostgreSQL or worker execution. Selecting only one image fails.
+Select both images. This checks file access without model calls; Kubernetes
+routing, PostgreSQL, and worker execution remain unproved.
 
 ### Native Gateway sharing
 
