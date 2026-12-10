@@ -4060,19 +4060,17 @@ test(
                 driverId: "occ",
                 storeIdentity: randomUUID(),
               });
-              await unit.credentialClients.create({
-                id: clientId,
-                kind: "github-app",
-                namespaceId: namespace,
-                displayName: "Migration fixture",
-                createdAt: new Date().toISOString(),
-                appId: "12345",
-                tokenServiceInstanceId: instance.id,
-                registrationId: randomUUID(),
-                githubOrigin: "https://api.github.com",
-                installations: [approval],
-                allowedTokenUrls: [approval.tokenUrl],
-              });
+              // Seed the pre-0124 Client without columns added by later migrations.
+              await state.queryInTransaction(
+                unit,
+                `INSERT INTO occ.oauth_clients
+                   (id, kind, namespace_id, display_name, created_at, app_id,
+                    token_service_instance_id, github_registration_id, github_origin)
+                 VALUES ($1, 'github-app', $2, 'Migration fixture', now(), '12345',
+                         $3, $4, 'https://api.github.com')`,
+                [clientId, namespace, instance.id, randomUUID()],
+              );
+              await unit.credentialClients.setGitHubInstallations(clientId, [approval]);
               await unit.credentialClients.setGitHubAssignments(
                 clientId,
                 approval.installationId,
