@@ -749,6 +749,15 @@ export function isGitHubCheckStatusReadRequest(request: DeploymentRequestMatch):
   );
 }
 
+/** Credentialed GitHub API reads: issues and pull requests, checks and statuses, Actions. */
+export function isGitHubApiReadRequest(request: DeploymentRequestMatch): boolean {
+  return (
+    isGitHubRepositoryReadRequest(request) ||
+    isGitHubCheckStatusReadRequest(request) ||
+    isGitHubActionsReadRequest(request)
+  );
+}
+
 /** Only whole-workload reads can be projected onto an Agent subject. */
 export function githubRepositoryReadForAgent({
   binary,

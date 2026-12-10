@@ -4,10 +4,8 @@ import {
   type SandboxDeploymentNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
+  isGitHubApiReadRequest,
   isGitHubIssueCreationRequest,
-  isGitHubActionsReadRequest,
-  isGitHubCheckStatusReadRequest,
-  isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
@@ -245,9 +243,7 @@ function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
       (method === "POST" &&
         /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
       isGitHubIssueCreationRequest(match) ||
-      isGitHubCheckStatusReadRequest(match) ||
-      isGitHubActionsReadRequest(match) ||
-      isGitHubRepositoryReadRequest(match)
+      isGitHubApiReadRequest(match)
     );
   }
   return false;
