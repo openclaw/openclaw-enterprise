@@ -258,7 +258,8 @@ function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
-      readonly checkStatusReads: readonly DeploymentRequestMatch[];
+      readonly checksRepositories: readonly string[];
+      readonly statusesRepositories: readonly string[];
       readonly actionsRepositories: readonly string[];
     }
   | undefined {
@@ -314,16 +315,8 @@ function resolveStagedRepositoryEligibility(
     });
   };
   const actionsRepositories = eligibleApiRepositories("actions");
-  const checksRepositories = new Set(eligibleApiRepositories("checks"));
-  const statusesRepositories = new Set(eligibleApiRepositories("statuses"));
-  const checkStatusReads = grants.flatMap(({ repository }) => {
-    const slug = repository.toLowerCase();
-    return githubCheckStatusReadRequests(
-      slug,
-      { binary: "/**" },
-      { checks: checksRepositories.has(slug), statuses: statusesRepositories.has(slug) },
-    );
-  });
+  const checksRepositories = eligibleApiRepositories("checks");
+  const statusesRepositories = eligibleApiRepositories("statuses");
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -372,7 +365,8 @@ function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
-    checkStatusReads,
+    checksRepositories,
+    statusesRepositories,
     actionsRepositories,
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
@@ -423,12 +417,12 @@ export function admitGitHubRepositoryCredentials(
             ports,
             ...(requestPolicy && { requestPolicy }),
           })),
-          ...eligibility.checkStatusReads.map(({ host, ports, requestPolicy }) => ({
-            ...api.read,
-            host,
-            ports,
-            ...(requestPolicy && { requestPolicy }),
-          })),
+          ...input.grants.flatMap(({ repository }) =>
+            githubCheckStatusReadRequests(repository, api.read, {
+              checks: eligibility.checksRepositories.includes(repository.toLowerCase()),
+              statuses: eligibility.statusesRepositories.includes(repository.toLowerCase()),
+            }),
+          ),
           ...(downloads
             ? eligibility.actionsRepositories.flatMap((repository) =>
                 githubActionsReadRequests(repository, downloads),
