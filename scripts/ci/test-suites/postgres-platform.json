@@ -440,6 +440,10 @@
       "path": "tests/integration/postgres-audit-otlp.test.ts",
       "expectedTests": [
         "Agent audit export transmits only approved metadata and bounds retries across worker replicas",
+        "Audit writes survive concurrent approval rollback and revocation",
+        "Slow IAM cannot discard an unsent audit event",
+        "Collector Retry-After covers new audit work across replicas and restart",
+        "Exhausted audit retries report the gap and preserve the ledger",
         "Audit expiry, IAM revocation, and accepted purge cancel pending export while overload preserves the ledger"
       ]
     },

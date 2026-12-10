@@ -554,6 +554,10 @@ Columns include `slot`, `event_id`, `approval_id`, `enqueued_at`, `available_at`
 
 Limits pending exports to 4,096 references. Each `slot` is available when `occupied` is null.
 
+### `audit_otlp_pauses`
+
+Stores the Collector's `retry_at` deadline for each `destination_id` across worker replicas.
+
 ### `audit_otlp_health`
 
 Tracks `failed_requests`, `rejected_events`, `unconfirmed_events` and `latest_acceptance` in one `singleton` row.

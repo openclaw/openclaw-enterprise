@@ -41,16 +41,25 @@ continues.
 
 ## Verify delivery
 
-The worker emits `audit.otlp_health` with backlog (up to 4,096 references),
+Read `audit.otlp_health` in the worker logs. The operational Collector filters
+out this event. The worker reports backlog (up to 4,096 references),
 oldest pending age in seconds, failed deliveries, rejected records, unconfirmed
 attempts, and latest full Collector acceptance across the Installation.
 `overloadedWrites` counts statements that could not reserve enough slots,
 including slots held by concurrent writers. Export can miss records in this
 case. The ledger keeps the evidence. A rolled-back statement can increment this counter.
 
+When the Collector returns a retryable status with `Retry-After`, all workers
+pause new sends to that destination for the requested time, up to five minutes.
+Requests already in flight can finish. New references share the same queue.
+Monitor the backlog during a pause. Once the queue fills, missed exports
+have no automatic backfill.
+
 The worker reports permanent rejection, partial rejection, and unconfirmed
 responses separately. A warning with zero rejections counts as acceptance.
-The worker tries each record up to eight times. It exports allowlisted
+The worker tries each record up to eight times. Waiting for the Collector
+or for authorization uses no additional attempts. Generic API request records
+stay in the ledger. The worker exports allowlisted
 identifiers, scope, action, kind, outcome, and timestamp from new Agent and
 Agent revision events. The Collector receives no ledger credentials. Full Collector
 acceptance only acknowledges the receiver. A downstream system must verify

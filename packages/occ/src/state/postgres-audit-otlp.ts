@@ -22,6 +22,7 @@ export interface AuditOtlpSettlement {
   readonly sent: readonly string[];
   readonly retry?: readonly string[];
   readonly retryDelayMs?: number;
+  readonly receiverDelayMs?: number;
   readonly accepted?: boolean;
   readonly rejected?: number;
   readonly unconfirmed?: number;
@@ -34,6 +35,13 @@ const metadataCurrent = `
     SELECT 1 FROM occ.deleted_agents d WHERE d.namespace_id = a.namespace_id
       AND d.agent_id = a.agent_id AND d.audit_disposition IN ('delete_requested','deleted')
   )`;
+
+const receiverPaused = `EXISTS (
+  SELECT FROM occ.audit_otlp_pauses
+  WHERE destination_id = $2 AND retry_at > statement_timestamp()
+)`;
+
+const leaseDeadline = "clock_timestamp() + interval '30 seconds'";
 
 /** PostgreSQL owns delivery references and leases. Each operation releases its client before I/O. */
 export function createPostgresAuditOtlp(
@@ -52,19 +60,24 @@ export function createPostgresAuditOtlp(
       const leaseId = randomUUID();
       const result = await query(
         `WITH next AS (
-           SELECT q.approval_id FROM occ.audit_otlp_outbox q
-           JOIN occ.audit_otlp_approvals a ON a.id = q.approval_id
-           WHERE a.installation_id = $1 AND a.destination_id = $2
-             AND q.available_at <= clock_timestamp()
+           SELECT q.approval_id, a.id IS NULL AS revoked
+           FROM occ.audit_otlp_outbox q
+           LEFT JOIN occ.audit_otlp_approvals a ON a.id = q.approval_id
+           WHERE q.available_at <= clock_timestamp()
+             AND (a.id IS NULL OR
+                  (a.installation_id = $1 AND a.destination_id = $2 AND NOT ${receiverPaused}))
            ORDER BY q.available_at, q.slot LIMIT 1 FOR UPDATE OF q SKIP LOCKED
          ), batch AS (
-           SELECT q.slot FROM occ.audit_otlp_outbox q JOIN next USING (approval_id)
+           SELECT q.slot, next.revoked FROM occ.audit_otlp_outbox q JOIN next USING (approval_id)
            WHERE q.available_at <= clock_timestamp()
            ORDER BY q.available_at, q.slot LIMIT 32 FOR UPDATE OF q SKIP LOCKED
+         ), revoked AS (
+           DELETE FROM occ.audit_otlp_outbox q USING batch
+           WHERE q.slot = batch.slot AND batch.revoked
          ), claimed AS (
-           UPDATE occ.audit_otlp_outbox q SET lease_id = $3,
-             available_at = clock_timestamp() + interval '30 seconds', attempts = attempts + 1
-           FROM batch WHERE q.slot = batch.slot RETURNING q.approval_id, q.event_id, q.attempts, q.sending
+           UPDATE occ.audit_otlp_outbox q SET lease_id = $3, available_at = ${leaseDeadline}
+           FROM batch WHERE q.slot = batch.slot AND NOT batch.revoked
+           RETURNING q.approval_id, q.event_id, q.attempts, q.sending
          )
          SELECT a.namespace_id, a.agent_id, a.principal_id, c.event_id, c.attempts, c.sending,
                 (${metadataCurrent}) AS current
@@ -86,7 +99,8 @@ export function createPostgresAuditOtlp(
         principalId: text(row, "principal_id"),
         items: rows.map((item) => ({
           id: text(item, "event_id"),
-          attempts: Number(item.attempts),
+          // Only settled retries spend the budget. IAM can outlast a lease.
+          attempts: Number(item.attempts) + 1,
           sending: item.sending === true,
           current: item.current === true,
         })),
@@ -95,8 +109,16 @@ export function createPostgresAuditOtlp(
 
     async settle(claim: AuditOtlpClaim, settlement: AuditOtlpSettlement): Promise<void> {
       await query(
-        `WITH retried AS (
-           UPDATE occ.audit_otlp_outbox SET lease_id = NULL, sending = false,
+        `WITH paused AS (
+           INSERT INTO occ.audit_otlp_pauses AS p (destination_id, retry_at)
+           SELECT $9, clock_timestamp() + ($10::int * interval '1 millisecond')
+           WHERE $10 > 0
+           ON CONFLICT (destination_id) DO UPDATE SET retry_at = greatest(p.retry_at, excluded.retry_at)
+         ), expired AS (
+           DELETE FROM occ.audit_otlp_pauses
+           WHERE $10 = 0 AND retry_at <= statement_timestamp()
+         ), retried AS (
+           UPDATE occ.audit_otlp_outbox SET lease_id = NULL, sending = false, attempts = attempts + 1,
              available_at = clock_timestamp() + ($3::int * interval '1 millisecond')
            WHERE lease_id = $1 AND event_id = ANY($2::text[]) RETURNING 1
          ), removed AS (
@@ -119,6 +141,8 @@ export function createPostgresAuditOtlp(
           settlement.unconfirmed ?? 0,
           settlement.accepted ?? false,
           settlement.sent,
+          destinationId,
+          settlement.receiverDelayMs ?? 0,
         ],
       );
     },
@@ -152,7 +176,10 @@ export function createPostgresAuditOtlp(
   };
 }
 
-/** Commit delivery intent with the final locked IAM and evidence checks, before transmitting. */
+/**
+ * Renew only the lease we still own after IAM. A locked approval or a new
+ * receiver pause returns unsent work to the queue before settlement.
+ */
 export async function prepareAuditOtlp(
   query: PostgresQueryClient["query"],
   claim: AuditOtlpClaim,
@@ -160,15 +187,21 @@ export async function prepareAuditOtlp(
   ids: readonly string[],
 ) {
   const result = await query(
-    `WITH marked AS (
-         UPDATE occ.audit_otlp_outbox q SET sending = true
+    `WITH gate AS (
+         SELECT ${receiverPaused} OR NOT occ.hold_audit_otlp_approval($1) AS blocked
+       ), deferred AS (
+         UPDATE occ.audit_otlp_outbox q SET lease_id = NULL, available_at = clock_timestamp()
+         WHERE q.lease_id = $1 AND q.event_id = ANY($7::text[]) AND NOT q.sending
+           AND (SELECT blocked FROM gate)
+       ), marked AS (
+         UPDATE occ.audit_otlp_outbox q SET sending = true, available_at = ${leaseDeadline}
          FROM occ.audit_otlp_approvals a
          JOIN occ.audit_events e ON e.namespace_id = a.namespace_id
          LEFT JOIN occ.audit_metadata_retention_policy p ON p.installation_id = a.installation_id
          WHERE q.approval_id = a.id AND q.event_id = e.id AND q.lease_id = $1
            AND NOT q.sending AND q.event_id = ANY($7::text[])
-           AND q.available_at > clock_timestamp() + interval '6 seconds'
-           AND a.installation_id = $2 AND a.destination_id = $3 AND a.namespace_id = $4
+           AND NOT (SELECT blocked FROM gate)
+           AND a.installation_id = $3 AND a.destination_id = $2 AND a.namespace_id = $4
            AND a.agent_id = $5 AND a.principal_id = $6
            AND (${metadataCurrent})
            -- The Agent is locked by holdAgentAuditResource. NULL forbids fallback to details.agentId.
@@ -178,8 +211,8 @@ export async function prepareAuditOtlp(
        SELECT * FROM marked ORDER BY occurred_at, id`,
     [
       claim.leaseId,
-      claim.installationId,
       destinationId,
+      claim.installationId,
       claim.namespaceId,
       claim.agentId,
       claim.principalId,

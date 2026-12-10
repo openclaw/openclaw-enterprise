@@ -1,7 +1,7 @@
 -- An operator approves an exact Agent, IAM principal and TLS destination together.
 -- The application can read approvals but cannot create or change them.
 CREATE TABLE occ.audit_otlp_approvals (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   installation_id text NOT NULL REFERENCES occ.installation(id),
   namespace_id text NOT NULL,
   agent_id text NOT NULL,
@@ -16,7 +16,9 @@ FOR EACH ROW EXECUTE FUNCTION occ.reject_row_mutation();
 CREATE TABLE occ.audit_otlp_outbox (
   slot integer PRIMARY KEY CHECK (slot BETWEEN 1 AND 4096),
   event_id text NOT NULL UNIQUE REFERENCES occ.audit_events(id) ON DELETE CASCADE,
-  approval_id uuid NOT NULL REFERENCES occ.audit_otlp_approvals(id) ON DELETE CASCADE,
+  -- A foreign key here would make the ledger writer wait for a concurrent
+  -- revocation. Record the approval visible at insert and require it again at send.
+  approval_id bigint NOT NULL,
   enqueued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   lease_id uuid,
@@ -36,6 +38,41 @@ INSERT INTO occ.audit_otlp_slots(slot) SELECT generate_series(1, 4096);
 CREATE INDEX audit_otlp_outbox_due ON occ.audit_otlp_outbox(available_at, slot);
 --> statement-breakpoint
 CREATE INDEX audit_otlp_outbox_approval ON occ.audit_otlp_outbox(approval_id);
+--> statement-breakpoint
+-- Remove committed references immediately. A concurrent insert invisible to
+-- this transaction is discarded at claim under its original approval ID.
+CREATE FUNCTION occ.revoke_audit_otlp() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, occ, pg_temp AS $$
+BEGIN
+  DELETE FROM occ.audit_otlp_outbox WHERE approval_id = OLD.id;
+  RETURN OLD;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.revoke_audit_otlp() FROM PUBLIC;
+--> statement-breakpoint
+CREATE TRIGGER audit_otlp_revoke AFTER DELETE ON occ.audit_otlp_approvals
+FOR EACH ROW EXECUTE FUNCTION occ.revoke_audit_otlp();
+--> statement-breakpoint
+-- Only the worker takes this lock. A pending revocation defers disclosure
+-- until the operator commits or rolls back, without granting UPDATE to the app.
+CREATE FUNCTION occ.hold_audit_otlp_approval(p_lease uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, occ, pg_temp AS $$
+  SELECT EXISTS (
+    SELECT FROM occ.audit_otlp_outbox q JOIN occ.audit_otlp_approvals a ON a.id = q.approval_id
+    WHERE q.lease_id = p_lease FOR KEY SHARE OF a SKIP LOCKED
+  )
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.hold_audit_otlp_approval(uuid) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION occ.hold_audit_otlp_approval(uuid) TO occ_app;
+--> statement-breakpoint
+CREATE TABLE occ.audit_otlp_pauses (
+  destination_id text PRIMARY KEY CHECK (destination_id ~ '^[0-9a-f]{64}$'),
+  retry_at timestamptz NOT NULL
+);
+--> statement-breakpoint
+GRANT SELECT, INSERT, UPDATE (retry_at), DELETE ON occ.audit_otlp_pauses TO occ_app;
 --> statement-breakpoint
 CREATE TABLE occ.audit_otlp_health (
   singleton boolean PRIMARY KEY CHECK (singleton),
@@ -71,12 +108,12 @@ BEGIN
       AND a.agent_id = occ.audit_agent_owner(e.namespace_id, e.resource_kind, e.resource_id, e.details)
     LEFT JOIN occ.audit_metadata_retention_policy p ON p.installation_id = a.installation_id
     WHERE e.resource_kind IN ('agent', 'agent_revision')
+      AND e.kind <> 'api_request'
       AND (p.retention_days IS NULL OR e.occurred_at >= clock_timestamp() - make_interval(days => p.retention_days))
       AND NOT EXISTS (
         SELECT 1 FROM occ.deleted_agents d WHERE d.namespace_id = a.namespace_id
           AND d.agent_id = a.agent_id AND d.audit_disposition IN ('delete_requested','deleted')
       )
-    FOR KEY SHARE OF a SKIP LOCKED
   ), free_slots AS MATERIALIZED (
     SELECT s.slot FROM occ.audit_otlp_slots s
     WHERE s.occupied IS NULL

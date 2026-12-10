@@ -153,7 +153,8 @@ async function deliver(options: AuditOtlpWorkerOptions, claim: AuditOtlpClaim) {
       await outbox.settle(claim, {
         sent,
         retry: retriable.map((item) => item.id),
-        retryDelayMs: Math.max(backoff, result.delayMs ?? 0),
+        retryDelayMs: backoff,
+        receiverDelayMs: result.delayMs ?? 0,
         failed: true,
         rejected: result.ambiguous ? 0 : affected.length - retriable.length,
         unconfirmed: unconfirmed + (result.ambiguous ? affected.length : 0),

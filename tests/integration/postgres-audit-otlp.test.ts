@@ -19,7 +19,7 @@ import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs
 import { selfSigned } from "../helpers/certificates.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { captureLogs } from "./common-logging-output.ts";
 
 const migrationUrl = process.env.OCC_TEST_AUDIT_OTLP_MIGRATION_DATABASE_URL;
@@ -99,6 +99,7 @@ async function fixture(t: TestContext) {
   const app = await createPostgresAgentApp(t, {
     label: "audit-otlp",
     authSecret,
+    requestAudit: true,
     controllerOptions: { recordOperations: true },
   });
   const { agent, namespace, revision } = await app.deployAgent("Audit export");
@@ -191,10 +192,18 @@ async function worker(
   return instance;
 }
 
-async function writeBulk(pool: pg.Pool, events: readonly AuditEvent[]) {
+async function writeBulk(pool: pg.Pool | pg.PoolClient, events: readonly AuditEvent[]) {
   await appendAuditRows(pool, events, (error) =>
     Error("Bulk audit append failed", { cause: error }),
   );
+}
+
+async function ledgerRows(pool: pg.Pool, id: string) {
+  return (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [id])).rowCount;
+}
+
+function receivedIds(receipts: readonly Receipt[]) {
+  return receipts.flatMap(({ ids }) => ids);
 }
 
 async function pending(pool: pg.Pool) {
@@ -243,10 +252,20 @@ test(
         /rolled back together/,
       );
       assert.deepEqual(await pending(pool), []);
-      assert.equal(
-        (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [rolledBack.id])).rowCount,
-        0,
-      );
+      assert.equal(await ledgerRows(pool, rolledBack.id), 0);
+
+      const read = await app.inject("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
+      assert.equal(read.statusCode, 200, read.body);
+      await waitUntil("the read result in the ledger", async () => {
+        const records = await state.transact((unit) => unit.audit.list());
+        return records.some(
+          (record) =>
+            record.requestId === read.headers["x-request-id"] &&
+            record.resource.id === agent.id &&
+            record.action === "openclaw.api.request.result",
+        );
+      });
+      assert.deepEqual(await pending(pool), []);
 
       const changed = await app.inject("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
         gatewayManagedMode: false,
@@ -295,7 +314,7 @@ test(
         "two workers to drain the committed queue",
         async () => !(await pending(pool)).length,
       );
-      assert.deepEqual(receipts.flatMap(({ ids }) => ids).sort(), eligible);
+      assert.deepEqual(receivedIds(receipts).sort(), eligible);
       assert.ok(
         receipts.every(
           ({ body }) =>
@@ -380,10 +399,7 @@ test(
           !(await pending(pool)).length,
       );
       assert.deepEqual(
-        receipts
-          .slice(beforePartial)
-          .flatMap(({ ids }) => ids)
-          .sort(),
+        receivedIds(receipts.slice(beforePartial)).sort(),
         partial.map(({ id }) => id).sort(),
       );
       const health = (await pool.query("SELECT * FROM occ.audit_otlp_health")).rows[0];
@@ -425,7 +441,6 @@ test(
 
       // Approval identity includes the leaf pin. A new endpoint configuration alone
       // cannot consume a previously approved destination's pending references.
-      await first.stop();
       const wrongPin = await loadAuditOtlpCollector(
         { ...settings, OCC_AUDIT_OTLP_CERT_SHA256: "0".repeat(64) },
         "development",
@@ -461,6 +476,222 @@ test(
     });
   },
 );
+
+async function approvedExport(t: TestContext) {
+  const connectionString = migratorUrl();
+  const app = await fixture(t);
+  const endpoint = await receiver(t);
+  const migrator = new pg.Pool({ connectionString });
+  t.after(async () => {
+    try {
+      await migrator.query("DELETE FROM occ.audit_otlp_approvals WHERE destination_id=$1", [
+        endpoint.collector.destinationId,
+      ]);
+    } finally {
+      await migrator.end();
+    }
+  });
+  await app.approve(migrator, endpoint.collector.destinationId);
+  return { ...app, ...endpoint, migrator };
+}
+
+test("Audit writes survive concurrent approval rollback and revocation", options, async (t) => {
+  const app = await approvedExport(t);
+  const { pool, migrator, collector, receipts } = app;
+
+  async function writeDuringRevocation(finish: "ROLLBACK" | "COMMIT") {
+    const event = app.event();
+    const admin = await migrator.connect();
+    const writer = await pool.connect();
+    try {
+      await admin.query("BEGIN");
+      await admin.query("DELETE FROM occ.audit_otlp_approvals WHERE agent_id=$1", [app.agent.id]);
+      // The ledger must commit before the approval transaction resolves.
+      await writer.query("SET lock_timeout='500ms'");
+      await writeBulk(writer, [event]);
+      assert.equal(await ledgerRows(pool, event.id), 1);
+      // Wait for a real poll while the approval is locked. No disclosure is safe yet.
+      const before = receipts.length;
+      let polled = false;
+      const concurrent = await worker(t, app, collector, (entry) => {
+        if (entry.event === "audit.otlp_health" && entry.backlog === 1) {
+          polled = true;
+        }
+      });
+      await waitUntil("worker to check the pending approval", () => polled);
+      await concurrent.stop();
+      assert.equal(receipts.length, before);
+      assert.deepEqual(await pending(pool), [event.id]);
+      await admin.query(finish);
+      return event.id;
+    } finally {
+      admin.release(true);
+      writer.release(true);
+    }
+  }
+
+  const retained = await writeDuringRevocation("ROLLBACK");
+  const live = await worker(t, app, collector);
+  await waitUntil("delivery after rollback", async () => !(await pending(pool)).length);
+  await live.stop();
+  assert.deepEqual(receivedIds(receipts), [retained]);
+
+  // The same principal and destination under a new approval cannot collect old work.
+  await writeDuringRevocation("COMMIT");
+  await app.approve(migrator, collector.destinationId);
+  const current = app.event();
+  await writeBulk(pool, [current]);
+  const restarted = await worker(t, app, collector);
+  await waitUntil(
+    "revoked work discarded and new work delivered",
+    async () => !(await pending(pool)).length,
+  );
+  await restarted.stop();
+  assert.deepEqual(receivedIds(receipts), [retained, current.id]);
+});
+
+// Let a real worker claim the event, then hold its first Native IAM read.
+async function whileAuthorizing(
+  pool: pg.Pool,
+  migrator: pg.Pool,
+  event: AuditEvent,
+  work: (leaseId: string) => Promise<void>,
+) {
+  const admin = await migrator.connect();
+  try {
+    await admin.query("BEGIN");
+    await admin.query("LOCK TABLE occ.iam_access_bindings IN ACCESS EXCLUSIVE MODE");
+    await writeBulk(pool, [event]);
+    const leaseId = await waitFor("Native IAM blocked after claim", async () => {
+      const result = await admin.query<{ lease_id: string }>(
+        `SELECT lease_id FROM occ.audit_otlp_outbox WHERE event_id=$1 AND lease_id IS NOT NULL
+         AND EXISTS (SELECT FROM pg_locks WHERE relation='occ.iam_access_bindings'::regclass AND NOT granted)`,
+        [event.id],
+      );
+      return result.rows[0]?.lease_id;
+    });
+    await work(leaseId);
+  } finally {
+    await admin.query("ROLLBACK");
+    admin.release();
+  }
+}
+
+test("Slow IAM cannot discard an unsent audit event", options, async (t) => {
+  const app = await approvedExport(t);
+  const { pool, migrator, collector, receipts } = app;
+  const live = await worker(t, app, collector);
+  const event = app.event();
+  await whileAuthorizing(pool, migrator, event, async () => {
+    // Advance the lease near its deadline while the real authorization query waits.
+    await pool.query(
+      "UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp()+interval '2 seconds' WHERE event_id=$1",
+      [event.id],
+    );
+  });
+  await waitUntil("authorized event to settle", async () => !(await pending(pool)).length);
+  // If a peer took over while IAM was blocked, only the current lease can send.
+  const peer = await worker(t, app, collector);
+  const reclaimed = app.event();
+  await whileAuthorizing(pool, migrator, reclaimed, async (leaseId) => {
+    await pool.query(
+      "UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp() WHERE event_id=$1",
+      [reclaimed.id],
+    );
+    const attempts = await waitFor("a second worker to reclaim the lease", async () => {
+      const result = await pool.query(
+        "SELECT attempts FROM occ.audit_otlp_outbox WHERE event_id=$1 AND lease_id<>$2",
+        [reclaimed.id, leaseId],
+      );
+      return result.rows[0]?.attempts;
+    });
+    assert.equal(attempts, 0, "reclaims before delivery must not spend retries");
+  });
+  await waitUntil("reclaimed event to settle", async () => !(await pending(pool)).length);
+  await Promise.all([live.stop(), peer.stop()]);
+  assert.deepEqual(receivedIds(receipts), [event.id, reclaimed.id]);
+});
+
+test(
+  "Collector Retry-After covers new audit work across replicas and restart",
+  options,
+  async (t) => {
+    const app = await approvedExport(t);
+    const { pool, migrator, collector, receipts, respond } = app;
+    const peer = await fixture(t);
+    const first = app.event();
+    let held: ServerResponse | undefined;
+    respond((_receipt, response) => {
+      held = response;
+      return response;
+    });
+    await writeBulk(pool, [first]);
+    const original = await worker(t, app, collector);
+    const reply = await waitFor("first Collector request", () => held);
+    const replica = await worker(t, app, collector);
+    const waiting = app.event();
+    const released = async (event: AuditEvent, attempts: number) => {
+      const result = await pool.query(
+        "SELECT attempts FROM occ.audit_otlp_outbox WHERE event_id=$1 AND lease_id IS NULL",
+        [event.id],
+      );
+      return result.rows[0]?.attempts === attempts;
+    };
+    let resumeAt = 0;
+    await whileAuthorizing(pool, migrator, waiting, async () => {
+      resumeAt = Date.now() + 5_000;
+      reply.writeHead(429, { "retry-after": "5" }).end();
+      await waitUntil("retry stored", () => released(first, 1));
+    });
+    // The second worker claimed before the 429. Returning its lease must cost no attempt.
+    await waitUntil("unsent event returned to the queue", () => released(waiting, 0));
+    await Promise.all([original.stop(), replica.stop()]);
+    respond((_receipt, response) =>
+      response.writeHead(200, { "content-type": "application/json" }).end("{}"),
+    );
+    await peer.approve(migrator, collector.destinationId);
+    const later = peer.event();
+    await writeBulk(pool, [later]);
+    const workers = await Promise.all([worker(t, app, collector), worker(t, app, collector)]);
+    await waitUntil("all three events to settle", async () => !(await pending(pool)).length);
+    await Promise.all(workers.map((instance) => instance.stop()));
+    const [limited, ...resumed] = receipts;
+    assert.deepEqual(limited?.ids, [first.id]);
+    assert.deepEqual(receivedIds(resumed).sort(), [first.id, waiting.id, later.id].sort());
+    assert.ok(resumed.every(({ receivedAt }) => receivedAt >= resumeAt));
+  },
+);
+
+test("Exhausted audit retries report the gap and preserve the ledger", options, async (t) => {
+  const app = await approvedExport(t);
+  const { pool, state, installationId, collector, receipts, respond } = app;
+  const outbox = state.auditOtlpOutbox(installationId, collector.destinationId);
+  const before = await outbox.health();
+  const event = app.event();
+  respond((_receipt, response) => response.writeHead(503).end());
+  await writeBulk(pool, [event]);
+  const live = await worker(t, app, collector);
+
+  // Advance each backoff only after the real request and retry have settled.
+  for (let attempt = 1; attempt < 8; attempt++) {
+    await waitUntil(`retry after attempt ${attempt}`, async () => {
+      const retry = await pool.query(
+        `UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp()
+           WHERE event_id=$1 AND lease_id IS NULL AND attempts=$2`,
+        [event.id, attempt],
+      );
+      return retry.rowCount === 1;
+    });
+  }
+  await waitUntil("final rejection", async () => !(await pending(pool)).length);
+  await live.stop();
+  const after = await outbox.health();
+  assert.deepEqual(receivedIds(receipts), Array(8).fill(event.id));
+  assert.equal(after.failedRequests, before.failedRequests + 8);
+  assert.equal(after.rejectedEvents, before.rejectedEvents + 1);
+  assert.equal(after.unconfirmedEvents, before.unconfirmedEvents);
+  assert.equal(await ledgerRows(pool, event.id), 1);
+});
 
 test(
   "Audit expiry, IAM revocation, and accepted purge cancel pending export while overload preserves the ledger",
@@ -500,6 +731,16 @@ test(
       // cancels the expired row even before the storage lifecycle sweeps it.
       await retainOneDay();
       await app.revoke();
+      // Advance both the shared 503 deadline and each event's retry time before restart.
+      assert.equal(
+        (
+          await pool.query(
+            "UPDATE occ.audit_otlp_pauses SET retry_at=clock_timestamp() WHERE destination_id=$1 AND retry_at>clock_timestamp()+interval '100 seconds'",
+            [collector.destinationId],
+          )
+        ).rowCount,
+        1,
+      );
       await pool.query("UPDATE occ.audit_otlp_outbox SET available_at=clock_timestamp()");
       const restarted = await worker(t, app, collector);
       await waitUntil(
@@ -507,10 +748,7 @@ test(
         async () => !(await pending(pool)).length,
       );
       assert.equal(receipts.length, 1);
-      assert.equal(
-        (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [stale.id])).rowCount,
-        1,
-      );
+      assert.equal(await ledgerRows(pool, stale.id), 1);
       await restarted.stop();
 
       await app.grant();
@@ -597,19 +835,13 @@ test(
         async () => !(await pending(pool)).length,
       );
       assert.equal(receipts.length, beforePurge);
-      assert.equal(
-        (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [historical.id])).rowCount,
-        1,
-      );
+      assert.equal(await ledgerRows(pool, historical.id), 1);
       await purging.stop();
       const purged = await pool.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
       assert.ok(purged.rows[0].removed >= 1);
       assert.deepEqual(await pending(pool), []);
       await writeBulk(pool, [historical]);
-      assert.equal(
-        (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [historical.id])).rowCount,
-        0,
-      );
+      assert.equal(await ledgerRows(pool, historical.id), 0);
 
       await app.approve(migrator, collector.destinationId);
       const outbox = state.auditOtlpOutbox(installationId, collector.destinationId);
