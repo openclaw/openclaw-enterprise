@@ -18,6 +18,12 @@ OCC checks access to the pinned release in the Agent's Namespace. When the relea
 - Set `public: true` and list the allowed tool names to connect without credentials. When the owner selects **Load tools**, OCC calls `tools/list` on the published endpoint without credentials. The owner chooses which tools to enable. Listing tools grants no access.
 - Select a matching Credential Source and allowed tools for managed access. Failure to resolve a Source or deliver credentials must stop deployment. Never retry anonymously.
 
+## Discover tools
+
+Use one discovery operation for imported MCP servers across Harnesses. Keep the existing `managedConnection` request field. A caller supplies a slot and either `public: true` or a Source ID. OCC asks the Plugin Driver's `mcpToolDiscovery` method for the reviewed endpoint, passing an explicit null Source for anonymous discovery. The Driver checks the pinned server and its credential requirements in both cases. OCC rechecks access before each request and uses the same SDK session and network safeguards. Only the credentialed path resolves a token.
+
+Discovery grants no deployment rights. The picker offers public access when the Harness can run a server without a credential. Codex supports this for imports. The OpenClaw runtime still needs a binding.
+
 Reject ambiguous selections, empty tool lists and unsupported per-tool approval overrides. Recheck the pinned server declaration during deployment. A failed public request must never trigger use of an account. The Agent's existing network policy still governs access.
 
 ## Deliver a revision
