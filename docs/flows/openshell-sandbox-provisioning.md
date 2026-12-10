@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-06
-last_updated_session: authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd
+updated: 2026-12-09
+last_updated_session: authoring-run/b59c4237-a62f-46df-922d-c1829589c307
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -86,6 +86,9 @@ supplies setup material and Codex runtime files.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness` validates
 Harness inputs before `managed.ts:reconcileHarness` calls OpenShell.
+The default read-only filesystem paths include `/opt/devtools` and
+`/sys/fs/cgroup` (see
+[filesystem policy](../reference/drivers/openshell-sandbox/filesystem-policy.md)).
 The Sandbox runs on writable `/sandbox` storage. The image bootstrap uses
 `/sandbox/oce/workspace` and prepares private runtime directories. After
 supervisor readiness, `initializeWorkspace` validates the setup Secret's
@@ -216,6 +219,7 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
+- 2026-12-09 13:20: Include `/sys/fs/cgroup` in the default OpenShell read-only filesystem policy. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 20c3f0a162)
 - 2026-12-07 22:54: Trace development Gateway CA delivery to OpenShell supervisors with the accompanying setup fix. (authoring-run/ee959bb2-a3d1-4b9a-851a-338c8a4a642d - 6e4e92a45ef58bb2311154916d43089dc30d14ac)
 
 - 2026-12-03 11:02: Trace managed Workspace setup with the OpenShell 0.1.11 Gateway listener. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)

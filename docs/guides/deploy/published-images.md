@@ -264,7 +264,7 @@ of the selected alias does not change which images were selected for this instal
 
 OpenShell's default Enterprise sandbox policy lets the Agent read and execute
 packaged native tools under `/opt/devtools`. If you set an explicit filesystem
-policy, follow the [OpenShell Driver configuration](../../reference/drivers/openshell-sandbox.md#configuration).
+policy, follow the [OpenShell filesystem policy](../../reference/drivers/openshell-sandbox/filesystem-policy.md#set-an-explicit-policy).
 Verify each required tool through the deployed Agent with the exact image
 digest and policy. Exercise a real allowed download and a connection the
 policy must deny. Follow the

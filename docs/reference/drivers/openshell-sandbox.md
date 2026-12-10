@@ -77,9 +77,15 @@ drivers:
                 tls: skip
 ```
 
-Set `policy.filesystem.readWrite` to include `/sandbox`. Explicit filesystem
-policies replace defaults. Include `/opt/devtools` in `policy.filesystem.readOnly`
-for packaged native tools. Deploy a new revision to change launch policy.
+Without `policy.filesystem`, the Driver sends its
+[default filesystem policy](openshell-sandbox/filesystem-policy.md). It includes
+read-only `/opt/devtools` for packaged native tools and `/sys/fs/cgroup` for
+[container limit discovery](openshell-sandbox/filesystem-policy.md#container-limit-discovery).
+An [explicit policy](openshell-sandbox/filesystem-policy.md#set-an-explicit-policy)
+replaces the default lists while the Driver still appends `/sandbox`,
+`/opt/oce/managed`, and the image bootstrap. An
+[existing Sandbox](openshell-sandbox/filesystem-policy.md#existing-sandboxes)
+keeps its launch policy.
 
 Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses
 `spec.template.resources`. The ephemeral-storage defaults are a `256Mi` request

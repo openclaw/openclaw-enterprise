@@ -4,6 +4,7 @@ import test from "node:test";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
@@ -574,6 +575,559 @@ export function registerManagedStartupRenderingCases(): void {
           /attachment readback differs/,
         );
         assert.equal(phase, "SANDBOX_PHASE_STOPPED");
+      },
+    );
+    await t.test(
+      "default cgroup grant applies to new managed Sandboxes while grandfathering prior 9-path retained Sandboxes",
+      async () => {
+        assert.equal("filesystem" in configuration.policy, false);
+        const priorDefaultReadOnly = [
+          "/bin",
+          "/usr",
+          "/lib",
+          "/proc",
+          "/dev/urandom",
+          "/etc",
+          "/var/log",
+          "/app",
+          "/opt/devtools",
+          "/opt/oce/runtime/openshell-bootstrap.cjs",
+        ];
+        const expectedDefaultReadOnly = [
+          "/bin",
+          "/usr",
+          "/lib",
+          "/proc",
+          "/dev/urandom",
+          "/etc",
+          "/var/log",
+          "/app",
+          "/opt/devtools",
+          "/sys/fs/cgroup",
+          "/opt/oce/runtime/openshell-bootstrap.cjs",
+        ];
+        const currentFilesystem = currentRequest().spec.policy.filesystem;
+        assert.ok(
+          isRecord(currentFilesystem) &&
+            Array.isArray(currentFilesystem.read_only) &&
+            Array.isArray(currentFilesystem.read_write),
+        );
+        assert.deepEqual(currentFilesystem.read_only, expectedDefaultReadOnly);
+        assert.equal(currentFilesystem.read_write.includes("/sys/fs/cgroup"), false);
+
+        // Simulate a retained Sandbox created under the pre-upgrade 9-path default.
+        let version = 12;
+        const retainedPolicy = structuredClone(currentRequest().spec.policy);
+        const retainedFilesystem = retainedPolicy.filesystem;
+        assert.ok(isRecord(retainedFilesystem));
+        retainedFilesystem.read_only = [...priorDefaultReadOnly];
+        currentRequest().spec.policy = structuredClone(retainedPolicy);
+        phase = "SANDBOX_PHASE_STOPPED";
+        client.getSandbox = async () =>
+          storedSandbox(currentRequest(), {
+            id: "retained-sandbox-id",
+            phase,
+            resourceVersion: String(version),
+          });
+        let livePolicy = structuredClone(retainedPolicy);
+        client.getPolicyStatus = async () => ({
+          policy: structuredClone(livePolicy),
+          version: 1,
+          activeVersion: 1,
+          state: "POLICY_STATUS_LOADED",
+        });
+        client.updatePolicy = async (value) => {
+          assert.equal(phase, "SANDBOX_PHASE_STOPPED");
+          assert.equal(value.expectedResourceVersion, String(version));
+          assertManagedPolicy(value.policy);
+          livePolicy = structuredClone(value.policy);
+          version += 1;
+        };
+        client.detachSandboxProvider = async (_workspace, _name, provider) => {
+          currentRequest().spec.providers = currentRequest().spec.providers.filter(
+            (value) => value !== provider,
+          );
+          version += 1;
+          return {};
+        };
+        client.attachSandboxProvider = async (_workspace, _name, provider) => {
+          currentRequest().spec.providers = [...currentRequest().spec.providers, provider];
+          version += 1;
+        };
+        client.updateSandbox = async (value) => {
+          assert.equal(value.expectedResourceVersion, String(version));
+          assertManagedSandboxRequest(value);
+          request = {
+            ...value,
+            spec: {
+              ...value.spec,
+              providers: currentRequest().spec.providers,
+              policy: currentRequest().spec.policy,
+            },
+          };
+          version += 1;
+          return storedSandbox(currentRequest(), { phase, resourceVersion: String(version) });
+        };
+        client.startSandbox = async () => {
+          phase = "SANDBOX_PHASE_READY";
+          return storedSandbox(currentRequest(), { phase, resourceVersion: String(version) });
+        };
+        const priorDefaultSuccessor = "rev_00000000-0000-4000-8000-000000000008";
+        const nextRequirements = {
+          ...requirements,
+          labels: { ...requirements.labels, "openclaw.dev/revision": priorDefaultSuccessor },
+        };
+        const successorRevision = {
+          ...completeWorkspaceRevision(fixtureRevision, nextRequirements),
+          id: priorDefaultSuccessor,
+        };
+        await driver.provisionHarness({
+          ...context,
+          revision: successorRevision,
+          requirements: nextRequirements,
+        });
+        assert.equal(phase, "SANDBOX_PHASE_READY");
+        const updatedSandbox = await readSandbox();
+        assert.equal(updatedSandbox?.labels["openclaw.dev/revision"], priorDefaultSuccessor);
+        const liveFilesystem = livePolicy.filesystem;
+        assert.ok(isRecord(liveFilesystem));
+        assert.deepEqual(liveFilesystem.read_only, priorDefaultReadOnly);
+        // Verify POLICY_BASELINE annotation matches the grandfathered 9-path policy for live
+        // observation and dynamic network policy application.
+        const observation = await driver.observeNetworkPolicy(
+          { ...context, revision: successorRevision },
+          driver.admitNetworkPolicy([], 1),
+        );
+        assert.equal(observation.state, "applied");
+        assert.equal(observation.matches, true);
+        const dynamicGrantSnapshot = driver.admitNetworkPolicy(
+          [
+            {
+              id: "grant-1",
+              binary: "/usr/bin/curl",
+              host: "api.example.test",
+              ports: [{ from: 443, to: 443 }],
+            },
+          ],
+          2,
+        );
+        client.updatePolicy = async (value) => {
+          assertManagedPolicy(value.policy);
+          livePolicy = structuredClone(value.policy);
+          version += 1;
+        };
+        await driver.applyNetworkPolicy(
+          { ...context, revision: successorRevision },
+          {
+            snapshot: dynamicGrantSnapshot,
+            expectedProviderVersion: String(version),
+            operationId: "op-grandfathered-grant",
+          },
+        );
+        const appliedObservation = await driver.observeNetworkPolicy(
+          { ...context, revision: successorRevision },
+          dynamicGrantSnapshot,
+        );
+        assert.equal(appliedObservation.state, "applied");
+        assert.equal(appliedObservation.matches, true);
+
+        // Authorized base network_policies changes still reconcile while stopped on a
+        // grandfathered 9-path retained Sandbox without mutating its static policy.
+        phase = "SANDBOX_PHASE_STOPPED";
+        const networkUpdatedConfig: OpenShellSandboxDriverOptions = {
+          ...structuredClone(configuration),
+          policy: {
+            ...structuredClone(configuration.policy),
+            networkPolicies: [
+              ...(configuration.policy.networkPolicies ?? []),
+              {
+                name: "telemetry-egress",
+                endpoints: [{ host: "telemetry.example.test", ports: [443] }],
+                binaries: [{ path: "/app/bin/model-client" }],
+              },
+            ],
+          },
+        };
+        const networkUpdatedDriver = new ManagedOpenShellSandbox(networkUpdatedConfig, {
+          id: "openshell-sandbox",
+          backend: backendFor(client),
+        });
+        const networkUpdatedSuccessor = "rev_00000000-0000-4000-8000-000000000009";
+        const networkUpdatedRequirements = {
+          ...requirements,
+          labels: { ...requirements.labels, "openclaw.dev/revision": networkUpdatedSuccessor },
+        };
+        const networkUpdatedRevision = {
+          ...completeWorkspaceRevision(fixtureRevision, networkUpdatedRequirements),
+          id: networkUpdatedSuccessor,
+        };
+        await networkUpdatedDriver.provisionHarness({
+          ...context,
+          revision: networkUpdatedRevision,
+          requirements: networkUpdatedRequirements,
+        });
+        assert.equal(phase, "SANDBOX_PHASE_READY");
+        assert.equal(
+          (await readSandbox())?.labels["openclaw.dev/revision"],
+          networkUpdatedSuccessor,
+        );
+        assert.equal(
+          providerByName(runtimeProvider.name).config.oce_revision_id,
+          networkUpdatedSuccessor,
+        );
+        const reconciledFilesystem = livePolicy.filesystem;
+        assert.ok(isRecord(reconciledFilesystem));
+        assert.deepEqual(reconciledFilesystem.read_only, priorDefaultReadOnly);
+        assert.ok(isRecord(livePolicy.network_policies));
+        assert.ok(Object.hasOwn(livePolicy.network_policies, "telemetry-egress"));
+        const networkUpdatedObservation = await networkUpdatedDriver.observeNetworkPolicy(
+          { ...context, revision: networkUpdatedRevision },
+          networkUpdatedDriver.admitNetworkPolicy([], 1),
+        );
+        assert.equal(networkUpdatedObservation.state, "applied");
+        assert.equal(networkUpdatedObservation.matches, true);
+
+        // Track Provider, policy, workload, and start writes on refusal cases to confirm
+        // SANDBOX_WORKLOAD_IMMUTABLE rejects before mutating the retained runtime Provider.
+        type RefusalWrite =
+          | "provider-create"
+          | "provider-credentials"
+          | "provider-config"
+          | "policy"
+          | "workload"
+          | "start";
+        const refusalWrites: RefusalWrite[] = [];
+        const baseCreateProvider = client.createProvider.bind(client);
+        const baseUpdateProviderCredentials = client.updateProviderCredentials.bind(client);
+        const baseUpdateProviderConfig = client.updateProviderConfig.bind(client);
+        const baseUpdatePolicy = client.updatePolicy;
+        const baseUpdateSandbox = client.updateSandbox;
+        const baseStartSandbox = client.startSandbox;
+        client.createProvider = async (...args) => {
+          refusalWrites.push("provider-create");
+          return baseCreateProvider(...args);
+        };
+        client.updateProviderCredentials = async (...args) => {
+          refusalWrites.push("provider-credentials");
+          return baseUpdateProviderCredentials(...args);
+        };
+        client.updateProviderConfig = async (...args) => {
+          refusalWrites.push("provider-config");
+          return baseUpdateProviderConfig(...args);
+        };
+        client.updatePolicy = async (...args) => {
+          refusalWrites.push("policy");
+          return baseUpdatePolicy!(...args);
+        };
+        client.updateSandbox = async (...args) => {
+          refusalWrites.push("workload");
+          return baseUpdateSandbox!(...args);
+        };
+        client.startSandbox = async (...args) => {
+          refusalWrites.push("start");
+          return baseStartSandbox!(...args);
+        };
+
+        // Any other static policy difference (read_only, read_write, process, landlock) fails
+        // permanently with SANDBOX_WORKLOAD_IMMUTABLE before mutating the runtime Provider or
+        // issuing policy, workload, or start writes.
+        phase = "SANDBOX_PHASE_STOPPED";
+        const immutableSuccessor = "rev_00000000-0000-4000-8000-000000000010";
+        const immutableRequirements = {
+          ...requirements,
+          labels: { ...requirements.labels, "openclaw.dev/revision": immutableSuccessor },
+        };
+        const retainedProviderBefore = structuredClone(providerByName(runtimeProvider.name));
+        assert.notEqual(retainedProviderBefore.config.oce_revision_id, immutableSuccessor);
+        const staticDriftMutations: readonly ((policy: Record<string, unknown>) => void)[] = [
+          (policy) => {
+            const fs = policy.filesystem;
+            assert.ok(isRecord(fs) && Array.isArray(fs.read_only));
+            fs.read_only = fs.read_only.filter((value) => value !== "/opt/devtools");
+          },
+          (policy) => {
+            const fs = policy.filesystem;
+            assert.ok(isRecord(fs) && Array.isArray(fs.read_write));
+            fs.read_write = [...fs.read_write, "/var/tmp"];
+          },
+          (policy) => {
+            const proc = policy.process;
+            assert.ok(isRecord(proc));
+            proc.run_as_user = "9999";
+          },
+          (policy) => {
+            const landlock = policy.landlock;
+            assert.ok(isRecord(landlock));
+            landlock.compatibility = "best_effort";
+          },
+        ];
+        for (const mutate of staticDriftMutations) {
+          const driftedPolicy = structuredClone(retainedPolicy);
+          mutate(driftedPolicy);
+          currentRequest().spec.policy = structuredClone(driftedPolicy);
+          livePolicy = structuredClone(driftedPolicy);
+          await assert.rejects(
+            () =>
+              driver.provisionHarness({
+                ...context,
+                revision: {
+                  ...completeWorkspaceRevision(fixtureRevision, immutableRequirements),
+                  id: immutableSuccessor,
+                },
+                requirements: immutableRequirements,
+              }),
+            { code: "SANDBOX_WORKLOAD_IMMUTABLE" },
+          );
+          assert.deepEqual(refusalWrites, []);
+          assert.deepEqual(providerByName(runtimeProvider.name), retainedProviderBefore);
+        }
+
+        // Explicit policy.filesystem never grandfathers a 9-path retained Sandbox when /sys/fs/cgroup is requested.
+        currentRequest().spec.policy = structuredClone(retainedPolicy);
+        livePolicy = structuredClone(retainedPolicy);
+        const explicitConfig: OpenShellSandboxDriverOptions = {
+          ...structuredClone(configuration),
+          policy: {
+            ...structuredClone(configuration.policy),
+            filesystem: {
+              readOnly: [
+                "/bin",
+                "/usr",
+                "/lib",
+                "/proc",
+                "/dev/urandom",
+                "/etc",
+                "/var/log",
+                "/app",
+                "/opt/devtools",
+                "/sys/fs/cgroup",
+              ],
+              readWrite: ["/tmp", "/dev/null"],
+            },
+          },
+        };
+        const explicitExistingDriver = new ManagedOpenShellSandbox(explicitConfig, {
+          id: "openshell-sandbox",
+          backend: backendFor(client),
+        });
+        await assert.rejects(
+          () =>
+            explicitExistingDriver.provisionHarness({
+              ...context,
+              revision: {
+                ...completeWorkspaceRevision(fixtureRevision, immutableRequirements),
+                id: immutableSuccessor,
+              },
+              requirements: immutableRequirements,
+            }),
+          { code: "SANDBOX_WORKLOAD_IMMUTABLE" },
+        );
+        assert.deepEqual(refusalWrites, []);
+        assert.deepEqual(providerByName(runtimeProvider.name), retainedProviderBefore);
+
+        // Missing runtime Provider still refuses static-policy mismatch before createProvider.
+        client.providers.delete(runtimeProvider.name);
+        await assert.rejects(
+          () =>
+            explicitExistingDriver.provisionHarness({
+              ...context,
+              revision: {
+                ...completeWorkspaceRevision(fixtureRevision, immutableRequirements),
+                id: immutableSuccessor,
+              },
+              requirements: immutableRequirements,
+            }),
+          { code: "SANDBOX_WORKLOAD_IMMUTABLE" },
+        );
+        assert.deepEqual(refusalWrites, []);
+        assert.equal(client.providers.has(runtimeProvider.name), false);
+        client.providers.set(runtimeProvider.name, structuredClone(retainedProviderBefore));
+
+        // Same-revision setup renewal refuses static-policy mismatch before updateProviderConfig.
+        const setupConfigKey = Object.keys(retainedProviderBefore.config).find((key) =>
+          key.includes("setup"),
+        );
+        assert.ok(setupConfigKey);
+        const setupPayload = JSON.parse(retainedProviderBefore.config[setupConfigKey]!) as Record<
+          string,
+          unknown
+        >;
+        const expiredProvider = {
+          ...structuredClone(retainedProviderBefore),
+          config: {
+            ...retainedProviderBefore.config,
+            [setupConfigKey]: JSON.stringify({ ...setupPayload, expiresAtMs: Date.now() - 60_000 }),
+          },
+        };
+        client.providers.set(runtimeProvider.name, structuredClone(expiredProvider));
+        await assert.rejects(
+          () =>
+            explicitExistingDriver.provisionHarness({
+              ...context,
+              revision: networkUpdatedRevision,
+              requirements: networkUpdatedRequirements,
+            }),
+          { code: "SANDBOX_WORKLOAD_IMMUTABLE" },
+        );
+        assert.deepEqual(refusalWrites, []);
+        assert.deepEqual(providerByName(runtimeProvider.name), expiredProvider);
+        client.providers.set(runtimeProvider.name, structuredClone(retainedProviderBefore));
+
+        // Same-revision resume with unchanged setup skips Provider writes and still refuses
+        // permanently in reconcileHarness.
+        await assert.rejects(
+          () =>
+            explicitExistingDriver.provisionHarness({
+              ...context,
+              revision: networkUpdatedRevision,
+              requirements: networkUpdatedRequirements,
+            }),
+          { code: "SANDBOX_WORKLOAD_IMMUTABLE" },
+        );
+        assert.deepEqual(refusalWrites, []);
+        assert.deepEqual(providerByName(runtimeProvider.name), retainedProviderBefore);
+
+        // Stored 9-path policy with divergent live static policy fails permanently with
+        // SANDBOX_WORKLOAD_IMMUTABLE before any runtime Provider, policy, workload, or start write.
+        const divergentLive = structuredClone(retainedPolicy);
+        const divergentLiveFs = divergentLive.filesystem;
+        assert.ok(isRecord(divergentLiveFs) && Array.isArray(divergentLiveFs.read_only));
+        divergentLiveFs.read_only = [...divergentLiveFs.read_only, "/var/extra"];
+        currentRequest().spec.policy = structuredClone(retainedPolicy);
+        livePolicy = structuredClone(divergentLive);
+        const liveDriftSuccessor = "rev_00000000-0000-4000-8000-000000000011";
+        const liveDriftRequirements = {
+          ...requirements,
+          labels: { ...requirements.labels, "openclaw.dev/revision": liveDriftSuccessor },
+        };
+        await assert.rejects(
+          () =>
+            driver.provisionHarness({
+              ...context,
+              revision: {
+                ...completeWorkspaceRevision(fixtureRevision, liveDriftRequirements),
+                id: liveDriftSuccessor,
+              },
+              requirements: liveDriftRequirements,
+            }),
+          {
+            code: "SANDBOX_WORKLOAD_IMMUTABLE",
+            message: /Managed replacement cannot change static policy or middleware bindings/,
+          },
+        );
+        assert.deepEqual(refusalWrites, []);
+        assert.deepEqual(providerByName(runtimeProvider.name), retainedProviderBefore);
+
+        // Same-revision resume with live-only static policy drift also refuses before any write.
+        await assert.rejects(
+          () =>
+            driver.provisionHarness({
+              ...context,
+              revision: networkUpdatedRevision,
+              requirements: networkUpdatedRequirements,
+            }),
+          {
+            code: "SANDBOX_WORKLOAD_IMMUTABLE",
+            message: /Managed replacement cannot change static policy or middleware bindings/,
+          },
+        );
+        assert.deepEqual(refusalWrites, []);
+        assert.deepEqual(providerByName(runtimeProvider.name), retainedProviderBefore);
+
+        // Changed non-static fixed policy (network_middlewares) refuses before any Provider write.
+        const middlewareDiverged = {
+          ...structuredClone(retainedPolicy),
+          network_middlewares: { extra: { enabled: true } },
+        };
+        currentRequest().spec.policy = structuredClone(middlewareDiverged);
+        livePolicy = structuredClone(middlewareDiverged);
+        await assert.rejects(
+          () =>
+            driver.provisionHarness({
+              ...context,
+              revision: {
+                ...completeWorkspaceRevision(fixtureRevision, liveDriftRequirements),
+                id: liveDriftSuccessor,
+              },
+              requirements: liveDriftRequirements,
+            }),
+          /Managed replacement cannot change static policy or middleware bindings/,
+        );
+        assert.deepEqual(refusalWrites, []);
+        assert.deepEqual(providerByName(runtimeProvider.name), retainedProviderBefore);
+
+        // Missing live policy observation (getPolicyStatus absent) also refuses before any Provider write.
+        currentRequest().spec.policy = structuredClone(retainedPolicy);
+        livePolicy = structuredClone(retainedPolicy);
+        const savedGetPolicyStatus = client.getPolicyStatus;
+        delete client.getPolicyStatus;
+        try {
+          await assert.rejects(
+            () =>
+              driver.provisionHarness({
+                ...context,
+                revision: {
+                  ...completeWorkspaceRevision(fixtureRevision, liveDriftRequirements),
+                  id: liveDriftSuccessor,
+                },
+                requirements: liveDriftRequirements,
+              }),
+            /Managed replacement requires current Sandbox policy observation/,
+          );
+          assert.deepEqual(refusalWrites, []);
+          assert.deepEqual(providerByName(runtimeProvider.name), retainedProviderBefore);
+        } finally {
+          if (savedGetPolicyStatus !== undefined) {
+            client.getPolicyStatus = savedGetPolicyStatus;
+          }
+        }
+
+        // Restoring the creation policy in explicit policy.filesystem resumes cleanly.
+        currentRequest().spec.policy = structuredClone(retainedPolicy);
+        livePolicy = structuredClone(retainedPolicy);
+        const restoredSuccessor = "rev_00000000-0000-4000-8000-000000000012";
+        const restoredRequirements = {
+          ...requirements,
+          labels: { ...requirements.labels, "openclaw.dev/revision": restoredSuccessor },
+        };
+        const restoredExplicitConfig: OpenShellSandboxDriverOptions = {
+          ...structuredClone(configuration),
+          policy: {
+            ...structuredClone(configuration.policy),
+            filesystem: {
+              readOnly: [
+                "/bin",
+                "/usr",
+                "/lib",
+                "/proc",
+                "/dev/urandom",
+                "/etc",
+                "/var/log",
+                "/app",
+                "/opt/devtools",
+              ],
+              readWrite: ["/tmp", "/dev/null"],
+            },
+          },
+        };
+        const restoredExplicitDriver = new ManagedOpenShellSandbox(restoredExplicitConfig, {
+          id: "openshell-sandbox",
+          backend: backendFor(client),
+        });
+        await restoredExplicitDriver.provisionHarness({
+          ...context,
+          revision: {
+            ...completeWorkspaceRevision(fixtureRevision, restoredRequirements),
+            id: restoredSuccessor,
+          },
+          requirements: restoredRequirements,
+        });
+        assert.equal(phase, "SANDBOX_PHASE_READY");
+        assert.equal((await readSandbox())?.labels["openclaw.dev/revision"], restoredSuccessor);
+        assert.equal(
+          providerByName(runtimeProvider.name).config.oce_revision_id,
+          restoredSuccessor,
+        );
       },
     );
   });

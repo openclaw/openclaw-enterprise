@@ -112,6 +112,22 @@ Changing resource requests or limits on a retained Sandbox stops the predecessor
 and fails the deployment with `SANDBOX_WORKLOAD_IMMUTABLE`. Restore the original
 Installation sizing and deploy again to resume with the retained files.
 
+A changed static policy fails the deployment the same way, before mutating the
+Agent-owned runtime Provider, policy, or workload. OpenShell applies the
+[filesystem policy](openshell-sandbox/filesystem-policy.md), Landlock
+compatibility and `policy.process` when a Sandbox starts, and a retained Sandbox
+keeps the values from its creation. When `policy.filesystem` is omitted, a
+retained Sandbox created under the prior default policy (without
+`/sys/fs/cgroup`) keeps redeploying under its creation policy. Authorized base
+`network_policies` changes still reconcile while stopped. To transition Agents
+to a new static policy without losing retained files, copy retained files
+**before** changing `policy.filesystem` while each original Agent runs, then
+create and verify replacement Agents under the desired policy and delete the
+originals. If an incompatible policy change already stopped an Agent with
+`SANDBOX_WORKLOAD_IMMUTABLE`, restore the creation policy and deploy again first
+to resume it with its retained files (then copy, replace, and delete if moving
+to a new policy).
+
 The Sandbox and runtime Provider names derive from the Agent ID. Stop and
 revision retirement retain the Sandbox and its storage. Replacement updates
 runtime material, policy and workload while stopped. Each update checks the

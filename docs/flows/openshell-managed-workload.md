@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-12-07"
-last_updated_session: authoring-run/3837c984-c115-4ac0-89a1-457d5094462c
+updated: "2026-12-09"
+last_updated_session: authoring-run/b59c4237-a62f-46df-922d-c1829589c307
 ---
 
 # Managed OpenShell workload flow
@@ -86,14 +86,27 @@ in place of `prepareNativeWorkspace`.
 
 ### 2. Reconcile a stopped workload
 
-`ManagedOpenShellSandbox.ensureRuntimeProvider` updates credentials before
-writing config with a resource-version check. It verifies config, profile and
-ownership on readback. A retry can adopt a committed config after a lost
-response. A retry for the same revision may renew its setup envelope.
+`ManagedOpenShellSandbox.ensureRuntimeProvider` verifies Sandbox ownership,
+the managed template layout (`requireManagedTemplate`), stopped state (except
+same-revision setup renewal), and stored plus live static policy compatibility
+(`filesystem`, `landlock`, `process`) before creating or mutating the
+Agent-owned runtime Provider. When `policy.filesystem` is omitted, that check
+preserves the prior default read-only list (without `/sys/fs/cgroup`) on
+pre-existing retained Sandboxes. It then updates credentials before writing
+config with a resource-version check, verifying config, profile and ownership
+on readback. A retry can adopt a committed config after a lost response. A
+retry for the same revision may renew its setup envelope.
 
 `reconcileHarness` verifies Namespace and Agent ownership and requires a
-confirmed stop for replacement. A difference in `immutableWorkload`, including
-sizing, raises `SANDBOX_WORKLOAD_IMMUTABLE` before update or start.
+confirmed stop for replacement. When `policy.filesystem` is omitted, it
+preserves the creation static policy and baseline digest of a retained Sandbox
+created under the prior default read-only list (omitting only `/sys/fs/cgroup`).
+New Sandboxes receive `/sys/fs/cgroup`, and authorized base `network_policies`
+changes still reconcile while stopped. A difference in `immutableWorkload`
+(including sizing) or in any other stored or live static policy (`filesystem`,
+`landlock`, `process`) raises `SANDBOX_WORKLOAD_IMMUTABLE` before policy,
+update or start requests (and, for static policy mismatches, before runtime
+Provider writes).
 Before replacing runtime Provider material or reconciling the owned Sandbox,
 `requireManagedTemplate` refuses the old caller-config layout. The worker treats
 `SandboxRevisionUnsupportedError` as permanent. See
@@ -247,6 +260,7 @@ do not establish cluster isolation or durable replacement after failures.
 
 ## Changelog
 
+- 2026-12-09 13:20: Grandfather prior 9-path default retained Sandboxes when `policy.filesystem` is omitted and fail other static policy mismatches with `SANDBOX_WORKLOAD_IMMUTABLE`. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 20c3f0a162)
 - 2026-12-07 09:38: Trace permanent gateway identity refusals during Namespace cleanup. (authoring-run/3837c984-c115-4ac0-89a1-457d5094462c - b67034a69232e73972f0b3f6ce2b8edad1a0767e)
 
 - 2026-12-04 01:21: Explain how managed activation verifies model routes after attachment. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)

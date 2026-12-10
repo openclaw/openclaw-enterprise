@@ -22,6 +22,7 @@ import {
   namespaceRefusal,
   canonicalSandboxSpec,
   sandboxCommand,
+  sandboxStaticPolicy,
   runtimeProviderSetupUpdate,
   verifyRuntimeProvider,
   type WorkspaceNodeBinding,
@@ -52,6 +53,7 @@ const BOOTSTRAP = "/opt/oce/runtime/openshell-bootstrap.cjs";
 const REVISION = "openclaw.dev/revision-id";
 const GIT_SCOPE = "openclaw.dev/git-scope";
 const POLICY_BASELINE = "openclaw.dev/managed-policy-baseline-v1";
+const GRANDFATHERED_DEFAULT_READ_ONLY_PATH = "/sys/fs/cgroup";
 const stopped = (sandbox: OpenShellSandboxResponse) =>
   sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7;
 
@@ -194,7 +196,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       requests: { ...asRecord(configuredResources.requests), "ephemeral-storage": "256Mi" },
       limits: { ...asRecord(configuredResources.limits), "ephemeral-storage": "1Gi" },
     };
-    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+    const filesystem = this.managedFilesystemPolicy();
     return this.harnessSpecForLayout(
       context,
       runtimeProvider,
@@ -210,21 +212,86 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         environment,
         command,
         resources,
-        filesystem: {
-          ...filesystem,
-          read_only: [
-            ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
-            BOOTSTRAP,
-          ],
-          read_write: [
-            ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
-            "/sandbox",
-            RUNTIME_PARENT,
-          ],
-        },
+        filesystem,
       },
       mcpPolicies,
     );
+  }
+
+  private managedFilesystemPolicy() {
+    const filesystem = this.harnessFilesystemPolicy(`${DATA}/workspace`, []);
+    return {
+      ...filesystem,
+      read_only: [
+        ...filesystem.read_only.filter((path) => !path.startsWith("/sandbox/")),
+        BOOTSTRAP,
+      ],
+      read_write: [
+        ...filesystem.read_write.filter((path) => !path.startsWith("/sandbox/")),
+        "/sandbox",
+        RUNTIME_PARENT,
+      ],
+    };
+  }
+
+  private managedFixedPolicy() {
+    return {
+      version: 1,
+      ...sandboxStaticPolicy(this.managedFilesystemPolicy(), this.options.policy.process),
+    };
+  }
+
+  private async assertRetainedStaticPolicyCompatible(
+    client: OpenShellGatewayClient,
+    workspace: string,
+    sandbox: OpenShellSandboxResponse,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (client.getPolicyStatus === undefined) {
+      throw new Error("Managed replacement requires current Sandbox policy observation.");
+    }
+    const desired = this.managedFixedPolicy();
+    const effective =
+      this.options.policy.filesystem === undefined
+        ? preserveGrandfatheredDefaultStaticPolicy(desired, sandbox)
+        : desired;
+    const current = await client.getPolicyStatus({ workspace, sandbox: sandbox.name }, signal);
+    if (
+      !sameOpenShellPolicy(staticPolicy(sandbox.spec?.policy), staticPolicy(effective)) ||
+      !sameOpenShellPolicy(staticPolicy(current.policy), staticPolicy(effective))
+    ) {
+      throw new SandboxRevisionUnsupportedError(
+        "SANDBOX_WORKLOAD_IMMUTABLE",
+        "Managed replacement cannot change static policy or middleware bindings.",
+      );
+    }
+    if (
+      !sameOpenShellPolicy(fixedPolicy(sandbox.spec?.policy), fixedPolicy(effective)) ||
+      !sameOpenShellPolicy(fixedPolicy(current.policy), fixedPolicy(effective))
+    ) {
+      throw new Error("Managed replacement cannot change static policy or middleware bindings.");
+    }
+  }
+
+  private async verifyRetainedSandboxBeforeProviderWrite(
+    client: OpenShellGatewayClient,
+    workspace: string,
+    context: SandboxHarnessContext,
+    requireStopped: boolean,
+  ): Promise<void> {
+    const sandbox = await client.getSandbox(
+      { workspace, name: this.agentSandboxName(context.revision.agentId) },
+      context.signal,
+    );
+    if (sandbox === undefined) {
+      return;
+    }
+    this.verifyOwner(sandbox, context.namespace.id, context.revision.agentId);
+    requireManagedTemplate(sandbox);
+    if (requireStopped && !stopped(sandbox)) {
+      throw new Error("Stop the managed Sandbox before replacing runtime material.");
+    }
+    await this.assertRetainedStaticPolicyCompatible(client, workspace, sandbox, context.signal);
   }
 
   protected override async ensureRuntimeProvider(
@@ -244,6 +311,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     const desired = { ...config, oce_revision_id: context.revision.id };
     let provider = await client.getProvider(workspace, name, context.signal);
     if (provider === undefined) {
+      await this.verifyRetainedSandboxBeforeProviderWrite(client, workspace, context, true);
       try {
         const created = await client.createProvider(
           {
@@ -272,6 +340,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     if (provider.config.oce_revision_id === context.revision.id) {
       const renewal = runtimeProviderSetupUpdate(provider, name, profileId, labels, desired);
       if (renewal !== undefined) {
+        await this.verifyRetainedSandboxBeforeProviderWrite(client, workspace, context, false);
         const updated = await client.updateProviderConfig(
           workspace,
           name,
@@ -284,17 +353,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       return { name, created: false };
     }
     verifyRuntimeProvider(provider, name, profileId, labels);
-    const sandbox = await client.getSandbox(
-      { workspace, name: this.agentSandboxName(context.revision.agentId) },
-      context.signal,
-    );
-    if (sandbox !== undefined) {
-      this.verifyOwner(sandbox, context.namespace.id, context.revision.agentId);
-      requireManagedTemplate(sandbox);
-      if (!stopped(sandbox)) {
-        throw new Error("Stop the managed Sandbox before replacing runtime material.");
-      }
-    }
+    await this.verifyRetainedSandboxBeforeProviderWrite(client, workspace, context, true);
     // UpdateProvider treats an empty value as deletion, so it cannot create or
     // replace a desired empty field. Existing empty fields can remain untouched.
     if (
@@ -359,13 +418,13 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     sandbox: SandboxResourceRef,
     desired: Omit<OpenShellSandboxCreateRequest, "requestId">,
   ): Promise<SandboxResourceRef> {
-    const create = withManagedPolicyBaseline(desired);
     const client = this.gatewayClientForNamespace(context.namespace.name);
     const selector = { workspace: workspaceName(context.namespace), name: sandbox.resourceName };
     let existing = await client.getSandbox(selector, context.signal);
     if (existing === undefined) {
+      const initial = withManagedPolicyBaseline(desired);
       try {
-        await client.createSandbox({ ...create, requestId: randomUUID() }, context.signal);
+        await client.createSandbox({ ...initial, requestId: randomUUID() }, context.signal);
       } catch (error) {
         if (!(error instanceof OpenShellSandboxAlreadyExistsError)) {
           throw error;
@@ -378,6 +437,11 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     }
     this.verifyOwner(existing, context.namespace.id, context.revision.agentId);
     requireManagedTemplate(existing);
+    const create = withManagedPolicyBaseline(
+      this.options.policy.filesystem === undefined
+        ? preserveGrandfatheredDefaultFilesystemPolicy(desired, existing)
+        : desired,
+    );
     const matches = (value: OpenShellSandboxResponse) =>
       isDeepStrictEqual(comparableWorkload(value.spec), comparableWorkload(create.spec)) &&
       value.workspace === create.workspace &&
@@ -387,10 +451,13 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       if (!stopped(existing)) {
         throw new Error("Stop the previous managed workload before updating its Sandbox.");
       }
-      if (!isDeepStrictEqual(immutableWorkload(existing.spec), immutableWorkload(create.spec))) {
+      if (
+        !isDeepStrictEqual(immutableWorkload(existing.spec), immutableWorkload(create.spec)) ||
+        !sameOpenShellPolicy(staticPolicy(existing.spec?.policy), staticPolicy(create.spec.policy))
+      ) {
         throw new SandboxRevisionUnsupportedError(
           "SANDBOX_WORKLOAD_IMMUTABLE",
-          "OpenShell workload update cannot change resources or other immutable Sandbox settings.",
+          "OpenShell workload update cannot change resources, static policy or other immutable Sandbox settings.",
         );
       }
       if (client.updateSandbox === undefined || existing.resourceVersion === undefined) {
@@ -606,6 +673,15 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Managed replacement requires current Sandbox policy observation.");
     }
     const current = await client.getPolicyStatus(request, context.signal);
+    if (
+      !sameOpenShellPolicy(staticPolicy(existing.spec?.policy), staticPolicy(desired.policy)) ||
+      !sameOpenShellPolicy(staticPolicy(current.policy), staticPolicy(desired.policy))
+    ) {
+      throw new SandboxRevisionUnsupportedError(
+        "SANDBOX_WORKLOAD_IMMUTABLE",
+        "Managed replacement cannot change static policy or middleware bindings.",
+      );
+    }
     if (
       !sameOpenShellPolicy(fixedPolicy(existing.spec?.policy), fixedPolicy(desired.policy)) ||
       !sameOpenShellPolicy(fixedPolicy(current.policy), fixedPolicy(desired.policy))
@@ -907,9 +983,71 @@ function withManagedPolicyBaseline(
   };
 }
 
+/**
+ * Preserve the exact prior 9-path default static filesystem policy on pre-existing retained
+ * Sandboxes when `policy.filesystem` is omitted, keeping `spec.policy`, live policy,
+ * `POLICY_BASELINE`, and Credential Proxy synchronized across replacements.
+ *
+ * TODO(RFC-20261207-openshell-cgroup-read-only-default): Bounded compatibility exception
+ * proposed in companion RFC PR #8419; remove once OCE drops support for pre-10-path managed
+ * Sandboxes or Credential Proxy supports additive static filesystem transitions.
+ */
+function preserveGrandfatheredDefaultStaticPolicy<T extends Readonly<Record<string, unknown>>>(
+  desiredPolicy: T,
+  existing: OpenShellSandboxResponse,
+): T {
+  const desiredFilesystem = asRecord(desiredPolicy.filesystem);
+  const desiredReadOnly = desiredFilesystem?.read_only;
+  if (
+    desiredFilesystem === undefined ||
+    !Array.isArray(desiredReadOnly) ||
+    !desiredReadOnly.includes(GRANDFATHERED_DEFAULT_READ_ONLY_PATH)
+  ) {
+    return desiredPolicy;
+  }
+  const priorDefaultPolicy = {
+    ...desiredPolicy,
+    filesystem: {
+      ...desiredFilesystem,
+      read_only: desiredReadOnly.filter((path) => path !== GRANDFATHERED_DEFAULT_READ_ONLY_PATH),
+    },
+  };
+  if (!sameOpenShellPolicy(staticPolicy(existing.spec?.policy), staticPolicy(priorDefaultPolicy))) {
+    return desiredPolicy;
+  }
+  return priorDefaultPolicy;
+}
+
+function preserveGrandfatheredDefaultFilesystemPolicy(
+  desired: Omit<OpenShellSandboxCreateRequest, "requestId">,
+  existing: OpenShellSandboxResponse,
+): Omit<OpenShellSandboxCreateRequest, "requestId"> {
+  const desiredPolicy = asRecord(desired.spec.policy);
+  if (desiredPolicy === undefined) {
+    return desired;
+  }
+  const preserved = preserveGrandfatheredDefaultStaticPolicy(desiredPolicy, existing);
+  if (preserved === desiredPolicy) {
+    return desired;
+  }
+  return {
+    ...desired,
+    spec: {
+      ...desired.spec,
+      policy: preserved,
+    },
+  };
+}
+
 function fixedPolicy(policy: unknown) {
   const { network_policies: _network, ...fixed } = asRecord(policy) ?? {};
   return fixed;
+}
+
+/** The sections OpenShell applies when the Sandbox starts and keeps from its creation policy. */
+function staticPolicy(policy: unknown) {
+  const { filesystem, landlock, process } = asRecord(policy) ?? {};
+  return { filesystem, landlock, process };
 }
 
 function userMetadata(values: Readonly<Record<string, string>>) {

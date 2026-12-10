@@ -1,4 +1,5 @@
 import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-startup-cases.ts";
+import { registerSandboxFilesystemCases } from "./sandbox-driver-filesystem-cases.ts";
 import {
   stagedManagedMcpPolicy,
   verifyStagedHarnessActivation,
@@ -37,6 +38,7 @@ import { registerSandboxDriverScratchStorageCase } from "./sandbox-driver-scratc
 import { harnessService, runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 
 registerSandboxDriverStartupWiringCases();
+registerSandboxFilesystemCases();
 
 test(
   "Managed Codex applies and withdraws its OpenAI route without Git or a separate Agent network grant",
