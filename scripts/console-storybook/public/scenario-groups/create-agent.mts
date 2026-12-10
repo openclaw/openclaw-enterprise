@@ -1970,7 +1970,7 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
-      "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
+      "Website (acme/site) starts with Read/write Git. Add acme/docs to see why the two repositories cannot share a token at that level. Only acme/docs allows opening pull requests. Choose Read-only Git for both to clear the warning.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
