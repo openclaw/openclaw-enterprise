@@ -170,7 +170,7 @@ export function registerManagedPluginPolicyCases(): void {
 
   test("OpenShell limits Slack to exact MCP tools and refuses live launch changes after detach", async () => {
     const managedSlackInstall = managedMcpInstalls.find(
-      ({ id }) => id === "occ-plugin:slack@1.0.0",
+      ({ id }) => id === "occ-plugin:slack@1.0.1",
     );
     assert.ok(managedSlackInstall);
     const client = workspaceGatewayClient();

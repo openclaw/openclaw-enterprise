@@ -840,9 +840,8 @@ function managedRuntimePackages(
       continue;
     }
     const binding =
-      install.kind === "mcp" ? managedMcpCredentialBinding(selections, install) : undefined;
+      "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
     packages.push({
-      kind: install.kind,
       packageName: install.packageName,
       slotId: Object.keys(install.credentials)[0],
       ...(gateway && { id: install.id }),

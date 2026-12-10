@@ -108,6 +108,9 @@ The optional `credentials` object has three required operations. OCC passes only
 
 - `choices` filters readable, ready Sources for `credentialSlots`. A saved
   `boundSourceId` can identify a verified binding outside those choices.
+  For a manual OAuth slot, match the Template to an allowed issuer and the
+  specified `recipient.tokenUrl`. If the slot supplies `recipient.endpoints`
+  instead, match the issuer, authorization URL and token URL to the same entry.
 - `selectedBindings` reads the plugin ID and selection. It reports Source IDs
   by requirement and connection before OCC checks access.
 - `validate` checks bindings against metadata after OCC authorizes the Sources.

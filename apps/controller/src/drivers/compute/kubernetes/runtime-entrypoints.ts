@@ -323,10 +323,9 @@ const managedPluginCredentialEnvironments = JSON.parse(
       "utf8",
     ),
   );
-  return Object.values(release.credentials).map((slot) => ({
-    env: (slot as { delivery: { env: string } }).delivery.env,
-    kind: release.capabilities.harness.includes("mcp") ? "mcp" : "cli",
-  }));
+  return Object.values(release.credentials).map(
+    (slot) => (slot as { delivery: { env: string } }).delivery.env,
+  );
 });
 
 export const MANAGED_PLUGIN_ENVIRONMENT = "OPENCLAW_MANAGED_PLUGIN_JSON";
@@ -372,44 +371,40 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
         !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
         endpoint.search || endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
     validateManagedMcpTools(server, toolNames, approvalToolNames);
-    return { id, kind: "mcp", imported: true,
+    return { id, imported: true,
       mcp: { server, localServer: "oce_mcp_" + server, url, delivery: { env: environment }, toolNames, approvalToolNames } };
   }
-  if ((kind !== "cli" && kind !== "mcp") || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
+  if (kind !== undefined || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
     throw new Error("The managed plugin package type or name is invalid.");
   }
   const root = "/usr/local/lib/oce/plugin-catalog/" + packageName;
   const release = releaseSha256 === undefined ? undefined
     : JSON.parse(verifiedPluginFile(root + "/ai.openclaw.oce/release.json", releaseSha256));
-  if (release && !release.capabilities?.harness?.includes(kind)) {
-    throw new Error("The managed plugin type differs from its reviewed release.");
-  }
   const credential = release?.credentials?.[slotId];
   const skills = root + "/skills";
   let skill;
-  if (release?.capabilities.gateway.includes("skill")) {
+  if (release?.skill !== undefined) {
     const directory = skills + "/" + release.skill;
     skill = { directory, instructions: directory + "/SKILL.md" };
   }
-  if (kind === "cli") {
-    if (release && (
-      typeof release.runtimeDirectory !== "string" || !/^\/usr\/local\/lib\/oce\/plugins\/[a-z][a-z0-9-]*$/.test(release.runtimeDirectory) ||
-      typeof release.executable !== "string" || !/^[a-z][a-z0-9-]*$/.test(release.executable)
-    )) throw new Error("The managed CLI installation paths are invalid.");
-    return { id, kind, root, release, skills, skill, credential };
-  }
-  if (release ? !credential?.mcp?.server : !Array.isArray(toolNames) || toolNames.length > 0) {
+  if (release?.executable !== undefined && (
+    typeof release.runtimeDirectory !== "string" || !/^\/usr\/local\/lib\/oce\/plugins\/[a-z][a-z0-9-]*$/.test(release.runtimeDirectory) ||
+    typeof release.executable !== "string" || !/^[a-z][a-z0-9-]*$/.test(release.executable)
+  )) throw new Error("The managed CLI installation paths are invalid.");
+  const mcpServer = credential?.mcp?.server;
+  if (release?.mcpServersSha256 !== undefined && !mcpServer) {
     throw new Error("The managed MCP package has no credential for these tools.");
   }
-  validateManagedMcpTools(credential?.mcp?.server, toolNames, approvalToolNames);
-  const mcp = credential && {
+  validateManagedMcpTools(mcpServer, toolNames, approvalToolNames);
+  if (!mcpServer && toolNames.length) throw new Error("The selected package has no MCP server.");
+  const mcp = mcpServer && {
     delivery: credential.delivery,
-    server: credential.mcp.server,
-    localServer: "oce_mcp_" + credential.mcp.server,
+    server: mcpServer,
+    localServer: "oce_mcp_" + mcpServer,
     toolNames,
     approvalToolNames,
   };
-  return { id, kind, root, release, skills, skill, credential, mcp };
+  return { id, root, release, skills, skill, credential, mcp };
 }
 `;
 
@@ -6296,24 +6291,25 @@ const execution = JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}")
 delete process.env.OPENCLAW_NODE_WORKER_EXECUTION;
 if (execution.toolData) delete execution.toolData.cliCredentialPlaceholders;
 const cliPlaceholders = {};
-const credentialEnvironments = [
+const credentialEnvironments = new Set([
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
-  ...installs.flatMap(({ kind, release, imported, mcp }) => imported
-    ? [{ env: mcp.delivery.env, kind }]
-    : Object.values(release?.credentials ?? {}).map((slot) => ({ env: slot.delivery.env, kind }))),
-];
+  ...installs.flatMap(({ release, imported, mcp }) => imported
+    ? [mcp.delivery.env]
+    : Object.values(release?.credentials ?? {}).map((slot) => slot.delivery.env)),
+]);
 const pluginBins = [];
 const mcpServers = {};
 for (const install of installs) {
-  const { kind, release } = install;
-  if (kind === "cli" && release) {
+  const { release, skill } = install;
+  if (skill) verifiedPluginFile(skill.instructions, release.skillSha256);
+  if (release?.executable !== undefined) {
     const pluginBin = join(release.runtimeDirectory, "bin");
     const architecture = { x64: "linux-amd64", arm64: "linux-arm64" }[process.arch];
     verifiedPluginFile(join(pluginBin, release.executable), release.artifacts[architecture]?.binarySha256);
     const env = install.credential?.delivery.env;
     if (env && Object.hasOwn(managedPluginCredentialAliases, env)) {
       const marker = process.env[env];
-      if (!isManagedPluginPlaceholder(env, marker, "cli")) {
+      if (!isManagedPluginPlaceholder(env, marker, { requireAlias: true })) {
         throw new Error("The selected account requires its issued credential placeholder.");
       }
       const commands = join(install.root, "commands");
@@ -6335,9 +6331,9 @@ for (const install of installs) {
     throw new Error("The managed MCP server declaration is invalid.");
   }
   const placeholder = process.env[delivery.env];
-  const matchingPlaceholder = isManagedPluginPlaceholder(delivery.env, placeholder, "mcp");
+  const matchingPlaceholder = isManagedPluginPlaceholder(delivery.env, placeholder, { requireAlias: false });
   const enabled = toolNames.length > 0 && matchingPlaceholder;
-  if (!matchingPlaceholder) delete process.env[delivery.env];
+  if (matchingPlaceholder) credentialEnvironments.delete(delivery.env);
   if (Object.hasOwn(mcpServers, localServer)) throw new Error("Managed MCP server identities must be distinct.");
   mcpServers[localServer] = {
     enabled,
@@ -6350,9 +6346,8 @@ for (const install of installs) {
   };
 }
 
-for (const { env, kind } of credentialEnvironments) {
-  if (kind === "cli" || !isManagedPluginPlaceholder(env, process.env[env], kind)) delete process.env[env];
-}
+// Only a selected MCP server keeps its verified placeholder in the worker environment.
+for (const env of credentialEnvironments) delete process.env[env];
 if (Object.keys(cliPlaceholders).length > 0) {
   execution.toolData = { ...execution.toolData, cliCredentialPlaceholders: JSON.stringify(cliPlaceholders) };
 }
