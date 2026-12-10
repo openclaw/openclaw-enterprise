@@ -161,7 +161,7 @@ jq -n --arg name "$name" --arg cfg "$(jq -er .data.id "$RUN_DIR/configuration")"
   --arg m "$modelSource" '{
     name:$name,configurationId:$cfg,executionMode:"dedicated",
     harnessAuth:{method:"credential_source",sourceId:$m},credentialSources:[{sourceId:$m}],
-    plugins:{"occ-plugin:google@1.0.0":{enabled:true}}}' |
+    plugins:{"occ-plugin:google@1.1.0":{enabled:true}}}' |
   request POST "$base/agents" --data-binary @- > "$RUN_DIR/agent"
 agent=$(jq -er .data.id "$RUN_DIR/agent")
 principal=$(jq -er .data.servicePrincipalId "$RUN_DIR/agent")
@@ -187,7 +187,7 @@ Check that the draft selects the account:
 
 ```bash
 request GET "$base/agents/$agent" |
-  jq -er '.data.plugins["occ-plugin:google@1.0.0"].driverPolicy.credentials.account'
+  jq -er '.data.plugins["occ-plugin:google@1.1.0"].driverPolicy.credentials.account'
 ```
 
 The command prints the Google Source ID.
