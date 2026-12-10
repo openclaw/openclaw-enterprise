@@ -30,6 +30,7 @@ import {
   createPostgresAuthAccountProvisioner,
   createPostgresControllerAuth,
   type ClientAddressConfiguration,
+  type ConfiguredOidcProvider,
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
   type PasswordHasher,
@@ -69,6 +70,9 @@ export interface ProductionConfig {
   readonly authBaseURL: string;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
+  readonly scimSource?: string;
+  readonly scimBaseURL?: string;
   /** OCC_AUTH_PASSWORD_SIGN_IN=recovery-only; requires GitHub, Google or OIDC sign-in. */
   readonly passwordSignIn?: "recovery-only";
   readonly clientAddress?: ClientAddressConfiguration;
@@ -260,8 +264,10 @@ export async function composeProduction(
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
-    controller.registerDriver(secretDriver);
-    controller.selectDriver("secret", secretDriver.id);
+    if (secretDriver) {
+      controller.registerDriver(secretDriver);
+      controller.selectDriver("secret", secretDriver.id);
+    }
     controller.installChannelDrivers(
       config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );
@@ -295,6 +301,9 @@ export async function composeProduction(
       defaultUserGroupIds: controller.defaultUserGroupIds,
       ...(config.google === undefined ? {} : { google: config.google }),
       ...(config.oidc === undefined ? {} : { oidc: config.oidc }),
+      ...(config.oidcProviders === undefined ? {} : { oidcProviders: config.oidcProviders }),
+      ...(config.scimSource === undefined ? {} : { scimSource: config.scimSource }),
+      ...(config.scimBaseURL === undefined ? {} : { scimBaseURL: config.scimBaseURL }),
       ...(config.passwordSignIn === undefined ? {} : { passwordSignIn: config.passwordSignIn }),
       ...(config.logger === undefined
         ? {}
@@ -375,7 +384,7 @@ export async function composeProduction(
       iamDriver,
       computeDriver,
       configurationDriver,
-      secretDriver,
+      ...(secretDriver && { secretDriver }),
       publicOrigin: config.authBaseURL,
       ...(config.nativeAdmin === undefined ? {} : { nativeAdmin: config.nativeAdmin }),
       agentRuntimeLogs: {

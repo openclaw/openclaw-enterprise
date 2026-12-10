@@ -302,13 +302,20 @@ export function createAgentDetailScenarios({
     code: "FORBIDDEN",
   } satisfies Parameters<typeof createFixtureFetch>[0][number];
 
-  const slackPluginId = "occ-plugin:slack@1.0.0";
+  const slackPluginId = "occ-plugin:slack@1.0.1";
 
   const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
 
   const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
+  const microsoftGraph = {
+    id: "occ-plugin:microsoft-graph@1.0.1",
+    name: "Microsoft Graph",
+    description:
+      "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
+    tools: [],
+  };
   const googleWorkspaceEntry = {
-    id: "occ-plugin:google@1.0.0",
+    id: "occ-plugin:google@1.1.2",
     name: "Google Workspace",
     tools: [],
   };
@@ -353,6 +360,37 @@ export function createAgentDetailScenarios({
       details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
     },
   } satisfies Partial<AgentDetailScenario>;
+  function manualAccount(plugin: typeof googleWorkspaceEntry, label: string) {
+    return {
+      ...slackMcpBase,
+      credentialSources: [],
+      agentPlugins: { [plugin.id]: { enabled: true } },
+      pluginCapabilities: {
+        ...slackMcpBase.pluginCapabilities,
+        policyScopeByPlugin: { [plugin.id]: "enablement_only" },
+        credentialSlots: [
+          {
+            pluginId: plugin.id,
+            releaseSha256: "a".repeat(64),
+            id: "account",
+            label,
+            recipient: { mode: "manual" },
+            sources: [],
+          },
+        ],
+      },
+      pluginDiscovery: {
+        pages: { initial: { plugins: [plugin], nextCursor: null } },
+        details: {},
+      },
+      actions: [
+        click("Configure plugins"),
+        { selector: `button[aria-label="${plugin.name}"]`, click: true },
+      ],
+    } satisfies Partial<AgentDetailScenario>;
+  }
+  const googleAccount = manualAccount(googleWorkspaceEntry, "Google account");
+
   const pluginsWhileLoading = {
     ...slackMcpBase,
     path: draft,
@@ -1645,6 +1683,7 @@ export function createAgentDetailScenarios({
           "The permission answer denies Agent and Configuration update and deploy. The draft says it is read-only with this access, the Configuration tab shows the saved JSON with no editor, and the draft card has no editor's checklist. The API still decides.",
         steps: [
           "Read the notice: Version draft · read-only with your access.",
+          "Open Repositories. Check that the empty draft distinguishes repository selections from public Git reads. Return to Configuration.",
           "Find no Edit Configuration button; View native Configuration opens the saved JSON.",
           "The draft card reads Version draft, with Deploy unavailable and its reason, and no Prepare this version steps. Tab reaches Deploy new version: it looks unavailable, its description is the reason, and Enter or Space does nothing.",
         ],
@@ -1757,9 +1796,9 @@ export function createAgentDetailScenarios({
           "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
         steps: [
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
-          "Reset the story and open the same picker. Open occ-plugin:google@1.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset the story and open the same picker. Open occ-plugin:google@1.1.2 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.0.0 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -1844,12 +1883,28 @@ export function createAgentDetailScenarios({
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
       },
+      microsoftGraphTemplates: {
+        ...manualAccount(microsoftGraph, "Microsoft account"),
+        name: "Choose a Microsoft Graph template",
+        oauthCatalog: "microsoft-graph",
+        description:
+          "Four Microsoft Graph Templates allow inbox reads, including one for a single tenant. A fifth Template allows only Azure Management requests.",
+        steps: [
+          "Choose Connect account. Confirm the picker offers Tenant inbox and excludes Azure Management.",
+          "Choose Work or school to see the missing client message. Choose Tenant inbox to review the available client and required permissions.",
+          "Choose Microsoft Graph — Personal under Create from plugin. Inspect the inbox permissions and cancel.",
+        ],
+        gap: "The catalog and OAuth settings are simulated. This preview cannot complete Microsoft sign-in or read mail.",
+      },
       pluginAccountConsent: {
         ...accountConsent,
         name: "Connect an account from a saved Plugin slot",
         description:
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
-        steps: ["Review the selected Template, eligible OAuth Client, and preselected scopes."],
+        steps: [
+          "Review the selected Template, eligible OAuth Client, and preselected scopes.",
+          "Choose Discover from MCP under Create from plugin. Check the server URL and run discovery.",
+        ],
         gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
       pluginAccountConsentMultipleClients: {
@@ -1908,43 +1963,36 @@ export function createAgentDetailScenarios({
         ],
         gap: "The delayed start is a Storybook fixture. It does not contact an OAuth provider.",
       },
-      pluginAccountTemplateNeedsClient: {
-        ...slackMcpBase,
-        name: "Configure an existing OAuth Template before connecting",
-        oauthCatalog: "plugin-consent",
-        credentialSources: [],
-        agentPlugins: { "occ-plugin:google@1.0.0": { enabled: true } },
-        pluginCapabilities: {
-          ...slackMcpBase.pluginCapabilities,
-          policyScopeByPlugin: { "occ-plugin:google@1.0.0": "enablement_only" },
-          credentialSlots: [
-            {
-              pluginId: "occ-plugin:google@1.0.0",
-              releaseSha256: "a".repeat(64),
-              id: "account",
-              label: "Google account",
-              issuers: ["https://accounts.google.com"],
-              recipient: { mode: "manual", tokenUrl: "https://oauth2.googleapis.com/token" },
-              sources: [],
-            },
-          ],
-        },
-        pluginDiscovery: {
-          pages: {
-            initial: {
-              plugins: [googleWorkspaceEntry],
-              nextCursor: null,
-            },
-          },
-          details: {},
-        },
-        actions: [
-          click("Configure plugins"),
-          { selector: 'button[aria-label="Google Workspace"]', click: true },
-          click("Connect account"),
-        ],
+      pluginAccountTemplateCreate: {
+        ...googleAccount,
+        name: "Create a Google template from a plugin",
+        oauthCatalog: "google-workspace",
+        actions: [...googleAccount.actions, click("Create connection template")],
         description:
-          "An Installation administrator can review and save the existing Google starter. Sign-in needs a saved template and an eligible client.",
+          "An Installation administrator can review the Google OAuth example without leaving the Agent draft. This Namespace has no saved Templates.",
+        steps: [
+          "Cancel and choose Connect account. Select Google OAuth under Create from plugin.",
+          "Save the Template and check that the account dialog shows the missing OAuth client.",
+        ],
+        gap: "The preview simulates a compatible save and refresh. It does not register a client or contact Google.",
+      },
+      pluginAccountTemplateMember: {
+        ...googleAccount,
+        name: "Connect a plugin account without template permissions",
+        oauthCatalog: "google-workspace",
+        observabilityDenied: true,
+        actions: [...googleAccount.actions, click("Connect account")],
+        description:
+          "An Agent editor without Installation administrator access sees no template creation controls. The empty list explains who can set up the connection.",
+        gap: "The permissions and empty catalog are simulated.",
+      },
+      pluginAccountTemplateNeedsClient: {
+        ...googleAccount,
+        name: "Configure an existing OAuth Template before connecting",
+        oauthCatalog: "ready",
+        actions: [...googleAccount.actions, click("Connect account")],
+        description:
+          "An Installation administrator can review and save the existing Google Template. Sign-in needs a saved template and an eligible client.",
         gap: "Template and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {
@@ -2320,7 +2368,7 @@ export function createAgentDetailScenarios({
         description:
           "The Installation has no Repo Driver: for an Installation administrator the tab links the setup guide and offers no Retry. Save repository access stays hidden while the stale binding remains.",
         steps: [
-          "Remove application. Save repository access appears, and the status says to save to continue without repository access.",
+          "Remove application. Save repository access appears, and the status says to save to continue without repository grants.",
         ],
         gap: "Simulated UI proof only; this preview does not configure a Repo Driver.",
       },
@@ -3179,6 +3227,27 @@ export function createAgentDetailScenarios({
           "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
         ],
         gap: "The failure is simulated; this story does not verify a live deployment.",
+      },
+      // Issue 8494.
+      deploymentFailedSnapshotConflict: {
+        group: "Pages/Agent detail",
+        name: "New version failed, immutable configuration changed",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "REVISION_SNAPSHOT_CONFLICT",
+          message:
+            "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+        },
+        description:
+          "v7 failed because Compute refused its immutable configuration after an Installation setting changed. OCC's step table says deploying again helps, because a new version gets a new configuration, so the recovery offers Deploy again first.",
+        steps: [
+          "At 1440 and 390 wide, read the message ending with 'Deploy a new version.', with no 'check the failed version's logs' sentence after it. Its first sentence ends with REVISION_SNAPSHOT_CONFLICT in code.",
+          "Deploy again is the one filled button and Open v7 Logs an edged secondary button.",
+          "Select Deploy again: the draft opens with its Deploy new version in view and focused, without deploying.",
+        ],
+        gap: "The failure is simulated; this story does not verify a live deployment or the cluster's ConfigMap.",
       },
       deploymentFailedCodexPolicy: {
         group: "Pages/Agent detail",

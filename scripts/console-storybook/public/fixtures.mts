@@ -1,5 +1,6 @@
 import { createCeilingFixture } from "./ceiling-fixture.mts";
 import { createConnectionTemplateFixture } from "./connection-template-fixture.mts";
+import { createScimFixture } from "./scim-fixture.mts";
 import { createNetworkPolicyFixture } from "./network-policy-fixture.mts";
 import { createPresetFixtures } from "./preset-fixture.mts";
 import {
@@ -43,6 +44,7 @@ type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
 type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
   Parameters<typeof createConfigurationStore>[0] &
+  Parameters<typeof createScimFixture>[0] &
   Parameters<typeof createAgentLifecycle>[0] &
   Parameters<typeof configurationValues>[0] &
   Parameters<typeof createPresetFixtures>[0] &
@@ -94,6 +96,7 @@ type FixtureScenario = Parameters<typeof createCeilingFixture>[0] &
     runtimePod?: string;
     diagnosticsState?: string;
     rules?: Parameters<typeof createFixtureFetch>[0];
+    automations?: "empty" | "populated";
     signedOut?: boolean;
     pendingSignIn?: PendingSignIn;
     expiredSession?: boolean;
@@ -195,12 +198,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
   const previewPluginId = "occ-import:" + previewDigest;
   const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
+  const scim = createScimFixture(scenario);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
   let podRolloverStatusReads = 0;
   let harnessStatusReads = 0;
   let signedIn = !scenario.signedOut;
   let repositoryDescriptionRequests = 0;
-  // Preview frames share tab storage. Reset only sign-in state, including
+  // Preview frames share tab storage. Reset sign-in state and cached permissions, including
   // records from older previews, before seeding this scenario.
   for (const key of [
     "externalAttempt",
@@ -211,6 +215,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     "oidcLabel",
     "oidcLabels",
     "signedIn",
+    "installationAccess",
   ]) {
     sessionStorage.removeItem("occ.console." + key);
   }
@@ -233,6 +238,17 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   let serial = 100;
   const nextId = (prefix: string) =>
     `${prefix}_00000000-0000-4000-8000-${String(serial++).padStart(12, "0")}`;
+  const automations = new Map<string, Record<string, unknown>>();
+  if (scenario.automations === "populated") {
+    automations.set("automation-preview", {
+      id: "automation-preview",
+      name: "Weekday handoff",
+      enabled: true,
+      schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" },
+      payload: { kind: "agentTurn", message: "Summarize the open work for the next shift." },
+      configRevision: "preview-1",
+    });
+  }
   const configurationStore = createConfigurationStore(scenario, namespaceId, createdAt, nextId);
   const { configs } = configurationStore;
   const credentials: Parameters<typeof createAgentLifecycle>[1]["credentials"] = new Map();
@@ -490,6 +506,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       signedIn = false;
       return response({});
     }
+    const scimResponse = scim(path, method, body);
+    if (scimResponse) {
+      return scimResponse;
+    }
     if (
       scenario.oauthCatalog === "discovery-loading" &&
       path === "/credential-clients/github-app/preview"
@@ -733,6 +753,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   githubSelection: {
                     repository: "acme/site",
                     access: "write",
+                    issueCreation: true,
+                    apiLimits: { pull_requests: "write" },
                     review: "a".repeat(64),
                   },
                 },
@@ -743,6 +765,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   githubSelection: {
                     repository: "acme/docs",
                     access: "write",
+                    issueCreation: true,
                     apiLimits: { pull_requests: "write" },
                     review: "b".repeat(64),
                   },
@@ -974,6 +997,54 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         const saved = lifecycle.lookupAgent(id);
         if (!saved) {
           return error(404);
+        }
+        if (scenario.automations && suffix.startsWith("/automations")) {
+          const [, , automationId, view] = suffix.split("/");
+          const input = body as Record<string, unknown>;
+          if (!automationId && method === "GET") {
+            return response({ jobs: [...automations.values()], nextOffset: null });
+          }
+          if (!automationId && method === "POST") {
+            const id = nextId("automation");
+            const { name, enabled, schedule, prompt } = input;
+            const job = {
+              id,
+              name,
+              enabled,
+              schedule,
+              configRevision: nextId("config"),
+              payload: { kind: "agentTurn", message: prompt },
+            };
+            automations.set(id, job);
+            return response(job, 201);
+          }
+          const job = automationId && automations.get(automationId);
+          if (!job) {
+            return error(404, "NOT_FOUND");
+          }
+          if (method === "GET") {
+            return response(view === "runs" ? { entries: [], nextOffset: null } : job);
+          }
+          if (
+            (method === "DELETE"
+              ? url.searchParams.get("expectedConfigRevision")
+              : input.expectedConfigRevision) !== job.configRevision
+          ) {
+            return error(409, "RESOURCE_CONFLICT");
+          }
+          if (method === "DELETE") {
+            automations.delete(automationId);
+            return new Response(null, { status: 204 });
+          }
+          const { expectedConfigRevision: _revision, prompt, ...patch } = input;
+          const updated = {
+            ...job,
+            ...patch,
+            configRevision: nextId("config"),
+            ...(prompt === undefined ? {} : { payload: { kind: "agentTurn", message: prompt } }),
+          };
+          automations.set(automationId, updated);
+          return response(updated);
         }
         const policyReply = networkPolicy.serve(id, suffix, method, body, url);
         if (policyReply !== undefined) {

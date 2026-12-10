@@ -80,7 +80,11 @@ A caller with only `read` gets `403`; a hidden or absent Agent gets `404`.
 ### 2. Select the running revision and private route
 
 `packages/occ/src/agent-queries.ts:resolveAgentChat` checks capability absence before
-lifecycle availability, then checks the saved Compute owner. For `strands-box`,
+lifecycle availability, then checks the saved Compute owner. During replacement,
+the worker [records `stopping`](../reference/agents/planned-replacement.md) before it stops the old Gateway. From that point,
+OCC rejects new chat requests for that revision with `503` and interrupts existing
+requests at the next check, even if `activeRevisionId` still names that revision.
+The earlier `pre-stop` phase leaves chat available. For `strands-box`,
 it returns `503` if withdrawal of the running revision's Harness model Source is
 pending. Otherwise, it resolves the endpoint through Compute and returns the
 selected revision with the result.
@@ -162,6 +166,8 @@ The hook does not run when the relay sends the Gateway response directly.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-08 23:44: Explain when chat ends during Gateway replacement.
 
 - 2026-12-03 06:23: Trace the final access check, result audit and response delivery for streaming and non-streaming chat. (authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63 - 98d95b9ed97ed6f2f5e432fdcff4b02f9f7d076e)
 - 2026-12-02 21:00: Trace chat message count, completion ID hash, confirmed turn links, and direct PostgreSQL chat audit writes.

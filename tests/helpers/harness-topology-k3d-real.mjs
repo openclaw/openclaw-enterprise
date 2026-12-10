@@ -64,7 +64,6 @@ import { waitForWorkspaceReconnect } from "./gateway-workspace-readiness.ts";
 import { installedGatewayRpc } from "./installed-gateway-rpc.ts";
 import { installPublicGithubReadFixture } from "./public-github-read-k3d.mjs";
 import { defaultUsersIAM } from "./default-users-iam.ts";
-import { initializeNativeUpgradeInstallation } from "./native-profile-upgrade-installation.ts";
 import { installManagedChannelEgressFixture } from "./managed-channel-egress-k3d.ts";
 
 const kubeconfigPath = process.env.OCC_TEST_KUBERNETES_KUBECONFIG;
@@ -240,7 +239,13 @@ async function createAuthenticatedControllerUrlRequest(origin, credentials, requ
   };
 }
 
-async function createScopedController(context, identifier, platformNamespace, kubeconfig) {
+async function createScopedController(
+  context,
+  identifier,
+  platformNamespace,
+  kubeconfig,
+  nativeAdminEnabled,
+) {
   const suffix = hash(identifier);
   const account = "openclaw-production-controller";
   const namespaceRole = `oce-production-namespaces-${suffix}`;
@@ -370,21 +375,22 @@ async function createScopedController(context, identifier, platformNamespace, ku
     "--verb=get,create,update,patch,delete",
     "--resource=secrets",
   );
-  // Match Helm's tenant-api role: credential creation verifies that this exact
-  // Agent has no existing Deployment before creating its runtime Secrets.
+  // Match Helm's tenant-api role. Only native browser access needs to read the Agent's route.
+  const apiRules = [{ apiGroups: ["apps"], resources: ["deployments"], verbs: ["list"] }];
+  if (nativeAdminEnabled) {
+    apiRules.push({
+      apiGroups: ["gateway.networking.k8s.io"],
+      resources: ["httproutes"],
+      verbs: ["get"],
+    });
+  }
   await kubectl(
     "patch",
     "clusterrole",
     apiSecretRole,
     "--type=json",
     "--patch",
-    JSON.stringify([
-      {
-        op: "add",
-        path: "/rules/-",
-        value: { apiGroups: ["apps"], resources: ["deployments"], verbs: ["list"] },
-      },
-    ]),
+    JSON.stringify(apiRules.map((value) => ({ op: "add", path: "/rules/-", value }))),
   );
   await kubectl(
     "create",
@@ -410,6 +416,43 @@ async function createScopedController(context, identifier, platformNamespace, ku
     apiAccount: apiIdentity.account,
     apiAuthentication: apiIdentity.authentication,
   };
+}
+
+async function assertTenantApiRouteAccess(topology, { canReadRoutes }) {
+  const routes = "httproutes.gateway.networking.k8s.io";
+  for (const resourceName of [routes, "securitypolicies.gateway.envoyproxy.io"]) {
+    for (const verb of [
+      "get",
+      "list",
+      "watch",
+      "create",
+      "update",
+      "patch",
+      "delete",
+      "deletecollection",
+    ]) {
+      const allowed = canReadRoutes && resourceName === routes && verb === "get";
+      const answer = await kubectl(
+        "auth",
+        "can-i",
+        verb,
+        resourceName,
+        "--namespace",
+        topology.gatewayPlacement,
+        `--as=system:serviceaccount:${topology.platformNamespace}:${topology.apiAccount}`,
+      ).catch((error) => {
+        if (error.code === 1 && error.stdout?.trim() === "no") {
+          return error.stdout;
+        }
+        throw error;
+      });
+      assert.equal(
+        answer.trim(),
+        allowed ? "yes" : "no",
+        `OCC API permission to ${verb} ${resourceName}`,
+      );
+    }
+  }
 }
 
 // Keep the provider's public issuer unchanged. A namespace-local Service maps
@@ -499,9 +542,7 @@ async function startInClusterControllers(
     apiConfiguration,
     authBaseURL,
     controller,
-    controllerImage: selectedControllerImage = controllerImage,
     controlPlaneAuditEnabled,
-    databaseUrl: selectedDatabaseUrl = databaseUrl,
     controllerPort,
     databaseAddress,
     events,
@@ -515,7 +556,7 @@ async function startInClusterControllers(
   },
 ) {
   const databaseServiceName = "occ-test-postgres";
-  const inClusterDatabaseUrl = new URL(selectedDatabaseUrl);
+  const inClusterDatabaseUrl = new URL(databaseUrl);
   inClusterDatabaseUrl.hostname = `${databaseServiceName}.${platformNamespace}.svc`;
   inClusterDatabaseUrl.port = "5432";
   const kubernetesEndpoint = await resource("endpoints", "kubernetes", "default");
@@ -536,7 +577,7 @@ async function startInClusterControllers(
       authBaseURL,
       authSecret,
       controller,
-      controllerImage: selectedControllerImage,
+      controllerImage,
       controlPlaneAuditEnabled,
       databaseAddress,
       databaseServiceName,
@@ -569,7 +610,7 @@ async function startInClusterControllers(
   }
   await applyManifest(JSON.stringify(manifests), {
     redactions: [
-      selectedDatabaseUrl,
+      databaseUrl,
       authSecret,
       workspaceGateway.apiKey,
       ...(oidc ? [oidc.clientSecret] : []),
@@ -714,49 +755,6 @@ async function startInClusterControllers(
     pod: pods[0],
     url: forwarding.url,
     worker,
-    async stop() {
-      const port = Number(new URL(forwarding.url).port);
-      await worker.stop();
-      await forwarding.stop();
-      await kubectl(
-        "delete",
-        "deployment",
-        name,
-        "--namespace",
-        platformNamespace,
-        "--cascade=foreground",
-        "--wait=true",
-        "--timeout=120s",
-      );
-      const remaining = await resources("pods", platformNamespace);
-      assert.equal(
-        remaining.filter(({ metadata }) =>
-          [labels, workerLabels].some((expected) =>
-            Object.entries(expected).every(([key, value]) => metadata.labels?.[key] === value),
-          ),
-        ).length,
-        0,
-        "both old controller writers must have no remaining Pods before migration",
-      );
-      return port;
-    },
-    async imageReceipt() {
-      const current = await resources("pods", platformNamespace);
-      return [labels, workerLabels].map((expected) => {
-        const matching = current.filter(({ metadata }) =>
-          Object.entries(expected).every(([key, value]) => metadata.labels?.[key] === value),
-        );
-        assert.equal(matching.length, 1);
-        const pod = matching[0];
-        const container = pod.spec.containers.find(
-          ({ name }) => name === "api" || name === "worker",
-        );
-        assert.equal(container.image, selectedControllerImage);
-        const status = pod.status.containerStatuses.find(({ name }) => name === container.name);
-        assert.match(status.imageID, /sha256:[a-f0-9]{64}$/);
-        return { uid: pod.metadata.uid, image: container.image, imageID: status.imageID };
-      });
-    },
     async restart() {
       const previousUid = activeApiPod.metadata.uid;
       const port = Number(new URL(forwarding.url).port);
@@ -795,8 +793,8 @@ function installationConfiguration(authentication, platformNamespace, slack, opt
   const configuration = createKubernetesInstallationConfiguration({
     authentication,
     platformNamespace,
-    gatewayImage: options.images?.runtime ?? gatewayImage,
-    codexImage: options.images?.runtime ?? codexImage,
+    gatewayImage,
+    codexImage,
     codexSeccompProfile,
     cluster: "k3d-production-harness-topology",
   });
@@ -1247,14 +1245,8 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   assert.ok(slack === undefined || mode === "dedicated", "Slack requires a dedicated Gateway.");
   // node:test would run these cleanups oldest-first and stop at the first failure (finding 1711).
   const context = withBoundedTeardown(testContext, { label: "production topology teardown" });
-  const controllerImage =
-    options.images?.controller ?? process.env.OCC_TEST_PRODUCTION_CONTROLLER_IMAGE;
-  const gatewayImage =
-    options.images?.runtime ?? process.env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE ?? runtimeImage;
-  const databaseUrl = options.databaseUrl ?? process.env.OCC_TEST_DATABASE_URL;
   const loggingObservationStartedAt = Date.now();
   const includeSecretProbes = options.secretLifecycle === true;
-  // The upgrade case creates its Agent on the previous release, before Embedded accepted Sources.
   const harnessId = options.harnessId ?? (mode === "dedicated" ? "codex" : "openclaw");
   if (mode === "dedicated") {
     assert.match(
@@ -1271,7 +1263,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   const modelCredential = modelAuthentication.credential();
   const kubeconfig = await validatePrerequisites();
   const identifier = randomUUID();
-  let credentials =
+  const credentials =
     options.credentials ??
     Object.freeze({
       email: `admin-kubernetes-${hash(identifier)}@example.test`,
@@ -1294,8 +1286,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     options.gatewayPassword === false ? undefined : randomBytes(32).toString("base64url");
   let inClusterWorker;
   let restartInClusterApi;
-  let activeInClusterControllers;
-  let baselineInitialization;
   const workerOptions = {
     pollIntervalMs: 50,
     leaseDurationMs: 60_000,
@@ -1324,6 +1314,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     identifier,
     platformNamespace,
     kubeconfig,
+    nativeAdmin.enabled,
   );
   // Shared infrastructure and API credentials exist before any Agent is created.
   // The production Compute Driver alone supplies each Agent's route and endpoint.
@@ -1425,7 +1416,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     workspaceGateway === undefined
       ? {}
       : {
-          images: options.images,
           namespaceQuota: options.namespaceQuota,
           gatewayRouting: workspaceGateway.routing,
           gatewayTrustedProxyCidrs: workspaceGateway.nativeOptions.gatewayAuth.trustedProxies,
@@ -1577,28 +1567,9 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     }, options.oidc);
     oidc = { ...options.oidc, address };
   }
-  // The upgrade database has roles/schemas only. Let the old image own its
-  // first migration and bootstrap before the current observer reads any tables.
-  let activeInstallation =
-    options.upgrade === undefined ? await platformState.loadInstallation() : undefined;
-
+  let activeInstallation = await platformState.loadInstallation();
   let createdFreshInstallation = false;
-  if (options.upgrade !== undefined) {
-    baselineInitialization = await initializeNativeUpgradeInstallation(context, {
-      image: options.upgrade.initializerImages.baseline,
-      migrationUrl: options.upgrade.migrationUrl,
-      databaseUrl,
-      email: credentials.email,
-      authSecret,
-      authBaseURL: controllerAuthBaseURL,
-      agentDomain: nativeAdmin.domain,
-      installationName,
-    });
-    credentials = baselineInitialization.credentials;
-    activeInstallation = await platformState.loadInstallation();
-    assert.ok(activeInstallation, "the old image must persist the initial Installation");
-    createdFreshInstallation = true;
-  } else if (activeInstallation !== undefined) {
+  if (activeInstallation !== undefined) {
     await ensureHarnessAdminPrincipal(
       observerPool,
       createPostgresControllerAuth,
@@ -1696,8 +1667,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       apiConfiguration,
       authBaseURL: controllerAuthBaseURL,
       controller,
-      controllerImage,
-      databaseUrl,
       databaseAddress,
       controllerPort: options.controllerPort,
       controlPlaneAuditEnabled: options.controlPlaneAuditEnabled,
@@ -1710,7 +1679,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       workerOptions,
       workspaceGateway,
     });
-    activeInClusterControllers = controllerApi;
     inClusterWorker = controllerApi.worker;
     restartInClusterApi = controllerApi.restart;
     controllerApiPod = controllerApi.pod;
@@ -2116,9 +2084,11 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   let legacyTransport;
   if (options.provisionNativeAdmin) {
     // Use Create Agent's admission path. The worker owns Configuration creation,
-    // transport credentials, exact Secret grants, and the initial deployment.
+    // transport credentials, model Source attachment and the initial deployment.
     const admitted = await adminRequest("POST", `/namespaces/${namespaceId}/agents/provision`, {
-      ...launch.agent,
+      name: launch.agent.name,
+      executionMode: launch.agent.executionMode,
+      harnessAuth: launch.agent.harnessAuth,
       development: true,
       requestId: `req_${randomUUID()}`,
       nativeAdmin: true,
@@ -2144,6 +2114,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       assert.equal(response.status, 200, JSON.stringify(response.error));
     }
     assert.equal(configuration.data.generation, 1);
+    assert.deepEqual(agent.data.credentialSources, launch.agent.credentialSources);
     await assertPresetIndependent(configuration);
     const revisions = await adminRequest(
       "GET",
@@ -2503,75 +2474,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     adminRequest: (...args) => adminRequest(...args),
     request: (...args) => request(...args),
     restartControllerApi,
-    async upgradeInstallation() {
-      assert.ok(
-        options.upgrade && activeInClusterControllers,
-        "only the explicit old-to-new fixture may replace controller software",
-      );
-      const before = await activeInClusterControllers.imageReceipt();
-      const port = await activeInClusterControllers.stop();
-      const candidate = {
-        controller: process.env.OCC_TEST_PRODUCTION_CONTROLLER_IMAGE,
-        runtime: process.env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE ?? runtimeImage,
-      };
-      assert.notEqual(
-        candidate.controller,
-        controllerImage,
-        "upgrade must replace the old controller image",
-      );
-      const candidateInitialization = await initializeNativeUpgradeInstallation(context, {
-        image: options.upgrade.initializerImages.candidate,
-        migrationUrl: options.upgrade.migrationUrl,
-        databaseUrl,
-        email: credentials.email,
-        authSecret,
-        authBaseURL: controllerAuthBaseURL,
-        agentDomain: nativeAdmin.domain,
-        installationName,
-        expectedInstallationId: activeInstallation.id,
-      });
-      const next = structuredClone(apiConfiguration);
-      // This is an operator Installation image configuration change. Agent
-      // configuration and browser credentials are changed only by normal deploy.
-      next.drivers.compute.configuration.images.gateway = candidate.runtime;
-      next.drivers.compute.configuration.images.agent = candidate.runtime;
-      activeInClusterControllers = await startInClusterControllers(context, {
-        apiConfiguration: next,
-        authBaseURL: controllerAuthBaseURL,
-        controller,
-        controllerImage: candidate.controller,
-        databaseUrl,
-        databaseAddress,
-        controllerPort: port,
-        controlPlaneAuditEnabled: options.controlPlaneAuditEnabled,
-        events,
-        nativeAdminDomain: nativeAdmin.domain,
-        nativeAdminEnabled: nativeAdmin.enabled,
-        oidc,
-        platformNamespace,
-        installationSecretNamespace,
-        workerOptions,
-        workspaceGateway,
-      });
-      inClusterWorker = activeInClusterControllers.worker;
-      controllerApiPod = activeInClusterControllers.pod;
-      controllerUrl = activeInClusterControllers.url;
-      restartInClusterApi = activeInClusterControllers.restart;
-      adminRequest = await requestFactory(credentials);
-      request = adminRequest;
-      assert.equal((await platformState.loadInstallation()).id, activeInstallation.id);
-      const after = await activeInClusterControllers.imageReceipt();
-      assert.ok(after.every((pod) => before.every((old) => old.uid !== pod.uid)));
-      return {
-        before,
-        after,
-        initialization: {
-          baseline: baselineInitialization.receipt,
-          candidate: candidateInitialization.receipt,
-        },
-      };
-    },
-    controllerImageReceipt: () => activeInClusterControllers.imageReceipt(),
     stopWorkerObservation: () => inClusterWorker?.stopObservation(),
     events,
     agent: topologyAgent,
@@ -3436,9 +3338,17 @@ async function assertDedicatedSkillSources(topology) {
       readGatewayFile: (path) =>
         readFileOrMissing(topology.gatewayPlacement, topology.gatewayPod.metadata.name, path),
       withNodeWritesDenied: async (run) => {
-        const snapshot = await gatewayCall(topology, "config.get", {});
-        const effective = snapshot.config.plugins.entries["file-transfer"].config;
-        const nodeId = effective.workspaces.main.nodeId;
+        // config.get projects only the plugin's enabled flag. Pairing writes the
+        // node policy to the Gateway's state directory, not the mounted config.
+        const effective = JSON.parse(
+          await execNode(
+            topology.gatewayPlacement,
+            topology.gatewayPod.metadata.name,
+            `const config = JSON.parse(require("node:fs").readFileSync("/home/node/.openclaw/openclaw.json", "utf8"));
+             process.stdout.write(JSON.stringify(config.plugins.entries["file-transfer"].config));`,
+          ),
+        );
+        const nodeId = effective?.workspaces?.main?.nodeId;
         assert.equal(typeof nodeId, "string");
         const policy = effective.nodes[nodeId] ?? effective.nodes["*"];
         assert.ok(policy, "the workspace must have an effective node policy");
@@ -3884,8 +3794,8 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
   const completed = await assertConversation(topology, completedKey, completedNonce);
 
   async function startInterruptedWork(label) {
-    // A Gateway crash leaves the remote executor alive. Its finite command must
-    // finish before native recovery can adopt the thread without taking it over.
+    // A Gateway crash leaves the remote executor alive. Bound its work even when
+    // startup refuses to continue the turn without the original requester.
     const sleepSeconds = label === "gateway-process" ? 90 : 600;
     let sessionKey = `agent:main:${label}-${randomUUID()}`;
     let ownerProfileId;
@@ -4048,6 +3958,10 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     [completedKey, completed],
     [cancelled.sessionKey, cancelledHistory],
   ];
+  const countMessages = (history, role, text) =>
+    history.messages.filter(
+      (message) => message.role === role && messageText(message).trim() === text,
+    ).length;
   async function assertRefusedWork(replacement, interrupted) {
     const probeKey = `agent:main:replacement-ready-${randomUUID()}`;
     const probeNonce = `READY-${randomUUID()}`;
@@ -4157,6 +4071,27 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
           : undefined;
       });
       assert.equal(topology.gatewayPod.metadata.uid, previousUid);
+      // SIGKILL prevents a shutdown marker. A direct Codex chat has no native
+      // channel shell receipt from which to recover the requester's sign-in.
+      const isMissingRequester = (message) =>
+        message.customType === "run-failed-before-reply" &&
+        messageText(message).includes(
+          "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved",
+        );
+      await waitFor("the Gateway to refuse recovery without a saved requester", async () => {
+        const history = await readAvailableGatewayHistory(topology, interrupted.sessionKey, 100);
+        return history?.messages.some(isMissingRequester);
+      });
+      const refused = await assertRefusedWork(replacement, interrupted);
+      assert.equal(refused.messages.filter(isMissingRequester).length, 1);
+      assert.equal(
+        countMessages(refused, "user", interrupted.prompt),
+        1,
+        "a crash must not replay the original input",
+      );
+      finished.push([interrupted.sessionKey, refused]);
+      context.diagnostic("Gateway process loss refused recovery without a saved requester");
+      continue;
     } else if (
       ["owner", "deployment", "explicit-stop", "revoked-owner", "configuration-change"].includes(
         replacement,
@@ -4321,10 +4256,6 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     // There is deliberately no second chat.send: only native startup recovery can
     // admit the continuation whose final answer this observer waits for.
     const description = `automatic interrupted-turn completion after ${replacement}`;
-    const countMessages = (history, role, text) =>
-      history.messages.filter(
-        (message) => message.role === role && messageText(message).trim() === text,
-      ).length;
     let lastObservation = () => "history=unavailable";
     const recovered = await waitFor(
       () => `${description} (${lastObservation()})`,
@@ -6976,6 +6907,7 @@ export {
   assertSecretApiNegativeRows,
   assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
+  assertTenantApiRouteAccess,
   assertUnauthorizedCodexSocket,
   hash,
   inspectProjectedIdentity,

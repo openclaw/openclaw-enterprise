@@ -13,11 +13,21 @@ and do not require the legacy egress proxy.
 
 ## Set GitHub App access for an OpenShell Agent
 
-The local OpenShell guide selects the Console-managed GitHub Backend when
-you apply its configuration script. Running `occ dev up` alone skips that step.
-The Kubernetes and EKS guides select the Backend in their shared template.
+New OpenShell Agent revisions can clone and fetch public GitHub repositories
+over HTTPS by default. For example, run `git clone https://github.com/octocat/Hello-World.git`.
+Public reads require no App. For managed access, register an App and grant
+access below. The Kubernetes and EKS guides select the GitHub Backend.
+Locally, use the [Kubernetes-only quickstart](deploy/local-setup.md).
+The launcher enables this Backend only with an authenticated OpenShell Gateway.
+The Compose profile supports public reads and leaves managed access unconfigured.
 For other setups, follow the
 [native Git walkthrough](repository-credentials/openshell-git-push.md).
+
+**Before upgrading**, follow the [upgrade checklist](deploy/upgrade-checklist.md#classify-the-release).
+To omit the public read rule, set `sandboxNetworkPolicyDefaults: []` at the
+Installation root before deploying new revisions. Existing revisions keep
+their saved rules. Explicit rules still apply. On older local installations,
+remove the `source-control` passthrough to combine public and managed Git.
 
 ### Register the App
 
@@ -59,22 +69,21 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 
 1. Open a repository, such as `acme/site`. A Namespace Client shows its own
    Namespace. For a shared Client, add each Namespace that needs access.
-2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
-   and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
-   can restrict the available choices. With **Write**,
-   select pull request creation if the Agent needs to open pull requests. Select
-   **Save repository access**. This changes grants through this Client and
-   GitHub account only.
+2. Choose **Read** or **Write** for each Namespace. **Write** adds push.
+   Where permitted, Agents can file or edit issues and open, review, approve
+   or merge pull requests. Check the
+   [Write limits](../reference/repository-credentials/access-levels.md#writing-issues-and-pull-requests).
+   [Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
+   can restrict the available choices. Select **Save repository access**.
 3. As an Installation administrator, open **Repositories** on a new or existing
    Agent draft. Choose the account and Client. To let an editor pick repositories
    later, check **Assign this account to the Agent** and save the draft. This
-   assignment alone gives the Agent no repository access.
+   assignment alone grants no access through that account.
 4. Select repositories by name or ask the authorized editor to select them.
-   Use one account and the same access for every selection. Choose **Read-only Git**
-   for read access. For **Read/write Git**, every repository must grant the
-   Namespace **Write** and have the same pull request creation setting. With
-   OCC TokenService and App **Issues** write access, **Read/write Git** also
-   lets the Agent file issues.
+   Check each [selection](../reference/console/repository-access.md) before saving.
+   New selections start at **Read/write Git** when available.
+   Use the same account and access for all selections. For **Read/write Git**,
+   the repositories must also have matching [pull request permissions](../reference/repository-credentials/access-levels.md#pull-request-creation).
 5. Save the draft. If the Agent is running, select **Stop** and wait until it has
    no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any
@@ -85,7 +94,7 @@ If saving repository access reports that the GitHub account assignment changed
 and choose repositories again before saving. The refused save leaves the current
 assignment and selection intact.
 
-To remove a grant, choose **No access** for the Namespace and save. If GitHub
+To remove a grant, choose **No grant** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue
 until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
 

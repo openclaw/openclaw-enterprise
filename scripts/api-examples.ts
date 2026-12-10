@@ -242,6 +242,24 @@ const authAccount = {
   disabled: false,
   methods: [{ methodId: "method-password", providerId: "credential", subject: userId }],
 };
+const scimStatus = {
+  lastOperation: "issue",
+  configured: true,
+  enabled: true,
+  version: 2,
+  sourceId: "directory",
+  providerId: "oidc:" + "a".repeat(64),
+  baseUrl: "https://control.example.com/scim/v2",
+  oidc: {
+    displayName: "Example identity provider",
+    issuer: "https://identity.example.com",
+    clientId: "example-client",
+    enrollment: { createAccount: true, assignGroups: true },
+  },
+  token: { active: true, generation: 1 },
+  capabilities: { users: true, groups: false },
+  availability: { available: true },
+};
 const sessionKey = "example-session-binding-not-a-credential";
 
 const connectionTemplateId = id("ctp");
@@ -384,6 +402,8 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  pluginId: "occ-plugin:microsoft-graph@1.0.1",
+  slotId: "account",
   auditEventId: linkedTurn.id,
   ref: uuid,
   projectionVersion: "6",
@@ -420,6 +440,7 @@ export const parameterExamples = {
   bindingId: binding.id,
   servicePrincipalId: principal.id,
   userId,
+  providerKey: "okta",
   methodId: "method-password",
   keyId: "key-docs-automation",
   workId: provisioning.workId,
@@ -583,6 +604,13 @@ export const requestExamples = {
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
   removeAgentStandingApproval: { expectedGeneration: 1 },
+  enableScim: { expectedVersion: 0 },
+  enableScimGroups: { expectedVersion: 2 },
+  disableScimGroups: { expectedVersion: 3 },
+  issueScimToken: { expectedVersion: 1 },
+  rotateScimToken: { expectedVersion: 2 },
+  disableScim: { expectedVersion: 3 },
+  revokeScimToken: { expectedVersion: 2 },
   createAuthAccount: {
     email: "admin@example.com",
     name: "Documentation administrator",
@@ -594,6 +622,12 @@ export const requestExamples = {
   detachAuthMethod: { expectedVersion: 1 },
   attachGoogleIdentity: { expectedVersion: 1, subject: "123456789012345678901" },
   attachOidcIdentity: { expectedVersion: 1, subject: "provider-subject-docs-admin" },
+  attachNamedOidcIdentity: {
+    expectedVersion: 1,
+    subject: "provider-subject-docs-admin",
+    expectedIssuer: "https://idp.example.test/",
+    expectedClientId: "console",
+  },
   revokeAuthAccountSessions: { expectedVersion: 1 },
   replaceAuthRecovery: {
     expectedCurrentUserId: userId,
@@ -608,6 +642,7 @@ export const requestExamples = {
   },
   confirmGoogleSignIn: { attemptId: "example".padEnd(43, "0") },
   confirmOidcSignIn: { attemptId: "example".padEnd(43, "0") },
+  confirmNamedOidcSignIn: { attemptId: "example".padEnd(43, "0") },
 };
 
 // Values below are data members. The generator adds the common meta envelope.
@@ -1080,6 +1115,52 @@ export const responseExamples = {
   updatePreset: preset,
   listBackends: [],
   getObservability: { url: null },
+  getScimConfiguration: scimStatus,
+  enableScimGroups: {
+    status: {
+      ...scimStatus,
+      version: 3,
+      lastOperation: "groups.enable",
+      capabilities: { users: true, groups: true },
+    },
+  },
+  disableScimGroups: { status: { ...scimStatus, version: 4, lastOperation: "groups.disable" } },
+  enableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "enable",
+      version: 1,
+      token: { active: false, generation: 0 },
+    },
+  },
+  issueScimToken: { status: scimStatus, bearer: "x".repeat(43) },
+  rotateScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "rotate",
+      version: 3,
+      token: { active: true, generation: 2 },
+    },
+    bearer: "y".repeat(43),
+  },
+  disableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "disable",
+      enabled: false,
+      version: 4,
+      token: { active: false, generation: 3 },
+    },
+  },
+  revokeScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "revoke",
+      enabled: true,
+      version: 3,
+      token: { active: false, generation: 2 },
+    },
+  },
   createAuthAccount: {
     id: userId,
     email: "admin@example.com",
@@ -1092,13 +1173,22 @@ export const responseExamples = {
   detachAuthMethod: { userId },
   attachGoogleIdentity: { userId },
   attachOidcIdentity: { userId },
+  attachNamedOidcIdentity: { userId },
   revokeAuthAccountSessions: { userId },
   enrolAuthAccount: { userId, principalId: authAccount.principalId, version: 1, created: true },
   getAuthProviders: {
     google: false,
     oidc: false,
-    password: true,
-    sessionBinding: false,
+    oidcProviders: [
+      {
+        key: "okta",
+        route: "oidc/okta",
+        label: "Company SSO",
+        authorizationUrl: "https://idp.example.test/authorize",
+      },
+    ],
+    password: false,
+    sessionBinding: true,
   },
   getAuthSession: null,
   signInEmail: { authenticated: true },
@@ -1127,8 +1217,13 @@ export const responseExamples = {
     attemptId: "example".padEnd(43, "0"),
     url: "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state",
   },
+  startNamedOidcSignIn: {
+    attemptId: "example".padEnd(43, "0"),
+    url: "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state",
+  },
   confirmGoogleSignIn: { sessionKey },
   confirmOidcSignIn: { sessionKey },
+  confirmNamedOidcSignIn: { sessionKey },
   resolveAgentNativeAdminReturn: { agentId, namespaceId },
 };
 
@@ -1178,6 +1273,7 @@ export const repositoryOptionsExamples = {
           githubSelection: {
             repository: discoveredRepo.repository,
             access: "read",
+            issueCreation: false,
             review: "a".repeat(64),
           },
         },

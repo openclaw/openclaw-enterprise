@@ -90,6 +90,11 @@ OpenClaw's disconnected gateway screen at the commit above.
 
 Stories reach error states through real controls after loading fixture data.
 
+In **Pages → Agent detail → Automations**, create a paused prompt automation.
+Check the row, open **Run history**, then edit and delete the job. The adjacent
+stories cover an empty list, loading, an unavailable Gateway, and denied access.
+These previews simulate the API and Gateway.
+
 | Group                                                                              | Coverage                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Sign in                                                                            | Password, Google and OIDC sign-in, discovery failure, provider errors, disabled account, rejected login, expired session, delayed session status, failure and retry, unconfirmed logout.                                                                                                                                                                                                                          |
@@ -201,7 +206,9 @@ In **Pages/Settings → Nested Driver values**, expand a Driver and switch betwe
 stay intact and the open groups remain open. Scroll the long page to verify that
 the account control stays at the viewport bottom. Open its menu at both ends of
 the page, with Debug mode off and on. Repeat on a phone and open the
-navigation drawer; the page must not scroll horizontally.
+navigation drawer; the page must not scroll horizontally. The OpenShell Sandbox's
+JSON shows the managed workspace mount at `/sandbox/oce/workspace`, with no
+integration selector or operator Workspace resources.
 
 When changing the Settings Driver access stories, build and serve the preview
 and open each indexed story in a fresh browser context. Inspect the embedded

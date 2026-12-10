@@ -1387,6 +1387,21 @@ p {
 .resource-list .resource-linked:has(.resource-name :focus-visible) {
   outline-offset: var(--focus-offset-inset);
 }
+.automation-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+.automation-row p {
+  margin: 0;
+}
+.automation-row .resource-row-actions {
+  flex-wrap: wrap;
+}
 /* Namespace rows are list items; each cell names itself for a screen reader. */
 .namespace-table {
   --namespace-columns: minmax(0, 1fr) 8rem 13rem 11rem;
@@ -1547,6 +1562,62 @@ p {
   display: grid;
   gap: var(--space-6);
   max-width: 720px;
+}
+
+.scim-administration {
+  margin-top: var(--space-6);
+}
+.scim-administration > h2 {
+  margin-top: 0;
+}
+.scim-status {
+  font-weight: var(--weight-semibold);
+}
+.scim-details {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+}
+.scim-details dt {
+  color: var(--color-text-muted);
+}
+.scim-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.scim-actions,
+.scim-endpoint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.scim-actions {
+  margin-top: var(--space-4);
+}
+.scim-endpoint {
+  flex: 1 1 420px;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+.scim-provider-details {
+  margin-top: var(--space-4);
+}
+.dialog.scim-token-dialog {
+  width: min(640px, calc(100% - var(--space-8)));
+}
+.scim-token-input {
+  width: 100%;
+  font-family: var(--font-mono);
+}
+@media (max-width: 520px) {
+  .scim-details {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+  .scim-details dd {
+    margin-bottom: var(--space-2);
+  }
 }
 .settings-page h2 {
   margin: 0 0 var(--space-5);
@@ -2866,6 +2937,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .field input,
 .field select,
 .field textarea,
+.scim-endpoint,
+.scim-token-input,
 .form-field input,
 .form-field select,
 .form-field textarea,
@@ -3467,6 +3540,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .dialog--framed {
   width: min(38rem, calc(100% - 2 * var(--space-4)));
 }
+.plugin-connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 .connection-template-dialog {
   width: min(54rem, calc(100% - 2 * var(--space-4)));
 }
@@ -3479,6 +3557,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: 0;
   margin: 0;
   border: 0;
+}
+.template-import {
+  float: inline-end;
+  margin-block-start: calc(-1 * var(--space-1));
 }
 .connection-template-fields legend {
   font-weight: var(--weight-semibold);
@@ -3502,6 +3584,65 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   padding: var(--space-3);
+}
+.github-access .dialog-body > .hint:empty + .connection-template-fields {
+  margin-top: 0;
+}
+.github-repo-header,
+.github-repo-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.github-repo-header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: var(--space-4);
+}
+.github-repo-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.github-grants:not(:empty) {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.github-grant.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+}
+.github-grant + .github-grant {
+  border-top: 1px solid var(--color-border);
+}
+.github-grant > label {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-semibold);
+}
+.github-grant > .hint {
+  margin: 0;
+}
+.github-grant > select {
+  grid-row: 1 / 3;
+  grid-column: 2;
+}
+@media (max-width: 520px) {
+  .github-grant.field {
+    column-gap: var(--space-2);
+    padding: var(--space-3);
+  }
+  .github-grant > select {
+    grid-row: 1;
+  }
+  .github-grant > .hint {
+    grid-column: 1 / -1;
+  }
 }
 .github-check {
   display: flex;
@@ -5164,6 +5305,9 @@ html:has(#create-agent-form) {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.repository-grant .repository-access-summary {
+  white-space: normal;
 }
 .repository-grant > .field {
   min-width: 0;

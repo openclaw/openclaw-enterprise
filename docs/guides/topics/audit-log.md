@@ -119,7 +119,7 @@ chat continues when PostgreSQL cannot save a runtime event.
 Use the [tool, approval, and send audit guide](agent-runtime-audit.md#tools-approvals-and-policy)
 to follow a tool request, policy decision, review, and attempt. To inspect
 permitted tool fields, [open the linked event](#open-the-message-for-a-turn).
-For network decisions, see [OpenShell audit](openshell-audit.md).
+For the OpenShell limit, see [network decision audit availability](openshell-audit.md).
 
 ### Recover delayed runtime events
 
@@ -184,8 +184,7 @@ stops new metadata at 1 GiB of combined ledger and content-descriptor table and
 index size. Concurrent writes can push usage slightly past the limit. Gateway
 runtime events and content descriptors stop earlier at 90 % of the
 limit (`gateway_runtime_audit_headroom`) so control-plane events retain
-headroom; [OpenShell network decisions](openshell-audit.md) stop at 75 % of
-the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
+headroom. The Gateway [retries](#recover-delayed-runtime-events) its events.
 
 Check capacity before enabling Control Plane audit and while it runs:
 
@@ -206,9 +205,7 @@ Capacity limits apply to evidence writers. When a tier is full, the Gateway
 queue retries within its bounds and OCC reports delayed or missing records;
 ordinary Agent work, send receipts and worker claims continue.
 A full ledger can block fresh installation and reads that require a receipt.
-OCC does not delete evidence before its retention deadline to make room. Preserve
-existing rows and monitor database free disk space separately. A database
-administrator can provision space, raise `occ.control_plane_audit_max_bytes`
+A database administrator can provision space, raise `occ.control_plane_audit_max_bytes`
 (positive integer in bytes, up to 16 digits), restart the API and worker, and
 re-run the query.
 
@@ -228,7 +225,9 @@ Using approved database access, inspect recent sign-in outcomes:
 ```sql
 SELECT occurred_at, outcome,
        details -> '__occAuditMetadata' ->> 'reasonCode' AS reason,
-       details ->> 'provider' AS provider, details ->> 'subject' AS subject,
+       details ->> 'provider' AS provider, details ->> 'providerId' AS provider_id,
+       details ->> 'subject' AS subject, details ->> 'userId' AS user_id,
+       details ->> 'methodId' AS method_id,
        details ->> 'attemptId' AS attempt_id
 FROM occ.audit_events
 WHERE action = 'authentication.login'
@@ -237,11 +236,15 @@ WHERE action = 'authentication.login'
 ORDER BY occurred_at DESC;
 ```
 
-Failures before identity verification omit `subject`. To trace one attempt, the
-user can share only `attemptId` from `/api/auth/providers/oidc/start` or
-`/api/auth/providers/google/start` (never authorization URLs, callbacks,
-cookies, or codes). Unmatched callbacks have no audit row, and `attemptId` does
-not correlate separate attempts.
+Request only the start response’s unique `data.attemptId`. Keep audit results,
+URLs, callbacks, tokens, cookies and codes private. Unmatched callbacks leave
+no login row. Unverified identities lack `subject`.
+
+To [identify an attached method](../deploy/oidc-operations.md#identify-an-attached-method),
+match the `success` row’s `user_id`, `method_id` and exact subject to the
+account. Confirm which provider served that route. Named OIDC records include
+the full `provider_id` even on legacy callbacks, but omit the key. Match it
+against the account method. Flat OIDC omits this ID. Stop if evidence is incomplete.
 
 ## Read an Agent’s audit events
 

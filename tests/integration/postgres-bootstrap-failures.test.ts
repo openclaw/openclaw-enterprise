@@ -481,6 +481,7 @@ async function passiveDrivers(): Promise<InstallationRuntimeDrivers> {
   });
   assert.ok(configured);
   const { installation } = configured;
+  assert.ok(installation.drivers.secret);
   return {
     installation,
     computeDriver: createDevelopmentComputeDriver(),

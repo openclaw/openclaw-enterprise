@@ -557,7 +557,7 @@ export const createAgentFormScenarios = {
     actions: form,
     repositoryNotConfigured: true,
     description:
-      "An Installation without repository access: the intro offers a model and Slack, not repository access, and the Repository access card links its setup.",
+      "The Repository access card links to setup and explains that network policy may allow public Git reads without a grant.",
   },
   createInvalidConfiguration: {
     group: "Pages/Create Agent",
@@ -988,8 +988,8 @@ export const createAgentFormScenarios = {
       pages: {
         initial: {
           plugins: [
-            { id: "occ-plugin:google@1.0.0", name: "Google Workspace", tools: [] },
-            { id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] },
+            { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
+            { id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] },
           ],
           nextCursor: null,
         },
@@ -1003,7 +1003,7 @@ export const createAgentFormScenarios = {
       { selector: ".plugin-json > summary", click: true },
       {
         selector: "#agent-plugins",
-        value: JSON.stringify({ "occ-plugin:slack@1.0.0": { enabled: false } }, null, 2),
+        value: JSON.stringify({ "occ-plugin:slack@1.0.1": { enabled: false } }, null, 2),
       },
       click("Configure plugins"),
     ],
@@ -1970,7 +1970,7 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
-      "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
+      "Switch the selected repository between Read-only Git and Read/write Git. Its description follows the selection.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
@@ -2820,11 +2820,11 @@ export const createAgentProvisioningScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [{ id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] }],
+          plugins: [{ id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] }],
           nextCursor: null,
           credentialSlots: [
             {
-              pluginId: "occ-plugin:slack@1.0.0",
+              pluginId: "occ-plugin:slack@1.0.1",
               releaseSha256: "a".repeat(64),
               id: "account",
               label: "Slack account",

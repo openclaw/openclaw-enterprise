@@ -216,7 +216,9 @@ to clone the admitted document and qualify chat selections checked by
 `configuration-rules.ts:rewriteModelSelections`, including allowlists,
 primary/fallback objects and catalog IDs. It drops the `openai` source provider block. Selections
 enter the projected catalog; aliases and omitted selectors retain their meaning.
-Full refs preserve native ID namespaces, including `codex/`. OpenClaw separates
+Full refs preserve native ID namespaces, including `codex/`. The projected `codex` provider sets
+`nativeCodexRouting`, so the runtime's first-start config migrations keep that catalog and its
+`codex/<model>` refs executable in a writable, unmanaged configuration. OpenClaw separates
 the explicit provider for thread start, resume and turns; the Harness probe keeps
 the native ID.
 

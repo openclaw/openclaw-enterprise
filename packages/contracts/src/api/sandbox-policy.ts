@@ -77,7 +77,8 @@ export const SandboxPolicySchema = Type.Object(
     additions: SandboxNetworkGrantsSchema,
     repositoryNetworkPolicy: Type.Optional(
       Type.Array(RepositoryNetworkGrantSchema, {
-        description: "Saved repository grants. An empty array denies all repositories.",
+        description:
+          "Saved legacy repository grants. An empty array means none are saved. To end access from earlier grants on a running Agent, stop the Agent and wait for Stop to succeed. The Sandbox network policy may separately allow public Git reads.",
         maxItems: maxRepositoryNetworkGrants,
       }),
     ),
@@ -177,14 +178,14 @@ export const SandboxPolicyUpdateBody = Type.Object(
     repositoryNetworkPolicy: Type.Optional(
       Type.Array(RepositoryNetworkGrantSchema, {
         description:
-          "Omit to preserve the saved legacy grants. Send empty arrays for both fields to withdraw all saved grants. Withdrawal requires SandboxPolicy read permission and records deny-all.",
+          "Omit this field to keep the saved legacy grants. To withdraw them, send empty arrays for additions and repositoryNetworkPolicy. Withdrawal requires SandboxPolicy read permission and saves an empty list.",
         maxItems: maxRepositoryNetworkGrants,
       }),
     ),
     resetLegacyRepositoryPolicy: Type.Optional(
       Type.Literal(true, {
         description:
-          "With an empty repositoryNetworkPolicy list and unchanged network additions, remove a saved deny-all record. The Agent must be stopped, with no unfinished deployment or Stop and no saved Repository selections.",
+          "Remove the saved empty legacy list. Send an empty repositoryNetworkPolicy and keep additions unchanged. Reset requires SandboxPolicy read permission. The Agent must be stopped with no selected revision, unfinished deployment, pending Stop or saved repository selections. If a Stop was requested, the latest one must have succeeded.",
       }),
     ),
   },

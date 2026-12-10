@@ -59,6 +59,10 @@ Worker to inspect or stop the workload and confirm retirement.
 
 ## Installation ceiling
 
+The separate field
+`sandboxNetworkPolicyDefaults` selects optional Driver rules, such as
+[public Git reads](repository-credentials/public-git-reads.md).
+
 The [persisted Installation ceiling](settings/installation-network-policy-ceiling.md)
 bounds future network additions and pending applications. Startup seeds absent
 state once; Installation administrators manage saved rules through Settings or
@@ -95,7 +99,8 @@ the same host. A saved wildcard addition that covers the host on port 443 blocks
 make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
 emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
 `repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
-for a direct host keeps working and can be removed. The OpenShell compile accepts
+for a direct host keeps working and can be removed. A Template destination on `github.com:443`
+conflicts with [public Git reads](repository-credentials/public-git-reads.md#conflicts-with-agent-access). The OpenShell compile accepts
 `binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
 routes with it. OCC does not check a Template host against the
 Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
@@ -176,6 +181,10 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
+Repository grants govern managed access. OpenShell and eligible Strands Box
+Sandboxes separately allow [public Git reads](repository-credentials/public-git-reads.md)
+by default.
+
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
 omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. Keep the Sandbox network ceiling.
 
@@ -195,7 +204,7 @@ policy update retains the saved list. To remove it, follow the
 [withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
+Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
 A dedicated Agent with only standalone TokenService model revisions can add
 native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
 Clear the Agent's repository selections to request withdrawal on its running

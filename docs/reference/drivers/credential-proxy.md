@@ -11,6 +11,7 @@ kind: reference/driver
   - [`implementation`](#property-implementation)
   - [`capability`](#property-capability)
   - [`requiresRuntimeRetirementForWithdrawal`](#property-requires-runtime-retirement-for-withdrawal)
+  - [`requiresRuntimeRetirementForStaticUpdate`](#property-requires-runtime-retirement-for-static-update)
 - [Methods](#methods)
   - [`deployProxy`](#method-deployproxy)
   - [`configureDeployment`](#method-configuredeployment)
@@ -38,11 +39,12 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 ### Properties
 
-| Property                                                                                                 | Requirement | Value and meaning                                                                                                                                                                                                                   |
-| -------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation`                       | Required    | Identify the selected Driver and its implementation.                                                                                                                                                                                |
-| <a id="property-capability"></a>`capability`                                                             | Required    | `credential_proxy`; native managed delivery.                                                                                                                                                                                        |
-| <a id="property-requires-runtime-retirement-for-withdrawal"></a>`requiresRuntimeRetirementForWithdrawal` | Optional    | Set `true` when staged bindings drop only at runtime stop. Withdrawals wait for retirement, maintenance reads `observeCredentialDeployment` behind a pending non-model withdrawal, and terminal credential failures retire the Pod. |
+| Property                                                                                                      | Requirement | Value and meaning                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation`                            | Required    | Identify the selected Driver and its implementation.                                                                                                                                                                                                                                |
+| <a id="property-capability"></a>`capability`                                                                  | Required    | `credential_proxy`; native managed delivery.                                                                                                                                                                                                                                        |
+| <a id="property-requires-runtime-retirement-for-withdrawal"></a>`requiresRuntimeRetirementForWithdrawal`      | Optional    | Set `true` when staged bindings drop only at runtime stop. Withdrawals wait for retirement, maintenance reads `observeCredentialDeployment` behind a pending non-model withdrawal, and terminal credential failures retire the Pod.                                                 |
+| <a id="property-requires-runtime-retirement-for-static-update"></a>`requiresRuntimeRetirementForStaticUpdate` | Optional    | Set `true` when static credentials are immutable for a running execution. Operator retries with `sources: "all"` skip static Sources (explicit static IDs still report `delivery_failed`), and TokenService skips post-commit static push notifications after verifying retirement. |
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
@@ -74,13 +76,13 @@ an exact scheme or username.
 
 ### Methods
 
-| Method                                                               | Requirement | Caller and behavior                                                                                                                                                                                    |
-| -------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| <a id="method-deployproxy"></a>`deployProxy`                         | Required    | Compute prepares Proxy resources for the Namespace, revision, network policy, and injection policies; returns any required routing configuration.                                                      |
-| <a id="method-configuredeployment"></a>`configureDeployment`         | Required    | The Worker supplies the target reported by Compute, admitted bindings, exact Source resolvers, and injection policies. The Proxy rejects a mismatched target before resolving and returns projections. |
-| <a id="method-getdeploymentstatus"></a>`getDeploymentStatus`         | Required    | Compute checks the target's expected configuration, policy, serving copies, and versions without reloading or repairing them.                                                                          |
-| <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
-| <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
+| Method                                                               | Requirement | Caller and behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| <a id="method-deployproxy"></a>`deployProxy`                         | Required    | Compute prepares Proxy resources for the Namespace, revision, network policy, and injection policies; returns any required routing configuration.                                                                                                                                                                                                                                                                                                                                                                                                |
+| <a id="method-configuredeployment"></a>`configureDeployment`         | Required    | The Worker supplies the target reported by Compute, admitted bindings, exact Source resolvers, and injection policies. The Proxy rejects a mismatched target before resolving and returns projections.                                                                                                                                                                                                                                                                                                                                           |
+| <a id="method-getdeploymentstatus"></a>`getDeploymentStatus`         | Required    | Compute checks the target's expected configuration, policy, serving copies, and versions without reloading or repairing them.                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService or an Agent retry notifies the Proxy of an update for one Source. Omitted `recipient` targets every serving copy; provided `recipient` (`{ agentId, revisionId }`) narrows per-revision copy proxies to that exact revision while OCC-custody shared-Provider proxies still authorize every attached Sandbox and native OpenShell custody checks the authoritative Provider read-only. With no matching delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies. |
 
 OpenShell prepares admitted HTTP and managed MCP projections with one Provider
 per projection. See [current support and limits](../credential-sources.md#implementation-status).
@@ -161,6 +163,26 @@ copies. For native OpenShell custody, it attaches the authoritative Provider.
 TokenService saves a replacement before it notifies the Proxy. Retrying
 delivery uses the current stored credential without requesting another rotation.
 
+Update notifications support three custody and topology modes:
+
+- **Per-revision copy proxies** (Strands Box, where each revision Pod owns an
+  isolated `-refresh` Secret): omitted `recipient` updates every serving Box
+  independently; provided `recipient` (`{ agentId, revisionId }`) from
+  `POST /namespaces/:namespaceId/agents/:agentId/credentials/push` scopes
+  delivery and recipient authorization to that exact revision without touching
+  sibling Boxes sharing the Source. Because static credentials are immutable in
+  Box (`requiresRuntimeRetirementForStaticUpdate: true`), `sources: "all"`
+  retries only rotating bindings, while explicit static Source IDs still report
+  `delivery_failed`.
+- **Shared-Provider proxies under OCC custody** (`OpenShellCredentialProxyDriver`
+  with `nativeSourceOwner === false`): a single shared Provider serves every
+  attached Sandbox, so even when `recipient` is provided, the Proxy still
+  authorizes every Sandbox with active configuration attached to that Provider
+  before mutating it.
+- **Native OpenShell custody** (`nativeSourceOwner === true`): the Proxy reads
+  the authoritative native Provider (and checks `resourceVersion` when `version`
+  is supplied) without mutating Provider copies or running OCC's recipient loop.
+
 For [withdrawal](../credential-sources/withdrawal.md), OpenShell can detach a
 binding in place. Stock Strands Box requires retirement to remove a running
 Agent's copies. TokenService retains custody until Source deletion.
@@ -196,8 +218,11 @@ prove that a running Harness consumed the credential.
 | Deployment stays unready                  | Compare the target, policy, bindings and credential versions with the expected values. | Correct the mismatch. Confirm readiness with `getDeploymentStatus`.                                                                      |
 | Delivery failed after OCC saved an update | Check each Source result and the Agent’s access.                                       | Fix the cause and [retry delivery to the Agent](../credential-sources.md#retry-credential-delivery). Expect `succeeded` for each Source. |
 
-A delivery retry uses the current stored credential and can affect other
-Agents bound to the Source. Check each result even when the API returns HTTP 200.
+A delivery retry uses the current stored credential. On shared-Provider proxies
+(such as OpenShell), retrying one Agent can affect sibling Agents attached to
+that Provider; on per-revision copy proxies (such as Strands Box), the retry is
+scoped to the target Agent's active revision. Check each result even when the
+API returns HTTP 200.
 
 ## Implementations
 

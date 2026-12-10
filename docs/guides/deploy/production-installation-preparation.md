@@ -20,6 +20,7 @@ or build these images for your registry:
 | Runtime    | [`deploy/runtime/Dockerfile`](../../../deploy/runtime/Dockerfile), assembling pinned OpenClaw source and Codex | Gateways and Agents (one image serves both) |
 
 Build the runtime and controller. For Git access, see [native Git setup](#build-a-controller-for-native-git).
+For a base other than Debian, see [image bases](image-bases.md).
 Authenticate with `docker login <registry-host>` and approved credentials; for
 private ECR, follow [ECR authentication](eks-openshell-setup.md#authenticate-the-image-builder-to-ecr).
 
@@ -94,8 +95,7 @@ fi
 Use the controller from the same release as the runtime. Native Git does not
 require a controller built with approved runtime image digests. Select a
 Dedicated Codex or OpenClaw Agent, configure the paired OpenShell Sandbox and
-Credential Proxy, and grant repository access through the Agent API. Dedicated
-OpenClaw requires service mode. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+Credential Proxy, and grant repository access through the Agent API. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 and [manual Git verification](../../testing/manual-tests.md).
 
 ### Build through a package registry mirror
@@ -188,8 +188,9 @@ Kubernetes older than 1.35 is unsupported; the API and worker emit
 ### Recommended: generate profile configuration
 
 Choose `openclaw` or `codex` from the [profile options](installation-profiles.md#choose-a-profile).
-Generation requires Node.js satisfying `engines.node` in the selected release checkout's `package.json` on the operator host (and `pnpm install` with
-native admin). Without Node.js on the operator host, use the manual YAML examples.
+Use Node.js matching `engines.node` in the selected release's `package.json`.
+Run `pnpm install` in the checkout root before rendering, even with native admin
+disabled. Without Node.js on the operator host, use the manual YAML examples.
 
 Create `$OCC_INPUT_DIRECTORY/profile-input.json` from the schema in
 [Render installation profiles](installation-profiles.md#prepare-inputs). Set

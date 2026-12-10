@@ -1,3 +1,4 @@
+import { validHostPattern, hostPatternCovered, isLabelGlob } from "./host-pattern.ts";
 import type { SandboxDeploymentNetworkGrant } from "./sandbox-deployment-network.ts";
 import { types } from "node:util";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -17,6 +18,72 @@ import type { ErrorDetail } from "./api/common.ts";
 import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { OpenClawConfigurationDocument } from "./index.ts";
 
+export type SandboxNetworkPolicyDefault = "github-public-git";
+
+const defaultsPath = "/sandboxNetworkPolicyDefaults";
+
+// Keep omission distinct from an explicit empty selection. Only the selected
+// Sandbox Driver knows which recommendations it can apply.
+export function parseSandboxNetworkPolicyDefaults(
+  value: unknown,
+): readonly SandboxNetworkPolicyDefault[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new ConfigurationValidationError([
+      {
+        path: defaultsPath,
+        code: "INVALID_TYPE",
+        message: "Expected a list of Sandbox network policy defaults.",
+      },
+    ]);
+  }
+  const names: SandboxNetworkPolicyDefault[] = [];
+  for (const [index, name] of value.entries()) {
+    const path = `${defaultsPath}/${index}`;
+    if (typeof name !== "string") {
+      throw new ConfigurationValidationError([
+        { path, code: "INVALID_TYPE", message: "Expected a default name." },
+      ]);
+    }
+    if (name !== "github-public-git") {
+      throw new ConfigurationValidationError([
+        {
+          path,
+          code: "INVALID_VALUE",
+          message: "Unknown Sandbox network policy default. Supported name: github-public-git.",
+        },
+      ]);
+    }
+    if (names.includes(name)) {
+      throw new ConfigurationValidationError([
+        {
+          path,
+          code: "INVALID_VALUE",
+          message: `Duplicate Sandbox network policy default ${name}.`,
+        },
+      ]);
+    }
+    names.push(name);
+  }
+  return Object.freeze(names);
+}
+
+export function requireNoSandboxNetworkPolicyDefaults(
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+): void {
+  if (defaults?.length) {
+    throw new ConfigurationValidationError([
+      {
+        path: `${defaultsPath}/0`,
+        code: "INVALID_VALUE",
+        message: `${defaults[0]} is not supported by the selected Sandbox Driver.`,
+      },
+    ]);
+  }
+}
+
 export const SandboxNetworkGrantSchema = Type.Object(
   {
     id: Type.String({ title: "Rule ID", pattern: "^[a-z][a-z0-9-]{0,47}$" }),
@@ -30,10 +97,10 @@ export const SandboxNetworkGrantSchema = Type.Object(
     host: Type.String({
       title: "Destination hostname",
       description:
-        "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+        "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
       minLength: 1,
       maxLength: 253,
-      pattern: "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+      pattern: "^[a-z0-9*.-]+$",
     }),
     ports: Type.Array(
       Type.Object(
@@ -330,17 +397,46 @@ export function createSandboxNetworkGrantChecker(
       cacheIntervalLimit += merged.length;
     }
   }
+  const patternBinaries = new Set(
+    [...binaries]
+      .filter(([, hosts]) =>
+        [...hosts.keys()].some((host) => host.includes("*") && !/^\*\.[^*]+$/.test(host)),
+      )
+      .map(([binary]) => binary),
+  );
   const coverage = new Map<string, readonly { from: number; to: number }[]>();
   let cachedIntervals = 0;
   return (grant) => {
-    if (grant.ports.length === 0 || grant.ports.some(({ from, to }) => from > to)) {
+    if (
+      !isLabelGlob(grant.host) ||
+      grant.ports.length === 0 ||
+      grant.ports.some(({ from, to }) => from > to)
+    ) {
       return false;
     }
     const hosts = binaries.get(grant.binary);
     const exact = hosts?.get(grant.host);
+    if (patternBinaries.has(grant.binary)) {
+      const ports = [...(hosts?.values() ?? [])]
+        .filter((entry) => hostPatternCovered(grant.host, entry.host))
+        .flatMap((entry) => entry.ports)
+        .sort((a, b) => a.from - b.from);
+      return grant.ports.every(({ from, to }) => {
+        let next = from;
+        for (const range of ports) {
+          if (range.from > next) {
+            break;
+          }
+          next = Math.max(next, range.to + 1);
+          if (next > to) {
+            return true;
+          }
+        }
+        return false;
+      });
+    }
     const dot = grant.host.indexOf(".");
-    const wildcard =
-      !grant.host.startsWith("*.") && dot > 0 ? hosts?.get(`*${grant.host.slice(dot)}`) : undefined;
+    const wildcard = dot > 0 ? hosts?.get(`*${grant.host.slice(dot)}`) : undefined;
     if (exact === undefined && wildcard === undefined) {
       return false;
     }
@@ -413,11 +509,11 @@ export function networkMatchDetails(grant: DeploymentRequestMatch, path: string)
       message: "Use a normalized absolute executable path.",
     });
   }
-  if (!validDnsHost(grant.host.replace(/^\*\./, ""))) {
+  if (!validHostPattern(grant.host)) {
     details.push({
       path: `${path}/host`,
       code: "INVALID_VALUE",
-      message: "Use a valid DNS host or single-label wildcard.",
+      message: "Use a valid DNS hostname pattern supported by the selected Sandbox Driver.",
     });
   }
   grant.ports.forEach(({ from, to }, port) => {

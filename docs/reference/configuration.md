@@ -55,6 +55,9 @@ Secret Driver operations do not include Installation management. Installed
 Drivers remain trusted, unsandboxed controller code. Invalid production YAML,
 unsupported settings, and unavailable Drivers stop startup before requests run.
 
+[`sandboxNetworkPolicyDefaults`](repository-credentials/public-git-reads.md#select-the-default)
+selects optional Driver rules (`[]` disables them; omission uses Driver defaults).
+
 `sandboxNetworkPolicyCeiling` seeds the persistent network ceiling once. Later
 starts preserve saved rules; administrators change them through the API or
 Console. `sandboxNetworkPolicyCeilingOverwriteOnStartup` is rejected.

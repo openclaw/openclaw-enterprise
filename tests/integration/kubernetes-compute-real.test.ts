@@ -35,6 +35,7 @@ import {
   type UpdateConfigurationBody,
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
+import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
 import { topologyModelBindings } from "../helpers/topology-launch-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -93,7 +94,7 @@ type ResourceByKind = {
   secret: ListedObject & { data: Record<string, string> };
   deployment: Deployment;
   serviceaccount: ListedObject;
-  configmap: ListedObject;
+  configmap: ListedObject & { data: Record<string, string> };
   persistentvolumeclaim: ListedObject;
   networkpolicy: ListedObject & InstanceType<KubernetesSdk["V1NetworkPolicy"]>;
 };
@@ -279,15 +280,33 @@ test(
     };
     const installationSecretNamespace = `oce-api-secrets-${hash(randomUUID())}`;
     // Each API and worker process installs its own token issuers, including after a failed start.
-    async function loadDrivers(includeTokenService = true) {
-      const { token_service: _tokenService, ...withoutTokenService } = configuration.drivers;
+    // A process started with other trusted proxy CIDRs stands for a controller restarted
+    // after an administrator changed that Installation setting.
+    async function loadDrivers(includeTokenService = true, gatewayTrustedProxyCidrs?: string[]) {
+      const { token_service: tokenService, compute, ...otherDrivers } = configuration.drivers;
+      const network = compute.configuration.network;
       const drivers = await loadInstallationConfiguration({
         mode: "development",
         environment: { OCC_INSTALLATION_SECRET_NAMESPACE: installationSecretNamespace },
         startupConfiguration: {
-          configuration: includeTokenService
-            ? configuration
-            : { ...configuration, drivers: withoutTokenService },
+          configuration: {
+            ...configuration,
+            drivers: {
+              ...otherDrivers,
+              ...(includeTokenService ? { token_service: tokenService } : {}),
+              compute: {
+                ...compute,
+                configuration: {
+                  ...compute.configuration,
+                  network: {
+                    ...network,
+                    gatewayTrustedProxyCidrs:
+                      gatewayTrustedProxyCidrs ?? network.gatewayTrustedProxyCidrs,
+                  },
+                },
+              },
+            },
+          },
           logging: { level: "info" },
         },
       });
@@ -444,12 +463,15 @@ test(
       return { status: response.statusCode, ...envelope };
     }
 
-    async function startWorker({ convergenceTimeoutMs }: { convergenceTimeoutMs?: number } = {}) {
+    async function startWorker({
+      convergenceTimeoutMs,
+      gatewayTrustedProxyCidrs,
+    }: { convergenceTimeoutMs?: number; gatewayTrustedProxyCidrs?: string[] } = {}) {
       const workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
       lifecycle.workerPool = workerPool;
       const worker = createControllerWorker({
         pool: workerPool,
-        drivers: await loadDrivers(),
+        drivers: await loadDrivers(true, gatewayTrustedProxyCidrs),
         pollIntervalMs: 25,
         leaseDurationMs: 30_000,
         maxAttempts: 20,
@@ -869,21 +891,29 @@ test(
       );
     }
 
-    async function readyGatewayPod(
+    async function readyWorkloadPod(
       namespaceId: string,
       agentId: string,
       revisionId: string,
+      role: "agent" | "gateway",
+      replacedUid?: string,
     ): Promise<Pod> {
-      return waitFor(`Gateway ${agentId} revision ${revisionId} Pod`, async () =>
-        (await resources("pods", placementOf(namespaceId))).find(
-          ({ metadata, status }) =>
-            metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-            metadata.labels?.["openclaw.dev/agent"] === agentId &&
-            metadata.labels?.["openclaw.dev/revision"] === revisionId &&
-            status.conditions?.some(
-              ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-            ),
-        ),
+      return waitFor(
+        `Ready ${role} Pod for Agent ${agentId} revision ${revisionId}`,
+        async () =>
+          (await resources("pods", placementOf(namespaceId))).find(
+            ({ metadata, status }) =>
+              metadata.deletionTimestamp == null &&
+              metadata.uid !== replacedUid &&
+              metadata.labels?.["openclaw.dev/workload-role"] === role &&
+              metadata.labels?.["openclaw.dev/agent"] === agentId &&
+              metadata.labels?.["openclaw.dev/revision"] === revisionId &&
+              status.conditions?.some(
+                ({ type, status: conditionStatus }) =>
+                  type === "Ready" && conditionStatus === "True",
+              ),
+          ),
+        replacedUid === undefined ? undefined : 180_000,
       );
     }
     async function startupEnvironmentDigest(
@@ -891,33 +921,13 @@ test(
       pod: Pod,
       variable: string,
     ): Promise<string> {
-      const script = String.raw`
-        const fs = require("node:fs");
-        const crypto = require("node:crypto");
-        const pids = process.argv[2] === "native" ? fs.readdirSync("/proc").filter((pid) => {
-          if (!/^\d+$/.test(pid)) { return false; }
-          try {
-            return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway");
-          } catch {
-            return false;
-          }
-        }) : ["1"];
-        if (pids.length !== 1) { throw new Error("Expected one running Gateway process"); }
-        const prefix = process.argv[1] + "=";
-        const entry = fs.readFileSync("/proc/" + pids[0] + "/environ", "utf8").split("\0").find((item) => item.startsWith(prefix));
-        process.stdout.write(entry ? crypto.createHash("sha256").update(entry.slice(prefix.length)).digest("hex") : "missing");
-      `;
       return kubectlRead(
         "exec",
         pod.metadata.name,
         "--namespace",
         placementOf(namespaceId),
         "--",
-        "node",
-        "-e",
-        script,
-        variable,
-        runtimeImage === undefined ? "fixture" : "native",
+        ...gatewayStartupDigestCommand(variable, runtimeImage === undefined ? "fixture" : "native"),
       );
     }
     function digest(value: string): string {
@@ -1168,14 +1178,14 @@ test(
                 assert.equal(denied.trim(), "no", `${account} must not ${verb} ${resourceName}`);
               }
             }
-            const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+            const pod = await readyWorkloadPod(namespaceId, agent.id, candidate.id, "gateway");
             assert.equal(
               await startupEnvironmentDigest(namespaceId, pod, "GATEWAY_SENTINEL"),
               digest(agent.gatewaySourceValue!),
             );
           }
         } else {
-          const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+          const pod = await readyWorkloadPod(namespaceId, agent.id, candidate.id, "gateway");
           assert.equal(
             await startupEnvironmentDigest(namespaceId, pod, "OPENAI_API_KEY"),
             agent.modelDigest,
@@ -1215,7 +1225,12 @@ test(
     // A Source update does not change the running Gateway. Revoke the exact Agent grant
     // after admission, then prove the Worker cannot stage or mutate a replacement Gateway.
     const original = admitted[5];
-    const originalPod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id);
+    const originalPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      original.id,
+      "gateway",
+    );
     const originalGateway = await resource(
       "deployment",
       gatewayName(sourceBoundAgent.id),
@@ -1252,13 +1267,12 @@ test(
       placementOf(primaryNamespaceId),
       "--wait=false",
     );
-    const replacementPod = await waitFor(
-      "bare replacement of the Source-bound Gateway Pod",
-      async () => {
-        const pod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id);
-        return pod.metadata.uid !== originalPod.metadata.uid ? pod : undefined;
-      },
-      180_000,
+    const replacementPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      original.id,
+      "gateway",
+      originalPod.metadata.uid,
     );
     assert.equal(
       (await resource("secret", originalSourceRef.name!, placementOf(primaryNamespaceId))).metadata
@@ -1309,7 +1323,8 @@ test(
       original.id,
     );
     assert.equal(
-      (await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, original.id)).metadata.uid,
+      (await readyWorkloadPod(primaryNamespaceId, sourceBoundAgent.id, original.id, "gateway"))
+        .metadata.uid,
       replacementPod.metadata.uid,
     );
 
@@ -1385,7 +1400,12 @@ test(
       newStage.metadata.annotations?.["openclaw.dev/gateway-source-versions"] ?? "{}",
     ).GATEWAY_SENTINEL;
     assert.ok(newVersion && newVersion !== originalVersion);
-    const newPod = await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id);
+    const newPod = await readyWorkloadPod(
+      primaryNamespaceId,
+      sourceBoundAgent.id,
+      redeployed.id,
+      "gateway",
+    );
     assert.equal(
       await startupEnvironmentDigest(primaryNamespaceId, newPod, "GATEWAY_SENTINEL"),
       digest(replacementValue),
@@ -1745,23 +1765,19 @@ test(
 
     const retainedFile = `stop-state-${randomUUID()}.txt`;
     const retainedValue = `retained-${randomUUID()}`;
-    const adoptedRevisionPod = await waitFor(
-      "adopted Agent revision Pod to become ready",
-      async () =>
-        (await resources("pods", existingName)).find(
-          ({ metadata, status }) =>
-            metadata.labels?.["openclaw.dev/agent"] === adoptedTenant.id &&
-            metadata.labels?.["openclaw.dev/revision"] === admitted[4].id &&
-            status.conditions?.some(
-              ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-            ),
-        ),
+    const adoptedRevisionPod = await readyWorkloadPod(
+      adoptedNamespaceId,
+      adoptedTenant.id,
+      admitted[4].id,
+      "agent",
     );
     await kubectl(
       "exec",
       adoptedRevisionPod.metadata.name,
       "--namespace",
       existingName,
+      "-c",
+      "agent",
       "--",
       "node",
       "-e",
@@ -1844,15 +1860,11 @@ test(
         restarted,
       );
     }
-    const restartedPod = await waitFor("redeployed Agent revision Pod to become ready", async () =>
-      (await resources("pods", existingName)).find(
-        ({ metadata, status }) =>
-          metadata.labels?.["openclaw.dev/agent"] === adoptedTenant.id &&
-          metadata.labels?.["openclaw.dev/revision"] === restarted.id &&
-          status.conditions?.some(
-            ({ type, status: conditionStatus }) => type === "Ready" && conditionStatus === "True",
-          ),
-      ),
+    const restartedPod = await readyWorkloadPod(
+      adoptedNamespaceId,
+      adoptedTenant.id,
+      restarted.id,
+      "agent",
     );
     assert.equal(
       await kubectlRead(
@@ -1860,6 +1872,8 @@ test(
         restartedPod.metadata.name,
         "--namespace",
         existingName,
+        "-c",
+        "agent",
         "--",
         "node",
         "-e",
@@ -2018,7 +2032,8 @@ test(
     );
     assert.equal(pendingWithdrawal.state, "pending");
     assert.equal(
-      (await readyGatewayPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id)).metadata.uid,
+      (await readyWorkloadPod(primaryNamespaceId, sourceBoundAgent.id, redeployed.id, "gateway"))
+        .metadata.uid,
       newPod.metadata.uid,
     );
     assert.equal(
@@ -2047,16 +2062,23 @@ test(
       },
     );
     assert.equal(confirmedWithdrawal.revisionId, redeployed.id);
-    const confirmation = await observerPool.query<{ actor_id: string; revision_id: string }>(
-      "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success' AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb",
-      [
-        primaryNamespaceId,
-        sourceBoundAgent.id,
-        redeployed.id,
-        JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
-      ],
-    );
-    assert.deepEqual(confirmation.rows, [
+    // Stop commits the revocation before the background writer delivers its audit event.
+    const confirmation = await waitFor("Gateway withdrawal audit delivery", async () => {
+      const { rows } = await observerPool.query<{ actor_id: string; revision_id: string }>(
+        `SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events
+         WHERE namespace_id=$1 AND resource_id=$2
+           AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'
+           AND details->>'revisionId'=$3 AND details->'credentialSourceIds' @> $4::jsonb`,
+        [
+          primaryNamespaceId,
+          sourceBoundAgent.id,
+          redeployed.id,
+          JSON.stringify([sourceBoundAgent.gatewaySource!.id]),
+        ],
+      );
+      return rows.length > 0 ? rows : undefined;
+    });
+    assert.deepEqual(confirmation, [
       { actor_id: pendingWithdrawal.requestedBy, revision_id: redeployed.id },
     ]);
     const survivingOwner = await request<CredentialSourceResponse>(
@@ -2134,6 +2156,128 @@ test(
         ),
         "retain across replacement:preserved",
       );
+
+      // Issue 8494: an administrator changes an Installation setting while a deployment is in
+      // flight. The fixture's unready marker, as above, holds only the candidate's Pods, so
+      // its first pass writes the version's immutable Gateway ConfigMap and then waits.
+      // A version whose own deployment is unfinished would meet a changed setting as well,
+      // so each restart below waits for the serving version's deployment to settle first.
+      const settled = (revision: Revision) =>
+        waitFor(`deployment of ${revision.id} to settle`, async () =>
+          (
+            await request<AgentDeploymentStatusResponse>(
+              "GET",
+              `/namespaces/${primaryNamespaceId}/agents/${first.id}/deployments/${revision.id}`,
+            )
+          ).data?.status === "succeeded"
+            ? true
+            : undefined,
+        );
+      await settled(recovered);
+      await lifecycle.worker!.stop();
+      delete lifecycle.worker;
+      delete lifecycle.workerPool;
+      const conflicted = await deploy(primaryNamespaceId, first.id);
+      await kubectl(
+        "exec",
+        `deployment/${revisionName(recovered)}`,
+        "-n",
+        placement,
+        "-c",
+        "agent",
+        "--",
+        "node",
+        "-e",
+        `require('node:fs').writeFileSync('/home/node/workspace/.fixture-unready', ${JSON.stringify(revisionName(conflicted))})`,
+      );
+      const snapshotName = (revision: Revision) =>
+        `gateway-${hash(first.id)}-rev-${hash(revision.id)}`;
+      const reconcileWork = async (revision: Revision) =>
+        (
+          await observerPool.query<{ state: string; reason_code: string | null }>(
+            "SELECT state, reason_code FROM occ.controller_work WHERE idempotency_key = $1",
+            [`agent_revision:${revision.id}:reconcile`],
+          )
+        ).rows[0];
+      const trustedProxies = (snapshot: ResourceByKind["configmap"]) =>
+        (
+          JSON.parse(snapshot.data["openclaw.json"]!) as {
+            gateway: { trustedProxies: string[] };
+          }
+        ).gateway.trustedProxies;
+      // Both Workers keep the default convergence deadline. It counts from the work's
+      // creation, and the fixture's 20 seconds would end during the lease wait below.
+      const firstPassWorker = await startWorker();
+      const written = await waitFor("the held candidate's immutable Gateway ConfigMap", async () =>
+        (await missing("configmap", snapshotName(conflicted), placement))
+          ? undefined
+          : resource("configmap", snapshotName(conflicted), placement),
+      );
+      await firstPassWorker.stop();
+      delete lifecycle.worker;
+      delete lifecycle.workerPool;
+      assert.deepEqual(
+        trustedProxies(written),
+        computeConfiguration.network.gatewayTrustedProxyCidrs,
+      );
+      // A stopped Worker keeps its claim until the lease ends; neither state is terminal.
+      assert.match(
+        (await reconcileWork(conflicted))?.state ?? "",
+        /^(queued|claimed)$/,
+        "the deployment must still be in flight when the setting changes",
+      );
+
+      // The restarted Worker renders other data for the same version. Compute refuses the
+      // ConfigMap, and the deployment fails at once with the code that names the recovery
+      // instead of retrying to DEPENDENCY_UNAVAILABLE.
+      const changedCidrs = ["127.0.0.1/32", "127.0.0.2/32"];
+      await startWorker({ gatewayTrustedProxyCidrs: changedCidrs });
+      const conflict = await waitFor(
+        "the deployment to fail on its changed immutable ConfigMap",
+        async () => {
+          const work = await reconcileWork(conflicted);
+          return work?.state === "failed_permanent" ? work : undefined;
+        },
+      );
+      assert.equal(conflict.reason_code, "REVISION_SNAPSHOT_CONFLICT");
+      const failedStatus = await request<AgentDeploymentStatusResponse>(
+        "GET",
+        `/namespaces/${primaryNamespaceId}/agents/${first.id}/deployments/${conflicted.id}`,
+      );
+      assert.equal(failedStatus.status, 200, JSON.stringify(failedStatus.error));
+      assert.equal(failedStatus.data?.status, "failed");
+      assert.equal(failedStatus.data?.error?.code, "REVISION_SNAPSHOT_CONFLICT");
+      assert.match(failedStatus.data?.error?.message ?? "", /Deploy a new version\.$/);
+      // The failed version is retired with its refused ConfigMap, and the earlier version
+      // stays selected.
+      assert.equal(await missing("configmap", snapshotName(conflicted), placement), true);
+      assert.equal(await missing("deployment", revisionName(conflicted), placement), true);
+      assert.equal(
+        (
+          await request<AgentResponse>(
+            "GET",
+            `/namespaces/${primaryNamespaceId}/agents/${first.id}`,
+          )
+        ).data?.activeRevisionId,
+        recovered.id,
+      );
+
+      // The recovery the status names: a new version gets its own ConfigMap, rendered from
+      // the changed setting, although the selected version was rendered from the earlier one.
+      const afterChange = await deploy(primaryNamespaceId, first.id);
+      await waitForActive(primaryNamespaceId, first.id, afterChange.id);
+      assert.deepEqual(
+        trustedProxies(await resource("configmap", snapshotName(afterChange), placement)),
+        changedCidrs,
+      );
+      // Restore the fixture's setting for the cases that follow. This Agent's serving version
+      // keeps the ConfigMap rendered from the changed setting, so only its deletion may follow:
+      // another pass for it would meet the same conflict.
+      await settled(afterChange);
+      await lifecycle.worker!.stop();
+      delete lifecycle.worker;
+      delete lifecycle.workerPool;
+      await startWorker({ convergenceTimeoutMs: 20_000 });
     }
 
     const adoptedOwned = await ownedComputeResources(existingName, adoptedTenant.id);

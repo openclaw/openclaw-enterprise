@@ -48,11 +48,26 @@ OCC-owned metadata.
 
 ## TokenService private custody
 
-Helm provisions a Kubernetes namespace for private Source and credential Client material. Outside Helm, select a dedicated namespace with `OCC_INSTALLATION_SECRET_NAMESPACE`. The Driver defaults to `oce-installation-secrets`. Grant the API permission to get, create, update, and delete Secrets there. Grant the Worker get and delete. Keep tenant workloads and tenant RoleBindings out of this namespace.
+By default, Helm creates a private namespace for OCC TokenService and grants
+the API and Worker access. OCC uses this store for Source values and Client
+credentials, including OAuth client secrets and GitHub App signing keys.
+
+For a new [OpenShell TokenService](../credential-sources/openshell.md) Installation,
+you can omit `drivers.secret` from the Installation YAML and set
+`installation.provisionSecretStore` to `false` in Helm values. Helm then skips the
+private namespace and its access grants. When provisioning is off, startup rejects the Kubernetes Secret Driver.
+The [Vault Driver](vault-private-store.md) does not need this namespace. Kubernetes Compute still creates
+[revision copies](kubernetes-compute/storage-and-credentials.md#runtime-credentials)
+in workload namespaces.
+
+Outside Helm, set `OCC_INSTALLATION_SECRET_NAMESPACE` to a dedicated namespace
+for the Driver. It defaults to `oce-installation-secrets`. Grant the API permission
+to get, create, update, and delete Secrets there. Grant the Worker get and delete.
+Keep tenant workloads and tenant RoleBindings out of this namespace.
 
 The Driver creates one Opaque Secret per private address. A Source address identifies its Namespace and Source. A Client address identifies the Client in its registered scope. Before using or deleting a Secret, the Driver checks the Installation ID, private address and Driver identity. Kubernetes checks the resource version on replacement and deletion.
 
-The Driver checks for absence after a requested deletion. While Kubernetes holds the object for deletion, the Driver refuses to use or replace it. See [how OCC retires Source material](secret.md#source-and-client-storage).
+The API replaces the value with a removal marker before it requests deletion. This erases the credential even if a finalizer delays deletion. The Worker uses its existing read and delete permissions for cleanup. The Driver checks for absence after a requested deletion. While Kubernetes holds the object for deletion, the Driver refuses to use or replace it. See [how OCC retires Source material](secret.md#source-and-client-storage).
 
 If Kubernetes returns an object that fails ownership checks, the Driver requests deletion
 with the returned UID and resource version. These checks protect a replacement or changed

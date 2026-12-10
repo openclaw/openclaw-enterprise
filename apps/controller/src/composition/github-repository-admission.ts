@@ -22,9 +22,12 @@ import {
 import { githubActionsDownloadGrants } from "../drivers/repo/github/actions-downloads.ts";
 import {
   githubCredentialRule,
+  githubActionsReadRequests,
+  githubCheckStatusReadRequests,
   githubRepositoryGitRequests,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
+  githubRepositoryWriteRequests,
   githubRepositoryMetadataRequest,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
@@ -165,20 +168,28 @@ export function prepareGitHubRepositorySource(
       return undefined;
     }
     const issues = selected.createIssues && requested.every(({ access }) => access === "write");
+    const hasApiEligibleRepo = access.repositories.some((selection) =>
+      registry.repositories.some(
+        (repository) =>
+          repository.repositoryRef === selection.repositoryRef &&
+          repository.namespaces.some(
+            (policy) => policy.namespaceId === namespaceId && policy.apiLimits?.default !== "none",
+          ),
+      ),
+    );
     const actions =
       (selected.permissions.actions === "read" || selected.permissions.actions === "write") &&
-      access.repositories.some((selection) =>
-        registry.repositories.some(
-          (repository) =>
-            repository.repositoryRef === selection.repositoryRef &&
-            repository.namespaces.some(
-              (policy) =>
-                policy.namespaceId === namespaceId && policy.apiLimits?.default !== "none",
-            ),
-        ),
-      );
+      hasApiEligibleRepo;
+    const checks =
+      (selected.permissions.checks === "read" || selected.permissions.checks === "write") &&
+      hasApiEligibleRepo;
+    const statuses =
+      (selected.permissions.statuses === "read" || selected.permissions.statuses === "write") &&
+      hasApiEligibleRepo;
     const permissions = {
       ...(actions && { actions: "read" }),
+      ...(checks && { checks: "read" }),
+      ...(statuses && { statuses: "read" }),
       ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
       ...(issues && { issues: "write" }),
       metadata: "read",
@@ -248,7 +259,9 @@ function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
-      readonly actionsDownloadsEligible: boolean;
+      readonly checksRepositories: readonly string[];
+      readonly statusesRepositories: readonly string[];
+      readonly actionsRepositories: readonly string[];
     }
   | undefined {
   if (!registry || !input.grants.length) {
@@ -271,29 +284,40 @@ function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  const sourceActions = source.scope.permissions.actions;
-  const scopeActions = scope.permissions.actions;
-  const actionsDownloadsEligible =
-    (sourceActions === "read" || sourceActions === "write") &&
-    (scopeActions === "read" || scopeActions === "write") &&
-    bindings.some(({ repositoryRef }) => {
-      const configured = registry.repositories.find(
-        (entry) => entry.repositoryRef === repositoryRef,
+  const eligibleApiRepositories = (permission: "actions" | "checks" | "statuses") => {
+    const sourceLevel = source.scope.permissions[permission];
+    const scopeLevel = scope.permissions[permission];
+    if (
+      (sourceLevel !== "read" && sourceLevel !== "write") ||
+      (scopeLevel !== "read" && scopeLevel !== "write")
+    ) {
+      return [];
+    }
+    return grants.flatMap((grant) => {
+      const verified = source.scope.repositories.find(
+        ({ repository }) => repository.toLowerCase() === grant.repository.toLowerCase(),
       );
-      const policy = configured?.namespaces.find((entry) => entry.namespaceId === namespaceId);
-      if (!configured || !policy || policy.apiLimits?.default === "none") {
-        return false;
+      if (!verified || grant.apiLimits?.default === "none") {
+        return [];
       }
-      return source.scope.repositories.some(
-        (verified) =>
-          matchesConfiguredGitHubRepository(configured, verified) &&
-          grants.some(
-            (grant) =>
-              grant.repository.toLowerCase() === verified.repository.toLowerCase() &&
-              grant.apiLimits?.default !== "none",
-          ),
-      );
+      const eligible = bindings.some(({ repositoryRef }) => {
+        const configured = registry.repositories.find(
+          (entry) => entry.repositoryRef === repositoryRef,
+        );
+        const policy = configured?.namespaces.find((entry) => entry.namespaceId === namespaceId);
+        return (
+          configured !== undefined &&
+          policy !== undefined &&
+          policy.apiLimits?.default !== "none" &&
+          matchesConfiguredGitHubRepository(configured, verified)
+        );
+      });
+      return eligible ? [verified.repository.toLowerCase()] : [];
     });
+  };
+  const actionsRepositories = eligibleApiRepositories("actions");
+  const checksRepositories = eligibleApiRepositories("checks");
+  const statusesRepositories = eligibleApiRepositories("statuses");
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -342,7 +366,9 @@ function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
-    actionsDownloadsEligible,
+    checksRepositories,
+    statusesRepositories,
+    actionsRepositories,
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
   };
@@ -377,25 +403,66 @@ export function admitGitHubRepositoryCredentials(
       return undefined;
     }
     const api = scope.api;
+    const downloads = scope.downloads;
+    const checkStatusScope = (repository: string) => ({
+      checks: eligibility.checksRepositories.includes(repository.toLowerCase()),
+      statuses: eligibility.statusesRepositories.includes(repository.toLowerCase()),
+    });
+    // Issue routes also change pull requests, so both write subtrees need pull request
+    // creation on every repository, and only where reads are admitted.
+    const subtrees =
+      eligibility.reads.length > 0 &&
+      eligibility.pullRequestRepositories.length === input.grants.length;
     const apiRequests = api
       ? [
-          ...eligibility.pullRequestRepositories.map((repository) =>
+          ...eligibility.pullRequestRepositories.flatMap((repository) => [
             githubPullRequestCreationRequest(repository, api.publication),
-          ),
-          ...eligibility.issueRepositories.map((repository) =>
+            ...(subtrees ? githubRepositoryWriteRequests(repository, "pulls", api.read) : []),
+          ]),
+          ...eligibility.issueRepositories.flatMap((repository) => [
             githubIssueCreationRequest(repository, api.read),
-          ),
+            ...(subtrees ? githubRepositoryWriteRequests(repository, "issues", api.read) : []),
+          ]),
           ...eligibility.reads.map(({ host, ports, requestPolicy }) => ({
             ...api.read,
             host,
             ports,
             ...(requestPolicy && { requestPolicy }),
           })),
+          ...input.grants.flatMap(({ repository }) =>
+            githubCheckStatusReadRequests(
+              "repos",
+              repository,
+              api.read,
+              checkStatusScope(repository),
+            ),
+          ),
+          // GitHub's pagination links name the repository by numeric ID.
+          ...input.source.scope.repositories
+            .filter(({ repository }) =>
+              input.grants.some((grant) => grant.repository === repository.toLowerCase()),
+            )
+            .sort((a, b) =>
+              a.repositoryId < b.repositoryId ? -1 : a.repositoryId > b.repositoryId ? 1 : 0,
+            )
+            .flatMap(({ repository, repositoryId }) =>
+              githubCheckStatusReadRequests(
+                "repositories",
+                repositoryId,
+                api.read,
+                checkStatusScope(repository),
+              ),
+            ),
+          ...(downloads
+            ? eligibility.actionsRepositories.flatMap((repository) =>
+                githubActionsReadRequests(repository, downloads),
+              )
+            : []),
         ]
       : [];
     const deploymentNetworkGrants =
-      eligibility.actionsDownloadsEligible && scope.downloads
-        ? githubActionsDownloadGrants(scope.downloads)
+      eligibility.actionsRepositories.length && downloads
+        ? githubActionsDownloadGrants(downloads)
         : [];
     return {
       credentialRequests: [

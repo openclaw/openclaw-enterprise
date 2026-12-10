@@ -10,6 +10,7 @@ import { renderConnectionTemplates } from "./connection-templates.mjs";
 import { renderNetworkPolicyCeiling } from "./network-policy-ceiling.mjs";
 import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
+import { renderScimSettings } from "./scim-settings.mjs";
 import {
   element,
   button,
@@ -3214,6 +3215,7 @@ async function loadPage({
       return;
     }
     if (current.feature === "settings") {
+      viewState.reusable = false;
       shell.view.append(settingsView(session.user));
       if (installationAdmin) {
         const ceiling = renderNetworkPolicyCeiling({
@@ -3239,8 +3241,12 @@ async function loadPage({
         viewState.writeInFlight = unsavedCeiling;
         writeInFlight = unsavedCeiling;
         shell.view.append(
+          renderScimSettings({
+            request: viewRequest,
+            isCurrent: viewIsCurrent,
+          }),
           renderInstallationConfigurations({
-            request,
+            request: viewRequest,
             isCurrent: viewIsCurrent,
           }),
         );

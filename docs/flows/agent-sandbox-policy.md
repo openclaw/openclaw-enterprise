@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-08"
-last_updated_session: "authoring-run/d37176fd-2d0b-4247-a17e-262e58f194cf"
+updated: "2026-12-10"
+last_updated_session: "authoring-run/17830cb8-65a9-4feb-8cc5-d5d7a4abaab2"
 ---
 
 # Agent sandbox policy flow
@@ -16,7 +16,7 @@ denials and recommendations.
 - Trigger: [Repositories](../guides/topics/agent-sandbox-policy.md#repository-access), Policy denials or `occ agent policy`.
 - Source: `apps/controller/src/http/sandbox-policy.ts:sandboxPolicyHandlers` and
   `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` / `applyAgentSandboxPolicy`.
-- Assumptions: ready Namespace, active Agent, exact grants, editing enabled for
+- Assumptions: ready Namespace, active Agent, admitted grants, editing enabled for
   mutations, shared API/worker Installation ceiling.
 
 ## Flow
@@ -114,8 +114,14 @@ also refuses live application to that revision. Unreadable scoped revisions
 report `protectedExecution: null`.
 
 Deployment admits saved additions against the Installation ceiling and the
-Sandbox Driver's policy. When the Proxy builds policy for native Git, it rejects
-general network grants that overlap an admitted Repository credential route.
+Sandbox Driver's policy. `composeInstallationConfiguration` passes
+[Installation defaults](../reference/sandbox-policies.md#authority-and-admission)
+to the OpenShell Driver, and deployment freezes eligible
+[public reads](../reference/repository-credentials/public-git-reads.md)
+(outside the 16,384-grant ceiling/addition limits). Only
+`apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts:publicGitReadRule`
+may overlap an admitted Repository credential route; withdrawal preserves this
+uncredentialed rule.
 
 `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` derives
 repository access from verified Sources and grants. The integration declares
@@ -162,11 +168,41 @@ Deployment rechecks the scope and enforcing Driver identities before saving
 the revision. Git uses a repository-scoped HTTPS credential helper with
 OpenShell's placeholder.
 
+#### Strands Box public reads
+
+On Strands Box, `apps/controller/src/drivers/sandbox/strands-box/driver.ts:publicGitReadsEnabled`
+requires the managed stock launcher and `github.com:443` in
+`policy.network.endpoints`; `[]` or a missing endpoint freezes `{}`.
+`strands-box/model.ts:validateStockRevision` accepts only `{}` or the exact
+`oce-public-git-reads` marker, and refuses a direct Credential Source on
+`github.com:443` while the marker is set. `strands-box/config.ts:compileStockRoutes`
+adds the two `PUBLIC_GIT_READ_CEDAR_PREDICATES` to the `github.com:443` request
+permit and admits `/usr/bin/git`. `strands-box/resources.ts:strandsBoxResources`
+lists the selected repositories in `workload.json`;
+`deploy/runtime/strands-box/stock-guard.mjs:stockGitConfig` scopes the Git
+header to them. Box attaches the token only under `[egress.github_git]`
+destinations. Box admits the same clone and fetch paths as OpenShell, with
+these differences:
+
+- Box does not judge the query string, so anonymous push discovery and the
+  dumb protocol reach GitHub, which refuses them. `HEAD` is not admitted.
+- Only managed stock Box Installations with `github.com:443` in
+  `policy.network.endpoints` get the default; omission skips the rest and
+  pinning `[github-public-git]` fails startup.
+- While the default is on, deployment refuses a direct Credential Source on
+  `github.com:443`. Move the Source off that host and port, or set
+  `sandboxNetworkPolicyDefaults: []`.
+- Each revision freezes the default. Opting out or withdrawing takes effect on
+  the next revision; retire older revisions to remove the rule.
+
 ### 2. Freeze deployment or enqueue live application
 
 `packages/occ/src/sandbox-policy.ts:admitDeploymentSnapshot` freezes Driver
 defaults and additions in `AgentRevision.sandboxPolicy`. The OpenShell Driver
-provisions from that snapshot.
+provisions from that snapshot. When a stopped Sandbox is reused, the Proxy
+verifies the current policy against the replacement revision's baseline before
+composing managed Git routes. OpenClaw workers use the Supervisor CA for
+inspected GitHub reads, even without a Git credential.
 
 For a saved repository policy and a bound Channel Secret,
 `packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
@@ -269,6 +305,13 @@ suggestion reads and reports no denials, as does
 `RUNTIME_LOGS_SOURCE_UNAVAILABLE`. These states and drafts hide denial
 counters, controls and empty rows.
 
+Hostname patterns pass through existing grant fields. `host-pattern.ts` proves
+label-wise containment and conservative overlap. OpenShell emits native DNS-label
+globs. Box uses Cedar `like` with an extra-label denial because Cedar stars can
+otherwise cross dots. Both Drivers reject recursive globs. Credential injection
+retains exact-host Driver validation. Admission checks every public grant against
+credentialed hosts, ports and paths before persistence.
+
 ## Debugging and Verification
 
 - Before retrying, compare `occ agent policy get`, the active revision and its audit
@@ -297,12 +340,18 @@ counters, controls and empty rows.
 
 ## Changelog
 
+- 2026-12-10 13:44: Preserve the saved Installation ceiling alongside Sandbox Driver defaults. (authoring-run/17830cb8-65a9-4feb-8cc5-d5d7a4abaab2 - 27747be511)
+
+- 2026-12-10: Trace Strands Box public Git reads.
+- 2026-12-10: Trace OpenShell public Git defaults, OpenClaw worker CA trust, and managed baseline checks.
+- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
+
 - 2026-12-08 08:38: Trace current Installation handlers, request admission, and asynchronous audit delivery after the main refactor. (authoring-run/d37176fd-2d0b-4247-a17e-262e58f194cf - 8b20080792)
 
 - 2026-12-07 18:11: Integrate persisted ceiling ownership with current Source-backed admission and 16,384-rule capacity. (authoring-run/1ec79df7-1542-406e-8108-dcb950ecb7dc - ca345f4548)
 
-- 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
+- 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)

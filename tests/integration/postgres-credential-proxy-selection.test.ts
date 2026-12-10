@@ -76,6 +76,8 @@ test(
           : {
               id: "credential-proxy-restart-workspace",
               name,
+              // Stop can confirm an absent Sandbox only in an active, owned Workspace.
+              phase: "WORKSPACE_PHASE_ACTIVE",
               labels: {
                 "app.kubernetes.io/managed-by": "openclaw-enterprise",
                 "openclaw.dev/namespace-id": id,
@@ -106,6 +108,7 @@ test(
         core,
         gatewayClient,
       });
+      assert.ok(loaded.installation.drivers.secret);
       return {
         ...loaded,
         configurationDriver,

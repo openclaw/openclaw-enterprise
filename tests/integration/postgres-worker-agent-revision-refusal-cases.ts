@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { RevisionSnapshotConflict } from "../../apps/controller/src/drivers/compute/ownership-failure.ts";
 import type { ComputeDriver } from "../../packages/contracts/src/index.ts";
 import {
   KubernetesSecretWriteForbiddenError,
@@ -12,6 +13,7 @@ import {
   assertFailedDeployment,
   runPreparationFailureCase,
 } from "../helpers/postgres-worker-revision-scenarios.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 type RefusalFixture = Pick<
   RevisionFixture,
@@ -112,22 +114,18 @@ export async function assertFailedReplacementStaysActive(
   rejectCredential = true;
   const rejected = await fixture.revision(owner, 2);
   await fixture.work(rejected, "failed_permanent");
-  // Terminal work commits before background audit delivery. Wait for the
-  // authentication evidence before asserting both recorded failure reasons.
-  const codes = await waitFor("replacement authentication failure audit", async () => {
-    const result = await fixture.observerPool.query<{ reason: string | null }, [string]>(
+  // Audit delivery can lag the failed claim. Repeated attempts can share a reason.
+  const expected = ["REVISION_FINALIZATION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"];
+  const codes = await waitFor("both replacement audit reasons", async () => {
+    const { rows } = await fixture.observerPool.query<{ reason: string | null }, [string]>(
       `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'reconcile' ORDER BY occurred_at`,
+       WHERE resource_id = $1 AND action = 'reconcile' ORDER BY occurred_at`,
       [rejected.id],
     );
-    return result.rows.some(({ reason }) => reason === "RUNTIME_AUTHENTICATION_FAILED")
-      ? result
-      : undefined;
+    const reasons = [...new Set(rows.map(({ reason }) => reason))];
+    return reasons.length >= expected.length ? reasons : undefined;
   });
-  assert.deepEqual(
-    [...new Set(codes.rows.map(({ reason }) => reason))],
-    ["REVISION_FINALIZATION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"],
-  );
+  assert.deepEqual(codes, expected);
   const status = await refusalScenario(fixture).deploymentStatus(owner, rejected);
   assert.equal(status.status, "failed");
   assert.ok(status.error, "the failed deployment has an error");
@@ -264,6 +262,51 @@ export async function assertSecretWriteRefusal(fixture: RefusalFixture): Promise
         cause: "KubernetesSecretWriteForbiddenError",
         status: 403,
         reason: "Forbidden",
+      },
+    ],
+  );
+}
+
+export async function assertSnapshotConflictRefusal(fixture: RefusalFixture): Promise<void> {
+  // Issue 8494: Compute refuses a candidate whose immutable snapshot, written by an earlier
+  // pass, differs from its current rendering (an Installation setting changed in between). No
+  // retry changes that, so the deployment fails at once with a status that names the conflict
+  // and the next step, instead of retrying to "A dependency ... stayed unavailable". The Driver
+  // raises this error for exactly that case (tests/conformance/kubernetes-compute.test.mjs
+  // pins it), and its message, which names the object, stays in the worker log only.
+  const admitted = await fixture.admitInitialRevision("revision-snapshot-conflict");
+  const events: WorkerEvent[] = [];
+  let preparations = 0;
+  await fixture.start(
+    {
+      ...fixture.compute,
+      async prepareRevision() {
+        preparations += 1;
+        throw new RevisionSnapshotConflict(
+          "Refusing invalid immutable Kubernetes ConfigMap gateway-fixture-rev-fixture: its data differs from this revision's current rendering.",
+        );
+      },
+    },
+    { emit: (event) => events.push(event) },
+  );
+  await assertFailedDeployment(refusalScenario(fixture), admitted, {
+    error: {
+      code: "REVISION_SNAPSHOT_CONFLICT",
+      message:
+        "This version's immutable configuration in the cluster no longer matches what the controller renders for it, for example because an Installation setting changed during the deployment. The controller never rewrites it. Deploy a new version.",
+    },
+  });
+  assert.equal(preparations, 1);
+  const completed = events.filter(
+    (event) => event.event === "worker.completed" && event.revisionId === admitted.candidate.id,
+  );
+  assert.deepEqual(
+    completed.map(({ outcome, code, cause }) => ({ outcome, code, cause })),
+    [
+      {
+        outcome: "permanent",
+        code: "REVISION_SNAPSHOT_CONFLICT",
+        cause: "RevisionSnapshotConflict",
       },
     ],
   );

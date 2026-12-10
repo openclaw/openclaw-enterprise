@@ -1121,20 +1121,16 @@ test("an unchanged retained view without a Namespace selection selects the defau
   assert.equal(new URL(page.url()).searchParams.get("namespace"), null);
   // A settled view is retained reusable, so returning to it takes the unchanged fast path.
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-  const ceilingRead = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/installation/sandbox-network-policy-ceiling`,
-    { method: "GET", once: true },
-  );
-
   await openShellMenu(page);
+  const scimRead = page.waitForResponse(fixture.origin + "/api/auth/scim");
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page
     .locator("#main")
     .getByText(fixture.credentials.email.toLowerCase(), { exact: true })
     .waitFor();
-  await ceilingRead.requested;
+  // The fixture has no trusted Console origin and no readable Namespace to confirm access.
+  assert.equal((await scimRead).status(), 503);
+  await waitForSettledFetches(page, "/api/auth/scim", 1);
   fixture.policy.restrictions.splice(fixture.policy.restrictions.indexOf(denyAll), 1);
   // The retained Backends view revalidates unchanged, but its shell was built without a selection.
   await page.goBack();
@@ -1152,7 +1148,6 @@ test("an unchanged retained view without a Namespace selection selects the defau
         return selector.disabled === false;
       })(),
   );
-  ceilingRead.release();
   await page.getByText("openai-primary", { exact: true }).waitFor();
   const selection = new URL(page.url()).searchParams.get("namespace");
   assert.notEqual(selection, null);

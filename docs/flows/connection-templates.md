@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+updated: "2026-12-10"
+last_updated_session: "authoring-run/e28e48ab-583c-41ce-9204-96b10b5e38a1"
 ---
 
 # How OCC saves a connection template
@@ -56,19 +56,21 @@ graph TD
 
 `apps/controller/src/console/connection-templates.mts:openConnectionTemplateEditor`, `packages/occ/src/connection-administration.ts:createConnectionTemplate`, `packages/occ/src/connection-administration.ts:updateConnectionTemplate`, `packages/occ/src/state/postgres-connection-templates.ts:postgresConnectionTemplates`, and `apps/controller/src/connections/mcp-discovery.ts:discoverMcpAuthorization`
 
-The Console lists both template types. The editor sends the authentication method and settings to the same API. OCC checks Installation administration and the selected Namespace before saving.
+From Credentials, administrators enter settings or import JSON. In the Agent editor,
+`apps/controller/src/console/agents/plugin-connection.mts:pluginConnectionControl`
+opens the same form with examples for the selected plugin.
+Administrators choose availability and review the settings. On save, OCC checks Installation
+administration and the selected Namespace. New Installations start without a Google Template.
 
 For Static Templates, OCC validates and canonicalizes each complete method, host, port and path rule. Credential policies use the same path validator (`packages/contracts/src/request-path.ts:validRequestPath`). PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
 
 The repository stores the template identity and version 1. Changing settings adds an immutable version and makes it current. Renaming alone keeps the version. [Audit delivery](audit-ledger.md) follows commit.
 
-For manual OAuth, OCC uses the HTTPS endpoints the administrator enters.
-**Use shared callback URL** defaults off. Enable it only for a provider that
-always returns its exact issuer in `iss`, including on errors. In the Console
-editor, each manual OAuth destination row exposes optional `methods` checkboxes
-(`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`; omitted when unchecked for
-Plugin-only templates), and targeting `github.com` or `api.github.com` displays
-a non-blocking hint recommending GitHub App Repository Access.
+For manual OAuth, the administrator supplies HTTPS endpoints.
+**Use shared callback URL** defaults off. Enable it only if the provider
+always returns its exact issuer in `iss`, including on errors.
+The editor omits `methods` for unchecked destinations and recommends
+GitHub App Repository Access for `github.com` and `api.github.com`.
 
 For MCP, OCC reads protected resource metadata over HTTPS, pins each request to
 public addresses and contacts the selected advertised authorization server.
@@ -90,10 +92,9 @@ must configure the origin. If the save is uncertain, check the catalog.
 
 ### 2. Register and maintain a credential client
 
-**Register client** copies the issuer and token URL from any OAuth template,
-including the Google starter before setup. Administrators can also enter
-these values under **Credential clients**. The Console sends no template ID.
-Registration leaves the template unchanged.
+**Register client** copies the OAuth Template's issuer and token URL, even
+before setup. Administrators can also enter both under **Credential clients**.
+Registration sends no Template ID and leaves the Template unchanged.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
@@ -143,7 +144,9 @@ checks the scope for the Client's authentication method. Both Drivers accept
 public Clients from the Installation or the destination Namespace. OpenShell
 accepts confidential Clients only in that Namespace with operator credentials.
 
-OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
+OCC verifies Namespace permission and TokenService, then locks the Template. If the Plugin picker’s `expectedTemplateVersion` differs, OCC returns `409` before sign-in.
+
+OCC stores the Client, Template version, state hash, callback URL, browser session, principal, scopes and Proof Key for Code Exchange (PKCE) verifier in an `oauth_connection` row in `occ.authentication_states`. The provider receives state and the PKCE challenge. OCC includes the resource for MCP and omits scope for provider defaults. The worker removes expired attempts. Device login has a separate lifecycle in the same store.
 
 ### 4. Exchange the code and save the account
 
@@ -168,45 +171,44 @@ registering Source in the transaction that grants creator access and records
 completion. A Source left in `registering` cannot supply credentials. See
 [Source recovery](../reference/credential-sources.md#read-and-list-sources).
 
-OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The OCC refresh parser refuses any scope outside the prior grant.
+OCC records requested and granted scopes separately. If the issuer omits `scope`, OCC treats the requested scopes as granted. Refresh cannot expand the grant.
 
 ### 5. Renew the grant
 
 `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance` and `apps/controller/src/backends/token-service/oauth-connection.ts:renew`
 
 With [OpenShell custody](../reference/credential-sources/openshell.md#oauth-accounts),
-the Gateway renews each Provider directly. It uses the saved token URL, Client
-and, for MCP, resource. Use a trusted endpoint that responds without redirects
-and preserves the account and scopes. The Gateway resolves the host independently.
-If the Gateway reports `reauthorize`, OCC stops deployment and asks the user
-to reconnect.
+the Gateway resolves the host and renews Providers using the saved token URL,
+Client and MCP resource when applicable. Use a trusted endpoint that preserves
+the account and scopes without redirects. On `reauthorize`, OCC stops deployment
+and requests reconnection.
 
-With OCC custody, the API checks for due Sources every five seconds and can
-renew during authorized reads. The Worker uses a current token or retries
-deployment after renewal. For Template grants, OCC checks that the original
-Client still allows the token URL pinned at consent. Later Template edits or
-metadata changes cannot redirect renewal. OCC requires HTTPS, pins addresses
-and rejects redirects. MCP requires every resolved address to be public.
+With OCC custody, the API checks for due Sources every five seconds and can renew on authorized
+reads. The Worker uses a current token or retries deployment after renewal.
+For Template grants, the original Client must still allow the token URL pinned at consent.
+Template and metadata edits cannot redirect renewal. OCC pins HTTPS addresses
+and rejects redirects. All MCP addresses must be public.
+Renewal has its own five-minute deadline so Vault can save a rotated grant
+even if the caller disconnects.
 
-TokenService records the next renewal and any narrower scopes. When delivery
-notifications are configured, it signals each new access token version before
-updating the schedule. Maintenance can retry delivery without another exchange.
+TokenService saves the next renewal and any narrower scopes. Maintenance can
+retry a current access token without another exchange.
 
-- **Failed delivery.** TokenService can mark an active schedule due unless
-  delivery was acknowledged. If the scheduled version changed, it first
-  verifies that the failed notification still matches the ready grant.
-- **Concurrent renewal.** Under the Source lock, TokenService rereads the
-  grant. If a different version is ready, it preserves the scheduled version and
-  scopes. For unacknowledged delivery, it can bring a later check forward
-  to the grant’s renewal time. Stopped, due and earlier checks stay unchanged.
-- **Codex refresh token rotation.** A read skips notification when only the
-  refresh token changes. With delivery enabled, TokenService checks acknowledgment
-  under the Source lock. It preserves outstanding retries and advances the
-  normal schedule after acknowledgment.
+- **Failed delivery.** For [Box](strands-box-companion.md#renewal-after-release),
+  TokenService schedules retry before dispatch. A missed copy survives restart
+  without delaying renewal. For shared Providers, a failed notification can
+  make an unacknowledged schedule due. If the scheduled version changed,
+  TokenService first verifies the failure still applies.
+- **Concurrent renewal.** TokenService rereads the grant under lock. For a
+  different ready version it preserves the scheduled version and scopes.
+  Pending delivery can advance a later check to renewal time. Stopped, due
+  and earlier checks stay unchanged.
+- **Codex refresh token rotation.** When only the refresh token changes, a read
+  skips notification. Under lock, TokenService preserves outstanding retries
+  or advances the schedule after acknowledgment.
 
 If rotation leaves no usable access token, TokenService schedules another
-attempt. The old timer can remain if the retry write fails and no owner
-observes the grant.
+attempt. The old timer can remain if that write fails and nobody reads the grant.
 
 The upgrade to explicit Client URLs expires older Template consent attempts.
 It leaves prior versions unconfigured and prior Client lists empty. In
@@ -241,6 +243,11 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-10 08:01: Trace imported and bundled settings. (authoring-run/e28e48ab-583c-41ce-9204-96b10b5e38a1 - bdfe8652cc0d0063b8ab9026ea6829c671d3a5ee)
+- 2026-12-09 18:34: Check the selected Template version before consent. (authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4 - 2c527f8dfbe7a318c16b8a031f32342ed48ed23c)
+- 2026-12-08 17:45: Explain renewal through the Vault Driver. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)
+
+- 2026-12-08 07:21: Distinguish retry after a missed Box copy from shared Provider delivery. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-04 20:20: Trace public registration scopes and native MCP renewal. (authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579 - c9faf773b2bb8e5e0cf24782d68a3a600fc34725)
@@ -273,6 +280,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 - 2026-12-02 09:50: Trace private Client receipts, Worker retries and Namespace teardown. (authoring-run/a6dbdebd-0031-42ac-9f47-54dc40162d1d - 81550dd77eb887931d09ffeef4ba81d0965b437c)
 
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+- 2026-12-01 20:11: Preserve the independent OAuth renewal lifetime through private Vault custody. (authoring-run/23d3a0b4-8420-4888-81da-1f9856a75266 - 1a2fb2002e499d676499fc70734660b225f93896)
 
 - 2026-11-26 07:39: Trace cleanup evidence in the Credential Client module. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c539b52fcf87521d5d18b5bf7ae513c330a1d07c)
 
