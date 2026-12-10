@@ -1893,23 +1893,7 @@ function renderAgentForm(
     if (discovery.credential === "none") {
       return mode.value === "dedicated" ? {} : null;
     }
-    if (
-      !["codex_pat", "credential_source", "device_login"].includes(
-        binding?.method ?? authMethod.value,
-      )
-    ) {
-      return null;
-    }
-    if (savedCredentialSource !== undefined) {
-      return {
-        credentialSource: {
-          kind: "credential_source" as const,
-          namespaceId,
-          id: savedCredentialSource.id,
-        },
-      };
-    }
-    const source = boundSource ?? modelCredentialSource;
+    const source = savedCredentialSource ?? boundSource ?? modelCredentialSource;
     return source?.kind === "credential_source" ? { credentialSource: source } : null;
   }
   let configurationSecretBindings = structuredClone(
