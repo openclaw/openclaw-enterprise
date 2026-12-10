@@ -42,13 +42,58 @@ type composeDevelopmentRouting struct {
 
 // This controller manifest uses the same version and checksum as the real
 // gateway-routing integration lane. k3s owns its Gateway API CRDs, and local
-// development mints Gateway internal TLS directly in Go instead of installing cert-manager.
+// development mints Gateway internal TLS directly in Go. Only the explicit
+// certificate qualification mode installs cert-manager.
 var developmentRoutingControllers = []struct {
 	name   string
 	url    string
 	sha256 string
 }{
 	{"envoy-gateway", "https://github.com/envoyproxy/gateway/releases/download/v1.6.7/install.yaml", "9a250c698d78b92c670d9d2bd6bd54615f1dee41ddd520ece9704edf63088df8"},
+}
+
+// The explicit cert-manager mode exists for disposable issuer lifecycle tests.
+// Ordinary development keeps its Go-minted, existingSecret TLS ownership.
+func developmentGatewayTLSMode(env map[string]string, controlPlane, signIn string) (string, error) {
+	mode := env["OCC_DEVELOPMENT_GATEWAY_TLS_MODE"]
+	if mode == "" {
+		mode = "existingSecret"
+	}
+	if mode != "existingSecret" && mode != "cert-manager" {
+		return "", fmt.Errorf("OCC_DEVELOPMENT_GATEWAY_TLS_MODE must be existingSecret or cert-manager")
+	}
+	if mode == "cert-manager" && (controlPlane != "kubernetes" || signIn == developmentSignInKeycloak) {
+		return "", fmt.Errorf("cert-manager Gateway TLS requires the Kubernetes control plane and local-password sign-in")
+	}
+	return mode, nil
+}
+
+func (r *runner) installDevelopmentCertManager(ctx context.Context, state *developmentState, timeout time.Duration) error {
+	// Same authenticated release as scripts/ci/routing.ts.
+	const url = "https://github.com/cert-manager/cert-manager/releases/download/v1.18.4/cert-manager.yaml"
+	const digest = "aff085b4f0126f67372e3a02cb18feb70eed37dbd4de01973a159e6c13482f83"
+	data, err := downloadDevelopmentManifest(ctx, r.opts.Err, "cert-manager", url, digest, developmentManifestRetry)
+	if err != nil {
+		return routingError("manifest-download", "cert-manager", err)
+	}
+	path := filepath.Join(state.directory, "cert-manager-controller.yaml")
+	if err := exclusiveWrite(path, data, 0600); err != nil {
+		return routingError("manifest-write", "cert-manager", err)
+	}
+	if err := r.run(ctx, "kubectl", "apply", "-f", path); err != nil {
+		return routingError("manifest-apply", "cert-manager", err)
+	}
+	for _, crd := range []string{"certificates.cert-manager.io", "issuers.cert-manager.io", "clusterissuers.cert-manager.io"} {
+		if err := r.waitDevelopmentCRDEstablished(ctx, crd, timeout); err != nil {
+			return routingError("controller-crd-readiness", "cert-manager", err)
+		}
+	}
+	for _, deployment := range []string{"cert-manager", "cert-manager-cainjector", "cert-manager-webhook"} {
+		if err := r.run(ctx, "kubectl", "-n", "cert-manager", "rollout", "status", "deployment/"+deployment, "--timeout", timeout.String()); err != nil {
+			return routingError("controller-rollout", "cert-manager", err)
+		}
+	}
+	return nil
 }
 
 // Preserve k3s's Gateway API CRDs instead of replacing their storage versions.
@@ -269,6 +314,15 @@ func (r *runner) waitDevelopmentGatewayAPICRDs(ctx context.Context, timeout time
 }
 
 func (r *runner) installDevelopmentRoutingControllers(ctx context.Context, state *developmentState, timeout time.Duration) (string, error) {
+	mode, err := developmentGatewayTLSMode(r.env, "kubernetes", state.SignIn)
+	if err != nil {
+		return "", err
+	}
+	if mode == "cert-manager" {
+		if err := r.installDevelopmentCertManager(ctx, state, timeout); err != nil {
+			return "", err
+		}
+	}
 	controller := developmentRoutingControllers[0]
 	data, err := downloadDevelopmentManifest(ctx, r.opts.Err, controller.name, controller.url, controller.sha256, developmentManifestRetry)
 	if err != nil {

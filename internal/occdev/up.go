@@ -65,7 +65,11 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if err != nil {
 		return err
 	}
-	if _, err := developmentSignIn(r.env); err != nil {
+	signIn, err := developmentSignIn(r.env)
+	if err != nil {
+		return err
+	}
+	if _, err := developmentGatewayTLSMode(r.env, controlPlane, signIn); err != nil {
 		return err
 	}
 	if controlPlane == "kubernetes" {

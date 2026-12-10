@@ -158,6 +158,7 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_COMPOSE_PROJECT` — Compose control-plane project's name; default: `openclaw-enterprise-development-kubernetes`. Kubernetes-only mode does not use Compose.
 - `OCC_DEVELOPMENT_KUBERNETES_NAMESPACE` — Kubernetes namespace that runs the control plane in the Kubernetes-only profile; default: `oce-system`.
 - `OCC_DEVELOPMENT_KUBERNETES_CLUSTER` — Disposable k3d cluster; default: a generated name beginning with `occ-dev-`.
+- `OCC_DEVELOPMENT_GATEWAY_TLS_MODE` — `existingSecret` by default; `cert-manager` selects chart-owned issuer TLS in the disposable Kubernetes/local-password profile.
 - `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` — Startup, cluster, and service readiness timeout (excludes image builds); default: `600` seconds per wait in Kubernetes-only mode, `300` in Compose.
 - `OCC_DEVELOPMENT_KEEP_ON_FAILURE` — Nonempty keeps a failed `occ dev up` stack, state directory, and copied service key for inspection; pre-startup Compose failures still clean up. See [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_KUBERNETES_API_PORT` — Local Kubernetes API port; default: `6443`.

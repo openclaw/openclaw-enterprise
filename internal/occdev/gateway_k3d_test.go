@@ -320,3 +320,22 @@ data:
 		t.Fatalf("literal content changed: %q", config.Data["literal"])
 	}
 }
+
+func TestDevelopmentGatewayTLSModeRefusesUnsupportedProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		mode, controlPlane, signIn string
+		accepted                   bool
+	}{
+		{"", "kubernetes", "", true},
+		{"existingSecret", "compose", "", true},
+		{"cert-manager", "kubernetes", "", true},
+		{"cert-manager", "compose", "", false},
+		{"cert-manager", "kubernetes", "keycloak", false},
+		{"unknown", "kubernetes", "", false},
+	} {
+		mode, err := developmentGatewayTLSMode(map[string]string{"OCC_DEVELOPMENT_GATEWAY_TLS_MODE": tc.mode}, tc.controlPlane, tc.signIn)
+		if (err == nil) != tc.accepted || (tc.accepted && mode == "") {
+			t.Errorf("selection %#v: mode=%q error=%v", tc, mode, err)
+		}
+	}
+}

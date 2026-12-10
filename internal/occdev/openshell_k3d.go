@@ -89,6 +89,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if err != nil {
 		return err
 	}
+	if _, err := developmentGatewayTLSMode(r.env, "kubernetes", signIn); err != nil {
+		return err
+	}
 	if opts.Repository == "" && signIn == developmentSignInKeycloak {
 		return fmt.Errorf("OCC_DEVELOPMENT_SIGN_IN=keycloak requires an OpenClaw Enterprise source checkout; standalone mode supports only default local-password sign-in")
 	}
@@ -1179,6 +1182,10 @@ func kubernetesMetadata(name, namespace string, labels map[string]string) map[st
 }
 
 func (r *runner) installKubernetesControlPlane(ctx context.Context, state *developmentState, controllerImage, postgresImage string, routing bool, timeout time.Duration) error {
+	gatewayTLSMode, err := developmentGatewayTLSMode(r.env, "kubernetes", state.SignIn)
+	if err != nil {
+		return err
+	}
 	databaseName := state.DatabaseName
 	if databaseName == "" {
 		databaseName = "openclaw_enterprise"
@@ -1433,16 +1440,17 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 				Hostnames: []string{developmentKeycloakHost(state.Cluster)},
 			})
 		}
-		if err := r.ensureDevelopmentGatewayTLS(ctx, state, namespace, effectiveHostname, extraLeaves...); err != nil {
-			return err
-		}
-
 		private := map[string]any{
 			"apiKeySecretName": "occ-private-gateway-key",
-			"tlsMode":          "existingSecret",
+			"tlsMode":          gatewayTLSMode,
 			"tlsSecretName":    developmentGatewayTLSSecretName,
-			"caSecretName":     developmentGatewayCASecretName,
-			"caSecretKey":      developmentGatewayCASecretKey,
+		}
+		if gatewayTLSMode == "existingSecret" {
+			if err := r.ensureDevelopmentGatewayTLS(ctx, state, namespace, effectiveHostname, extraLeaves...); err != nil {
+				return err
+			}
+			private["caSecretName"] = developmentGatewayCASecretName
+			private["caSecretKey"] = developmentGatewayCASecretKey
 		}
 		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
 		if explicitHostname != "" {

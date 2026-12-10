@@ -131,8 +131,11 @@ Secret names and renewal times, and refuses incomplete or unknown profiles.
 node --test tests/integration/production-kubernetes-packaging.test.mjs
 ```
 
-The Kubernetes/Codex QA scenario `private-gateway-certificate` first runs the
-native workspace test against the actual image from the regular source build
+The Kubernetes/Codex QA scenario `private-gateway-certificate` selects
+`OCC_DEVELOPMENT_GATEWAY_TLS_MODE=cert-manager` for its run-owned installation.
+The launcher installs the pinned cert-manager release and records explicit
+cert-manager chart values. Ordinary development retains its Go-minted
+`existingSecret` TLS. The scenario first runs the native workspace test against the actual image from the regular source build
 and the image lane's pinned Envoy release. Its result records both image
 identities and requires one passing test with no skips. The scenario then creates a
 disposable P-384 intermediate CA beneath the installation's existing CA. It
@@ -141,8 +144,9 @@ chart-rendered leaf through that issuer. Both issuance paths share the existing
 trust anchor; the original CA, OCC trust and Harness snapshots stay unchanged.
 The scenario checks the SHA-384 leaf served by Envoy with normal TLS verification,
 reads a native workspace file through OCC and renews with a different key.
-Cleanup first restores the original Certificate spec and proves native access,
-then deletes the disposable issuer, CA Certificate and signing Secret. Failed
+Cleanup restores the original Certificate spec, TLS Secret data and ownership
+metadata, verifies the original served certificate and unchanged launcher values,
+and proves native access. It then deletes the disposable issuer, CA Certificate and signing Secret. Failed
 recovery retains the run-owned installation. Run it through the
 [QA matrix](../testing/ci.md#qa-matrix) with the installation and model prerequisites.
 It establishes compatibility for the exact images and supplier versions in that

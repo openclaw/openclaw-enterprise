@@ -10,7 +10,7 @@ import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-s
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
 import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
-import { grantQaSource } from "../helpers/qa-secrets.ts";
+import { grantQaSource, registerQaSecret } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
@@ -69,14 +69,55 @@ async function verifyPrivateGatewayCertificate(f, agent) {
   const namespace = f.state.platformNamespace;
   const routing = await installedQaGatewayRouting(f);
   const valuesPath = join(f.stateDirectory, "helm-values.json");
+  const originalValues = await readFile(valuesPath);
+  assert.equal(
+    JSON.parse(originalValues.toString("utf8")).gatewayRouting.private.tlsMode,
+    "cert-manager",
+  );
   const gateway = await f.resource("gateway", routing.gatewayName, namespace);
   const name = gateway.spec.listeners.find(({ name }) => name === "https").tls.certificateRefs[0]
     .name;
   const original = await f.resource("certificate", name, namespace);
+  assert.ok(original.metadata.uid);
+  // Keep the disposable leaf private key in memory. Neither failure logs nor
+  // public QA evidence may contain Secret data.
+  const privateKubectl = (args, options = {}) =>
+    f.run(
+      "kubectl",
+      [
+        "--kubeconfig",
+        join(f.stateDirectory, "kubeconfig"),
+        "--context",
+        `k3d-${f.cluster}`,
+        "-n",
+        namespace,
+        ...args,
+      ],
+      { ...options, privateFailureOutput: true },
+    );
+  const originalSecret = JSON.parse(await privateKubectl(["get", "secret", name, "-o", "json"]));
+  assert.equal(originalSecret.type, "kubernetes.io/tls");
+  assert.ok(originalSecret.data?.["tls.key"]);
+  registerQaSecret(originalSecret.data["tls.key"]);
+  registerQaSecret(Buffer.from(originalSecret.data["tls.key"], "base64").toString());
   assert.equal(original.spec.issuerRef.kind ?? "Issuer", "Issuer");
   assert.equal(original.spec.issuerRef.group ?? "cert-manager.io", "cert-manager.io");
   const issuer = await f.resource("issuer", original.spec.issuerRef.name, namespace);
   assert.ok(issuer.spec.ca?.secretName, "The disposable installation must have its own CA issuer");
+  const rootCertificate = await f.resource("certificate", issuer.spec.ca.secretName, namespace);
+  assert.equal(rootCertificate.spec.isCA, true);
+  const rootSecretIdentity = () =>
+    f.kubectl(
+      "-n",
+      namespace,
+      "get",
+      "secret",
+      issuer.spec.ca.secretName,
+      "-o",
+      "jsonpath={.metadata.uid} {.metadata.resourceVersion}",
+    );
+  const originalRootSecretIdentity = await rootSecretIdentity();
+  assert.ok(originalRootSecretIdentity.trim());
   const publicCertificate = async (secret) =>
     new X509Certificate(
       Buffer.from(
@@ -202,15 +243,67 @@ async function verifyPrivateGatewayCertificate(f, agent) {
       return;
     }
     try {
+      assert.equal(
+        (await f.resource("certificate", name, namespace)).metadata.uid,
+        original.metadata.uid,
+      );
       if (leafChanged) {
         await f.apply(restore);
+        await waitForLeaf(undefined, false, ca);
+        const currentSecret = JSON.parse(
+          await privateKubectl(["get", "secret", name, "-o", "json"]),
+        );
+        const metadata = structuredClone(originalSecret.metadata);
+        for (const key of ["uid", "resourceVersion", "creationTimestamp", "managedFields"]) {
+          delete metadata[key];
+        }
+        // Renewal deliberately recreates the leaf Secret. Restore its actual
+        // original data and ownership metadata against the current resourceVersion.
+        await privateKubectl(["replace", "-f", "-"], {
+          input: JSON.stringify({
+            apiVersion: originalSecret.apiVersion,
+            kind: "Secret",
+            type: originalSecret.type,
+            metadata: { ...metadata, resourceVersion: currentSecret.metadata.resourceVersion },
+            data: originalSecret.data,
+          }),
+        });
       }
       await waitForLeaf(undefined, false, ca);
+      await f.waitFor(
+        "authentic original private Gateway certificate served",
+        async () => (await servedCertificate()).fingerprint256 === originalLeaf.fingerprint256,
+      );
+      const restoredSecret = JSON.parse(
+        await privateKubectl(["get", "secret", name, "-o", "json"]),
+      );
+      assert.ok(
+        isDeepStrictEqual(restoredSecret.data, originalSecret.data),
+        "original TLS Secret data was not restored",
+      );
+      for (const key of ["labels", "annotations", "ownerReferences", "finalizers"]) {
+        assert.ok(
+          isDeepStrictEqual(restoredSecret.metadata[key], originalSecret.metadata[key]),
+          `original TLS Secret ${key} was not restored`,
+        );
+      }
+      assert.ok(
+        (await readFile(valuesPath)).equals(originalValues),
+        "launcher Helm values changed",
+      );
+      assert.deepEqual((await f.resource("certificate", name, namespace)).spec, original.spec);
       assert.deepEqual(await f.api("GET", path), before);
       assert.equal(
         (await publicCertificate(issuer.spec.ca.secretName)).fingerprint256,
         ca.fingerprint256,
       );
+      assert.equal(await rootSecretIdentity(), originalRootSecretIdentity);
+      const restoredIssuer = await f.resource("issuer", original.spec.issuerRef.name, namespace);
+      assert.equal(restoredIssuer.metadata.uid, issuer.metadata.uid);
+      assert.deepEqual(restoredIssuer.spec, issuer.spec);
+      const restoredRoot = await f.resource("certificate", issuer.spec.ca.secretName, namespace);
+      assert.equal(restoredRoot.metadata.uid, rootCertificate.metadata.uid);
+      assert.deepEqual(restoredRoot.spec, rootCertificate.spec);
       if (ownsQualification) {
         // Never remove the signing path until the original leaf is served and
         // fresh native access has proved recovery. Failed recovery retains the
@@ -287,6 +380,8 @@ async function verifyPrivateGatewayCertificate(f, agent) {
       "--set-string",
       `gatewayRouting.private.issuerRef.name=${qualificationName}`,
       "--set-string",
+      "gatewayRouting.private.tlsMode=cert-manager",
+      "--set-string",
       "gatewayRouting.private.issuerRef.kind=Issuer",
       "--set-string",
       `gatewayRouting.private.caSecretName=${issuer.spec.ca.secretName}`,
@@ -333,6 +428,13 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     qualificationIssuerFingerprint: qualificationCa?.fingerprint256,
     unchangedTrustAnchor: ca.fingerprint256,
     CAUnchanged: true,
+    originalTlsMode: "cert-manager",
+    originalCertificateUid: original.metadata.uid,
+    originalSecretUid: originalSecret.metadata.uid,
+    restoredSecretUid: JSON.parse(await privateKubectl(["get", "secret", name, "-o", "json"]))
+      .metadata.uid,
+    restoredFingerprint: (await servedCertificate()).fingerprint256,
+    launcherValuesSha256: createHash("sha256").update(originalValues).digest("hex"),
     restored: recovered,
   });
 }
@@ -910,6 +1012,13 @@ test(
                 artifacts,
                 {
                   repositoryInputs: selection.repository,
+                  gatewayTlsMode: selection.cells.some(
+                    (cell) =>
+                      cell.installation === installation &&
+                      cell.scenarios.includes("private-gateway-certificate"),
+                  )
+                    ? "cert-manager"
+                    : "existingSecret",
                   disableNativeAdmin: selection.cells
                     .filter((cell) => cell.installation === installation)
                     .every((cell) => cell.scenarios.every((scenario) => scenario === "http-chat")),

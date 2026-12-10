@@ -77,9 +77,12 @@ export async function createQaInstallation(
     sandboxDriver: sandbox = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none",
     sandboxNetworkPolicyFile = undefined,
     disableNativeAdmin = false,
+    gatewayTlsMode = "existingSecret",
   } = {},
 ) {
   assert.ok(["compose", "kubernetes"].includes(controlPlane));
+  assert.ok(["existingSecret", "cert-manager"].includes(gatewayTlsMode));
+  assert.ok(gatewayTlsMode === "existingSecret" || controlPlane === "kubernetes");
   const engine = process.env.OCC_TEST_QA_CONTAINER_ENGINE ?? "docker";
   assert.ok(["docker", "podman"].includes(engine), "invalid QA container engine");
   assert.ok(["none", "openshell"].includes(sandbox), "invalid QA Sandbox Driver");
@@ -103,6 +106,7 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: controlPlane,
+    OCC_DEVELOPMENT_GATEWAY_TLS_MODE: gatewayTlsMode,
     OCC_DEVELOPMENT_SANDBOX_DRIVER: sandbox,
     OCC_DEVELOPMENT_CONTAINER_ENGINE: engine,
     OCC_DEVELOPMENT_COMPOSE_PROJECT: cluster,
