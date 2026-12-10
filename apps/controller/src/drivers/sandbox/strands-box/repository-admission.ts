@@ -23,7 +23,7 @@ export function strandsBoxRepositoryRequestScope(
     downloads:
       sandbox.networkEgressMode === "public-https-443" &&
       (!enforceAdmissionOptOut || sandbox.deploymentNetworkGrantsEnabled)
-        ? "agent"
+        ? subject
         : undefined,
   };
 }

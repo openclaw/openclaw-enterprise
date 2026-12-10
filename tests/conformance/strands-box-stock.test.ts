@@ -3340,7 +3340,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   assert.equal(defaultStockDriver.networkEgressMode, "public-https-443");
   assert.equal(defaultStockDriver.deploymentNetworkGrantsEnabled, true);
   const genericGrant = {
-    ...githubActionsDownloadGrants("agent")[0]!,
+    ...githubActionsDownloadGrants({ subject: "agent" })[0]!,
     host: "assets-*.downloads.example.test",
   };
   assert.equal(
@@ -3582,7 +3582,9 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   ]);
 
-  const actionsMatches = sandboxDeploymentNetworkRequests(githubActionsDownloadGrants("agent"));
+  const actionsMatches = sandboxDeploymentNetworkRequests(
+    githubActionsDownloadGrants({ subject: "agent" }),
+  );
   const gitReadMatch = {
     subject: "agent" as const,
     host: "github.com",
@@ -3624,14 +3626,14 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   // Admitted by default (egressMode omitted or public-https-443), refused under pinned-endpoints or explicit opt-out.
   assert.equal(
     supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
       endpoints: stockWithRepo.policy.network.endpoints,
     }),
     true,
   );
   assert.equal(
     supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
       endpoints: stockWithRepo.policy.network.endpoints,
       egressMode: "public-https-443",
     }),
@@ -3639,7 +3641,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
   assert.equal(
     supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
       endpoints: stockWithRepo.policy.network.endpoints,
       egressMode: "pinned-endpoints",
     }),
@@ -3647,7 +3649,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
   assert.equal(
     supportsStockPolicy(policy, {
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
       endpoints: stockWithRepo.policy.network.endpoints,
       egressMode: "public-https-443",
       allowActionsDownloads: false,
@@ -3673,7 +3675,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         },
       },
       {
-        deploymentGrants: githubActionsDownloadGrants("agent"),
+        deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
         endpoints: stockWithRepo.policy.network.endpoints,
         egressMode: "public-https-443",
       },
@@ -3770,7 +3772,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     revision: {
       ...staged.revision,
       sandboxPolicy: {
-        deploymentGrants: githubActionsDownloadGrants("agent"),
+        deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
         ...staged.revision.sandboxPolicy!,
         repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
           [{ repository: "acme/app", access: "read" }],
@@ -3826,7 +3828,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       sandbox: optedOutDriver,
       proxy: optedOutProxy,
       policy: savedPolicy,
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
     }),
     false,
   );
@@ -3835,7 +3837,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       sandbox: optedOutDriver,
       proxy: optedOutProxy,
       policy: savedPolicy,
-      deploymentGrants: githubActionsDownloadGrants("agent"),
+      deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
       enforceAdmissionOptOut: false,
     }),
     true,

@@ -581,7 +581,7 @@ export interface GitHubRepositoryRequestScope {
         readonly metadata: GitHubRequestSubject;
       }
     | undefined;
-  readonly downloads: "binary" | "agent" | undefined;
+  readonly downloads: GitHubWholeWorkloadCaller | undefined;
 }
 
 export function githubGitOperations(repository: string, access: RepositoryNetworkGrant["access"]) {
@@ -664,14 +664,17 @@ export function githubRepositoryReadRequests(
   );
 }
 
+/** Retained OpenShell Actions reads admitted for `gh` before moving to `/**`. */
+const RETAINED_GITHUB_ACTIONS_BINARY = "/usr/local/bin/gh";
+
 /** Read the run/job/artifact families needed to discover and download Actions output. */
 export function githubActionsReadRequests(
   repository: string,
-  subject: "binary" | "agent",
+  caller: GitHubWholeWorkloadCaller,
 ): readonly DeploymentRequestMatch[] {
   const slug = canonicalRepositorySlug(repository);
   return ["runs", "jobs", "artifacts"].map((resource) => ({
-    ...(subject === "agent" ? { subject: "agent" as const } : { binary: "/usr/local/bin/gh" }),
+    ...caller,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: {
@@ -690,13 +693,19 @@ export function isGitHubActionsReadRequest(request: DeploymentRequestMatch): boo
         )
       : null;
   const repository = match?.[1];
-  return (
-    repository !== undefined &&
-    canonicalRepositoryPattern.test(repository) &&
-    !repository.endsWith(".git") &&
-    githubActionsReadRequests(repository, request.subject === "agent" ? "agent" : "binary").some(
-      (expected) => isDeepStrictEqual(request, expected),
-    )
+  if (
+    repository === undefined ||
+    !canonicalRepositoryPattern.test(repository) ||
+    repository.endsWith(".git")
+  ) {
+    return false;
+  }
+  const caller: GitHubWholeWorkloadCaller =
+    request.subject === "agent" ? { subject: "agent" } : { binary: "/**" };
+  const candidate =
+    request.binary === RETAINED_GITHUB_ACTIONS_BINARY ? { ...request, binary: "/**" } : request;
+  return githubActionsReadRequests(repository, caller).some((expected) =>
+    isDeepStrictEqual(candidate, expected),
   );
 }
 

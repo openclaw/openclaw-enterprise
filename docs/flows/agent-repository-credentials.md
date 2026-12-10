@@ -181,17 +181,17 @@ whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
 Native compilers retain enforcement and withdrawal.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
-adds credentialed GET run, job and artifact families per verified repository.
-`githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
-and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
+adds credentialed GET run, job and artifact families (`/**` on OpenShell,
+`subject: "agent"` on Box). `githubCheckStatusReadRequests` adds `commits/**`,
+`check-runs/**` and `check-suites/**` (migration 0138).
 `githubRepositoryWriteRequests` adds `POST`, `PATCH`, `PUT` and `DELETE` on
-`issues/**` beside issue creation, and on `pulls/**` beside pull request creation,
-once pull request creation and the reads cover every repository. OpenShell
-renders them on the read routes; Box guards them like reads. Migration 0139
-checks the caller, family, those routes and that rule. GitHub's permissions and branch protection limit
-merging, approving and deleting comments; GraphQL stays refused.
-Opt-outs govern API and storage grants. `gh` follows signed
-redirects; storage destinations receive no GitHub credential.
+`issues/**` and `pulls/**` beside creation routes once PR creation and reads
+cover every repository; OpenShell renders them on read routes and Box guards
+them like reads (migration 0139). Migration 0140 admits `/**` on OpenShell
+Actions reads while retaining `/usr/local/bin/gh`. GitHub enforces permissions
+and branch protection; GraphQL stays refused. Opt-outs govern API and storage
+grants. Any Sandbox process follows signed redirects without sending a GitHub
+credential to storage.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
 Source authority and request scope on INSERT; withdrawal remains mutable.
 
@@ -376,8 +376,9 @@ Deployments. Deletion checks ownership, UID and, for Routes and Deployments,
 `resourceVersion`. Stop preserves newer resources. Cleanup retries partial failures.
 Restart cannot prove revocation.
 
-`github/actions-downloads.ts` declares storage patterns. Worker recovery uses
-`sandboxNetworkGrantsWithinCeiling` to retain saved exact hosts. See
+`github/actions-downloads.ts` declares `/**` storage patterns. Worker recovery
+uses `stagedRepositoryDownloadGrantsApproved` to retain saved exact hosts and
+`/usr/local/bin/gh` grants. See
 [destination scope and ownership limits](../reference/repository-credentials/access-levels.md#github-actions-download-egress).
 
 ## Debugging and Verification

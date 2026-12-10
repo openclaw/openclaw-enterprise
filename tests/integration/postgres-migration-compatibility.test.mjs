@@ -1925,6 +1925,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preGitHubActionsAnyExecutable"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3893,6 +3894,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preGitHubActionsAnyExecutable"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6805,6 +6807,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preGitHubActionsAnyExecutable"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6987,6 +6990,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preGitHubActionsAnyExecutable"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7728,6 +7732,7 @@ test(
       [134, "prePullRequestCreationAnyExecutable"],
       [135, "preGitHubChecksAndStatusesReads"],
       [136, "preGitHubWriteSubtrees"],
+      [137, "preGitHubActionsAnyExecutable"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7772,6 +7777,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [137, "CREATE FUNCTION"],
                 [136, "CREATE FUNCTION"],
                 [135, "CREATE FUNCTION"],
                 [134, "CREATE FUNCTION"],
@@ -7878,7 +7884,8 @@ test(
         } else if (
           history === "preStrandsBoxGitHubRepositoryReads" ||
           history === "prePullRequestCreationAnyExecutable" ||
-          history === "preGitHubWriteSubtrees"
+          history === "preGitHubWriteSubtrees" ||
+          history === "preGitHubActionsAnyExecutable"
         ) {
           // Abort after replacing the validator so rollback must restore its definition.
           rollbackEvent = "ddl_command_end";

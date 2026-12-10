@@ -6426,9 +6426,12 @@ for (const scenario of actionsAdmissionCases) {
       const expectedGrantCount = storageHosts.length;
       // Seed the exact declaration shipped before wildcard support through real admission and persistence.
       // Worker recovery below uses current GitHub authority and must retain these saved exact routes.
-      const admissionOptions = (runtime: Parameters<typeof installationControllerOptions>[0]) => {
+      const admissionOptions = (
+        runtime: Parameters<typeof installationControllerOptions>[0],
+        retainedGhActions = false,
+      ) => {
         const options = installationControllerOptions(runtime);
-        if (!scenario.legacyInventory) {
+        if (!scenario.legacyInventory && !retainedGhActions) {
           return options;
         }
         const admit = options.repositoryCredentialAdmission!;
@@ -6436,8 +6439,27 @@ for (const scenario of actionsAdmissionCases) {
           ...options,
           repositoryCredentialAdmission: (input: Parameters<typeof admit>[0]) => {
             const result = admit(input);
-            const first = result?.deploymentNetworkGrants?.[0];
-            return result && first
+            if (!result) {
+              return result;
+            }
+            if (retainedGhActions) {
+              return {
+                ...result,
+                credentialRequests: result.credentialRequests.map((rule) =>
+                  rule.binary !== undefined && rule.host === "api.github.com"
+                    ? { ...rule, binary: "/usr/local/bin/gh" }
+                    : rule,
+                ),
+                ...(result.deploymentNetworkGrants && {
+                  deploymentNetworkGrants: result.deploymentNetworkGrants.map((grant) => ({
+                    ...grant,
+                    binary: "/usr/local/bin/gh",
+                  })),
+                }),
+              };
+            }
+            const first = result.deploymentNetworkGrants?.[0];
+            return first
               ? {
                   ...result,
                   credentialRequests: result.credentialRequests.filter(
@@ -6445,6 +6467,7 @@ for (const scenario of actionsAdmissionCases) {
                   ),
                   deploymentNetworkGrants: storageHosts.map((host, index) => ({
                     ...first,
+                    ...(scenario.sandbox === "openshell" ? { binary: "/usr/local/bin/gh" } : {}),
                     host,
                     id: `github-actions-download-${index}`,
                   })),
@@ -6454,7 +6477,11 @@ for (const scenario of actionsAdmissionCases) {
         };
       };
 
-      const assertActionsApi = (revision: Readonly<AgentRevision>, enabled: boolean) => {
+      const assertActionsApi = (
+        revision: Readonly<AgentRevision>,
+        enabled: boolean,
+        expectedBinary: string = ANY_EXECUTABLE,
+      ) => {
         const requests = revision
           .credentialDeployment!.injectionPolicies.filter(
             ({ bindingRef }) => bindingRef === "repository",
@@ -6465,9 +6492,7 @@ for (const scenario of actionsAdmissionCases) {
           requests,
           enabled
             ? ["runs", "jobs", "artifacts"].map((resource) => ({
-                ...(scenario.sandbox === "box"
-                  ? { subject: "agent" }
-                  : { binary: "/usr/local/bin/gh" }),
+                ...(scenario.sandbox === "box" ? { subject: "agent" } : { binary: expectedBinary }),
                 host: "api.github.com",
                 ports: [{ from: 443, to: 443 }],
                 requestPolicy: {
@@ -6516,15 +6541,41 @@ for (const scenario of actionsAdmissionCases) {
           }
         };
         await insert(original);
+        if (scenario.sandbox === "openshell") {
+          const retainedGh = structuredClone(original);
+          for (const rule of [
+            ...retainedGh.credential_deployment.networkAccessPolicy.allowed,
+            ...retainedGh.credential_deployment.injectionPolicies.flatMap(
+              (policy: { allowedRequests: { host?: string; binary?: string }[] }) =>
+                policy.allowedRequests,
+            ),
+            ...(retainedGh.sandbox_policy?.deploymentGrants ?? []),
+          ]) {
+            if (rule.host === "api.github.com" || downloadHosts.has(rule.host)) {
+              rule.binary = "/usr/local/bin/gh";
+            }
+          }
+          assert.equal(await shapeIsValid(retainedGh), true);
+          await insert(retainedGh);
+        }
         // Change both copies of a request so membership checks cannot mask the
-        // repository boundary or GET-only invariant being exercised.
-        for (const change of ["repository", "method"] as const) {
+        // repository boundary, GET-only, or executable invariant being exercised.
+        const negativeChanges = [
+          "repository",
+          "method",
+          "head",
+          ...(scenario.sandbox === "openshell" ? (["binary"] as const) : []),
+        ] as const;
+        for (const change of negativeChanges) {
           const spec = structuredClone(original);
           const rules = [
             ...spec.credential_deployment.networkAccessPolicy.allowed,
             ...spec.credential_deployment.injectionPolicies.flatMap(
               (policy: {
-                allowedRequests: { requestPolicy?: { method: string; path: string } }[];
+                allowedRequests: {
+                  binary?: string;
+                  requestPolicy?: { method: string; path: string };
+                }[];
               }) => policy.allowedRequests,
             ),
           ];
@@ -6532,8 +6583,12 @@ for (const scenario of actionsAdmissionCases) {
             if (rule.requestPolicy?.path === `/repos/${fixtureRepository}/actions/runs/**`) {
               if (change === "repository") {
                 rule.requestPolicy.path = "/repos/other/unselected/actions/runs/**";
-              } else {
+              } else if (change === "method") {
                 rule.requestPolicy.method = "POST";
+              } else if (change === "head") {
+                rule.requestPolicy.method = "HEAD";
+              } else {
+                rule.binary = "/usr/bin/curl";
               }
             }
           }
@@ -6578,7 +6633,10 @@ for (const scenario of actionsAdmissionCases) {
         assert.equal(removed.statusCode, 204, removed.body);
       };
 
-      const makeOpenShellRuntime = async (deploymentNetworkGrants?: boolean) => {
+      const makeOpenShellRuntime = async (
+        deploymentNetworkGrants?: boolean,
+        retainedGhActions = false,
+      ) => {
         const installation = structuredClone(baseInstallation);
         installation.drivers.compute.id = controller.selectedDriver("compute").id;
         const sandboxConfig = installation.drivers.sandbox.configuration;
@@ -6639,7 +6697,7 @@ for (const scenario of actionsAdmissionCases) {
           controller.installation,
           {
             state,
-            ...admissionOptions(runtime),
+            ...admissionOptions(runtime, retainedGhActions),
             credentialSourceDelivery: delivery,
             namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
             backends: runtime.installation.backend,
@@ -6837,10 +6895,13 @@ for (const scenario of actionsAdmissionCases) {
           (m) => downloadHosts.has(m.host),
         );
         assert.equal(osActionsAllowed.length, expectedGrantCount);
+        const expectedDownloadBinary = scenario.legacyInventory
+          ? "/usr/local/bin/gh"
+          : ANY_EXECUTABLE;
         assert.ok(
           osActionsAllowed.every(
             (m) =>
-              m.binary === "/usr/local/bin/gh" &&
+              m.binary === expectedDownloadBinary &&
               m.requestPolicy?.type === "http" &&
               m.requestPolicy.method === "GET" &&
               m.requestPolicy.path === "/**",
@@ -6902,6 +6963,47 @@ for (const scenario of actionsAdmissionCases) {
         const openShellOptOut = await makeOpenShellRuntime(false);
         await reconcileSavedRevisionWithWorker(openShellOptOut.runtime, osRev);
         assertActionsApi(osRev, !scenario.legacyInventory);
+
+        if (!scenario.legacyInventory) {
+          // A retained revision pinned to /usr/local/bin/gh on Actions API routes and download
+          // grants stays valid through real PostgreSQL persistence and Worker reconciliation.
+          const retainedRuntime = await makeOpenShellRuntime(undefined, true);
+          const retainedAgent = await retainedRuntime.request("POST", `${base}/agents`, {
+            name: `OpenShell Retained Gh Actions ${randomUUID()}`,
+            configurationId: configId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+            credentialSources: [{ sourceId: modelSourceId }],
+            repositoryAccess: {
+              githubAppClientId: clientId,
+              defaultProfile: "github-repository",
+              repositories: [{ repositoryRef: "app", access: "read" }],
+            },
+          });
+          assert.equal(retainedAgent.statusCode, 201, retainedAgent.body);
+          const retainedAgentId: string = retainedAgent.json().data.id;
+          const retainedDeploy = await retainedRuntime.request(
+            "POST",
+            `${base}/agents/${retainedAgentId}/deploy`,
+            {},
+          );
+          assert.equal(retainedDeploy.statusCode, 202, retainedDeploy.body);
+          const retainedRev = await retainedRuntime.occ.transact((unit) =>
+            unit.revisions.findRevision(
+              namespaceId,
+              retainedAgentId,
+              retainedDeploy.json().data.id,
+            ),
+          );
+          assert.ok(retainedRev?.credentialDeployment);
+          assertActionsApi(retainedRev, true, "/usr/local/bin/gh");
+          assert.ok(
+            retainedRev.sandboxPolicy?.deploymentGrants?.every(
+              (grant) => grant.binary === "/usr/local/bin/gh",
+            ),
+          );
+          await reconcileSavedRevisionWithWorker(openShellOptOut.runtime, retainedRev);
+        }
 
         const osOptOutAgent = await openShellOptOut.request("POST", `${base}/agents`, {
           name: `OpenShell Actions OptOut ${randomUUID()}`,

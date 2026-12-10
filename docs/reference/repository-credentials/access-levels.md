@@ -268,28 +268,26 @@ repository. Enrollment requests Actions read only.
 Credentialed GET requests use `api.github.com:443`:
 `/repos/OWNER/REPO/actions/runs/**`, `/repos/OWNER/REPO/actions/jobs/**` and
 `/repos/OWNER/REPO/actions/artifacts/**`. The verified `OWNER/REPO` scopes each
-family's root and descendants: metadata, discovery and download redirects.
-Other Actions families and writes remain excluded. Use the
-managed `GITHUB_TOKEN` placeholder with `gh api`. No GitHub credential is injected
-on storage redirects.
+family's root and descendants. Other Actions families and writes stay excluded.
+Use `GITHUB_TOKEN` with `gh api` or another HTTPS client; storage redirects
+receive no GitHub credential.
 
 GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations)
 permit any path on TCP 443 at `results-receiver.actions.githubusercontent.com`
-and `productionresultssa*.blob.core.windows.net`. Revisions freeze these separately
-from additions and credential injection. Overlap with an injected host, port and
-path fails admission; no Agent ceiling entry is needed.
+and `productionresultssa*.blob.core.windows.net`, frozen separately from
+additions and credential injection. Overlap with an injected host, port and path
+fails admission; no Agent ceiling entry is needed.
 
-The star matches zero or more characters within one DNS label, including the
-unsuffixed `productionresultssa` account, but excludes extra labels. The prefix
-extends the former inventory; GitHub's exclusive ownership is unverified.
-Access requires no preceding redirect and is not bound to a run or repository.
-GitHub storage authorizes downloads.
+The star matches zero or more characters in one DNS label (including unsuffixed
+`productionresultssa`), excluding extra labels. GitHub's exclusive ownership is
+unverified; storage authorizes downloads without requiring a prior redirect.
 
-[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) restricts
-API and storage requests to `/usr/local/bin/gh`, with HTTP inspection and HEAD
-denial. Use verified HTTPS: [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
-tracks plaintext HTTP accepted on inspected port 443.
-`policy.deploymentNetworkGrants: false` disables new admission.
+[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) admits
+API and storage requests for any Sandbox process (`/**`), with HTTP inspection
+and HEAD denial; earlier revisions keep `/usr/local/bin/gh` until redeployed.
+Use verified HTTPS ([OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+tracks plaintext HTTP on port 443). `policy.deploymentNetworkGrants: false`
+disables new admission.
 
 [Stock Strands Box](../drivers/strands-box.md) applies GET-only Cedar rules
 to the whole Agent. Downloads use no GitHub credentials and require an eligible

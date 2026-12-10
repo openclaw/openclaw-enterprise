@@ -2,9 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   ANY_EXECUTABLE,
+  requestCovered,
+  sandboxDeploymentNetworkRequests,
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
 } from "@openclaw-enterprise/contracts";
+import { githubActionsDownloadGrants } from "../../repo/github/actions-downloads.ts";
 
 /**
  * Legacy Git executables admitted on OpenShell before Git routes moved to `/**`. Kept private
@@ -19,20 +22,30 @@ const RETAINED_OPEN_SHELL_GIT_BINARIES: ReadonlySet<string> = new Set([
   "/usr/libexec/git-core/git-remote-http",
 ]);
 
-/** Pull request creation was admitted for `gh` only before it moved to `/**`. */
-const RETAINED_PULL_REQUEST_CREATION_BINARY = "/usr/local/bin/gh";
+/** Pull request creation and Actions access were admitted for `gh` only before moving to `/**`. */
+const RETAINED_GITHUB_CLI_BINARY = "/usr/local/bin/gh";
+const OPEN_SHELL_ACTIONS_DOWNLOAD_REQUESTS = sandboxDeploymentNetworkRequests(
+  githubActionsDownloadGrants({ binary: ANY_EXECUTABLE }),
+);
 
 type RepositoryRequest = DeploymentRequestMatch | CredentialInjectionRule;
 
-/** The `/**` form of a retained `gh` pull request creation request; other requests as is. */
+/** The `/**` form of a retained `gh` pull request creation or Actions request; other requests as is. */
 export function currentRepositoryRequest<T extends RepositoryRequest>(request: T): T {
   const policy = request.requestPolicy;
   const retained =
-    request.binary === RETAINED_PULL_REQUEST_CREATION_BINARY &&
-    request.host === "api.github.com" &&
+    request.binary === RETAINED_GITHUB_CLI_BINARY &&
     policy?.type === "http" &&
-    policy.method === "POST" &&
-    /^\/repos\/[^/]+\/[^/]+\/pulls$/u.test(policy.path);
+    ((request.host === "api.github.com" &&
+      ((policy.method === "POST" && /^\/repos\/[^/]+\/[^/]+\/pulls$/u.test(policy.path)) ||
+        (policy.method === "GET" &&
+          /^\/repos\/[^/]+\/[^/]+\/actions\/(?:runs|jobs|artifacts)\/\*\*$/u.test(policy.path)))) ||
+      (policy.method === "GET" &&
+        policy.path === "/**" &&
+        requestCovered(
+          { ...request, binary: ANY_EXECUTABLE },
+          OPEN_SHELL_ACTIONS_DOWNLOAD_REQUESTS,
+        )));
   return retained ? { ...request, binary: ANY_EXECUTABLE } : request;
 }
 
@@ -59,8 +72,8 @@ export function isAllowedOpenShellGitBinary(binary: string | undefined): boolean
  * Canonicalize repository requests for destination comparison across the Git any-executable
  * upgrade. OpenShell Git routes may use `/**` (current) or retained legacy Git executables
  * (never mixed, never arbitrary or missing executables, and never duplicate entries). Pull
- * request creation retained with `gh` compares as `/**`. Other routes and whole-Agent Sandbox
- * (`subject`) requests keep their exact executable or subject.
+ * request creation and Actions routes retained with `gh` compare as `/**`. Other routes and
+ * whole-Agent Sandbox (`subject`) requests keep their exact executable or subject.
  */
 export function canonicalizeRepositoryRequests(
   requests: readonly RepositoryRequest[],
@@ -99,9 +112,9 @@ export function canonicalizeRepositoryRequests(
 /**
  * Whether the frozen repository injection requests of a revision still match the current
  * admission of its grants. A retained OpenShell revision admitted before `/**` names the legacy
- * Git executables or `gh` for pull request creation; other non-Git routes and whole-Agent
- * (`subject`) requests still require an exact match. Newly eligible publication does not change
- * an existing revision; publication that is no longer eligible is refused.
+ * Git executables or `gh` for pull request creation or Actions reads; other non-Git routes and
+ * whole-Agent (`subject`) requests still require an exact match. Newly eligible publication does
+ * not change an existing revision; publication that is no longer eligible is refused.
  */
 export function frozenRepositoryRequestsApproved(
   frozen: readonly CredentialInjectionRule[],

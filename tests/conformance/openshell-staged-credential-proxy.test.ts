@@ -7,6 +7,7 @@ import {
   githubRepositorySourceCeiling,
   prepareGitHubRepositorySource,
   resolveGitHubRepositorySourceBinding,
+  stagedRepositoryDownloadGrantsApproved,
   stagedRepositoryRequestsApproved,
 } from "../../apps/controller/src/composition/github-repository-admission.ts";
 import { defaultDeploymentSandboxPolicy } from "../../packages/occ/src/sandbox-policy-admission.ts";
@@ -7585,7 +7586,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     );
   const defaultSandbox = makeSandbox();
   const optOutSandbox = makeSandbox(false);
-  const deploymentGrants = githubActionsDownloadGrants("binary");
+  const deploymentGrants = githubActionsDownloadGrants({ binary: ANY_EXECUTABLE });
   const patternGrant = { ...deploymentGrants[0]!, host: "assets-*.downloads.example.test" };
   assert.equal(
     defaultSandbox.admitNetworkPolicy([], 1, undefined, { deploymentGrants: [patternGrant] })
@@ -7633,7 +7634,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   assert.throws(
     () =>
       defaultSandbox.admitNetworkPolicy([], 1, undefined, {
-        deploymentGrants: githubActionsDownloadGrants("agent"),
+        deploymentGrants: githubActionsDownloadGrants({ subject: "agent" }),
       }),
     { name: "Error", message: "OpenShell deployment grants require an executable subject." },
   );
@@ -7724,6 +7725,11 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(withActions);
   assert.equal(withActions.deploymentNetworkGrants?.length, 2);
+  assert.ok(
+    withActions.deploymentNetworkGrants?.every(
+      (grant) => grant.binary === ANY_EXECUTABLE && !Object.hasOwn(grant, "subject"),
+    ),
+  );
   // The Agent must obtain signed log/artifact redirects with its own repository
   // credential before the separate credential-free storage grants can be used.
   const actionsApiRequests = withActions.credentialRequests.filter(
@@ -7732,7 +7738,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   assert.deepEqual(
     actionsApiRequests.map(({ binary, requestPolicy }) => ({ binary, requestPolicy })),
     ["runs", "jobs", "artifacts"].map((resource) => ({
-      binary: "/usr/local/bin/gh",
+      binary: ANY_EXECUTABLE,
       requestPolicy: {
         type: "http",
         method: "GET",
@@ -8106,11 +8112,17 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   );
   const compiled = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, false);
   assert.equal(compiled.publicRoutes.length, 2);
+  // Native OpenShell custody (openshell/token-service) still refuses repository API GET routes.
+  assert.throws(
+    () => compileOpenShellCredentialPolicy(deployment, snapshot.defaults, true),
+    OpenShellSandboxConfigurationFailure,
+  );
+  const narrowedRoutes = narrowOpenShellRepositoryRoutes(repoRevision, compiled.credentialRoutes);
 
   const deployedPolicies = openShellRepositoryDeploymentPolicy(
     repoRevision,
     baseline,
-    compiled.credentialRoutes,
+    narrowedRoutes,
   );
   assert.equal(deployedPolicies.repositoryPublicRuleNames.size, 1);
   const [groupRuleName] = [...deployedPolicies.repositoryPublicRuleNames];
@@ -8123,7 +8135,32 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   // Present as ONE grouped rule in combined policy with all 2 endpoints!
   const combinedNetworks = record(deployedPolicies.combined.network_policies);
   const groupRule = record(combinedNetworks[groupRuleName!]);
-  assert.deepEqual(groupRule.binaries, [{ path: "/usr/local/bin/gh" }]);
+  assert.deepEqual(groupRule.binaries, [{ path: ANY_EXECUTABLE }]);
+  const actionsApiRules = Object.values(combinedNetworks)
+    .map(record)
+    .filter((rule) =>
+      (rule.endpoints as Wire[]).some(
+        (endpoint) =>
+          endpoint.host === "api.github.com" &&
+          typeof endpoint.path === "string" &&
+          endpoint.path.startsWith("/repos/acme/app/actions/"),
+      ),
+    );
+  assert.equal(actionsApiRules.length, 3);
+  for (const apiRule of actionsApiRules) {
+    assert.deepEqual(apiRule.binaries, [{ path: ANY_EXECUTABLE }]);
+    const [endpoint] = apiRule.endpoints as Wire[];
+    assert.ok(endpoint?.credential_binding);
+    const base = (endpoint.path as string).slice(0, -3);
+    assert.deepEqual(endpoint.rules, [
+      { allow: { method: "GET", path: base } },
+      { allow: { method: "GET", path: endpoint.path } },
+    ]);
+    assert.deepEqual(endpoint.deny_rules, [
+      { method: "HEAD", path: base },
+      { method: "HEAD", path: endpoint.path },
+    ]);
+  }
   const endpoints = groupRule.endpoints as Wire[];
   assert.equal(endpoints.length, 2);
   for (const endpoint of endpoints) {
@@ -8293,7 +8330,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
             allowed: [
               ...deployment.networkAccessPolicy.allowed,
               {
-                binary: "/usr/local/bin/gh",
+                binary: ANY_EXECUTABLE,
                 host: "*.blob.core.windows.net",
                 ports: [{ from: 443, to: 443 }],
               },
@@ -8305,6 +8342,190 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
       ),
     OpenShellSandboxConfigurationFailure,
   );
+
+  // Retained revisions pinned to /usr/local/bin/gh remain valid for renewal, recovery, and withdrawal
+  // without expanding their compiled rules to /**.
+  await t.test("retained gh Actions revisions stay approved and preserve their executable", () => {
+    const retainedCredentials = withActions.credentialRequests.map((rule) =>
+      rule.binary !== undefined && rule.host === "api.github.com"
+        ? { ...rule, binary: "/usr/local/bin/gh" }
+        : rule,
+    );
+    const retainedDownloads = withActions.deploymentNetworkGrants!.map((grant) => ({
+      ...grant,
+      binary: "/usr/local/bin/gh",
+    }));
+    const retainedNumberedDownloads = [
+      retainedDownloads[0]!,
+      { ...retainedDownloads[1]!, host: "productionresultssa0.blob.core.windows.net" },
+    ];
+    const retainedDeployment = {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [
+          request,
+          ...retainedCredentials.map(injectionRequestMatch),
+          ...sandboxDeploymentNetworkRequests(retainedDownloads),
+        ],
+      },
+      injectionPolicies: [
+        injection,
+        { bindingRef: "repository", allowedRequests: retainedCredentials },
+      ],
+    };
+    const retainedSnapshot = { ...snapshot, deploymentGrants: retainedDownloads };
+    const retainedRevision = {
+      ...repoRevision,
+      sandboxPolicy: retainedSnapshot,
+      credentialDeployment: retainedDeployment,
+    };
+
+    assert.equal(
+      stagedRepositoryRequestsApproved(
+        retainedDeployment,
+        "repository",
+        withActions.credentialRequests,
+      ),
+      true,
+    );
+    assert.equal(
+      stagedRepositoryRequestsApproved(
+        retainedDeployment,
+        "repository",
+        withoutActions.credentialRequests,
+      ),
+      false,
+    );
+    assert.equal(
+      stagedRepositoryDownloadGrantsApproved(
+        retainedDownloads,
+        withActions.deploymentNetworkGrants,
+      ),
+      true,
+    );
+    assert.equal(
+      stagedRepositoryDownloadGrantsApproved(
+        retainedNumberedDownloads,
+        withActions.deploymentNetworkGrants,
+      ),
+      true,
+    );
+    assert.equal(stagedRepositoryDownloadGrantsApproved(retainedDownloads, undefined), false);
+    assert.equal(
+      stagedRepositoryDownloadGrantsApproved(
+        retainedDownloads.map((grant) => ({ ...grant, binary: "/usr/bin/curl" })),
+        withActions.deploymentNetworkGrants,
+      ),
+      false,
+    );
+    assert.equal(
+      stagedRepositoryDownloadGrantsApproved(
+        [{ ...retainedDownloads[1]!, host: "*.blob.core.windows.net" }],
+        withActions.deploymentNetworkGrants,
+      ),
+      false,
+    );
+
+    const retainedCompiled = compileOpenShellCredentialPolicy(
+      retainedDeployment,
+      retainedSnapshot.defaults,
+      false,
+    );
+    const retainedNarrowed = narrowOpenShellRepositoryRoutes(
+      retainedRevision,
+      retainedCompiled.credentialRoutes,
+    );
+    const retainedPolicies = openShellRepositoryDeploymentPolicy(
+      retainedRevision,
+      baseline,
+      retainedNarrowed,
+    );
+    const [retainedGroupName] = [...retainedPolicies.repositoryPublicRuleNames];
+    const retainedCombined = record(retainedPolicies.combined.network_policies);
+    assert.deepEqual(record(retainedCombined[retainedGroupName!]).binaries, [
+      { path: "/usr/local/bin/gh" },
+    ]);
+    const retainedApiRules = Object.values(retainedCombined)
+      .map(record)
+      .filter((rule) =>
+        (rule.endpoints as Wire[]).some(
+          (endpoint) =>
+            endpoint.host === "api.github.com" &&
+            typeof endpoint.path === "string" &&
+            endpoint.path.startsWith("/repos/acme/app/actions/"),
+        ),
+      );
+    assert.equal(retainedApiRules.length, 3);
+    for (const apiRule of retainedApiRules) {
+      assert.deepEqual(apiRule.binaries, [{ path: "/usr/local/bin/gh" }]);
+    }
+
+    // Non-gh, non-/** executables and duplicate gh+/** routes stay refused.
+    const curlCredentials = withActions.credentialRequests.map((rule) =>
+      rule.binary !== undefined && rule.host === "api.github.com"
+        ? { ...rule, binary: "/usr/bin/curl" }
+        : rule,
+    );
+    const curlDeployment = {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [
+          request,
+          ...curlCredentials.map(injectionRequestMatch),
+          ...sandboxDeploymentNetworkRequests(withActions.deploymentNetworkGrants!),
+        ],
+      },
+      injectionPolicies: [
+        injection,
+        { bindingRef: "repository", allowedRequests: curlCredentials },
+      ],
+    };
+    assert.equal(
+      stagedRepositoryRequestsApproved(
+        curlDeployment,
+        "repository",
+        withActions.credentialRequests,
+      ),
+      false,
+    );
+    assert.throws(
+      () =>
+        narrowOpenShellRepositoryRoutes(
+          { ...repoRevision, credentialDeployment: curlDeployment },
+          compileOpenShellCredentialPolicy(curlDeployment, snapshot.defaults, false)
+            .credentialRoutes,
+        ),
+      { name: "Error", message: "The admitted repository credential policy is unsupported." },
+    );
+    const firstActionsApi = actionsApiRequests[0]!;
+    assert.ok(firstActionsApi.binary !== undefined);
+    const duplicateCredentials = [
+      ...withActions.credentialRequests,
+      { ...firstActionsApi, binary: "/usr/local/bin/gh" },
+    ];
+    const duplicateDeployment = {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [
+          request,
+          ...duplicateCredentials.map(injectionRequestMatch),
+          ...sandboxDeploymentNetworkRequests(withActions.deploymentNetworkGrants!),
+        ],
+      },
+      injectionPolicies: [
+        injection,
+        { bindingRef: "repository", allowedRequests: duplicateCredentials },
+      ],
+    };
+    assert.equal(
+      stagedRepositoryRequestsApproved(
+        duplicateDeployment,
+        "repository",
+        withActions.credentialRequests,
+      ),
+      false,
+    );
+  });
 });
 
 test("GitHub commit checks and statuses read ACLs admit GET-only routes on OpenShell and Strands Box", async (t) => {
