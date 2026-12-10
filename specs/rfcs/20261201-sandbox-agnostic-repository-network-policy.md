@@ -8,32 +8,32 @@ author: freeqaz
 
 - **ID:** RFC-20261201-sandbox-agnostic-repository-network-policy
 - **Created:** 2026-12-01
-- **Last updated:** 2026-12-09
+- **Last updated:** 2026-12-10
 - **RFC PR:** [#7745](https://github.com/openclaw/openclaw-enterprise/pull/7745)
 
 <a id="problem-and-decision"></a>
 
 ## Summary
 
-Let a member select a repository once so an Agent can read a private issue, push a fix, open a pull request (PR) and post the link on the issue when its grant permits each step.
+Give coding Agents a pragmatic 2-level (**`read`** / **`write`**) Git and GitHub REST network-ACL model across **both OpenShell and Strands Box**. A member selects repositories once so an Agent can read private issues, inspect CI checks and logs, push fixes, open pull requests (PRs), triage issues, and submit comments or reviews within its grant—covering 80–90% of day-to-day workflows without a broker, custom binary, or GraphQL/body-inspection proxy—while keeping credentials outside the workload and explicitly deferring higher-privilege or high-complexity operations.
 
 ## Motivation
 
-An administrator still assigns a GitHub account to each Agent. With [managed Git and GitHub access](../../docs/reference/repository-credentials/access-levels.md), an eligible Agent can open the PR but cannot post its link back to the issue.
+An administrator still assigns a GitHub account to each Agent. With [managed Git and GitHub access](../../docs/reference/repository-credentials/access-levels.md), an eligible Agent can open a PR or file an issue, but cannot post the PR link on an issue, triage labels or assignees, inspect commit checks, or submit reviews across both Sandboxes. Attempting to cover every rare GitHub endpoint up front adds disproportionate complexity—per-operation switches, two-ID pattern explosions, and request-body or GraphQL inspection—when two clean access levels cover nearly all coding-Agent workflows.
 
 <a id="scope"></a>
 
 ## Goals
 
-1. An admin approves an account and repositories once per Namespace. Members can deploy Agents without handling a key.
-2. Any process in the approved Agent revision can use its grant. Other revisions cannot borrow it. The credential stays outside the workload.
-3. Support the GitHub operations below within that grant. Start with the issue workflow.
+1. An admin approves a GitHub account and repositories once per Namespace. Members deploy Agents without handling keys, selecting only **`read`** or **`write`** per repository grant.
+2. Any process in the approved Agent revision can use its grant on **both OpenShell and Strands Box**. Other revisions cannot borrow it. The credential stays outside the workload.
+3. Cover the high-value `read` and `write` Git and GitHub REST operations cleanly in both Sandboxes' native policy engines, and explicitly defer higher-tier or overly complex operations.
 
 <a id="design"></a>
 
 ## Proposal
 
-[Console discovery](20261203-github-app-discovery.md) already supports assigning an account to each Agent. New Console-managed selections start with Read-only Git. For delegated access, offer **Read-only** and **Contributor**. Default new selections to Contributor where allowed. Preserve saved choices.
+[Console discovery](20261203-github-app-discovery.md) already supports assigning a GitHub account to each Agent. Keep a single 2-level grant model everywhere: **`read`** (Read-only) and **`write`** (Read-Write). New Console-managed selections start with **`read`**; preserve saved choices.
 
 ```mermaid
 ---
@@ -41,55 +41,62 @@ config:
   htmlLabels: true
 ---
 flowchart TB
-  Editor["<b>Member</b><br/>Select repositories"] -.->|deploy with delegated account| OCC["<b>OCC</b><br/>Check grant and prepare revision"]
-  OCC -->|policy and credential binding| Proxy["<b>Sandbox and Credential Proxy</b><br/>Check request and inject credential"]
+  Editor["<b>Member</b><br/>Select repositories (read / write)"] -.->|deploy with delegated account| OCC["<b>OCC</b><br/>Check grant and compile policy"]
+  OCC -->|network rules and credential binding| Proxy["<b>Sandbox and Credential Proxy</b><br/>OpenShell or Strands Box"]
   Agent["<b>Agent</b><br/>Git, gh or HTTPS client"] -->|request| Proxy
   Proxy -->|HTTPS| GitHub["<b>GitHub</b>"]
 ```
 
-The dashed step is proposed. OCC checks access at deployment. The proxy enforces it locally. Existing binary-scoped grants keep their limits.
+The dashed step is proposed. OCC checks grants at deployment and compiles each Sandbox's native rules. The proxy enforces them locally and injects credentials only on approved routes. Existing binary-scoped grants keep their limits until redeployment.
 
 ### Ownership
 
-| Owner                                                                                              | Responsibility                                                                                 |
-| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| OCC                                                                                                | Authorize repository selection and Git transport. Clone, fetch and push work without a Plugin. |
-| [GitHub Connection Template](https://github.com/openclaw/openclaw-enterprise/pull/7482) (proposed) | Define each REST operation, request pattern and required GitHub permissions once.              |
-| GitHub Plugin (proposed)                                                                           | Map tools to those operations. Start with the existing `gh api` skill.                         |
-| Sandbox and Credential Proxy                                                                       | Enforce the saved rules and deliver credentials on approved routes.                            |
+| Owner                                              | Responsibility                                                                                                                          |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| OCC                                                | Authorize repository selections, intersect `read`/`write` grants with Namespace limits, GitHub App permissions and Sandbox support, and compile policy. |
+| Sandbox and Credential Proxy (OpenShell, Strands Box) | Enforce the compiled rules for any eligible process in the revision and inject managed credentials only on approved routes.              |
 
-For example, an admin enables **Read issues** and **Open PRs** once in the GitHub Plugin. An editor selects `acme/site`. OCC checks the requested operations against the repository grant, Namespace limits, GitHub App permissions and runtime support. Reuse the Repository Credential Source when its scope matches. Neither tool authorizes merge.
+The proposed [default for public Git clones](20261206-public-git-reads.md) (`github-public-git`, with admin opt-out) supplies no managed credential and ships independently.
 
-Keep existing PR creation available during the transition. A tool describes how to use a grant. Any eligible client in the revision can use an admitted route. The proposed [default for public Git clones](20261206-public-git-reads.md) supplies no managed credential and can ship independently.
+### Supported operations (`read` and `write`)
 
-### GitHub operations
+Every operation below targets **both OpenShell and Strands Box** under the two access levels. Current operations already require a matching grant and runtime support; proposed operations add new compiled routes. REST paths follow the verified repository prefix (`/repos/{owner}/{repo}` and, where supported, `/repositories/{id}` so `gh api --paginate` can follow `Link` headers).
 
-Current operations require a matching grant and runtime support. Proposed operations need new rules. REST paths follow the verified repository prefix.
+**Grant reads by repository.** With `read` (or `write`) access to repository B, an Agent can read any issue, PR, commit check, or Actions run in B—including ones opened or triggered after deployment. Repository A and ungranted API families stay outside the grant.
 
-**Grant reads by repository.** With PR read access to B, an Agent can read any PR in B, including one opened after deployment. With Actions read, it can find new runs after each push. The PR number, SHA and job ID select what to fetch. None requires a new grant. Repository A and ungranted API families stay outside the grant.
+| Level         | Status   | Task                                                  | GitHub API                                                                                                                   | Permission or constraint                                                                                                                                                                      |
+| ------------- | -------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public default | Proposed | Clone and fetch public repositories                   | `github-public-git` ([RFC-20261206](20261206-public-git-reads.md))                                                           | Enabled by default with admin opt-out; supplies no managed credential.                                                                                                                        |
+| `read` (+ `write`) | Current  | Clone and fetch private repositories                  | Git smart HTTP read refs                                                                                                     | Contents read.                                                                                                                                                                                |
+| `read` (+ `write`) | Current  | Read issues, PRs, comments, reviews and files         | `GET /issues/**`, `GET /pulls/**`                                                                                            | [Private reads](../../docs/reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests) require both Issues and PR read on every repository on the token.      |
+| `read` (+ `write`) | Current  | Read Actions runs, jobs, artifacts and job logs       | `GET /actions/runs/**`, `GET /actions/jobs/**`, `GET /actions/artifacts/**`                                                  | [Actions read](../../docs/reference/repository-credentials/access-levels.md#github-actions-download-egress) covers log downloads via one HTTPS redirect. Send no GitHub token to storage.     |
+| `read` (+ `write`) | Proposed | Inspect commit checks and statuses                    | `GET /commits/**`, `GET /check-runs/**`, `GET /check-suites/**`                                                              | Require Checks read and Commit statuses read respectively.                                                                                                                                    |
+| `write`       | Current  | Push commits and branches                             | Git smart HTTP push                                                                                                          | Contents write.                                                                                                                                                                               |
+| `write`       | Current  | Open a pull request                                   | `POST /pulls`                                                                                                                | PR write plus [PR head read coverage](20261126-native-github-pr-publication.md). Asking for a draft does not enforce draft-only.                                                              |
+| `write`       | Current  | Create an issue                                       | `POST /issues`                                                                                                               | Require Issues write on every repository on the token ([RFC-20261123](20261123-repository-issue-creation.md)).                                                                                |
+| `write`       | Proposed | Comment on an issue or PR                             | `POST /issues/{number}/comments`                                                                                             | Issue comment paths also serve PRs; honor both Issues and PR write limits.                                                                                                                    |
+| `write`       | Proposed | Triage issues (edit, close, label, assign)            | `PATCH /issues/{number}`, `POST`/`DELETE /issues/{number}/labels`, `POST`/`DELETE /issues/{number}/assignees`                | Triage also covers PR metadata; `DELETE /issues/{number}/labels` clears all labels.                                                                                                           |
+| `write`       | Proposed | Edit PRs, manage reviewers, review and reply inline   | `PATCH /pulls/{number}`, `POST`/`DELETE /pulls/{number}/requested_reviewers`, `POST /pulls/{number}/reviews`, `POST /pulls/{number}/comments` | Require PR write. Single-call reviews can approve; inline replies use `in_reply_to`.                                                                                                         |
 
-| Status   | Task                                                 | GitHub API                                                                                             | Permission or constraint                                                                                                                                                                      |
-| -------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Current  | Fetch, push and open a PR                            | Git, `POST /pulls`                                                                                     | Git Write permits push. PR creation needs separate authorization. Asking for a draft does not enforce draft-only.                                                                             |
-| Current  | Read issues, PRs, comments and reviews               | `GET /issues/**`, `GET /pulls/**`                                                                      | [Private reads](../../docs/reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests) require both Issues and PR read on every repository on the token.      |
-| Current  | Create an issue                                      | `POST /issues`                                                                                         | Require Issues write on every repository on the token.                                                                                                                                        |
-| Current  | Find runs and jobs, read logs and download artifacts | `GET /actions/runs/**`, `GET /actions/jobs/**`, `GET /actions/artifacts/**`                            | [Actions read](../../docs/reference/repository-credentials/access-levels.md#github-actions-download-egress) covers job logs. Send no GitHub token to storage. Keep signed URLs out of output. |
-| Proposed | Inspect checks and commit status                     | `GET /commits/{sha}/check-runs`, `GET /commits/{sha}/status`                                           | Require Checks read and Commit statuses read respectively.                                                                                                                                    |
-| Proposed | Comment on an issue or PR                            | `POST /issues/{n}/comments`                                                                            | Issue paths also serve PRs. Honor both limits.                                                                                                                                                |
-| Proposed | Edit, close, label and assign                        | `PATCH /issues/{n}`, `POST` and `DELETE /issues/{n}/labels`, `POST /issues/{n}/assignees`              | Triage can edit PRs too. DELETE removes all labels.                                                                                                                                           |
-| Proposed | Edit a PR, update its branch, request reviewers      | `PATCH /pulls/{n}`, `PUT /pulls/{n}/update-branch`, `POST` and `DELETE /pulls/{n}/requested_reviewers` | Require PR write. Branch updates also need Contents write on the head repository, which the URL omits.                                                                                        |
-| Proposed | Approve, request changes and reply inline            | `POST /pulls/{n}/reviews`, `POST /pulls/{n}/comments`                                                  | Require review authority. A review POST can approve.                                                                                                                                          |
-| Proposed | Merge                                                | `PUT /pulls/{n}/merge`                                                                                 | Require explicit Namespace and Agent opt-in. GitHub enforces branch rules.                                                                                                                    |
+Bind the installation, owner, and repository ID. Match exact HTTP method and path (including `HEAD` where equivalent to `GET`). Grant the full operation—including any body fields GitHub accepts—and omit operations the App installation or Namespace limit does not authorize, explaining why in the UI and API.
 
-Bind the installation, owner and repository ID. Use `/repositories/{id}` where supported. Match the method and path, including `HEAD` where equivalent to `GET`. Grant the full operation, including the fields GitHub accepts in its body. Omit unsupported operations and show why.
+**One token can cover several repositories.** Because a write on repository B can reference an object in repository A (such as a parent issue), require uniform effective Issues write across every repository on the token for issue writes. If coverage is unknown or mixed, omit only [issue writes](20261123-repository-issue-creation.md) and keep the [read coverage check for PR heads](20261126-native-github-pr-publication.md).
 
-**One token can cover several repositories.** A new issue in B can link to a parent in A. Require effective Issues write on every repository the token covers. If coverage is unknown or mixed, omit only [issue creation](20261123-repository-issue-creation.md). Keep the [read coverage check for PR heads](20261126-native-github-pr-publication.md).
+### Intentionally deferred
+
+The following capabilities are explicitly out of scope for the 2-level network-ACL design:
+
+- **Pull request merge (`PUT /repos/{o}/{r}/pulls/{n}/merge`):** Requires a 3rd opt-in permission tier beyond `read` / `write` so ordinary coding Agents cannot merge without explicit operator opt-in.
+- **GraphQL (`/graphql`) and review-thread resolution:** A single endpoint mixes reads, mutations, and repositories; enforcing repository and permission boundaries requires GraphQL AST and variable inspection.
+- **Two-ID and arbitrary-string-segment REST endpoints:** Pending review events and dismissals (`POST /pulls/{n}/reviews/{review_id}/events`, `PUT`/`DELETE /pulls/{n}/reviews/{review_id}` — 361 globs/repo in OpenShell), dedicated comment reply/edit/delete IDs (`POST /pulls/{n}/comments/{comment_id}/replies`, `PATCH`/`DELETE /issues|pulls/comments/{comment_id}`), and single-label delete (`DELETE /issues/{n}/labels/{name}` — arbitrary URL-encoded segment). Agents use single-call `POST /pulls/{n}/reviews`, `POST /pulls/{n}/comments` (`in_reply_to`), and `PATCH /issues/{n}` (`labels`) instead.
+- **Request-body inspection:** Draft-only PR enforcement, blocking `APPROVE` reviews, and `parent_issue_id` or `in_reply_to` body validation. Rely on GitHub branch protection, `CODEOWNERS`, and uniform `write` coverage across repositories on the token.
+- **Granular per-operation ACL switches (>2 levels), GitHub Plugins/Connection Templates, and high-privilege writes:** No per-endpoint toggle matrix, Plugin/Template operation catalogs, or admin, settings, secrets, workflow-dispatch, or releases writes.
 
 ## Interface changes
 
 ### APIs
 
-Keep tool selection in the Plugin. The existing [`apiLimits`](../../packages/contracts/src/repository-network-policy.ts) cap Issues and PR access. The [Console-managed grant](../../docs/reference/repository-credentials/access-levels.md#pull-request-creation) currently exposes only PR creation in this field. A limit can narrow access but cannot grant it. Check Actions, Checks and commit status permissions separately. Require explicit grants for triage, review and merge. Show effective access on create and edit, with advanced limits collapsed.
+Keep two repository access levels (**`read`** and **`write`**). Intersect the selection, Namespace/Installation limits, GitHub App permissions, and Sandbox Driver support to derive effective operations. Keep the existing [`apiLimits`](../../packages/contracts/src/repository-network-policy.ts) only for backward-compatible narrowing (a limit can narrow access, never grant it); do not add new per-operation switches. Show effective access on create and edit.
 
 ### IAM
 
@@ -97,7 +104,7 @@ An Installation admin can delegate and withdraw account use for a Namespace. Mem
 
 ### Database entities
 
-Persist the delegation. Save effective operations and Template version with the revision. Reuse a Source only when its verified scope matches.
+Persist the Namespace delegation and save effective operations with the revision. Reuse a Source only when its verified scope matches.
 
 ### Driver contracts
 
@@ -105,13 +112,13 @@ No changes to the public Repository Driver. Review any new Sandbox or Credential
 
 ## Simplifications
 
-Define each REST operation once. For example, `GET /pulls/{number}/reviews` reuses the path matcher and read check for `GET /pulls/{number}`. Intersect the selection, Namespace limits, App permissions and sandbox support. Use the result for the Console, token scope, network and credential injection. Recheck on activation, renewal and withdrawal.
+Define each REST operation once and intersect selection, Namespace limits, App permissions, and Sandbox support. Reuse that computed set for the Console, token scope, network rules, and credential injection, and recheck on activation, renewal, and withdrawal.
 
-Keep independent database enforcement. Reuse the operation matcher across new checks and compare each request with the locked Source and repository grants. Preserve released migrations. Run the same cases through SQL, OCC and each runtime.
+Keep independent database enforcement. Compare each request with the locked Source and repository grants, preserve released migrations, and run the same conformance cases through SQL, OCC, and both Sandboxes.
 
-### Proposed review writes
+### Single-call reviews, replies, and label updates
 
-Collect comments locally, then [submit the review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) in one call. Here is a review on PR 42.
+Collect inline findings locally, then [submit the review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) in one call:
 
 ```http
 POST /repos/acme/site/pulls/42/reviews
@@ -120,9 +127,9 @@ Content-Type: application/json
 {"event":"REQUEST_CHANGES","body":"Please cover the empty case."}
 ```
 
-Use `APPROVE`, `COMMENT` or `REQUEST_CHANGES`. Include `comments` for inline findings and `commit_id` to identify the revision reviewed. The skill always supplies `event`. The proxy allows the full POST, so another client can omit it and create a pending review. If the App already has one, stop and report it. Submitting that pending review needs `/pulls/{n}/reviews/{review_id}/events`, which is out of scope.
+Supply `event` (`APPROVE`, `COMMENT`, or `REQUEST_CHANGES`), optional inline `comments`, and `commit_id`. Because the proxy allows the full `POST`, omitting `event` creates a pending review; finalizing that pending review requires `/pulls/{n}/reviews/{review_id}/events`, which is deferred.
 
-[Reply inline](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) with the same review-comment route. Use the root comment ID.
+[Reply inline](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) through the single-ID review-comment route using the root comment ID:
 
 ```http
 POST /repos/acme/site/pulls/42/comments
@@ -131,29 +138,34 @@ Content-Type: application/json
 {"body":"Added the regression test.","in_reply_to":781}
 ```
 
-GitHub interprets both bodies. The proxy authorizes the full method and path. The dedicated `/comments/{comment_id}/replies` suffix is unnecessary. Replying leaves the thread open. Resolving a thread uses GraphQL and can wait.
+To remove a single label without `DELETE /issues/{n}/labels/{name}`, read the current label set and replace it with `PATCH /issues/{n}` (`{"labels":[...]}`).
 
-### Runtime checks
+### Sandbox compilation and runtime checks
 
-- **Reads.** Reuse a repository-bounded `GET` prefix such as `/repositories/76/pulls/**` when the grant covers the collection and all its children. Check the base path, normalized descendants, credential selection alongside writes, and denial outside the prefix. Keep separate rules where children need different rights or special redirect handling.
-- **Writes.** Keep exact methods and match one numeric segment. A Box Cedar `*` crosses `/` and can match `comments` as well as numbers. Prove the boundary per sandbox. The two review calls avoid expanding two IDs into 19 × 19 patterns. No two-ID matcher or review sidecar is needed for them.
-- **CI.** A job link skips discovery. Starting from a PR needs pagination, the head SHA and run attempt. Follow one HTTPS redirect without forwarding credentials. The storage grant must cover the actual client. Test that a second redirect cannot forward the signed URL.
+Single-`{number}` write routes compile cleanly in **both** Sandboxes without a broker or custom binary:
+
+- **OpenShell** emits 19 width-exact `[1-9][0-9]*` globs (1–19 digits, covering unsigned 64-bit IDs) under the family subtree endpoint (e.g., `/repos/{owner}/{repo}/issues/...`, `/pulls/...`).
+- **Strands Box** emits a balanced Cedar `1..9*` prefix + slash-count cap + canonical-escape guard under the family `box.toml` prefix, preventing Cedar `*` from crossing `/` into sibling routes (such as `comments`) or bypassing path normalization.
+
+Additional runtime checks on both Sandboxes:
+
+- **Reads.** Reuse repository-bounded `GET` prefixes (`GET /issues/**`, `GET /pulls/**`, `GET /commits/**`, `GET /check-runs/**`, `GET /check-suites/**`, `GET /actions/runs|jobs|artifacts/**`) on `/repos/{owner}/{repo}` and `/repositories/{id}`. Verify normalized descendants, credential selection alongside writes, and denial outside the prefix.
+- **CI logs.** Starting from a PR requires pagination, head SHA, and run attempt. Follow one HTTPS redirect to storage without forwarding GitHub credentials; test that a second redirect cannot forward the signed URL.
 
 [Retiring the broker](https://github.com/openclaw/openclaw-enterprise/pull/8133) and its single-ref and single-draft guarantees is a separate decision.
 
 ## Acceptance Criteria
 
-- **AC-1 (goal 1).** With real IAM, PostgreSQL and Worker, delegate once and deploy two Agents as a member. Verify grants, Source reuse and denial of unrelated accounts and Source administration.
-- **AC-2 (goal 2).** On each supported sandbox, complete the private issue workflow twice without redeploying. Verify both results at GitHub.
-- **AC-3 (goals 2 and 3).** Try `gh` and a second client. Deny a foreign repo, changed owner, wrong revision, unidentified caller and wrong method or path. Test B-only and A+B issue creation, then narrow A and redeploy. Check parent links, renewal, withdrawal and peer survival. A proxy may prepare a header locally before denial. No denied request reaches the origin. No credential reaches the Agent, logs or errors. Reconcile uncertain writes before retrying.
-- **AC-4 (deferred).** GraphQL review-thread state and resolution. No GraphQL access is required for the REST workflow.
-- **AC-5 (goal 3).** From a private PR, find its checks, status and failed job. Verify the attempt, reported SHA and relevant failure text at GitHub. Push again and read the new run without redeploying. Deny a foreign repository and check redirects.
-- **AC-6 (goal 3).** Triage and close an issue, edit a PR, update its branch, request review, submit a review with inline comments in one call, reply and merge. Verify the reply appears on the intended thread. Test a foreign comment ID, denied writes and branch protection.
+- **AC-1 (goal 1).** With real IAM, PostgreSQL, and Worker, delegate once and deploy two Agents as a member using `read` and `write`. Verify grants, Source reuse, and denial of unrelated accounts and Source administration.
+- **AC-2 (goal 2).** On both OpenShell and Strands Box, complete the private issue workflow (read issue, push fix, open PR, comment link on issue) twice without redeploying. Verify results at GitHub.
+- **AC-3 (goals 2 and 3).** Exercise `gh` and a second HTTPS client. Deny foreign repos, changed owner, wrong revision, unidentified caller, and wrong method or path (including encoded traversal and extra segments on single-`{number}` routes). Test B-only and A+B issue writes, then narrow A and redeploy. Check renewal, withdrawal, and peer survival. No denied request reaches origin; no credential reaches the Agent, logs, or errors.
+- **AC-4 (goal 3).** From a private PR on both Sandboxes, inspect commit checks, commit statuses, and failed Actions jobs/logs. Push again and read the new run without redeploying. Verify foreign repo denial and single-hop storage redirects without credential leakage.
+- **AC-5 (goal 3).** On both Sandboxes with `write`, triage and close an issue (`PATCH`, labels, assignees), edit a PR, request reviewers, submit a single-call review with inline comments, and reply inline via `in_reply_to`. Verify the reply lands on the intended thread and confirm deferred endpoints (`PUT /pulls/{n}/merge`, `/graphql`, two-ID review/comment routes, and `DELETE /issues/{n}/labels/{name}`) are denied.
 
 ## Delivery and verification
 
-[#8229](https://github.com/openclaw/openclaw-enterprise/pull/8229) merged. On OpenShell, any process in a newly deployed Sandbox can [open a PR](../../docs/reference/repository-credentials/access-levels.md#pull-request-creation) with the required grant. Earlier revisions keep the `gh` restriction until redeployment. Actions access still requires `/usr/local/bin/gh` on OpenShell. Strands Box applies its Actions grant to the whole Agent.
+[#8229](https://github.com/openclaw/openclaw-enterprise/pull/8229) merged. On OpenShell, any process in a newly deployed Sandbox can [open a PR](../../docs/reference/repository-credentials/access-levels.md#pull-request-creation) with the required grant; earlier revisions keep the `gh` restriction until redeployment. Actions access still requires `/usr/local/bin/gh` on OpenShell until generalized; Strands Box applies its grants to the whole Agent revision.
 
-Actions reads are available. Finding the failed job and its log from a PR remains unverified. Add issue comments and CI discovery independently of Namespace delegation. Verify the full issue workflow on each installed runtime. GraphQL thread resolution remains deferred.
+Private issue/PR reads, issue creation, and Actions reads are available; finding a failed job and its log from a PR remains unverified. Add commit checks/statuses, issue/PR comments, triage, and PR review/reply routes across both OpenShell and Strands Box independently of Namespace delegation, alongside `github-public-git` ([RFC-20261206](20261206-public-git-reads.md)).
 
 Test HTTPS on both hops. Stock OpenShell 0.1.11 also accepts plaintext inside port-443 CONNECT. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) tracks mandatory TLS separately.
