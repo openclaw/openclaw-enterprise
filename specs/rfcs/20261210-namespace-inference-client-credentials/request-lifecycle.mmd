@@ -1,5 +1,5 @@
 ---
-title: "Proposed inference flow"
+title: "Proposed team inference with Microsoft Entra"
 config:
   theme: base
   htmlLabels: true
@@ -16,7 +16,7 @@ config:
     signalTextColor: "#25364A"
   sequence:
     useMaxWidth: false
-    actorMargin: 18
+    actorMargin: 26
     width: 116
     height: 50
     diagramMarginX: 18
@@ -33,20 +33,21 @@ config:
 ---
 sequenceDiagram
   participant O as OCC
-  participant M as OpenShell minter
-  participant I as Workspace issuer
-  participant H as Harness
-  participant P as Credential Proxy
-  participant R as Responses API
-  O->>M: Approve via TokenService
-  Note over M: Read bound secret
-  M->>I: Basic over TLS
-  I-->>M: Access token
-  Note over M: Update Provider
-  O->>P: Authorize revision and model route
-  H->>P: Placeholder
-  alt Valid route, TLS and token
-    P->>R: Bearer token
+  participant M as OpenShell<br/>minter
+  participant I as Microsoft Entra<br/>tenant
+  participant H as Dedicated<br/>Codex
+  participant P as Credential<br/>Proxy
+  participant R as Databricks<br/>workspace
+  Note over O,I: Use one service principal per team.<br/>Start with a managed client secret.<br/>Future workload identity federation would<br/>replace the secret with a signed assertion.
+  O->>M: Configure via<br/>TokenService
+  M->>I: client_secret_post<br/>over verified TLS
+  I-->>M: Access token for<br/>Azure Databricks
+  Note over M: Update<br/>Provider
+  O->>P: Approve the workspace Responses route<br/>for this Agent revision
+  H->>P: POST with<br/>placeholder
+  Note over H,R: Check the token and the exact route.<br/>Require Sandbox TLS. Verify upstream TLS.<br/>Match HTTP authority to the workspace.
+  alt Checks pass
+    P->>R: Replace placeholder<br/>with Bearer token
     R-->>P: Model reply
     P-->>H: Model reply
   else Check fails
