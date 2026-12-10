@@ -26,9 +26,8 @@ import {
   githubCheckStatusReadRequests,
   githubRepositoryGitRequests,
   githubPullRequestCreationRequest,
-  githubPullRequestNumberedWriteRequests,
   githubIssueCreationRequest,
-  githubIssueNumberedWriteRequests,
+  githubRepositoryWriteRequests,
   githubRepositoryMetadataRequest,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
@@ -409,11 +408,14 @@ export function admitGitHubRepositoryCredentials(
       ? [
           ...eligibility.pullRequestRepositories.flatMap((repository) => [
             githubPullRequestCreationRequest(repository, api.publication),
-            ...githubPullRequestNumberedWriteRequests(repository, api.read),
+            // Pull request writes need Write on every repository, as issue routes do.
+            ...(eligibility.pullRequestRepositories.length === input.grants.length
+              ? githubRepositoryWriteRequests(repository, "pulls", api.read)
+              : []),
           ]),
           ...eligibility.issueRepositories.flatMap((repository) => [
             githubIssueCreationRequest(repository, api.read),
-            ...githubIssueNumberedWriteRequests(repository, api.read),
+            ...githubRepositoryWriteRequests(repository, "issues", api.read),
           ]),
           ...eligibility.reads.map(({ host, ports, requestPolicy }) => ({
             ...api.read,
