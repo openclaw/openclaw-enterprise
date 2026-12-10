@@ -6,9 +6,9 @@ Connect your Outlook inbox to an OpenClaw Enterprise (OCE) Agent. Try this promp
 
 > List my five newest inbox messages and summarize the newest one.
 
-This example uses a personal Microsoft account. The Agent can read inbox
-messages and their attachments. It cannot send mail or read Sent Items
-through this connection.
+This setup works with personal and work or school accounts. The Agent can
+read inbox messages and their attachments. It cannot send mail or read
+Sent Items through this connection.
 
 Use a dedicated OpenClaw Agent on Kubernetes with OpenShell. The Installation
 network ceiling must allow `/**` (any executable) to reach `graph.microsoft.com:443`.
@@ -16,17 +16,27 @@ Every process in the Sandbox can use the approved routes.
 
 ### Choose the account type in Microsoft Entra
 
-1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), open
-   **Entra ID → App registrations**. Select an app or choose
-   [New registration](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app).
-   For **Supported account types**, choose **Personal accounts only**.
-   For a [work or school account](#work-or-school-accounts) or
-   [both account types](#both-personal-and-work-or-school-accounts),
-   use the matching registration and URLs below.
-2. Open **API permissions → Add a permission → Microsoft Graph → Delegated permissions**.
+In the [Microsoft Entra admin center](https://entra.microsoft.com/), open
+**Entra ID → App registrations**. Select an app or choose
+[New registration](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app).
+Match **Supported account types** to the people who will sign in.
+
+<a id="other-microsoft-account-types"></a>
+
+| Who will sign in | Supported account types in Entra | OAuth authority |
+| --- | --- | --- |
+| [Personal accounts](#personal-accounts) | Personal accounts only | `consumers` |
+| [Work or school accounts](#work-or-school-accounts) | Multiple Entra ID tenants | `organizations` |
+| [Both personal and work or school accounts](#both-personal-and-work-or-school-accounts) | Any Entra ID tenant and personal Microsoft accounts | `common` |
+
+The [plugin release](./ai.openclaw.oce/release.json) accepts only these three
+authorities. It cannot use a tenant ID or domain in the URL. For `common`,
+choose permissions that work with both account types.
+
+1. Open **API permissions → Add a permission → Microsoft Graph → Delegated permissions**.
    Select `Mail.Read` and choose **Add permissions**. Obtain administrator
    approval if your organization requires it.
-3. Copy the **Application (client) ID** from **Overview**.
+2. Copy the **Application (client) ID** from **Overview**.
 
 ### Create the Connection Template
 
@@ -35,12 +45,12 @@ in the Console. Choose **Create connection template**, name it **Inbox summaries
 and set **Template availability** to the Agent's Namespace. Select **OAuth**
 and choose **Enter OAuth details manually**.
 
-<a id="enter-the-three-urls-for-one-account-type"></a>
+#### Enter the three URLs for one account type
 
-#### Personal accounts
+Copy all three URLs from the table that matches your Entra registration.
+Mixing authorities or adding a trailing slash prevents a match.
 
-Copy all three URLs exactly. Mixing authorities or adding a trailing slash
-prevents a match.
+##### Personal accounts
 
 | Field | Value |
 | --- | --- |
@@ -48,10 +58,26 @@ prevents a match.
 | Authorization URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` |
 | Token URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/token` |
 
+##### Work or school accounts
+
+| Field | Value |
+| --- | --- |
+| Issuer URL | `https://login.microsoftonline.com/organizations/v2.0` |
+| Authorization URL | `https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize` |
+| Token URL | `https://login.microsoftonline.com/organizations/oauth2/v2.0/token` |
+
+##### Both personal and work or school accounts
+
+| Field | Value |
+| --- | --- |
+| Issuer URL | `https://login.microsoftonline.com/common/v2.0` |
+| Authorization URL | `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` |
+| Token URL | `https://login.microsoftonline.com/common/oauth2/v2.0/token` |
+
 #### Set the scopes and destinations
 
-Under **Scope selection**, choose **Use fixed scopes**. Paste this line into
-**Requested scopes**.
+All three account types use the same inbox settings. Under **Scope selection**,
+choose **Use fixed scopes**. Paste this line into **Requested scopes**.
 
 ```text
 https://graph.microsoft.com/Mail.Read offline_access
@@ -110,34 +136,6 @@ allowed token URL. For a denied request, check the method, path and
 permissions Microsoft granted. To request new scopes, update the Template
 and reconnect the account. Existing grants keep the scopes from the original
 consent. Save and deploy the Agent with the new connection.
-
-## Other Microsoft account types
-
-For inbox summaries, keep the same scopes and destination. Use the app
-registration and URLs that match the people who will sign in. The
-[plugin release](./ai.openclaw.oce/release.json) accepts only `consumers`,
-`organizations` and `common`. It cannot use a tenant ID or domain in the URL.
-
-### Work or school accounts
-
-Choose **Multiple Entra ID tenants** in the app registration.
-
-| Field | Value |
-| --- | --- |
-| Issuer URL | `https://login.microsoftonline.com/organizations/v2.0` |
-| Authorization URL | `https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize` |
-| Token URL | `https://login.microsoftonline.com/organizations/oauth2/v2.0/token` |
-
-### Both personal and work or school accounts
-
-Choose **Any Entra ID tenant and personal Microsoft accounts**. Use permissions
-that work with both account types.
-
-| Field | Value |
-| --- | --- |
-| Issuer URL | `https://login.microsoftonline.com/common/v2.0` |
-| Authorization URL | `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` |
-| Token URL | `https://login.microsoftonline.com/common/oauth2/v2.0/token` |
 
 ## More Connection Template examples
 
