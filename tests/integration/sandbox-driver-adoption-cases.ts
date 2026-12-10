@@ -26,6 +26,12 @@ function managedHarnessFixture(harnessId: "codex" | "openclaw" = "codex") {
 
 export async function verifyNativeOpenClawProvisioning(): Promise<void> {
   const { gateway, driver, context } = managedHarnessFixture("openclaw");
+  // A retained-directory hint cannot establish lifetime isolation from the
+  // same-UID native worker. The managed producer must keep admission strict.
+  context.requirements.environment.push({
+    name: "OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS",
+    value: '["/sandbox"]',
+  });
   const requests: OpenShellSandboxCreateRequest[] = [];
   gateway.createSandbox = async (request) => {
     requests.push(request);
@@ -47,6 +53,9 @@ export async function verifyNativeOpenClawProvisioning(): Promise<void> {
   assert.ok(environment);
   assert.equal(environment.TMPDIR, "/tmp");
   assert.equal(environment.OPENCLAW_WORKSPACE_DIR, "/sandbox/oce/workspace");
+  assert.equal(environment.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS, "[]");
+  const filesystem = asRecord(asRecord(request.spec.policy)?.filesystem);
+  assert.ok((filesystem?.read_write as string[]).includes("/sandbox"));
   assert.equal(environment.OPENCLAW_NODE_SETUP_CODE, undefined);
   assert.equal(environment.OPENCLAW_NODE_CA_PEM, undefined);
   assert.equal(environment.OPENAI_API_KEY, undefined);
