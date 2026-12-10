@@ -4443,7 +4443,8 @@ async function savedSlackDirectoryAgent(t: TestContext, options: { harnessAuth?:
 test("Paging a saved tool's approvers keeps the focused search and new people in view", async (t) => {
   const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
     await savedSlackDirectoryAgent(t, { harnessAuth: null });
-  await page.setViewportSize({ width: 1440, height: 480 });
+  // Short enough that reaching the directory pager scrolls the search above the framed detail pane.
+  await page.setViewportSize({ width: 1440, height: 400 });
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const browse = { sourceId: botSource.id, kind: "users", agentId: agent.id, provider: "slack" };
   const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
