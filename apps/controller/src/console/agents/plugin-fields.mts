@@ -6,6 +6,7 @@ import type {
   PluginCatalogEntry,
   PluginCatalogPage,
   PluginDesiredSelection,
+  PluginDiscoveryDecision,
   PluginPolicyCapabilities,
   PluginReviewer,
   SavedAgentPluginCredentialSlot,
@@ -81,6 +82,7 @@ export interface PluginFieldsOptions {
   catalog?: PluginFieldCatalog | null;
   capabilities?:
     | (NonNullable<InstallationCapabilities["pluginCatalogs"]>[number]["pluginPolicies"] & {
+        catalog?: PluginDiscoveryDecision["catalog"] | undefined;
         credentialSlots?: readonly (AgentPluginCredentialSlot | SavedAgentPluginCredentialSlot)[];
       })
     | null;
@@ -555,7 +557,10 @@ export function createPluginFields({
     if (
       value &&
       catalog?.access !== "checking" &&
-      !(catalog?.canLoad && capabilities?.driver?.implementation === "occ/openclaw-plugin")
+      !(
+        catalog?.canLoad &&
+        (capabilities?.catalog === "combined" || capabilities?.catalog === "namespace")
+      )
     ) {
       onCancelDiscovery?.();
     }

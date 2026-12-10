@@ -1879,11 +1879,16 @@ function renderAgentForm(
     { pluginId: string; slotId: string; message: string; retry?: boolean } | undefined;
   let pluginHarness = harness.value;
   let installationCapabilities: ModelDeliveryCapabilities | undefined;
-  // Codex serves curated plugins only to ChatGPT logins; API-key Agents get them disabled.
-  const apiKeyCodex = () =>
-    harness.value === "codex" && (binding?.method ?? authMethod.value) === "api_key";
+  const currentPluginCatalog = () =>
+    installationCapabilities?.pluginCatalogs?.find(
+      (candidate) =>
+        candidate.harnessId === harness.value && candidate.pluginDiscovery?.catalog !== "namespace",
+    );
+  const incompatibleLogin = () =>
+    (binding?.method ?? authMethod.value) === "api_key" &&
+    currentPluginCatalog()?.pluginDiscovery?.incompatibleLogins?.includes("api_key");
   function discoveryCredential() {
-    if (catalogUnavailable || apiKeyCodex()) {
+    if (catalogUnavailable || incompatibleLogin()) {
       return null;
     }
     if (mode.value === "dedicated" && pluginDiscoveryCredential === "none") {
@@ -1991,10 +1996,7 @@ function renderAgentForm(
         : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
-      const policies = installationCapabilities?.pluginCatalogs?.find(
-        (candidate) => candidate.harnessId === harness.value,
-      )?.pluginPolicies;
-      pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+      applyPluginCapabilities();
     },
     renderAccountConnection: (slot, stage) =>
       pluginConnectionControl(context, slot, draftConnection, stage),
@@ -2002,7 +2004,7 @@ function renderAgentForm(
       if (catalogUnavailable) {
         return "This Installation has no plugin catalog for the selected Harness.";
       }
-      return apiKeyCodex()
+      return incompatibleLogin()
         ? "Codex plugins need a ChatGPT login. With an OpenAI API key, each selected plugin is disabled when the Agent deploys (PLUGIN_AUTH_REQUIRED). Choose Service Accounts or ChatGPT OAuth to browse and use plugins."
         : pluginDiscoveryCredential === "none"
           ? "Choose the Codex harness to browse this Installation's curated plugin catalog."
@@ -2023,14 +2025,14 @@ function renderAgentForm(
   plugins.after(pluginsError.node);
   function applyPluginCapabilities() {
     const capabilities = installationCapabilities;
-    const catalog = capabilities?.pluginCatalogs?.find(
-      (candidate) => candidate.harnessId === harness.value,
-    );
+    const catalog = currentPluginCatalog();
     const policies = catalog?.pluginPolicies;
     const discovery = catalog?.pluginDiscovery;
     catalogUnavailable = capabilities !== undefined && discovery === undefined;
     pluginDiscoveryCredential = discovery?.credential ?? (catalogUnavailable ? null : "required");
-    pluginFields.setCapabilities(policies ? { ...policies, credentialSlots: pluginSlots } : null);
+    pluginFields.setCapabilities(
+      policies ? { ...policies, catalog: discovery?.catalog, credentialSlots: pluginSlots } : null,
+    );
     defaultApprovers.hidden = policies?.approvers?.agent !== true;
     directoryApproversAvailable = !defaultApprovers.hidden;
     directorySourcePicker.setActive(directoryApproversAvailable && !directorySetup.hidden);

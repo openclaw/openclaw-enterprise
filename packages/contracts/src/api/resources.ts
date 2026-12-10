@@ -358,14 +358,28 @@ const PluginDiscoveryCredentialSchema = Type.Union([
   Type.Literal("none"),
 ]);
 
+const PluginCatalogKind = Type.Union([
+  Type.Literal("default"),
+  Type.Literal("combined"),
+  Type.Literal("namespace"),
+]);
+const PluginLogin = Type.Union([Type.Literal("codex_account"), Type.Literal("api_key")]);
+
 export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
       {
         ...PluginPolicyCapabilitiesSchema.properties,
         discoveryCredential: PluginDiscoveryCredentialSchema,
-        hostedCredential: Type.Optional(
-          Type.Union([Type.Literal("codex_account"), Type.Literal("api_key")]),
+        hostedCredential: Type.Optional(PluginLogin),
+        catalog: PluginCatalogKind,
+        prefetch: Type.Optional(Type.Boolean()),
+        unavailableReason: Type.Optional(
+          Type.Union([
+            Type.Literal("incompatible_login"),
+            Type.Literal("credential_required"),
+            Type.Literal("unsupported"),
+          ]),
         ),
         credentialSlots: Type.Optional(Type.Array(SavedPluginCredentialSlotSchema)),
       },
@@ -377,7 +391,11 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
 );
 
 const InstallationPluginDiscoverySchema = Type.Object(
-  { credential: PluginDiscoveryCredentialSchema },
+  {
+    credential: PluginDiscoveryCredentialSchema,
+    catalog: PluginCatalogKind,
+    incompatibleLogins: Type.Optional(Type.Array(PluginLogin)),
+  },
   { additionalProperties: false },
 );
 

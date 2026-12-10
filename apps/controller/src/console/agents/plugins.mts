@@ -7,6 +7,7 @@ import type {
   PluginApprovers,
   PluginDeploymentWarning,
   PluginDriver,
+  PluginDiscoveryDecision,
 } from "@openclaw-enterprise/contracts";
 import { requestFailure, responseFields } from "../api-client.mjs";
 import { sameValue } from "../carry.mjs";
@@ -50,11 +51,11 @@ type PluginAgent = Pick<
 >;
 type PluginCapabilities = NonNullable<
   InstallationCapabilities["pluginCatalogs"]
->[number]["pluginPolicies"] & {
-  discoveryCredential: NonNullable<PluginDriver["discoveryCredential"]>;
-  hostedCredential?: "codex_account" | "api_key";
-  credentialSlots?: readonly SavedAgentPluginCredentialSlot[];
-};
+>[number]["pluginPolicies"] &
+  Omit<PluginDiscoveryDecision, "policyCapabilities"> & {
+    discoveryCredential: NonNullable<PluginDriver["discoveryCredential"]>;
+    credentialSlots?: readonly SavedAgentPluginCredentialSlot[];
+  };
 
 // The saved-Agent GET can change source eligibility without changing the Driver or its policy.
 function recheckedCredentialSlots(original: PluginCapabilities["credentialSlots"], fresh: unknown) {
@@ -264,19 +265,11 @@ export function renderAgentPlugins(
     spellcheck: "false",
   });
   input.value = retained?.text ?? initialText;
-  let catalogCredential: PluginCapabilities["discoveryCredential"] | null = null;
   let catalogCapabilityChecked = false;
   let initialCapabilities: PluginCapabilities | undefined;
   // The failed capabilities read's reason, shown once under the policy controls.
   let catalogCapabilityError: "missing" | "unreadable" | undefined;
   const harnessId = configuredHarnessId(snapshot.values);
-  const codex = harnessId === "codex";
-  let openClawDriver = false;
-  // Namespace imports do not use the Codex model credential for plugin discovery.
-  const nativeCredential = () =>
-    codex && !openClawDriver ? initialCapabilities?.hostedCredential : undefined;
-  const apiKeyAuth = () => nativeCredential() === "api_key";
-  const hasCodexAccount = () => nativeCredential() === "codex_account";
   const sourceNotice = statusBlock(
     "info",
     null,
@@ -286,7 +279,7 @@ export function renderAgentPlugins(
   );
   const apiKeyNotice = statusBlock("warning", null, API_KEY_PLUGIN_MESSAGE, [], { role: null });
   sourceNotice.hidden = true;
-  apiKeyNotice.hidden = !apiKeyAuth();
+  apiKeyNotice.hidden = true;
   const getSlackBotSourceId = () => {
     const source = snapshot.secretBindings?.SLACK_BOT_TOKEN?.source;
     return source?.kind === "credential_source" && source.namespaceId === context.namespaceId
@@ -458,13 +451,10 @@ export function renderAgentPlugins(
       pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
       !updateDenied &&
-      (openClawDriver
-        ? !codex && agent.executionMode === "dedicated" && catalogCredential === "none"
-        : codex &&
-          !apiKeyAuth() &&
-          (catalogCredential === "none" ||
-            (catalogCredential === "required" && hasCodexAccount()))),
-    canPrefetch: () => (openClawDriver && !codex) || hasCodexAccount(),
+      !!initialCapabilities &&
+      !initialCapabilities.unavailableReason &&
+      initialCapabilities.catalog !== "namespace",
+    canPrefetch: () => initialCapabilities?.prefetch === true,
     applyRecheckedCapabilities,
     isPending: () => pending,
     unavailableMessage: () =>
@@ -475,19 +465,18 @@ export function renderAgentPlugins(
           ? "Checking plugin catalog availability…"
           : catalogCapabilityError === "unreadable"
             ? "Plugin browsing needs the plugin capabilities, which could not be read. Refresh this page, or edit existing plugin selections."
-            : catalogCapabilityError === "missing" || !codex || openClawDriver
-              ? "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections."
-              : // Only the Codex Plugin Driver's catalog depends on Codex auth (finding 2791).
-                apiKeyAuth()
-                ? "Plugin browsing is unavailable with API-key authentication."
-                : "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source.",
+            : initialCapabilities?.unavailableReason === "incompatible_login"
+              ? "Plugin browsing is unavailable with API-key authentication."
+              : initialCapabilities?.unavailableReason === "credential_required"
+                ? "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source."
+                : "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
     saveHint: "Changes are saved when you choose Save plugin selections.",
     deniedMessage:
       "Check Agent edit access. Hosted browsing also requires that both you and this Agent can use its bound credential. Saved selections can still be edited.",
     unsupportedMessage:
       "Plugin browsing is unavailable. Select a catalog-capable Driver; hosted catalogs require a TokenService account Source.",
     availableMessage: () =>
-      catalogCredential === "none"
+      initialCapabilities?.discoveryCredential === "none"
         ? "Load the Installation's curated plugin catalog. Access and tool availability are checked separately."
         : "Load plugins using this Agent's saved credential. Your plugin selections stay unchanged.",
     createApproverField: (options) =>
@@ -823,14 +812,13 @@ export function renderAgentPlugins(
         if (context.isCurrent()) {
           const capabilities = response as PluginCapabilities;
           initialCapabilities = capabilities;
-          catalogCredential = capabilities.discoveryCredential;
-          openClawDriver = capabilities.driver?.implementation === "occ/openclaw-plugin";
           catalogCapabilityChecked = true;
-          if (openClawDriver && !codex) {
+          if (capabilities.catalog === "combined") {
             showNamespaceImport(discovery.fields.section);
           }
-          sourceNotice.hidden = !hasCodexAccount();
-          apiKeyNotice.hidden = !apiKeyAuth();
+          sourceNotice.hidden =
+            capabilities.discoveryCredential !== "required" || !!capabilities.unavailableReason;
+          apiKeyNotice.hidden = capabilities.unavailableReason !== "incompatible_login";
           discovery.fields.setCapabilities(capabilities);
           discovery.update();
           defaultApprovers.hidden = capabilities.approvers?.agent !== true;

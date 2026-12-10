@@ -6,7 +6,8 @@ import {
   importedPluginDigest,
   isCodexImportedPluginSelection,
   type InspectedPluginPackage,
-  type PluginConnectionRelease,
+  type PluginCatalogRelease,
+  type PluginDiscoveryDecision,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -77,6 +78,7 @@ interface PluginDriverSelection {
 }
 
 type BundledCatalogEntry = PluginCatalogEntry;
+type DiscoveryContext = Parameters<NonNullable<PluginDriver["checkDiscovery"]>>[0];
 
 export class PluginValidationError extends ScopeViolationError {}
 
@@ -421,6 +423,19 @@ function splitOpenClawSelections(selections: PluginDesiredState) {
   return { managed, native, imported };
 }
 
+function importedCatalogEntry(release: PluginCatalogRelease): PluginCatalogEntry {
+  return {
+    id: `occ-import:${release.digest}`,
+    ...(release.mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    name: [release.name, release.version, `(${release.digest.slice(0, 12)})`]
+      .filter(Boolean)
+      .join(" "),
+    ...(release.description === undefined ? {} : { description: release.description }),
+    selectableWithoutTools: true,
+    tools: [],
+  };
+}
+
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
@@ -535,28 +550,63 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     return this.catalog(OCC_CATALOG);
   }
 
+  checkDiscovery({ harnessId, mode }: DiscoveryContext): PluginDiscoveryDecision | undefined {
+    if (harnessId !== this.harnessId && harnessId !== "codex") {
+      return undefined;
+    }
+    const catalog = harnessId === this.harnessId ? "combined" : "namespace";
+    if (mode !== "dedicated") {
+      return { catalog, unavailableReason: "unsupported" };
+    }
+    if (catalog === "combined") {
+      return { catalog, prefetch: true };
+    }
+    // Native Codex plugins support a tool allowlist but no per-tool approval overrides.
+    const noOverrides = { enabled: false, approval: [], reviewer: [] };
+    return {
+      catalog,
+      policyCapabilities: {
+        approvers: { agent: true, plugin: false, tools: false },
+        toolDefaults: noOverrides,
+        tools: noOverrides,
+        driverPolicySchema: this.policyCapabilities.driverPolicySchema,
+      },
+    };
+  }
+
   async discoverCatalog(input: {
     readonly q?: string;
     readonly cursor?: string;
+    readonly releases?: readonly PluginCatalogRelease[];
+    readonly namespaceOnly?: boolean;
   }): Promise<PluginCatalogPage> {
+    if (input.cursor) {
+      return { plugins: [], nextCursor: null };
+    }
     const q = input.q?.toLowerCase() ?? "";
-    const plugins = input.cursor
-      ? []
-      : managedInstalls
-          .map((pkg) => pkg.entry)
-          .filter(({ id, name, description }) =>
-            [id, name, description].some((value) => value.toLowerCase().includes(q)),
-          );
+    const bundled = input.namespaceOnly ? [] : managedInstalls.map((pkg) => pkg.entry);
+    const imported = (input.releases ?? []).map(importedCatalogEntry);
+    const plugins = [...bundled, ...imported].filter(({ id, name, description }) =>
+      [id, name, description ?? ""].some((value) => value.toLowerCase().includes(q)),
+    );
     return { plugins: this.catalog(plugins), nextCursor: null };
   }
 
   async getCatalogPlugin(input: {
     readonly pluginId: string;
     readonly discoveredMcpToolNames?: readonly string[];
-    readonly release?: PluginConnectionRelease;
+    readonly release?: PluginCatalogRelease;
     readonly slotId?: string;
   }): Promise<PluginCatalogEntry> {
     if (importedPluginDigest(input.pluginId)) {
+      if (
+        input.release &&
+        input.pluginId === `occ-import:${input.release.digest}` &&
+        input.slotId === undefined &&
+        input.discoveredMcpToolNames === undefined
+      ) {
+        return importedCatalogEntry(input.release);
+      }
       const install = importedSlot(input.pluginId, input.slotId ?? "", input.release);
       if (!install || !input.release) {
         throw new PluginPolicyValidationError("unknownPlugin", this.id, input.pluginId);
@@ -779,6 +829,26 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
             },
           ];
     }
+  }
+
+  checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
+    const { harnessId, mode, login } = context;
+    if (harnessId !== this.harnessId) {
+      return undefined;
+    }
+    if (mode !== "dedicated") {
+      return { catalog: "default", unavailableReason: "unsupported" };
+    }
+    // Curated entries can be read anonymously, but Codex disables them with an API key.
+    if (login === "api_key") {
+      return { catalog: "default", unavailableReason: "incompatible_login" };
+    }
+    if (login === "codex_account") {
+      return { catalog: "default", prefetch: true };
+    }
+    return this.discoveryCredential === "required"
+      ? { catalog: "default", unavailableReason: "credential_required" }
+      : { catalog: "default" };
   }
 
   async discoverCatalog(

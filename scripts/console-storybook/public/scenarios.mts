@@ -1,6 +1,7 @@
 import type {
   AgentDeploymentStatusWire,
   NamespaceStatus,
+  PluginDiscoveryDecision,
   RepositoryOption,
   RuntimeImage,
   CredentialSourceResponse,
@@ -73,9 +74,10 @@ type AuthoredRule = Omit<FixtureRule, "data"> &
     | { suffix: "/native-admin"; data: { status: "unavailable" } }
     | {
         suffix: "/plugins/capabilities";
-        data: NonNullable<PluginFieldsOptions["capabilities"]> & {
-          discoveryCredential: "none" | "required";
-        };
+        data: NonNullable<PluginFieldsOptions["capabilities"]> &
+          PluginDiscoveryDecision & {
+            discoveryCredential: "none" | "required";
+          };
       }
     | {
         suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions";
@@ -1121,6 +1123,8 @@ const authoredScenarios = {
         data: {
           ...slackMcpTools.pluginCapabilities,
           discoveryCredential: slackMcpTools.pluginDiscoveryCredential,
+          catalog: "combined",
+          prefetch: true,
           credentialSlots: slackMcpTools.pluginCapabilities.credentialSlots.map((slot) => ({
             ...slot,
             sources: [],

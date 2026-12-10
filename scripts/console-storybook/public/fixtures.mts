@@ -980,16 +980,34 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           return policyReply;
         }
         if (suffix === "/plugins/capabilities" && method === "GET" && scenario.pluginCapabilities) {
+          const harness = scenario.harnessId ?? "codex";
+          const discovery = installationFixture(
+            installationScenario(scenario),
+            createdAt,
+          ).capabilities?.pluginCatalogs?.find(
+            ({ harnessId }) => harnessId === harness,
+          )?.pluginDiscovery;
+          if (!discovery) {
+            return error(404);
+          }
+          const auth = harness === "codex" ? scenario.auth : null;
+          const hostedCredential =
+            auth === "oauth" ? "codex_account" : auth === "api-source" ? "api_key" : undefined;
+          const { catalog, credential: discoveryCredential } = discovery;
           return response({
             ...scenario.pluginCapabilities,
-            discoveryCredential: scenario.pluginDiscoveryCredential ?? "required",
-            ...(scenario.pluginDiscoveryCredential === "none"
-              ? {}
-              : scenario.auth === "oauth"
-                ? { hostedCredential: "codex_account" }
-                : scenario.auth === "api-source"
-                  ? { hostedCredential: "api_key" }
-                  : {}),
+            discoveryCredential,
+            catalog,
+            ...(hostedCredential && { hostedCredential }),
+            ...((catalog === "combined" ||
+              (catalog === "default" && hostedCredential === "codex_account")) && {
+              prefetch: true,
+            }),
+            ...(hostedCredential && discovery.incompatibleLogins?.includes(hostedCredential)
+              ? { unavailableReason: "incompatible_login" }
+              : discoveryCredential === "required" && !hostedCredential
+                ? { unavailableReason: "credential_required" }
+                : {}),
             ...(publishedPlugin && {
               credentialSlots: [
                 {

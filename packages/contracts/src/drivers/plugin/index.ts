@@ -4,6 +4,7 @@ import type { InspectedPluginPackage, PluginConnectionRelease } from "./import-p
 import type {
   Agent,
   AgentPluginCredentialSlot,
+  HarnessExecutionMode,
   ConnectionEndpoint,
   ConnectionTemplateVersion,
   StoredCredentialSource,
@@ -29,6 +30,19 @@ export interface PluginDiscoveryAuthentication {
   readonly accessToken?: string;
   readonly accountId?: string;
   readonly isFedramp?: boolean;
+}
+
+/** Only metadata authorized for catalog discovery, never skill contents. */
+export type PluginCatalogRelease = Pick<
+  InspectedPluginPackage,
+  "name" | "version" | "description" | "digest" | "mcpServers"
+>;
+
+export interface PluginDiscoveryDecision {
+  readonly catalog: "default" | "combined" | "namespace";
+  readonly unavailableReason?: "incompatible_login" | "credential_required" | "unsupported";
+  readonly prefetch?: boolean;
+  readonly policyCapabilities?: PluginPolicyCapabilities;
 }
 
 export interface PluginDriver extends Driver {
@@ -108,8 +122,19 @@ export interface PluginDriver extends Driver {
   listCatalog(context: PluginDriverContext): Promise<readonly PluginCatalogEntry[]>;
   /** Pre-Agent discovery defaults to requiring a transient credential. Results are not persisted. */
   readonly discoveryCredential?: "required" | "none";
+  /** Return the picker capabilities for this Harness, or undefined for an unrelated catalog. */
+  checkDiscovery?(context: {
+    readonly harnessId: string;
+    readonly mode: HarnessExecutionMode;
+    readonly login?: "api_key" | "codex_account" | undefined;
+  }): PluginDiscoveryDecision | undefined;
   discoverCatalog?(
-    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
+    input: PluginDiscoveryAuthentication & {
+      readonly cursor?: string;
+      readonly q?: string;
+      readonly releases?: readonly PluginCatalogRelease[];
+      readonly namespaceOnly?: boolean;
+    },
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage>;
   getCatalogPlugin?(
@@ -118,7 +143,7 @@ export interface PluginDriver extends Driver {
       /** Raw names from OCC's qualified, authenticated MCP transport. */
       readonly discoveredMcpToolNames?: readonly string[];
       /** Namespace-owned release and declared server resolved by OCC for this request. */
-      readonly release?: PluginConnectionRelease;
+      readonly release?: PluginCatalogRelease;
       readonly slotId?: string;
     },
     signal?: AbortSignal,

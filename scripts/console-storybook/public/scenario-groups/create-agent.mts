@@ -286,7 +286,7 @@ const openclawPluginCatalogs = [
       tools: { enabled: false, approval: [], reviewer: [] },
       driverPolicySchema: {},
     },
-    pluginDiscovery: { credential: "none" },
+    pluginDiscovery: { credential: "none", catalog: "combined" },
   },
 ] satisfies InstallationCapabilities["pluginCatalogs"];
 
@@ -649,7 +649,11 @@ export const createAgentFormScenarios = {
       {
         harnessId: "codex",
         pluginPolicies: pluginCapabilities,
-        pluginDiscovery: { credential: "none" },
+        pluginDiscovery: {
+          credential: "none",
+          catalog: "default",
+          incompatibleLogins: ["api_key"],
+        },
       },
       {
         harnessId: "openclaw",
@@ -660,7 +664,7 @@ export const createAgentFormScenarios = {
           tools: { enabled: true, approval: ["provider_default", "none"], reviewer: [] },
           driverPolicySchema: {},
         },
-        pluginDiscovery: { credential: "none" },
+        pluginDiscovery: { credential: "none", catalog: "combined" },
       },
     ],
     pluginDiscovery: (() => {
