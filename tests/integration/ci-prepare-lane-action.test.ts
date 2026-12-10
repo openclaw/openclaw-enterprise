@@ -247,6 +247,112 @@ test("headroom subprocess failures preserve safe identity and enforce bounds", a
   assert.equal(consumed, Buffer.byteLength("ordinary-result" + secret));
 });
 
+test("selected builder cache refusals retain zero credit without hiding command failures", async () => {
+  const { observeSelectedBuildxCache: observe, certificateSourceBuildPolicy: policy } =
+    await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const { executeHeadroomCommand: execute, HeadroomCommandError } =
+    await import("../../scripts/ci/repository-platform-headroom.ts");
+  const digest = (argv: string[]) =>
+    createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+  const secret = "private-cache-diagnostic-8a93";
+  let exited: InstanceType<typeof HeadroomCommandError> | undefined;
+  await assert.rejects(
+    execute(
+      process.execPath,
+      ["-e", `process.stderr.write('${secret}');process.exit(125)`],
+      10_000,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof HeadroomCommandError);
+      exited = error;
+      return true;
+    },
+  );
+  assert.ok(exited);
+  assert.equal(exited.details.exitCode, 125);
+  const exitDetails = exited.details;
+  // The real bounded child supplies the failure protocol. This source-only
+  // test binds it to the selected Docker argv without invoking a builder.
+  const failure = (args: string[], changed: Partial<typeof exitDetails> = {}) =>
+    new HeadroomCommandError({
+      ...exitDetails,
+      operation: "docker-buildx-du",
+      argvSha256: digest(["docker", ...args]),
+      ...changed,
+    });
+  for (const builder of ["default", "selected-builder_2"]) {
+    const argv = ["docker", "buildx", "du", "--builder", builder];
+    let calls = 0;
+    const unavailable = await observe(builder, async (name, args) => {
+      calls++;
+      assert.deepEqual([name, ...args], argv);
+      throw failure(args);
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(unavailable, {
+      status: "unavailable",
+      argvSha256: digest(argv),
+      reason: "command-exit",
+      exitCode: 125,
+      stdoutBytes: 0,
+      stderrBytes: Buffer.byteLength(secret),
+      creditBytes: 0,
+    });
+    assert.doesNotMatch(JSON.stringify(unavailable), new RegExp(secret));
+    const body = "ID SIZE\nselected-record 1.5GB\n";
+    const captured = await observe(builder, async (name, args) => {
+      assert.deepEqual([name, ...args], argv);
+      return execute(
+        process.execPath,
+        ["-e", `process.stdout.write(${JSON.stringify(body)})`],
+        10_000,
+      );
+    });
+    assert.deepEqual(captured, {
+      status: "captured",
+      argvSha256: digest(argv),
+      sha256: createHash("sha256").update(body).digest("hex"),
+      creditBytes: 0,
+    });
+  }
+  assert.equal(policy.cacheCreditBytes, 0);
+  for (const changed of [
+    { operation: "docker-info" },
+    { argvSha256: "a".repeat(64) },
+    { reason: "deadline" },
+    { reason: "output-limit" },
+    { reason: "aggregate-output-limit" },
+    { reason: "spawn", spawnCode: "ENOENT" },
+    { reason: "signal", signal: "SIGTERM" },
+    { exitCode: 0 },
+    { stdoutBytes: NaN },
+  ] satisfies Partial<typeof exitDetails>[]) {
+    await assert.rejects(
+      observe("default", async (_name, args) => {
+        throw failure(args, changed);
+      }),
+      "stdoutBytes" in changed
+        ? { name: "AssertionError", message: /Unknown cache observation stdout bytes/ }
+        : { name: "HeadroomCommandError" },
+    );
+  }
+  await assert.rejects(
+    observe("default", async () => {
+      throw new Error(secret);
+    }),
+    new RegExp(secret),
+  );
+  let invalidCalls = 0;
+  await assert.rejects(
+    observe("../other", async () => {
+      invalidCalls++;
+      return "";
+    }),
+    /Invalid selected builder/,
+  );
+  assert.equal(invalidCalls, 0);
+});
+
 function runShell(command: string, env: NodeJS.ProcessEnv) {
   return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", command], {
     cwd: repositoryRoot,

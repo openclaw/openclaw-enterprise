@@ -145,6 +145,53 @@ const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const whole = (value: number, name: string) =>
   assert(Number.isSafeInteger(value) && value >= 0, `Unknown ${name}`);
 
+// Cache usage is informational: physical free-space counters and the complete
+// cold-build reservation decide admission. An ordinary du refusal may be
+// recorded, but a broken command boundary or an exhausted bound remains fatal.
+export async function observeSelectedBuildxCache(
+  builder: string,
+  command: (name: string, args: string[]) => Promise<string>,
+) {
+  assert(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(builder), "Invalid selected builder");
+  const args = ["buildx", "du", "--builder", builder];
+  const argvSha256 = sha(JSON.stringify(["docker", ...args]));
+  try {
+    return {
+      status: "captured" as const,
+      argvSha256,
+      sha256: sha(await command("docker", args)),
+      creditBytes: 0,
+    };
+  } catch (error) {
+    const details = (error as { details?: Record<string, unknown> } | null)?.details;
+    if (
+      !(error instanceof Error) ||
+      error.name !== "HeadroomCommandError" ||
+      details?.operation !== "docker-buildx-du" ||
+      details.argvSha256 !== argvSha256 ||
+      details.reason !== "exit" ||
+      !Number.isInteger(details.exitCode) ||
+      (details.exitCode as number) <= 0 ||
+      (details.exitCode as number) > 255 ||
+      details.signal !== null ||
+      details.spawnCode !== null
+    ) {
+      throw error;
+    }
+    whole(details.stdoutBytes as number, "cache observation stdout bytes");
+    whole(details.stderrBytes as number, "cache observation stderr bytes");
+    return {
+      status: "unavailable" as const,
+      argvSha256,
+      reason: "command-exit" as const,
+      exitCode: details.exitCode as number,
+      stdoutBytes: details.stdoutBytes as number,
+      stderrBytes: details.stderrBytes as number,
+      creditBytes: 0,
+    };
+  }
+}
+
 export function isCertificateSourceBuild(env: NodeJS.ProcessEnv = process.env): boolean {
   return (
     env.OCC_TEST_QA_INSTALLATION === "kubernetes" &&
@@ -581,9 +628,7 @@ export async function guardCertificateSourceBuild(phase: ResourcePhase, execute:
     /^\s*Endpoint:\s+(?:default|unix:\/\/\/var\/run\/docker.sock)\s*$/m.test(inspected),
     "Remote builder is unsupported",
   );
-  const cacheHash = sha(
-    await command("docker", ["buildx", "du", "--builder", builder, "--format", "json"]),
-  );
+  const cacheInventory = await observeSelectedBuildxCache(builder, command);
   let buildkit = info.DockerRootDir as string;
   let builderIdentity: Record<string, string> = {
     name: builder,
@@ -725,7 +770,8 @@ export async function guardCertificateSourceBuild(phase: ResourcePhase, execute:
     deadline,
     inventoryHash,
     buildersHash,
-    cacheHash,
+    cacheHash: cacheInventory.status === "captured" ? cacheInventory.sha256 : null,
+    cacheInventory,
     observationBytes: rawBytes,
     observationMs: Math.ceil(spentMs + performance.now() - started),
     paths,
