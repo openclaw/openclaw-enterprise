@@ -61,29 +61,41 @@ if (manifest.stockTransport !== undefined) {
   ) {
     throw new Error("Exposed stock Strands Box launch files");
   }
-  if (expectedPhantoms.has("OCE_GITHUB_GIT_AUTH")) {
-    const gitConfigPath = manifest.environment.GIT_CONFIG_GLOBAL;
+  const gitConfigPath = manifest.environment.GIT_CONFIG_GLOBAL;
+  if (expectedPhantoms.has("OCE_GITHUB_GIT_AUTH") || gitConfigPath !== undefined) {
     if (gitConfigPath !== "/home/node/tmp/gitconfig") {
       throw new Error("Invalid Strands Box Git configuration path");
     }
     mkdirSync("/home/node/tmp", { recursive: true, mode: 0o700 });
-    const basicAuth = Buffer.from(`x-access-token:${process.env.OCE_GITHUB_GIT_AUTH}`).toString(
-      "base64",
-    );
-    writeFileSync(
-      gitConfigPath,
-      [
-        "[credential]",
-        "\thelper =",
-        "[http]",
-        "\tsslVerify = true",
-        "\tfollowRedirects = false",
-        '[http "https://github.com/"]',
-        `\textraHeader = Authorization: Basic ${basicAuth}`,
-        "",
-      ].join("\n"),
-      { mode: 0o600 },
-    );
+    const lines = [
+      "[credential]",
+      "\thelper =",
+      "[http]",
+      "\tsslVerify = true",
+      "\tfollowRedirects = false",
+    ];
+    if (expectedPhantoms.has("OCE_GITHUB_GIT_AUTH")) {
+      const basicAuth = Buffer.from(`x-access-token:${process.env.OCE_GITHUB_GIT_AUTH}`).toString(
+        "base64",
+      );
+      const scopes =
+        Array.isArray(manifest.managedGitRepositories) && manifest.managedGitRepositories.length > 0
+          ? manifest.managedGitRepositories.map((repo) => {
+              if (
+                typeof repo !== "string" ||
+                !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/u.test(repo)
+              ) {
+                throw new Error("Invalid Strands Box managed Git repository");
+              }
+              return `https://github.com/${repo}.git`;
+            })
+          : ["https://github.com/"];
+      for (const scope of scopes) {
+        lines.push(`[http "${scope}"]`, `\textraHeader = Authorization: Basic ${basicAuth}`);
+      }
+    }
+    lines.push("");
+    writeFileSync(gitConfigPath, lines.join("\n"), { mode: 0o600 });
   }
 }
 const boxProxy = new URL(process.env.HTTPS_PROXY);

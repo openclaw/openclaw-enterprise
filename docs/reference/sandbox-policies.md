@@ -62,9 +62,10 @@ At the Installation root, configure defaults and delegation independently.
 - `sandboxNetworkPolicyDefaults` selects optional rules. Omission follows
   Driver recommendations and skips conflicts with operator rules.
   `[]` disables only optional defaults.
-  Only OpenShell supports `[github-public-git]`, which pins [public reads](repository-credentials/access-levels.md#public-git-reads).
-  Startup rejects unknown, duplicate or unsupported names and explicit
-  OpenShell conflicts with operator rules.
+  OpenShell and managed stock Strands Box (with `github.com:443` in `policy.network.endpoints`)
+  support `[github-public-git]`, which pins [public reads](repository-credentials/access-levels.md#public-git-reads).
+  Startup rejects unknown, duplicate or unsupported names, missing Strands Box prerequisites,
+  and explicit OpenShell conflicts with operator rules.
 - `sandboxNetworkPolicyCeiling` bounds API and worker additions. It grants
   no access. Omission or `[]` delegates nothing. Changes affect admission and
   pending application. Running access persists. Each entry has an `id`, an absolute
@@ -201,7 +202,7 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
-Repository grants govern managed access. OpenShell separately allows
+Repository grants govern managed access. OpenShell and managed stock Strands Box (when `github.com:443` is configured) separately allow
 [public Git reads](repository-credentials/access-levels.md#public-git-reads) by default.
 
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),

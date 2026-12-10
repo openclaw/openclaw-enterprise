@@ -1284,7 +1284,7 @@ async function composeInstallationConfiguration(
     sandboxSelection !== undefined && sandboxPackage === undefined && boxPackage === undefined
       ? await loadBundledOpenShellSandboxDriver()
       : undefined;
-  if (!bundledSandboxPackage || options.createSandboxDriver) {
+  if ((!bundledSandboxPackage && !boxPackage) || options.createSandboxDriver) {
     requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
   }
 
@@ -1610,6 +1610,7 @@ async function composeInstallationConfiguration(
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
+          ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
         },
       );
       if (credentialProxy) {
