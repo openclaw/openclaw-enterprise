@@ -566,15 +566,18 @@ export type GitHubRequestSubject =
   | { readonly binary: string; readonly subject?: never }
   | { readonly subject: "agent"; readonly binary?: never };
 
+/** A rule for every executable in the workload, or for the Agent subject. */
+export type GitHubWholeWorkloadCaller =
+  | { readonly binary: "/**"; readonly subject?: never }
+  | { readonly subject: "agent"; readonly binary?: never };
+
 /** Request subjects and route availability supplied by the selected Sandbox. */
 export interface GitHubRepositoryRequestScope {
   readonly git: GitHubRequestSubject;
   readonly api:
     | {
         readonly publication: GitHubRequestSubject;
-        readonly read:
-          | { readonly binary: "/**"; readonly subject?: never }
-          | { readonly subject: "agent"; readonly binary?: never };
+        readonly read: GitHubWholeWorkloadCaller;
         readonly metadata: GitHubRequestSubject;
       }
     | undefined;
@@ -707,9 +710,7 @@ export type GitHubCheckStatusReadScope = {
 export function githubCheckStatusReadRequests(
   kind: "repos" | "repositories",
   target: string,
-  caller:
-    | { readonly binary: "/**"; readonly subject?: never }
-    | { readonly subject: "agent"; readonly binary?: never },
+  caller: GitHubWholeWorkloadCaller,
   scope: GitHubCheckStatusReadScope,
 ): readonly DeploymentRequestMatch[] {
   if (!scope.checks && !scope.statuses) {
@@ -808,10 +809,7 @@ export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): 
 }
 
 /** Bind the verified repository slug on both runtimes. Only their Agent subject differs. */
-export function githubIssueCreationRequest(
-  repository: string,
-  caller: { binary: "/**"; subject?: never } | { subject: "agent"; binary?: never },
-) {
+export function githubIssueCreationRequest(repository: string, caller: GitHubWholeWorkloadCaller) {
   const normalized = canonicalRepositorySlug(repository);
   return {
     ...caller,
@@ -838,6 +836,41 @@ export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): b
         repository,
         request.subject === "agent" ? { subject: "agent" } : { binary: "/**" },
       ),
+    )
+  );
+}
+
+const GITHUB_WRITE_METHODS = ["POST", "PATCH", "PUT", "DELETE"] as const;
+
+/** Write: every REST write on one repository's issues or pull requests; GitHub decides the rest. */
+export function githubRepositoryWriteRequests(
+  repository: string,
+  family: "issues" | "pulls",
+  caller: GitHubWholeWorkloadCaller,
+): readonly DeploymentRequestMatch[] {
+  const slug = canonicalRepositorySlug(repository);
+  return GITHUB_WRITE_METHODS.map((method) => ({
+    ...caller,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method, path: `/repos/${slug}/${family}/**` },
+  }));
+}
+
+export function isGitHubRepositoryWriteRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([^/]+\/[^/]+)\/(issues|pulls)\/\*\*$/u.exec(request.requestPolicy.path)
+      : null;
+  const [, repository, family] = match ?? [];
+  const caller: GitHubWholeWorkloadCaller =
+    request.subject === "agent" ? { subject: "agent" } : { binary: "/**" };
+  return (
+    repository !== undefined &&
+    canonicalRepositoryPattern.test(repository) &&
+    !repository.endsWith(".git") &&
+    githubRepositoryWriteRequests(repository, family as "issues" | "pulls", caller).some(
+      (expected) => isDeepStrictEqual(request, expected),
     )
   );
 }

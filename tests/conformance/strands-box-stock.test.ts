@@ -1,8 +1,20 @@
 import {
+  githubIssueCreationRequest,
   githubRepositoryGitRequests,
   githubRepositoryMetadataRequest,
   githubPullRequestCreationRequest,
+  githubRepositoryReadForAgent,
+  githubRepositoryReadRequests,
+  githubRepositoryWriteRequests,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  MIXED_WRITE_ADMITTED,
+  MIXED_WRITE_REFUSED,
+  UNIFORM_WRITE_ADMITTED,
+  UNIFORM_WRITE_REFUSED,
+  WRITE_TRAVERSAL_REFUSED,
+  type GitHubWriteCase,
+} from "./github-repository-write-cases.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -47,6 +59,7 @@ import {
   injectionRequestMatch,
   type CredentialInjectionRule,
   type DeploymentPolicy,
+  type DeploymentRequestMatch,
 } from "../../packages/contracts/src/index.ts";
 import { supportsStrandsBoxCredentialDeployment } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
@@ -1289,7 +1302,7 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
   for (const [method, path] of [
     ["POST", "/repositories/42/issues/**"],
     ["HEAD", "/repositories/42/pulls/**"],
-    ["POST", "/repos/acme/app/issues/**"],
+    ["HEAD", "/repos/acme/app/issues/**"],
     ["GET", "/repos/ACME/App/issues/**"],
     ["GET", "/repos/acme/app.git/pulls/**"],
     ["GET", "/repositories/042/issues/**"],
@@ -3829,7 +3842,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
 });
 
-test("Strands Box compiles GitHub commit checks and statuses reads with guardRepositoryRead and rejects writes", () => {
+test("Strands Box compiles GitHub commit checks and statuses reads with guardRepositoryFamily and rejects writes", () => {
   const sourceId = "src-model-checks";
   const repoSourceId = "src-repo-checks";
   const checksMatches = [
@@ -3943,11 +3956,11 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
       assert.ok(cedar.includes(`context.input.path like ${JSON.stringify(`${base}/*`)}`), base);
       assert.ok(
         cedar.includes(`!(context.input.path like ${JSON.stringify(`${base}/*..*`)})`),
-        `guardRepositoryRead must protect ${base}`,
+        `guardRepositoryFamily must protect ${base}`,
       );
       assert.ok(
         cedar.includes(`!(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`),
-        `guardRepositoryRead must block dot-plus segments on ${base}`,
+        `guardRepositoryFamily must block dot-plus segments on ${base}`,
       );
     }
     assert.ok(cedar.includes('!(context.input.path like "*%*")'));
@@ -3979,6 +3992,126 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
       );
     }
   }
+});
+
+test("Strands Box renders Write as guarded issue and pull request write subtrees", () => {
+  const agent = { subject: "agent" } as const;
+  const rule = (match: DeploymentRequestMatch): CredentialInjectionRule => ({
+    ...match,
+    presentation: { header: "authorization" },
+  });
+  const reads = (repository: string, id: string) =>
+    [
+      ...githubRepositoryReadRequests("repos", repository),
+      ...githubRepositoryReadRequests("repositories", id),
+    ].map(githubRepositoryReadForAgent);
+  const makePolicy = (
+    grants: readonly RepositoryNetworkGrant[],
+    api: readonly DeploymentRequestMatch[],
+  ): DeploymentPolicy => {
+    const repository = [...githubRepositoryGitRequests(grants, agent), ...api].map(rule);
+    return {
+      networkAccessPolicy: {
+        allowed: [STOCK_RESPONSES_MATCH, ...repository.map(injectionRequestMatch)],
+      },
+      bindings: [
+        {
+          bindingRef: "model",
+          sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: "src-model" },
+          consumer: { kind: "model", providerId: "openai" },
+          projection: { environment: "OPENAI_API_KEY" },
+        },
+        {
+          bindingRef: "repository",
+          sourceRef: { kind: "credential_source", namespaceId: "ns-writes", id: "src-repository" },
+          consumer: { kind: "repository" },
+          projection: { environment: "GITHUB_TOKEN" },
+        },
+      ],
+      injectionPolicies: [
+        {
+          bindingRef: "model",
+          allowedRequests: [
+            { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } },
+          ],
+        },
+        { bindingRef: "repository", allowedRequests: repository },
+      ],
+    };
+  };
+  // What admission emits for a uniform Write Agent and for a mixed one (Write on app, Read on docs).
+  const uniform = makePolicy(
+    [{ repository: "acme/app", access: "write" }],
+    [
+      githubPullRequestCreationRequest("acme/app", agent),
+      ...githubRepositoryWriteRequests("acme/app", "pulls", agent),
+      githubIssueCreationRequest("acme/app", agent),
+      ...githubRepositoryWriteRequests("acme/app", "issues", agent),
+      ...reads("acme/app", "1001"),
+    ],
+  );
+  const mixed = makePolicy(
+    [
+      { repository: "acme/app", access: "write" },
+      { repository: "acme/docs", access: "read" },
+    ],
+    [
+      githubPullRequestCreationRequest("acme/app", agent),
+      ...reads("acme/app", "1001"),
+      ...reads("acme/docs", "1002"),
+    ],
+  );
+  const endpoints = [
+    { host: "api.openai.com", ports: [443] },
+    { host: "github.com", ports: [443] },
+    { host: "api.github.com", ports: [443] },
+  ];
+  const cedarLike = (value: string, pattern: string) =>
+    new RegExp(
+      `^${pattern.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, ".*")}$`,
+      "su",
+    ).test(value);
+  // Evaluate the rendered api.github.com request clause with Cedar `==`, `like`, `&&`, `||` and `!`.
+  const admits = (policy: DeploymentPolicy) => {
+    const permit = compileStockPolicy(policy)
+      .split("@id")
+      .find((block) => block.includes("http:request") && block.includes('"api.github.com"'));
+    const when = /when \{([\s\S]*?)\};/u.exec(permit ?? "")?.[1]?.trim();
+    assert.ok(when);
+    return (method: string, path: string) => {
+      const js = when
+        .replace(/context\.input\.host == "([^"]+)"/gu, (_, host) =>
+          String(host === "api.github.com"),
+        )
+        .replace(/context\.input\.port == (\d+)/gu, (_, port) => String(Number(port) === 443))
+        .replace(/context\.input\.intercepted/gu, "true")
+        .replace(/context\.input\.method == "([^"]+)"/gu, (_, m) => String(m === method))
+        .replace(/context\.input\.path == "([^"]+)"/gu, (_, p) => String(p === path))
+        .replace(/context\.input\.path like "([^"]+)"/gu, (_, p) => String(cedarLike(path, p)));
+      assert.match(js, /^[truefals&|!() ]+$/u, js);
+      return Boolean(new Function(`return (${js});`)());
+    };
+  };
+  const expectCases = (
+    policy: DeploymentPolicy,
+    admitted: readonly GitHubWriteCase[],
+    refused: readonly GitHubWriteCase[],
+  ) => {
+    assert.equal(supportsStockPolicy(policy, { egressMode: "public-https-443", endpoints }), true);
+    const evaluate = admits(policy);
+    for (const [method, path] of admitted) {
+      assert.equal(evaluate(method, path), true, `admit ${method} ${path}`);
+    }
+    for (const [method, path] of refused) {
+      assert.equal(evaluate(method, path), false, `refuse ${method} ${path}`);
+    }
+  };
+  // The escape guard keeps plain and encoded traversal inside each write family.
+  expectCases(uniform, UNIFORM_WRITE_ADMITTED, [
+    ...UNIFORM_WRITE_REFUSED,
+    ...WRITE_TRAVERSAL_REFUSED,
+  ]);
+  expectCases(mixed, MIXED_WRITE_ADMITTED, MIXED_WRITE_REFUSED);
 });
 
 test("Strands Box public Git reads render Cedar predicates, scope managed gitconfig/destinations, and reject direct github.com conflicts", async (t) => {

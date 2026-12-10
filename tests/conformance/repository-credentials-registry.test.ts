@@ -8,7 +8,9 @@ import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.m
 import {
   allowsGitHubRepositoryNetworkGrant,
   githubCheckStatusReadRequests,
+  githubRepositoryWriteRequests,
   isGitHubCheckStatusReadRequest,
+  isGitHubRepositoryWriteRequest,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
   createGitHubRepositoryDeliveryResolver,
@@ -1078,5 +1080,49 @@ test("checks and statuses recognizer and renewal Source scope", () => {
       ["actions", "checks", "statuses"],
     ).permissions,
     { checks: "read", contents: "read", metadata: "read", statuses: "read" },
+  );
+});
+
+test("GitHub write subtree builder and recogniser round trip", () => {
+  // Admission and rendering on both Sandboxes are in the shared write table tests.
+  for (const caller of [{ binary: "/**" }, { subject: "agent" }] as const) {
+    for (const family of ["issues", "pulls"] as const) {
+      const writes = githubRepositoryWriteRequests("Acme/App", family, caller);
+      assert.deepEqual(
+        writes.map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`),
+        ["POST", "PATCH", "PUT", "DELETE"].map(
+          (method) => `${method} /repos/acme/app/${family}/**`,
+        ),
+      );
+      for (const request of writes) {
+        assert.equal(isGitHubRepositoryWriteRequest(request), true);
+      }
+    }
+    for (const [method, path] of [
+      ["GET", "/repos/acme/app/issues/**"],
+      ["HEAD", "/repos/acme/app/pulls/**"],
+      ["POST", "/repos/Acme/App/issues/**"],
+      ["POST", "/repos/acme/app.git/pulls/**"],
+      ["PUT", "/repos/acme/app/contents/**"],
+      ["PUT", "/repositories/1001/pulls/**"],
+      ["POST", "/repos/acme/app/issues"],
+    ] as const) {
+      const request = {
+        ...caller,
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http" as const, method, path },
+      };
+      assert.equal(isGitHubRepositoryWriteRequest(request), false, `${method} ${path}`);
+    }
+  }
+  assert.equal(
+    isGitHubRepositoryWriteRequest({
+      binary: "/usr/local/bin/gh",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "PUT", path: "/repos/acme/app/pulls/**" },
+    }),
+    false,
   );
 });
