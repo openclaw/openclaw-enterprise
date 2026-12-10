@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
+import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.ts";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { grantQaSource } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
@@ -219,33 +220,16 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
     "the dedicated Harness must not receive the Gateway credential",
   );
 
-  // PID 1 is tini. Read only the running native OpenClaw Gateway child's
-  // environment, and return only a digest through kubectl.
-  const script = String.raw`
-    const fs = require("node:fs");
-    const crypto = require("node:crypto");
-    const pids = fs.readdirSync("/proc").filter((pid) => {
-      if (!/^\d+$/.test(pid)) { return false; }
-      try {
-        return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway");
-      } catch {
-        return false;
-      }
-    });
-    if (pids.length !== 1) { throw new Error("Expected one running native Gateway process"); }
-    const prefix = process.argv[1] + "=";
-    const entry = fs.readFileSync("/proc/" + pids[0] + "/environ", "utf8").split("\0").find((item) => item.startsWith(prefix));
-    process.stdout.write(entry ? crypto.createHash("sha256").update(entry.slice(prefix.length)).digest("hex") : "missing");
-  `;
-  const observed = await f.execRole(agent, "gateway", ["node", "-e", script, variable]);
+  const digestCommand = gatewayStartupDigestCommand(variable, "native");
+  const observed = await f.execRole(agent, "gateway", digestCommand);
   assert.equal(observed.stdout.trim(), createHash("sha256").update(value).digest("hex"));
   const replacement = `qa-gateway-${randomUUID()}`;
   registerQaSecret(replacement);
   await f.api("PATCH", `${base}/credential-sources/${source.id}`, { secret: replacement });
-  const retained = await f.execRole(agent, "gateway", ["node", "-e", script, variable]);
+  const retained = await f.execRole(agent, "gateway", digestCommand);
   assert.equal(retained.stdout.trim(), createHash("sha256").update(value).digest("hex"));
   await f.deployAndWait(agent);
-  const replaced = await f.execRole(agent, "gateway", ["node", "-e", script, variable]);
+  const replaced = await f.execRole(agent, "gateway", digestCommand);
   assert.equal(replaced.stdout.trim(), createHash("sha256").update(replacement).digest("hex"));
   const replacementGateway = await f.pod(agent, "gateway");
   const replacementSecret = replacementGateway.spec.containers
@@ -534,7 +518,7 @@ test(
       await stage(
         context,
         "kubernetes/OpenClaw",
-        "OIDC enrollment, returning sign-in, owner setup, real chat and administrative denial",
+        "OIDC enrollment, real chat, administrative denial and a Console automation visible in the Gateway UI",
         () => runOidcAgentChatScenario(context),
         "oidc-agent-chat",
       );

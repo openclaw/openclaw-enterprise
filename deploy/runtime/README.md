@@ -114,6 +114,9 @@ compilers. Selecting Cargo adds the Rust compiler and a system linker. The slim-
 client compiles only its own sources without typechecking. The service builds
 and typechecks the workspace.
 
+To use a base other than Debian, see
+[Build images on another base](../../docs/guides/deploy/image-bases.md).
+
 Building requires registry access. A disposable stage installs plugin build
 dependencies. The production stage selects required upstream plugins plus Codex
 and Slack, installs dependencies for the target architecture with lifecycle

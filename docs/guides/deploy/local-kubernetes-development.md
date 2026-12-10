@@ -84,9 +84,8 @@ fails startup and rolls back the owned cluster. Ubuntu 24.04: see
 [troubleshooting](../operate/troubleshooting.md#local-codex-sandbox-check-fails).
 Recreate the installation after runtime, kernel, or image changes.
 
-To enable GitHub repository credentials during a fresh start, prepare the
-[approved local repository inputs](local-repository-credentials.md#prepare-the-approved-inputs)
-before running the launcher.
+Without OpenShell, [prepare GitHub credentials](local-repository-credentials.md#prepare-the-approved-inputs)
+before startup.
 
 ### Select another profile
 
@@ -116,7 +115,7 @@ with `keycloak-alice-password`. Keep the administrator password for recovery.
 repair the reported access problem and retry with the same profile and directory.
 Remove host entries and imported CAs separately. The
 [Keycloak lifecycle](../../flows/docker-compose-development/keycloak.md) covers
-Helm, recovery, installation-only drift checks and certificate copying.
+Helm, recovery, installation-only drift checks and local TLS generation.
 
 ### Run OCC in Compose with Kubernetes compute
 
@@ -143,6 +142,10 @@ If the K3s channel lookup fails or times out, follow
 [local image-lookup troubleshooting](../operate/troubleshooting.md#local-k3s-image-lookup-fails).
 
 ### Start the OpenShell fail-closed profile
+
+[Public GitHub reads](local-sandbox-network-policy.md#turn-off-public-git-reads)
+are on by default. [Managed access](../repository-credentials.md#register-the-app)
+requires [Kubernetes-only setup](local-setup.md). Compose lacks Gateway authentication.
 
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ
@@ -293,7 +296,7 @@ the retired Gateway or Refresh Driver selections. Select TokenService and native
 Credential Proxy delivery, then [register and bind a Source](deploy-first-agent.md#1-select-or-register-the-model-credential).
 See [credential implementation status](../../reference/credential-sources.md#implementation-status).
 
-The Kubernetes-only OpenShell Gateway requires TLS, mTLS and authentication.
+The bundled OpenShell Gateway uses mutual TLS. An [external Gateway](external-openshell-gateway.md) uses OIDC client credentials over TLS.
 Static-inference enforcement is separate and off by default; it is not required
 for model access or protected Git. The Compose-backed profile still permits
 unauthenticated Gateway users inside its disposable, loopback-owned cluster.

@@ -15,7 +15,7 @@ export function nativeWorkerProofProgram({
   createSessionFile,
 }: ProofProgramInputs): string {
   return [
-    'process.stderr.write("FIRST_AGENT_NATIVE_PROGRAM_ENTRY\\n");',
+    'console.error("FIRST_AGENT_NATIVE_PROGRAM_ENTRY");',
     'let operation="write-session-file";try{',
     ...(createSessionFile
       ? [
@@ -31,14 +31,14 @@ export function nativeWorkerProofProgram({
           `const workspaceFileSha256=require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(${JSON.stringify(workspaceFile.path)})).digest("hex");`,
         ]),
     'operation="emit-proof";',
-    `process.stdout.write(${JSON.stringify(toolPrefix)} + JSON.stringify({`,
+    `console.log(${JSON.stringify(toolPrefix)} + JSON.stringify({`,
     'hostname:require("node:os").hostname(),',
     'cwd:process.cwd(),modelCredentialPresent:Object.hasOwn(process.env,"OPENAI_API_KEY")||Object.hasOwn(process.env,"CODEX_ACCESS_TOKEN"),sessionFileSha256,',
     ...(workspaceFile === undefined ? [] : ["workspaceFileSha256,"]),
-    '}) + "\\n");',
+    "}));",
     "}catch(error){",
     'const code=["EACCES","EPERM","ENOENT","EEXIST","EISDIR","ENOTDIR","ENOSPC","EROFS","EMFILE","EIO"].includes(error?.code)?error.code:"other";',
-    'process.stderr.write("FIRST_AGENT_NATIVE_FAILURE "+JSON.stringify({operation,code})+"\\n");process.exitCode=1;}',
+    'console.error("FIRST_AGENT_NATIVE_FAILURE "+JSON.stringify({operation,code}));process.exitCode=1;}',
   ].join("");
 }
 

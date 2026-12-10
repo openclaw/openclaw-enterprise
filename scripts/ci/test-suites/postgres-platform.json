@@ -130,7 +130,7 @@
       "path": "tests/integration/postgres-plugin-discovery.test.ts",
       "expectedTests": [
         "saved Agent catalog discovery releases the database connection while reading Configuration",
-        "a dedicated Agent saves Google and Slack OAuth selections and admits them with its required model"
+        "a dedicated Agent saves CLI, HTTP skill and MCP OAuth selections and admits them with its required model"
       ]
     },
     {

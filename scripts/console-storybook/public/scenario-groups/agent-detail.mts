@@ -302,13 +302,20 @@ export function createAgentDetailScenarios({
     code: "FORBIDDEN",
   } satisfies Parameters<typeof createFixtureFetch>[0][number];
 
-  const slackPluginId = "occ-plugin:slack@1.0.0";
+  const slackPluginId = "occ-plugin:slack@1.0.1";
 
   const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
 
   const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
+  const microsoftGraph = {
+    id: "occ-plugin:microsoft-graph@1.0.1",
+    name: "Microsoft Graph",
+    description:
+      "Read and update Microsoft Graph resources. Any Sandbox process can use approved routes. Leaving methods unchecked allows all six methods, including DELETE.",
+    tools: [],
+  };
   const googleWorkspaceEntry = {
-    id: "occ-plugin:google@1.1.0",
+    id: "occ-plugin:google@1.1.2",
     name: "Google Workspace",
     tools: [],
   };
@@ -1758,9 +1765,9 @@ export function createAgentDetailScenarios({
           "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
         steps: [
           "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
-          "Reset the story and open the same picker. Open occ-plugin:google@1.1.0 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset the story and open the same picker. Open occ-plugin:google@1.1.2 without typing. Its details stay open when the heading changes to Google Workspace.",
           "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
-          "Reset, choose Configured, and open occ-plugin:google@1.1.0 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset, choose Configured, and open occ-plugin:google@1.1.2 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
           "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
         ],
         gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
@@ -1845,6 +1852,42 @@ export function createAgentDetailScenarios({
         ],
         gap: "The saved grant and MCP response are Storybook fixtures. This does not prove IAM authorization or a live server request.",
       },
+      microsoftGraphTemplates: {
+        ...slackMcpBase,
+        name: "Choose a Microsoft Graph template",
+        oauthCatalog: "microsoft-graph",
+        credentialSources: [],
+        agentPlugins: { [microsoftGraph.id]: { enabled: true } },
+        pluginCapabilities: {
+          ...slackMcpBase.pluginCapabilities,
+          policyScopeByPlugin: { [microsoftGraph.id]: "enablement_only" },
+          credentialSlots: [
+            {
+              pluginId: microsoftGraph.id,
+              releaseSha256: "a".repeat(64),
+              id: "account",
+              label: "Microsoft account",
+              recipient: { mode: "manual" },
+              sources: [],
+            },
+          ],
+        },
+        pluginDiscovery: {
+          pages: { initial: { plugins: [microsoftGraph], nextCursor: null } },
+          details: {},
+        },
+        actions: [
+          click("Configure plugins"),
+          { selector: 'button[aria-label="Microsoft Graph"]', click: true },
+        ],
+        description:
+          "Four Microsoft Graph Templates allow inbox reads, including one for a single tenant. A fifth Template allows only Azure Management requests.",
+        steps: [
+          "Choose Connect account. Confirm the picker offers Tenant inbox and excludes Azure Management.",
+          "Choose Work or school to see the missing client message. Choose Tenant inbox to review the available client and required permissions.",
+        ],
+        gap: "The catalog and OAuth settings are simulated. This preview cannot complete Microsoft sign-in or read mail.",
+      },
       pluginAccountConsent: {
         ...accountConsent,
         name: "Connect an account from a saved Plugin slot",
@@ -1914,18 +1957,17 @@ export function createAgentDetailScenarios({
         name: "Configure an existing OAuth Template before connecting",
         oauthCatalog: "plugin-consent",
         credentialSources: [],
-        agentPlugins: { "occ-plugin:google@1.1.0": { enabled: true } },
+        agentPlugins: { "occ-plugin:google@1.1.2": { enabled: true } },
         pluginCapabilities: {
           ...slackMcpBase.pluginCapabilities,
-          policyScopeByPlugin: { "occ-plugin:google@1.1.0": "enablement_only" },
+          policyScopeByPlugin: { "occ-plugin:google@1.1.2": "enablement_only" },
           credentialSlots: [
             {
-              pluginId: "occ-plugin:google@1.1.0",
+              pluginId: "occ-plugin:google@1.1.2",
               releaseSha256: "a".repeat(64),
               id: "account",
               label: "Google account",
-              issuers: ["https://accounts.google.com"],
-              recipient: { mode: "manual", tokenUrl: "https://oauth2.googleapis.com/token" },
+              recipient: { mode: "manual" },
               sources: [],
             },
           ],
