@@ -859,6 +859,7 @@ test("production Helm values example renders the backendless default chart", too
   assert.ok(initialization);
   for (const workload of [initialization, api, worker]) {
     assert.deepEqual(workload.spec.template.spec.nodeSelector, { "oce-role": "control" });
+    assert.equal(workload.spec.template.spec.enableServiceLinks, false);
   }
   assert.deepEqual(worker.spec.strategy, {
     type: "RollingUpdate",
@@ -932,6 +933,7 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       isUpgrade ? settings["installation.upgradeAttemptId"] : undefined,
     );
     const initializerPod = initializer.spec.template.spec;
+    assert.equal(initializerPod.enableServiceLinks, false);
     assert.equal(
       initializerPod.volumes.some(({ name }) => name === "bootstrap-credentials"),
       !isUpgrade,
@@ -942,7 +944,9 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       ),
       !isUpgrade,
     );
-    const api = deploymentPodSpec(objects, "api").containers[0];
+    const apiPod = deploymentPodSpec(objects, "api");
+    assert.equal(apiPod.enableServiceLinks, false);
+    const api = apiPod.containers[0];
     assert.equal(api.image, controllerImage);
     assert.equal(
       api.env.some(({ name }) => name === "OCC_CHANNEL_DIRECTORY_PROXY_URL"),
@@ -952,9 +956,9 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       api.env.find(({ name }) => name === "OCC_AGENT_NATIVE_ADMIN_ENABLED"),
       { name: "OCC_AGENT_NATIVE_ADMIN_ENABLED", value: "true" },
     );
-    const broker = deploymentPodSpec(objects, "worker").containers.find(
-      ({ name }) => name === "repository-credentials",
-    );
+    const workerPod = deploymentPodSpec(objects, "worker");
+    assert.equal(workerPod.enableServiceLinks, false);
+    const broker = workerPod.containers.find(({ name }) => name === "repository-credentials");
     assert.deepEqual(broker.args, [
       "--public-origin",
       "https://git.openclaw-system.svc.cluster.local",

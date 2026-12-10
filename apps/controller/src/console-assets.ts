@@ -90,6 +90,8 @@ const CONSOLE_ASSETS = new Map([
       "agents/workspace.mts",
       "agents/access.mts",
       "agents/detail.mts",
+      "agents/automation-editor.mts",
+      "agents/automations.mts",
       "agents/deployment-evidence.mts",
       "agents/deployment-diagnostics.mts",
       "agents/deployment-recovery.mts",

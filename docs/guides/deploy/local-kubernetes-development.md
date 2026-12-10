@@ -115,7 +115,7 @@ with `keycloak-alice-password`. Keep the administrator password for recovery.
 repair the reported access problem and retry with the same profile and directory.
 Remove host entries and imported CAs separately. The
 [Keycloak lifecycle](../../flows/docker-compose-development/keycloak.md) covers
-Helm, recovery, installation-only drift checks and certificate copying.
+Helm, recovery, installation-only drift checks and local TLS generation.
 
 ### Run OCC in Compose with Kubernetes compute
 

@@ -13,6 +13,7 @@ import {
   type OAuthConnectionTemplateVersion,
   type OAuthCredentialSource,
   type Permission,
+  type PluginDriver,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -32,7 +33,11 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { OAuthIssuerOperations } from "./connection-administration.ts";
-import { connectionCallbackPath, matchesOAuthTemplate } from "./oauth-template.ts";
+import {
+  connectionCallbackPath,
+  matchesOAuthTemplate,
+  matchesPluginTemplate,
+} from "./oauth-template.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 export interface StartNamespaceConnectionInput {
@@ -40,6 +45,7 @@ export interface StartNamespaceConnectionInput {
   readonly sessionId: string;
   readonly namespaceId: string;
   readonly connectionTemplateId: string;
+  readonly expectedTemplateVersion?: number;
   readonly oauthClientId: string;
   readonly publicOrigin: string;
 }
@@ -133,10 +139,16 @@ function browserAuthorizationRequest(
   };
 }
 
+export interface PluginTemplateFilter {
+  readonly pluginId: string;
+  readonly slotId: string;
+}
+
 interface OAuthConsentDependencies
   extends
     Pick<ControllerAuthority, "authorize">,
     Pick<ControllerTransactions, "read" | "transact"> {
+  readonly pluginDrivers: () => readonly PluginDriver[];
   readonly holdNamespaceAuthority: IAMPolicyOperations["holdNamespaceAuthority"];
   readonly iamPolicyDriver: (
     method: "createNamespaceAccessBinding" | "createNamespaceRole",
@@ -160,14 +172,27 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
   async function listUsableConnectionTemplates(
     principalId: string,
     namespaceId: string,
+    slot?: PluginTemplateFilter,
   ): Promise<readonly Readonly<ConnectionTemplate>[]> {
     await authorizeCreate(principalId, namespaceId);
     return deps.read(async (state) => {
       await exactNamespace(state, namespaceId);
       const templates = await state.connectionTemplates.listConnectionTemplates();
-      return templates.filter(
+      const visible = templates.filter(
         (template) => template.namespaceId === undefined || template.namespaceId === namespaceId,
       );
+      if (!slot) {
+        return visible;
+      }
+      const requirements = deps
+        .pluginDrivers()
+        .map((driver) => driver.credentials?.credentialRequests?.(slot.pluginId, slot.slotId))
+        .filter((requests) => requests !== undefined);
+      const [match] = requirements;
+      if (!match || requirements.length !== 1) {
+        return [];
+      }
+      return visible.filter(({ current }) => matchesPluginTemplate(match, current));
     });
   }
   async function listEligibleOAuthClients(
@@ -224,6 +249,15 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const version = template.current;
       if (version.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
+      }
+      // The picker checked the displayed endpoints. Pin that decision under the Template lock.
+      if (
+        input.expectedTemplateVersion !== undefined &&
+        input.expectedTemplateVersion !== version.version
+      ) {
+        throw new ResourceStateConflictError(
+          "The connection template changed. Refresh the templates and try again.",
+        );
       }
       const selectedScopes = connectionConsentScopes(version, input.selectedScopes);
       const client = await connectionClientForVersion(

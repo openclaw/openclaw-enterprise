@@ -150,12 +150,20 @@ test(
         });
         assert.equal(denied.statusCode, 403, denied.body);
         const events = await state.transact((unit) => unit.audit.list());
+        const enrolEvent = events.find(
+          (event) =>
+            event.action === "authentication.account.enrol" &&
+            event.details?.userId === memberId &&
+            event.details?.policyId,
+        );
+        assert.ok(enrolEvent);
+        assert.equal(typeof enrolEvent.details?.providerId, "string");
         assert.ok(
           events.some(
             (event) =>
-              event.action === "authentication.account.enrol" &&
+              event.action === "authentication.method.attach" &&
               event.details?.userId === memberId &&
-              event.details?.policyId,
+              event.details?.providerId === enrolEvent.details?.providerId,
           ),
         );
       },

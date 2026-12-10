@@ -35,6 +35,7 @@ import type {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
   boxConfigFiles,
+  compileStockPolicy,
   compileStockRoutes,
   gitRoute,
   httpDestinations,
@@ -42,6 +43,11 @@ import {
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
+import {
+  injectionRequestMatch,
+  type CredentialInjectionRule,
+  type DeploymentPolicy,
+} from "../../packages/contracts/src/index.ts";
 import { supportsStrandsBoxCredentialDeployment } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import {
@@ -1298,6 +1304,47 @@ test("staged Box with repository access renders GitHub Git, PR API, gitconfig, a
       }
     }
     assert.equal(supportsStockPolicy(forged, capabilities), false, method + " " + path);
+  }
+  // GitHub's pagination links for checks and statuses use the numeric repository ID.
+  const checkReads = ["/repos/acme/app", "/repositories/42"].flatMap((base) =>
+    ["commits", "check-runs", "check-suites"].map((family) => ({
+      ...ghPrCreate,
+      requestPolicy: {
+        type: "http" as const,
+        method: "GET" as const,
+        path: `${base}/${family}/**`,
+      },
+    })),
+  );
+  const checksDeployment = structuredClone(repoDeployment);
+  checksDeployment.injectionPolicies[1] = {
+    ...checksDeployment.injectionPolicies[1]!,
+    allowedRequests: [
+      ...checksDeployment.injectionPolicies[1]!.allowedRequests,
+      ...checkReads.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" as const },
+      })),
+    ],
+  };
+  checksDeployment.networkAccessPolicy.allowed.push(...checkReads);
+  assert.equal(supportsStockPolicy(checksDeployment, capabilities), true);
+  const checksData = render(
+    {
+      ...repoContext,
+      revision: { ...repoContext.revision, credentialDeployment: checksDeployment },
+    },
+    repoOptions,
+  ).data;
+  for (const { requestPolicy } of checkReads) {
+    const base = requestPolicy.path.slice(0, -3);
+    assert.equal(checksData["box.toml"]!.split(`"api.github.com:443${base}"`).length - 1, 1, base);
+    assert.ok(
+      checksData["policy.dw"]!.includes(
+        `context.input.method == "GET" && (context.input.path == "${base}" || context.input.path like "${base}/*")`,
+      ),
+      base,
+    );
   }
   const publicRead = structuredClone(repoDeployment);
   publicRead.injectionPolicies[1] = {
@@ -3776,4 +3823,156 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     }),
     true,
   );
+});
+
+test("Strands Box compiles GitHub commit checks and statuses reads with guardRepositoryRead and rejects writes", () => {
+  const sourceId = "src-model-checks";
+  const repoSourceId = "src-repo-checks";
+  const checksMatches = [
+    {
+      subject: "agent" as const,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: {
+        type: "http" as const,
+        method: "GET" as const,
+        path: "/repos/acme/app/commits/**",
+      },
+      presentation: { header: "authorization" as const },
+    },
+    {
+      subject: "agent" as const,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: {
+        type: "http" as const,
+        method: "GET" as const,
+        path: "/repos/acme/app/check-runs/**",
+      },
+      presentation: { header: "authorization" as const },
+    },
+    {
+      subject: "agent" as const,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: {
+        type: "http" as const,
+        method: "GET" as const,
+        path: "/repos/acme/app/check-suites/**",
+      },
+      presentation: { header: "authorization" as const },
+    },
+  ];
+  const gitMatches = [
+    {
+      subject: "agent" as const,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: {
+        type: "http" as const,
+        method: "GET" as const,
+        path: "/acme/app.git/info/refs",
+      },
+      presentation: { header: "authorization" as const },
+    },
+    {
+      subject: "agent" as const,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: {
+        type: "http" as const,
+        method: "POST" as const,
+        path: "/acme/app.git/git-upload-pack",
+      },
+      presentation: { header: "authorization" as const },
+    },
+  ];
+  const makePolicy = (repoRequests: readonly CredentialInjectionRule[]): DeploymentPolicy => ({
+    networkAccessPolicy: {
+      allowed: [
+        STOCK_RESPONSES_MATCH,
+        ...gitMatches.map(injectionRequestMatch),
+        ...repoRequests.map(injectionRequestMatch),
+      ],
+    },
+    bindings: [
+      {
+        bindingRef: "model",
+        sourceRef: { kind: "credential_source", namespaceId: "ns-checks", id: sourceId },
+        consumer: { kind: "model", providerId: "openai" },
+        projection: { environment: "OPENAI_API_KEY" },
+      },
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source", namespaceId: "ns-checks", id: repoSourceId },
+        consumer: { kind: "repository" },
+        projection: { environment: "GITHUB_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      {
+        bindingRef: "model",
+        allowedRequests: [{ ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" } }],
+      },
+      {
+        bindingRef: "repository",
+        allowedRequests: [...gitMatches, ...repoRequests],
+      },
+    ],
+  });
+  const endpoints = [
+    { host: "api.openai.com", ports: [443] },
+    { host: "github.com", ports: [443] },
+    { host: "api.github.com", ports: [443] },
+  ];
+
+  // Both checks+statuses (3 routes) and statuses-only (commits only) are supported in pinned-endpoints mode.
+  for (const subset of [checksMatches, [checksMatches[0]!]]) {
+    const policy = makePolicy(subset);
+    assert.equal(supportsStockPolicy(policy, { egressMode: "pinned-endpoints", endpoints }), true);
+    const compiled = compileStockRoutes(policy);
+    assert.ok(compiled.expectedPhantomEnvs.includes("GITHUB_TOKEN"));
+    const cedar = compileStockPolicy(policy);
+    for (const req of subset) {
+      const base = req.requestPolicy.path.slice(0, -3);
+      assert.ok(cedar.includes(`context.input.path == ${JSON.stringify(base)}`), base);
+      assert.ok(cedar.includes(`context.input.path like ${JSON.stringify(`${base}/*`)}`), base);
+      assert.ok(
+        cedar.includes(`!(context.input.path like ${JSON.stringify(`${base}/*..*`)})`),
+        `guardRepositoryRead must protect ${base}`,
+      );
+      assert.ok(
+        cedar.includes(`!(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`),
+        `guardRepositoryRead must block dot-plus segments on ${base}`,
+      );
+    }
+    assert.ok(cedar.includes('!(context.input.path like "*%*")'));
+    assert.ok(cedar.includes('!(context.input.path like "*;*")'));
+    assert.ok(cedar.includes('!(context.input.path like "*//*")'));
+    const toml = compiled.routes[0]!.egress;
+    for (const req of subset) {
+      const base = req.requestPolicy.path.slice(0, -3);
+      assert.ok(toml.includes(`"api.github.com:443${base}"`), base);
+    }
+  }
+
+  // Reject POST/PATCH/DELETE on /commits/**, /check-runs/**, /check-suites/**.
+  for (const method of ["POST", "PATCH", "DELETE"] as const) {
+    for (const resource of ["commits", "check-runs", "check-suites"] as const) {
+      const badPolicy = makePolicy([
+        {
+          subject: "agent",
+          host: "api.github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method, path: `/repos/acme/app/${resource}/**` },
+          presentation: { header: "authorization" },
+        },
+      ]);
+      assert.equal(
+        supportsStockPolicy(badPolicy, { egressMode: "public-https-443", endpoints }),
+        false,
+        `must reject ${method} /repos/acme/app/${resource}/**`,
+      );
+    }
+  }
 });
