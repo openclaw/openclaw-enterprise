@@ -49,6 +49,66 @@ const upgradeScript = fileURLToPath(
   new URL("../../scripts/upgrade-production-images", import.meta.url),
 );
 
+test("quickstart reports the failed revision's model probe without printing provider text", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-quickstart-probe-");
+  const snippet = join(repository, "docs/snippets/openshell-quickstart/operator-session.sh");
+  for (const [kind, detail, expected] of [
+    ["PROBE_STATUS", "model_not_found-attempt2", "model_not_found"],
+    ["PROBE_STATUS", "rate_limit", "rate_limit"],
+    ["PROBE_STATUS", "format", "request protocol"],
+    ["PROBE_STATUS", "error-event-attempt2", "error-event"],
+    ["PROBE_STATUS", undefined, "no specific cause"],
+    ["PROBE_STATUS", "private-response", "no specific cause"],
+    ["PROCESS_EXIT", "private-response", "PROCESS_EXIT"],
+    ["private-response", "rate_limit", "no specific cause"],
+    [undefined, undefined, "no specific cause"],
+  ] as const) {
+    const response = JSON.stringify({
+      data: {
+        status: "failed",
+        error: {
+          code: "RUNTIME_MODEL_PROBE_FAILED",
+          message: "private-response",
+          data: kind ? { runtimeFailure: { cause: { kind, detail } } } : undefined,
+        },
+      },
+    });
+    // Exercise the operator's command. Only the cluster and HTTP boundaries are local fixtures.
+    const failure = await execute("bash", [
+      "-euc",
+      `
+        source "$1"
+        RUN_DIR=$2 base=/namespaces/example agent=example
+        deployment_preflight() { :; }
+        deployment_network() { :; }
+        request() {
+          case "$1 $2" in
+            "POST $base/agents/$agent/deploy") echo '{"data":{"id":"rev_test"}}' ;;
+            "GET $base/agents/$agent/deployments/rev_test") printf '%s' "$response" ;;
+            *) exit 2 ;;
+          esac
+        }
+        response=$3
+        deploy_and_wait
+      `,
+      "quickstart",
+      snippet,
+      directory,
+      response,
+    ]).then(() => assert.fail("failed deployment reported success"), processFailure);
+    assert.equal(failure.code, 1);
+    assert.equal(failure.stdout, "");
+    assert.ok(failure.stderr.includes("Deployment rev_test: failed"));
+    assert.ok(failure.stderr.includes("RUNTIME_MODEL_PROBE_FAILED"));
+    assert.ok(failure.stderr.includes(expected), failure.stderr);
+    assert.doesNotMatch(failure.stderr, /private-response/);
+    assert.equal(
+      await readFile(join(directory, "failed-deployment.json"), "utf8"),
+      response + "\n",
+    );
+  }
+});
+
 test("quickstart Installation updates preserve the bound Secret and stop on unsafe outcomes", async (t) => {
   const toolPath = process.env.PATH ?? "";
   let kubectl: string;

@@ -203,7 +203,8 @@ suites for those outcomes.
 
 The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
 use a disposable Keycloak server, generated credentials, PostgreSQL and the
-in-process production API.
+in-process production API. This lane uses one unnamed provider. [Chart checks](../flows/installation-profile-rendering.md#debugging-and-verification)
+cover named settings. Installed upgrades need separate verification.
 
 ### Verified Keycloak flows
 

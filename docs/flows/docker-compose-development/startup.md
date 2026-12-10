@@ -189,12 +189,11 @@ PostgreSQL, and reauthorizes the actor before Compute. Only it has engine access
 `internal/occdev/repository_k3d.go:enableDevelopmentRepository`.
 
 Before tools or state creation, `upK3d` requires a Namespace DNS label (`<= 63`
-chars); cleanup accepts longer historical names after checking ownership.
-`upK3d` preflights `k3d`, `kubectl`, `helm`, and `git` without host `node`
-(including Sandbox `none` `workspace-write` verification). Local
-managed channel egress is disabled by default (`OCC_DEVELOPMENT_CHANNEL_EGRESS=1`
-opts in using the pinned Envoy Gateway `gateway_k3d.go` installs), so `occ dev up`
-does not call `scripts/setup-channel-egress` and requires neither `python3` nor `yq`.
+chars); cleanup accepts longer historical names once ownership verifies. It
+preflights `k3d`, `kubectl`, `helm`, and `git` without host `node` (including
+Sandbox `none` `workspace-write` checks). Managed channel egress defaults off
+(`OCC_DEVELOPMENT_CHANNEL_EGRESS=1` opts in via `gateway_k3d.go`'s Envoy
+Gateway), avoiding `scripts/setup-channel-egress`, `python3`, and `yq`.
 
 Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/iptables_k3d.go:checkLegacyNATTable` checks legacy iptables and
@@ -209,18 +208,17 @@ For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
 disconnecting stopped containers.
 
-Without OpenShell, startup verifies pinned cert-manager and Envoy manifests,
-waits for k3s Gateway API CRDs, then installs Envoy before rollback on failure.
-`internal/occdev/gateway_k3d.go:waitDevelopmentCRDEstablished` polls each CRD
-until `Established`, a non-transient `kubectl` error, cancellation, or timeout,
-retrying transient `kubectl get crd` errors (reporting the last error on
-timeout); `waitDevelopmentGatewayAPICRDs` shares one deadline across the four
-k3s Gateway API CRDs and skips 15s add-on diagnostics when canceled. Before gateway proxy trust,
-`internal/occdev/network_k3d.go:verifyDevelopmentNetworkPolicy` checks allowed
-and denied traffic with credential-free Pods and rechecks Driver policies after
-bootstrap. Probe Pods use short grace periods and UID-preconditioned deletes;
-cleanup waits for matching Pods before removing egress policy. Checks are
-point-in-time and single-node.
+Without OpenShell, startup verifies the pinned Envoy manifest, awaits k3s
+Gateway API CRDs, installs Envoy (rolling back on failure), and mints local
+gateway TLS in Go. `internal/occdev/gateway_k3d.go:waitDevelopmentCRDEstablished`
+polls each CRD until `Established`, retrying transient `kubectl get crd` errors
+until non-transient failure, cancellation, or timeout;
+`waitDevelopmentGatewayAPICRDs` shares one deadline across the four k3s CRDs and
+skips 15s diagnostics on cancel. Before proxy trust,
+`internal/occdev/network_k3d.go:verifyDevelopmentNetworkPolicy` verifies
+allowed/denied traffic with credential-free Pods (short grace periods,
+UID-preconditioned deletes, cleanup before policy removal) and rechecks Driver
+policies post-bootstrap (point-in-time, single-node).
 
 With `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`,
 `internal/occdev/kubernetes.go:prepareDevelopmentCodexSandbox` returns no custom
@@ -242,8 +240,8 @@ SIGPIPE-safe, 250 ms-bounded pipe/socket writes. Cleanup uses a fresh context to
 delete the Namespace (`--wait=true`) and `codex-seccomp-*` scratch directory,
 preserving primary errors; failure triggers rollback.
 
-Startup awaits Gateway, certificate and proxy Pods. Envoy sources must match the
-node's Pod CIDR; tenant ingress admits only the Gateway's exact proxy peer.
+Startup awaits the programmed Gateway and proxy Pods. Envoy sources must match
+the node's Pod CIDR; tenant ingress admits only that proxy peer.
 
 Loopback HTTPS uses a per-installation CA whose leaf covers only its console
 and Agent hosts. API and browser NodePorts publish only on host loopback; the CA
@@ -310,9 +308,9 @@ import and OpenShell install before routing resolves PostgreSQL and starts OCC;
 failure drains siblings before rollback. Cold builds and Podman install routing
 afterward.
 
-Cert-manager and Envoy install concurrently (checksum, CRD, and rollout checks)
-before GatewayClass acceptance; Envoy waits for k3s Gateway API CRDs. Without
-OpenShell, `OCC_DEVELOPMENT_K3S_IMAGE` defaults to `+v1.35` (latest patch);
+Envoy installs after waiting for k3s Gateway API CRDs (checksum, CRD, and
+rollout checks) before GatewayClass acceptance; Go mints local gateway TLS
+directly. Without OpenShell, `OCC_DEVELOPMENT_K3S_IMAGE` defaults to `+v1.35` (latest patch);
 explicit images skip lookup, and OpenShell pins its image. Cluster creation
 binds loopback API, preserves default kubeconfig/context, and uses
 `internal/occdev/kubernetes.go:developmentImageGCArgs` (thresholds 100/99;

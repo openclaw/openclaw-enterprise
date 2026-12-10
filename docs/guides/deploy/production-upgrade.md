@@ -7,7 +7,8 @@ and the [OCC CLI](../cli.md#connect-to-your-installation).
 lack the required chart-owned initializer.
 
 1. [Prepare the release](#prepare-the-release) and live baseline. Take [required backups](upgrade-checklist.md).
-2. [Preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
+2. [Check OIDC literals](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade),
+   [run preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
 3. Plan traffic handoff and freeze writers. Apply the [control plane](#upgrade-the-control-plane)
    or [runtime](#upgrade-agent-runtimes) upgrade once with fresh evidence.
 4. [Verify](#verify-the-release) with a real workload.
