@@ -18,7 +18,7 @@ import {
 import { describeFailure, namespacePath } from "./list.mjs";
 import { visibleText } from "./logs-view.mjs";
 import {
-  githubWriteSummary,
+  githubAccessSummary,
   repositoryProfiles,
   repositoryProfile,
   repositoryWriteAccessHelp,
@@ -99,17 +99,6 @@ function repositoryDescription(value: string | undefined) {
   return value?.trim()
     ? element("span", { className: "repository-description" }, descriptionText(value))
     : null;
-}
-
-function optionDescription(entry: RepositoryOption) {
-  const selection = entry.githubSelection;
-  if (selection?.access !== "write") {
-    return entry.description;
-  }
-  return githubWriteSummary({
-    issues: selection.issueCreation,
-    pullRequests: selection.apiLimits?.pull_requests === "write",
-  });
 }
 
 // Search casing that does not follow the browser locale (#2317): en-US lower case, where the
@@ -1237,14 +1226,24 @@ export function createRepositoryFields(
         const limit = githubLimit(entry);
         const available =
           limit && grant?.repository === limit.repository && grant?.review === limit.review;
+        const selection = entry?.githubSelection;
+        const permissions = {
+          issues: selection?.issueCreation,
+          pullRequests: selection?.apiLimits?.pull_requests === "write",
+        };
         const description =
           available && entry && state.discovery === "ready"
-            ? repositoryDescription(optionDescription(entry))
+            ? selection && grant
+              ? element(
+                  "span",
+                  {
+                    className: "repository-description repository-access-summary",
+                    id: `repository-grant-help-${index}`,
+                  },
+                  githubAccessSummary(grant.access, permissions),
+                )
+              : repositoryDescription(entry.description)
             : null;
-        if (description && entry?.githubSelection?.access === "write") {
-          description.classList.add("repository-write-summary");
-          description.id = `repository-grant-help-${index}`;
-        }
         const level = element(
           "select",
           {
@@ -1262,7 +1261,11 @@ export function createRepositoryFields(
         level.value = grant?.access ?? "read";
         level.addEventListener("change", () => {
           if (grant) {
-            grants.set(ref, { ...grant, access: level.value === "write" ? "write" : "read" });
+            const access = level.value === "write" ? "write" : "read";
+            grants.set(ref, { ...grant, access });
+            if (description && selection) {
+              description.textContent = githubAccessSummary(access, permissions);
+            }
             if (limit?.access === "read" && grant.access === "write") {
               changed();
               cards

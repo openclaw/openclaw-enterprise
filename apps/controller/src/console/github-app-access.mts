@@ -8,7 +8,8 @@ import type {
   Namespace,
 } from "@openclaw-enterprise/contracts";
 import { INSTALLATION_ADMINISTRATION, requestFailure, responseFields } from "./api-client.mjs";
-import { githubWriteSummary } from "./agents/repository-profiles.mjs";
+import { githubAccessSummary } from "./agents/repository-profiles.mjs";
+import { resourceActionIcon } from "./resource-actions.mjs";
 import { sameValue } from "./carry.mjs";
 import { button, element, field, setStatusTone } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
@@ -450,18 +451,7 @@ function repositoryEditor(
       cap !== "none" &&
       (permissions.contents === "read" || permissions.contents === "write");
     const pullRequests = permissions.pull_requests === "write";
-    const writeHelp =
-      canAssign &&
-      cap !== "read" &&
-      permissions.contents === "write" &&
-      !data.installation.suspended
-        ? element(
-            "p",
-            { className: "hint", id: "github-write-help" },
-            githubWriteSummary({ issues: permissions.issues === "write", pullRequests }),
-          )
-        : null;
-    const assignments = element("div", { className: "github-list" });
+    const assignments = element("div", { className: "github-grants" });
     const prior = new Map(previous?.namespaces.map((entry) => [entry.namespaceId, entry]));
     // Saving replaces every Namespace grant. Preserve untouched API limits.
     const selected = new Map(prior);
@@ -508,8 +498,13 @@ function repositoryEditor(
       });
     }
     const submit = button("Save repository access", submitChange, { tone: "primary" });
+    const warning = hint("Running Agents keep their access until withdrawal completes.");
     function update() {
       addField.hidden = !canAssign || add.options.length < 2;
+      warning.hidden = !previous?.namespaces.some(({ namespaceId, access }) => {
+        const next = selected.get(namespaceId);
+        return !next || (access === "write" && next.access === "read");
+      });
       const next = change().namespaces;
       submit.disabled =
         changedName && next.length
@@ -526,20 +521,29 @@ function repositoryEditor(
         "select",
         {
           disabled: !canRead && !savedAccess,
-          ...(writeHelp && { "aria-describedby": writeHelp.id }),
         },
         option("none", "No grant"),
         canRead || savedAccess ? option("read", "Read") : null,
         canWrite || savedAccess?.access === "write" ? option("write", "Write") : null,
       );
       level.value = savedAccess?.access ?? "none";
-      assignments.append(
-        element(
-          "div",
-          { className: fixedNamespaceId ? "" : "github-item" },
-          field({ label: name, control: level }),
-        ),
-      );
+      const help = element("span", {});
+      function describeAccess() {
+        const grant = selected.get(id);
+        if (
+          grant &&
+          (!canRead || data.installation.suspended || (grant.access === "write" && !canWrite))
+        ) {
+          help.textContent = "Saved access only. You can reduce or remove it.";
+          return;
+        }
+        help.textContent = githubAccessSummary(grant?.access, {
+          issues: permissions.issues === "write",
+          pullRequests: grant?.apiLimits?.pull_requests === "write" && pullRequests,
+        });
+      }
+      describeAccess();
+      assignments.append(field({ label: name, control: level, help, className: "github-grant" }));
       level.addEventListener("change", () => {
         if (level.value === "none") {
           selected.delete(id);
@@ -551,6 +555,7 @@ function repositoryEditor(
             ...(access === "write" && pullRequests && { apiLimits: { pull_requests: "write" } }),
           });
         }
+        describeAccess();
         update();
       });
       add.querySelector(`option[value="${CSS.escape(id)}"]`)?.remove();
@@ -577,13 +582,22 @@ function repositoryEditor(
       }
     });
     confirmName.addEventListener("change", update);
-    const heading = element("h3", { tabindex: "-1" }, item.repository);
+    const heading = element(
+      "h3",
+      { className: "github-repo-heading", tabindex: "-1" },
+      resourceActionIcon("repository"),
+      item.repository,
+    );
     editor.replaceChildren(
       element(
         "div",
         {},
-        heading,
-        hint("GitHub repository " + item.repositoryId),
+        element(
+          "div",
+          { className: "github-repo-header" },
+          heading,
+          element("span", { className: "hint" }, "ID " + item.repositoryId),
+        ),
         offline && !savedOnly
           ? hint("GitHub no longer lists this repository. You can only reduce saved access.")
           : null,
@@ -605,14 +619,9 @@ function repositoryEditor(
               "This GitHub installation needs Contents permission before you can assign a Namespace.",
             )
           : null,
-        writeHelp,
         assignments,
         fixedNamespaceId ? null : addField,
-        prior.size
-          ? hint(
-              "Reducing access can affect deployed Agents. Their access can continue until withdrawal completes.",
-            )
-          : null,
+        warning,
       ),
     );
     browser.hidden = back.hidden = true;

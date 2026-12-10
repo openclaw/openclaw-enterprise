@@ -16,8 +16,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
 2. Register the Client for Engineering. Open `acme/site`. Check that only
    Engineering appears. Choose **Read** and save. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
-   Client. Keep Engineering at **Read**. Give Operations **Write**. Verify that
-   it includes pushing code, creating issues and opening pull requests.
+   Client. Keep Engineering at **Read**. Change Operations from **No grant** to
+   **Write**. Check that the description under each Namespace matches its selection.
    Check the limits on `handbook` and `payroll`.
    Use **All installations → Review installations** to approve `example`. It starts
    without assignments. Check that its approval excludes issue creation.

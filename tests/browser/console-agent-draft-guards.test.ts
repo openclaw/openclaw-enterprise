@@ -1839,18 +1839,21 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(await payrollAccess.inputValue(), "write");
   await memberPage.getByText(/Choose the same Git access for every repository/).waitFor();
 
-  // The same App approval allows issues on both repositories. Only payroll
-  // has pull request approval. Show the distinction before the editor chooses.
+  // Describe the chosen level, even when a broader grant is available.
   assert.equal(
     await accessibleDescription(siteAccess),
-    "Write lets the Agent push code and create issues.",
+    "Clone and fetch code without pushing changes.",
   );
   assert.equal(
     await accessibleDescription(payrollAccess),
-    "Write lets the Agent push code, create issues, and open PRs.",
+    "Read code, push changes, create issues, and open PRs.",
   );
   assert.equal(await save.isDisabled(), true);
   await siteAccess.selectOption("write");
+  assert.equal(
+    await accessibleDescription(siteAccess),
+    "Read code, push changes, and create issues.",
+  );
   await memberPage
     .getByRole("alert")
     .filter({ hasText: /opening pull requests/ })
@@ -2027,7 +2030,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
       assert.equal(await repositoryCheckbox(memberPage, "acme/payroll").isChecked(), true);
       assert.equal(
         await accessibleDescription(payrollAccess),
-        "Write lets the Agent push code, create issues, and open PRs.",
+        "Clone and fetch code without pushing changes.",
       );
       await siteChoice.check();
       await siteAccess.selectOption("read");
@@ -2349,11 +2352,20 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(await engineering.inputValue(), "write");
   await assign.selectOption(operations.id);
   const operationsAccess = access.getByLabel("Operations", { exact: true });
+  assert.equal(
+    await accessibleDescription(operationsAccess),
+    "No repository access through this account.",
+  );
+  await operationsAccess.selectOption("read");
+  assert.equal(
+    await accessibleDescription(operationsAccess),
+    "Clone and fetch code without pushing changes.",
+  );
   await operationsAccess.selectOption("write");
   assert.equal(await access.getByRole("checkbox").count(), 0);
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Write lets the Agent push code, create issues, and open PRs.",
+    "Read code, push changes, create issues, and open PRs.",
   );
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
@@ -2375,7 +2387,10 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
   assert.deepEqual(await engineering.locator("option").allTextContents(), ["No grant", "Read"]);
-  assert.doesNotMatch(await accessibleDescription(engineering), /create issues/);
+  assert.equal(
+    await accessibleDescription(engineering),
+    "Clone and fetch code without pushing changes.",
+  );
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*No grant/ }).waitFor();
@@ -2411,7 +2426,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByText(/Reopen the list/).waitFor();
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Write lets the Agent push code, create issues, and open PRs.",
+    "Read code, push changes, create issues, and open PRs.",
   );
   await access.getByRole("button", { name: "Close" }).click();
 
@@ -2421,7 +2436,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await savedSite.click();
   assert.equal(
     await accessibleDescription(operationsAccess),
-    "Write lets the Agent push code and open PRs.",
+    "Read code, push changes, and open PRs.",
   );
   const pair = new URLSearchParams({
     githubAppClientId: sharedId,

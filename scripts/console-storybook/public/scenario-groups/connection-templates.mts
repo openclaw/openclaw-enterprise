@@ -201,7 +201,7 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "Give Operations Write on acme/site. Verify that Write includes opening PRs and creating issues. Compare with example, which lacks Issues write.",
+      "Compare Read and Write on acme/site. Change the access level for Operations and check the description below its name.",
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",

@@ -1970,7 +1970,7 @@ export const createAgentProvisioningScenarios = {
     oauthCatalog: "discovery-agent",
     actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
-      "Write includes pushing code, creating issues, and opening PRs on both repositories.",
+      "Switch the selected repository between Read-only Git and Read/write Git. Its description follows the selection.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",

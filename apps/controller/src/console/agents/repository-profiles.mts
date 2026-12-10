@@ -32,18 +32,24 @@ export function repositoryProfile(id: unknown) {
   return repositoryProfiles.find((profile) => profile.id === id);
 }
 
-export function githubWriteSummary(permissions: {
-  issues: boolean | undefined;
-  pullRequests: boolean;
-}) {
+export function githubAccessSummary(
+  access: "read" | "write" | undefined,
+  permissions: { issues: boolean | undefined; pullRequests: boolean },
+) {
+  if (!access) {
+    return "No repository access through this account.";
+  }
+  if (access === "read") {
+    return "Clone and fetch code without pushing changes.";
+  }
   if (permissions.issues) {
     return permissions.pullRequests
-      ? "Write lets the Agent push code, create issues, and open PRs."
-      : "Write lets the Agent push code and create issues.";
+      ? "Read code, push changes, create issues, and open PRs."
+      : "Read code, push changes, and create issues.";
   }
   const write = permissions.pullRequests
-    ? "Write lets the Agent push code and open PRs."
-    : "Write lets the Agent push code.";
+    ? "Read code, push changes, and open PRs."
+    : "Read and push code.";
   return permissions.issues === false ? write : write + " Issue creation unknown.";
 }
 
