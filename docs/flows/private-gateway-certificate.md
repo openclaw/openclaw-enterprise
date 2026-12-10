@@ -131,7 +131,10 @@ Secret names and renewal times, and refuses incomplete or unknown profiles.
 node --test tests/integration/production-kubernetes-packaging.test.mjs
 ```
 
-The Kubernetes/Codex QA scenario `private-gateway-certificate` creates a
+The Kubernetes/Codex QA scenario `private-gateway-certificate` first runs the
+native workspace test against the actual image from the regular source build
+and the image lane's pinned Envoy release. Its result records both image
+identities and requires one passing test with no skips. The scenario then creates a
 disposable P-384 intermediate CA beneath the installation's existing CA. It
 checks the intermediate's public key and signature chain before applying the
 chart-rendered leaf through that issuer. Both issuance paths share the existing

@@ -13,6 +13,53 @@ import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
 
+async function verifyPrivateGatewayNativeTls(f) {
+  assert.equal(f.controlPlane, "kubernetes");
+  assert.equal(f.engine, "docker");
+  // importRuntime builds this tag, or imports the explicitly selected image,
+  // before createQaInstallation returns. Resolve the actual engine identity.
+  const runtime =
+    f.env.OCC_KUBERNETES_RUNTIME_IMAGE ?? "openclaw-enterprise-runtime:kubernetes-quickstart";
+  const [image] = JSON.parse(await f.run(f.engine, ["image", "inspect", runtime]));
+  assert.match(image.Id, /^sha256:[a-f0-9]{64}$/);
+  const nativeSource = JSON.parse(await readFile("deploy/runtime/openclaw-source.json", "utf8"));
+  assert.equal(image.Config.Labels["org.openclaw.image.revision"], nativeSource.commit);
+  const imageLane = JSON.parse(
+    await readFile("scripts/ci/test-suites/images-runtime-startup.json", "utf8"),
+  );
+  const envoy = imageLane.prepare.defaultEnv.OCC_TEST_WORKSPACE_ENVOY_IMAGE;
+  assert.match(envoy, /@sha256:[a-f0-9]{64}$/);
+  await f.run(f.engine, ["pull", envoy]);
+  const env = {
+    ...f.env,
+    OCC_TEST_RUNTIME_IMAGE: image.Id,
+    OCC_TEST_WORKSPACE_ENVOY_IMAGE: envoy,
+  };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.OCC_TEST_WORKSPACE_TLS_DIRECTORY;
+  const stdout = await f.run(
+    process.execPath,
+    ["--test", "tests/integration/workspace-files-native.test.ts"],
+    {
+      env,
+      timeout: 600_000,
+      maxBuffer: 8 * 1024 * 1024,
+    },
+  );
+  assert.match(stdout, /\btests 1(?:\r?\n|$)/);
+  assert.match(stdout, /\bpass 1(?:\r?\n|$)/);
+  assert.match(stdout, /\bfail 0(?:\r?\n|$)/);
+  assert.match(stdout, /(?:skipped|skip) 0(?:\r?\n|$)/);
+  await f.record("private-gateway-native-tls", {
+    source: (await f.run("git", ["rev-parse", "HEAD"])).trim(),
+    installedRuntime: f.configuration.drivers.compute.configuration.images.gateway,
+    runtimeImage: image.Id,
+    nativeSource: nativeSource.commit,
+    envoy,
+    stdout,
+  });
+}
+
 async function verifyPrivateGatewayCertificate(f, agent) {
   const { installedQaGatewayRouting } = await import("../helpers/qa-installation.mjs");
   const { parseProductionChart } = await import("../helpers/production-chart.ts");
@@ -981,6 +1028,9 @@ test(
                     [
                       "private-gateway-certificate",
                       async (agent, step) => {
+                        await step("source-built native Gateway through Envoy TLS", () =>
+                          verifyPrivateGatewayNativeTls(f),
+                        );
                         await step(
                           "chart-selected leaf, actual issuer, native workspace access, renewal and recovery",
                           () => verifyPrivateGatewayCertificate(f, agent),

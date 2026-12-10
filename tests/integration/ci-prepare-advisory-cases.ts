@@ -57,7 +57,12 @@ function qaRow(
 }
 const fullQa = [
   qaRow("compose", "Codex", "console-secrets,agent-audit,http-chat", false),
-  qaRow("kubernetes", "Codex", "console-secrets,http-chat,gateway-startup-credentials", false),
+  qaRow(
+    "kubernetes",
+    "Codex",
+    "console-secrets,http-chat,gateway-startup-credentials,private-gateway-certificate",
+    false,
+  ),
   qaRow("kubernetes", "OpenClaw", "http-chat", true),
   qaRow("compose", "OpenClaw", "http-chat", true),
 ];
@@ -313,6 +318,7 @@ export function registerAdvisoryCases(repo: string) {
     });
     const keycloak = "qa-keycloak-installation";
     const model = "qa-openclaw-model-ui";
+    const certificate = "qa-private-gateway-certificate";
     const compose = "qa-openshell-compose";
     const input = join(root, "event.json");
     const output = join(root, "output");
@@ -349,6 +355,9 @@ export function registerAdvisoryCases(repo: string) {
     const openshell = [openshellFile];
     const modelOnly = { qa: [qaRow("kubernetes", "OpenClaw", "model-ui", true)] };
     const keycloakModel = { ...keycloakOnly, ...modelOnly };
+    const certificateOnly = {
+      qa: [qaRow("kubernetes", "Codex", "private-gateway-certificate", false)],
+    };
     const routingFile = "tests/integration/harness-topology-k3d-routing-real.test.mjs";
     const browserFile = "tests/integration/oidc-agent-chat-k3d-real.test.ts";
     const qaFile = "tests/integration/qa-matrix-real.test.mjs";
@@ -377,6 +386,11 @@ export function registerAdvisoryCases(repo: string) {
       [[keycloak, "QA-KEYCLOAK-INSTALLATION"], keycloakOnly],
       [[keycloak], keycloakOnly],
       [[model], modelOnly],
+      [[certificate], certificateOnly],
+      [["QA-PRIVATE-GATEWAY-CERTIFICATE"], certificateOnly],
+      [[certificate, keycloak], { ...keycloakOnly, ...certificateOnly }],
+      [[model, certificate], { qa: [...modelOnly.qa, ...certificateOnly.qa] }],
+      [["full-qa", certificate], full],
       [[compose], { openshell }],
       [[keycloak, model], keycloakModel],
       [[compose, model], { openshell, ...modelOnly }],
@@ -489,7 +503,7 @@ export function registerAdvisoryCases(repo: string) {
     // Admission and cancellation use the added label, while selection uses all current labels.
     const concurrencyGroup = asRecord(workflow.concurrency)?.group;
     assert.ok(typeof concurrencyGroup === "string", "Missing advisory concurrency group");
-    for (const label of [keycloak, model, compose, "full-qa", "unrelated"]) {
+    for (const label of [keycloak, model, compose, certificate, "full-qa", "unrelated"]) {
       const payload = { ...event([keycloak, label]), action: "labeled", label: { name: label } };
       const ctx = context(payload);
       const allowed = label !== "unrelated";
@@ -505,6 +519,9 @@ export function registerAdvisoryCases(repo: string) {
       context(event([])),
       context(event([keycloak], { repo: "fork/oce" })),
       context(event(["full-qa"], { repo: "fork/oce" })),
+      context(event([certificate], { repo: "fork/oce" })),
+      context(event([certificate]), "pull_request", bot),
+      context(event([certificate], { author: bot })),
       context(event([keycloak]), "pull_request", bot),
       context(event([keycloak], { author: bot })),
       { ...context(event([]), "push"), vars: { QA_ADVISORY_ON_PUSH: "false" } },

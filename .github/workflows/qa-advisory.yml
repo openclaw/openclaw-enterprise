@@ -26,7 +26,7 @@ concurrency:
     qa-advisory-${{ github.event_name }}-${{
       github.event_name == 'push' && github.sha ||
       github.event_name == 'pull_request' &&
-      (github.event.action != 'labeled' || github.event.label.name == 'full-qa' || github.event.label.name == 'qa-openshell-compose' || github.event.label.name == 'qa-openshell-k3d' || github.event.label.name == 'qa-keycloak-installation' || github.event.label.name == 'qa-openclaw-model-ui') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'full-qa' || github.event.label.name == 'qa-openshell-compose' || github.event.label.name == 'qa-openshell-k3d' || github.event.label.name == 'qa-keycloak-installation' || github.event.label.name == 'qa-openclaw-model-ui' || github.event.label.name == 'qa-private-gateway-certificate') &&
       format('pr-{0}', github.event.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -49,12 +49,13 @@ jobs:
       (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-        (github.event.action != 'labeled' || github.event.label.name == 'full-qa' || github.event.label.name == 'qa-openshell-compose' || github.event.label.name == 'qa-openshell-k3d' || github.event.label.name == 'qa-keycloak-installation' || github.event.label.name == 'qa-openclaw-model-ui') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'full-qa' || github.event.label.name == 'qa-openshell-compose' || github.event.label.name == 'qa-openshell-k3d' || github.event.label.name == 'qa-keycloak-installation' || github.event.label.name == 'qa-openclaw-model-ui' || github.event.label.name == 'qa-private-gateway-certificate') &&
         (contains(github.event.pull_request.labels.*.name, 'full-qa') ||
          contains(github.event.pull_request.labels.*.name, 'qa-openshell-compose') ||
          contains(github.event.pull_request.labels.*.name, 'qa-openshell-k3d') ||
          contains(github.event.pull_request.labels.*.name, 'qa-keycloak-installation') ||
-         contains(github.event.pull_request.labels.*.name, 'qa-openclaw-model-ui')))
+         contains(github.event.pull_request.labels.*.name, 'qa-openclaw-model-ui') ||
+         contains(github.event.pull_request.labels.*.name, 'qa-private-gateway-certificate')))
     runs-on: ubuntu-24.04
     outputs:
       openshell: ${{ steps.selection.outputs.openshell }}
@@ -131,6 +132,10 @@ jobs:
             }
             if (labels.has('qa-openclaw-model-ui')) {
               qa.push({ installation: 'kubernetes', preset: 'OpenClaw', scenarios: 'model-ui', focused: true });
+            }
+            if (labels.has('qa-private-gateway-certificate')) {
+              // Narrow the scenarios without selecting OpenClaw's prebuilt-image mode.
+              qa.push({ installation: 'kubernetes', preset: 'Codex', scenarios: 'private-gateway-certificate', focused: false });
             }
           }
           const groups = {

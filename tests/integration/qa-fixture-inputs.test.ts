@@ -321,6 +321,7 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     "git-push-denied",
     "slack",
     "gateway-startup-credentials",
+    "private-gateway-certificate",
   ]);
   assert.throws(() => validateQaInputs(selected, {}), /OPENAI_KEY_FILE is required/);
   assert.throws(
@@ -344,6 +345,28 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
         OCC_TEST_QA_SCENARIOS: "gateway-startup-credentials",
         OCC_TEST_QA_INSTALLATION: "compose",
       }),
+    /not applicable/,
+  );
+  const certificateInput = {
+    OCC_TEST_QA_SCENARIOS: "private-gateway-certificate",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  };
+  const certificate = selectQaMatrix(certificateInput);
+  assert.deepEqual(
+    certificate.cells.map(({ cell, scenarios }) => ({ cell, scenarios })),
+    [{ cell: "kubernetes/Codex", scenarios: ["private-gateway-certificate"] }],
+  );
+  assert.deepEqual(certificate.requiredEnv, ["OCC_TEST_QA_CODEX_TOKEN_FILE"]);
+  assert.equal(certificate.repository, false);
+  assert.equal(certificate.browser, false);
+  assert.throws(() => validateQaInputs(certificate, {}), /CODEX_TOKEN_FILE is required/);
+  assert.throws(
+    () => selectQaMatrix({ ...certificateInput, OCC_TEST_QA_INSTALLATION: "compose" }),
+    /not applicable/,
+  );
+  assert.throws(
+    () => selectQaMatrix({ ...certificateInput, OCC_TEST_QA_PRESET: "OpenClaw" }),
     /not applicable/,
   );
   const openclaw = selectQaMatrix({ OCC_TEST_QA_PRESET: "OpenClaw" });
