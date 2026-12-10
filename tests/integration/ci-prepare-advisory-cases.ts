@@ -7,6 +7,11 @@ import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
+import {
+  createRunnerFixture,
+  laneArgs,
+  writeSingleFileRunnerLane,
+} from "../helpers/ci-runner-fixture.ts";
 import { getJob, getSteps, parseActionSteps, parseWorkflow } from "./ci-prepare-inputs.ts";
 
 const matrixJobs = ["local-installation", "qa", "openshell", "openshell-shared"] as const;
@@ -188,7 +193,23 @@ export function registerAdvisoryCases(repo: string) {
     const failed = await readFile(next.results, "utf8");
     assert.match(failed, /invalid QA scenario selection/);
     await assert.rejects(next.cli("cleanup", args, first.owner), /CI cleanup owner mismatch/);
-    await first.cli("cleanup", ["--state", first.state]);
+    // Tests such as the Keycloak diagnostics case start a nested runner. Its
+    // independent result directory must not inherit the outer journal owner.
+    const root = await createRunnerFixture(t);
+    await writeSingleFileRunnerLane(
+      root,
+      lane,
+      "tests/integration/child.test.mjs",
+      `import assert from "node:assert/strict";
+import test from "node:test";
+test("child starts without the parent journal owner", () => {
+  assert.equal(process.env.OCC_CI_ADVISORY_OWNER, undefined);
+});
+`,
+    );
+    await first.cli("run-tests", laneArgs(root, lane, first.state, first.results));
+    await first.cli("cleanup", ["--state", first.state, "--results", first.results]);
+    assert.equal(JSON.parse(await readFile(first.results, "utf8")).cleanup.status, "passed");
     await assert.rejects(stat(first.state), { code: "ENOENT" });
     assert.equal(await readFile(next.state, "utf8"), before);
     assert.equal(await readFile(next.results, "utf8"), failed);
