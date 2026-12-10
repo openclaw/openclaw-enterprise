@@ -8,9 +8,9 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-12-09
-- **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106), [Managed extension #8402](https://github.com/openclaw/openclaw-enterprise/pull/8402)
-- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721), [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)
+- **Last updated:** 2026-12-10
+- **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106), [Managed extension #8402](https://github.com/openclaw/openclaw-enterprise/pull/8402), [Managed simplification #8572](https://github.com/openclaw/openclaw-enterprise/pull/8572)
+- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721), [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228), [Managed guarded Box #8410 (proposed)](https://github.com/openclaw/openclaw-enterprise/pull/8410)
 - **Implementation plan:** [Strands Box](../plans/20261118-strands-box.md) ([#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505))
 
 ## Summary
@@ -260,9 +260,10 @@ Restricted. Record production upgrades and additional node images separately.
 
 ## Managed Strands Box in a guarded Namespace
 
-Under this proposal, `compute.stockTenantAdmission` protects the Namespace
-independently of credential delivery. The EKS guard replaces the cluster-wide
-RuntimeClass exemption. For managed delivery, use the
+Under this proposal,
+[drivers.compute.configuration.stockTenantAdmission](../../docs/reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+protects the Namespace independently of credential delivery. The EKS guard
+replaces the cluster-wide RuntimeClass exemption. For managed delivery, use the
 [Credential Proxy selection](../../docs/reference/drivers/selection.md#select-a-credential-proxy)
 with the Sandbox ID and set `drivers.credential_proxy.implementation` to
 `strands-box`. Set `drivers.token_service.id` to `occ` and
@@ -281,7 +282,7 @@ retains independent renewal, Stop and withdrawal.
 
 For guarded Strands Box, this amendment supersedes two requirements in the
 [deployment RFC](20261208-strands-deployment-policy.md#at-startup) and
-[step 2 of its plan](../plans/20261208-strands-deployment-policy.md).
+[step 2 of its plan](../plans/20261208-strands-deployment-policy.md#2-keep-launch-approval-and-credential-selection-separate).
 OCC requires no independent startup SHA-256 digest. AC-4 no longer requires
 rejection of an older startup file solely because of its age.
 
@@ -310,10 +311,12 @@ the startup Secret and restart both processes. Never fall back to direct deliver
 ### Write-time Namespace checks
 
 Whenever `stockTenantAdmission` is configured (dedicated-key or managed),
-Strands Box verifies the live Namespace ID, name, UID, and Pod Security labels
-before every sensitive Kubernetes write: `provision`, `-listener`, `-material`,
-`-release`, `-refresh`, `NetworkPolicy`, diagnostic `Service`, and launcher
-nudge. Drift fails closed without holding Worker handoff locks.
+Strands Box verifies the pinned stock Namespace ID, Kubernetes name, live UID,
+Gateway membership, and Pod Security labels before every sensitive Kubernetes
+write in that tenant (`provision`, `-listener`, `-material`, `-release`,
+`-refresh`, `NetworkPolicy`, diagnostic `Service`, and launcher nudge). Drift
+fails closed without holding Worker handoff locks. Other managed Namespaces in
+the Installation continue using Restricted enforcement unaffected.
 
 ### Acceptance criteria
 
