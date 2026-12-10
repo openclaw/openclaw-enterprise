@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import {
   isName,
-  isSecretHarnessAuth,
   validPluginDriverIdentity,
   type Agent,
   type AgentRevision,
@@ -17,7 +16,6 @@ import {
   type PluginApprovers,
   type PluginDesiredSelection,
   type SecretBindings,
-  type SecretReference,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
@@ -67,7 +65,6 @@ import {
   ResourceStateConflictError,
   SavedRepositorySelectionError,
   ScopeViolationError,
-  SecretDriverOwnershipError,
   ServiceAccountBackendBindingError,
   ServiceAccountDriverNotConfiguredError,
   WorkClaimLostError,
@@ -133,7 +130,7 @@ class ProvisioningConfigurationSettlingError extends DependencyUnavailableError 
 
 /**
  * The provisioning status message for a worker failure. Only the shared duplicate-name,
- * Compute refusal, Secret Driver ownership, missing ChatGPT Backend, repository,
+ * Compute refusal, missing ChatGPT Backend, repository,
  * plugin-policy, native-support and Configuration Harness refusals pass through. Other error
  * messages stay internal. Those refusals name only Installation configuration, the work's own
  * plugin selection and settings in its own Configuration, and HTTP returns them verbatim. The
@@ -145,8 +142,6 @@ function provisioningFailureMessage(code: string, error: unknown): string {
       (error instanceof ResourceStateConflictError && error.message === AGENT_NAME_CONFLICT) ||
       error instanceof ComputeGatewaySettingError ||
       error instanceof ComputeProvisioningRefusedError ||
-      // Fixed, id-free text that names the fix (save replacement Secrets, submit a new request).
-      error instanceof SecretDriverOwnershipError ||
       // Fixed, id-free texts naming the missing or mismatched ChatGPT Backend.
       error instanceof ServiceAccountDriverNotConfiguredError ||
       error instanceof ServiceAccountBackendBindingError ||
@@ -202,7 +197,7 @@ interface ProvisioningWorkerDependencies {
   >;
   readonly deploy: (
     principalId: string,
-    input: { namespaceId: string; agentId: string },
+    input: { namespaceId: string; agentId: string; development: boolean },
     resolveHarness: HarnessResolver,
   ) => Promise<Readonly<AgentRevision>>;
 }
@@ -328,7 +323,11 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           const revision = await handoffClaim.run(claim, () =>
             dependencies.deploy(
               current.actorId,
-              { namespaceId: current.namespaceId, agentId: current.agentId! },
+              {
+                namespaceId: current.namespaceId,
+                agentId: current.agentId!,
+                development: current.plan.development === true,
+              },
               resolveHarness,
             ),
           );
@@ -378,24 +377,20 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
     ) {
       code = "PROVISIONING_OUTCOME_UNKNOWN";
     } else if (
-      // A Secret stored through a Secret Driver the Installation no longer selects is
-      // refused the same way on every attempt, as request, status and retry answer it
-      // with a fixed 503. A missing or unusable driver stays a retryable outage.
-      error instanceof SecretDriverOwnershipError ||
-      (!(error instanceof DependencyUnavailableError) &&
-        (error instanceof ScopeViolationError ||
-          error instanceof ResourceConflictError ||
-          error instanceof AuthorizationDeniedError ||
-          error instanceof AgentDeletingError ||
-          error instanceof NamespaceNotReadyError ||
-          // An Installation change (Plugin Driver, runtime image) refuses the stored plan
-          // the same way on every attempt, as HTTP retry does with a 400. A Compute plan
-          // refusal arrives as a ResourceConflictError (409) and is rejected the same way.
-          error instanceof PluginPolicyValidationError ||
-          error instanceof NativeWorkerSupportError ||
-          // Deployment refuses a model provider setting a rule tightened after the request
-          // was queued; every attempt would (finding 1549).
-          error instanceof ModelProviderSettingError))
+      !(error instanceof DependencyUnavailableError) &&
+      (error instanceof ScopeViolationError ||
+        error instanceof ResourceConflictError ||
+        error instanceof AuthorizationDeniedError ||
+        error instanceof AgentDeletingError ||
+        error instanceof NamespaceNotReadyError ||
+        // An Installation change (Plugin Driver, runtime image) refuses the stored plan
+        // the same way on every attempt, as HTTP retry does with a 400. A Compute plan
+        // refusal arrives as a ResourceConflictError (409) and is rejected the same way.
+        error instanceof PluginPolicyValidationError ||
+        error instanceof NativeWorkerSupportError ||
+        // Deployment refuses a model provider setting a rule tightened after the request
+        // was queued; every attempt would (finding 1549).
+        error instanceof ModelProviderSettingError)
     ) {
       code = "PROVISIONING_REJECTED";
     }
@@ -974,7 +969,7 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   /**
    * Settles the external write that an earlier attempt dispatched but did not record, by
    * inspecting its exact target, before this attempt's first fence. A fence that then refuses
-   * the work for good (plugin policy, native worker support, Secret Driver ownership, a
+   * the work for good (plugin policy, native worker support, a
    * lifecycle or authority change) fails it as rejected with its own message, instead of
    * retrying it as PROVISIONING_OUTCOME_UNKNOWN until attempts run out. A settled effect also
    * stops holding the Namespace, which waits for unsettled ones before it can be deleted.
@@ -1380,21 +1375,14 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       readonly harnessAuth: HarnessAuthBinding | null;
       readonly networkProxy?: AgentNetworkProxy;
     },
-  ): Promise<readonly (SecretReference | CredentialSourceReference)[]> {
+  ): Promise<readonly CredentialSourceReference[]> {
     const sourceIds = new Set(
       Object.values(input.secretBindings ?? {}).map(({ source }) => source.id),
     );
     if (input.networkProxy?.credentialSourceId !== undefined) {
       sourceIds.add(input.networkProxy.credentialSourceId);
     }
-    const sources: (SecretReference | CredentialSourceReference)[] = [];
-    if (isSecretHarnessAuth(input.harnessAuth)) {
-      const secret = await state.secrets.lockSecret(namespaceId, input.harnessAuth.source.id);
-      if (secret === undefined) {
-        throw new ScopeViolationError("Agent provisioning Secret grant source is unavailable.");
-      }
-      sources.push({ kind: "secret", namespaceId, id: secret.id });
-    }
+    const sources: CredentialSourceReference[] = [];
     if (input.harnessAuth?.method === "credential_source") {
       sourceIds.add(input.harnessAuth.sourceId);
     }

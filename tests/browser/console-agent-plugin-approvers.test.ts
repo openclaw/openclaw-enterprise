@@ -129,7 +129,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     }),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const id = "occ-plugin:google@1.0.0";
+  const id = "occ-plugin:google@1.1.0";
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -195,6 +195,83 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
   catalog.release();
+});
+
+test("A superseded Google package selection is removed before the current package is saved", async (t) => {
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace: namespaceValue }: { fixture: Fixture; namespace: unknown } =
+    await createReadyConsoleNamespace(t, "Package refresh", {
+      wrapState(current: PlatformStateStore) {
+        state = current;
+        return current;
+      },
+    });
+  const namespace = entity(namespaceValue);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-google-refresh"),
+  ]) {
+    controller(fixture).registerDriver(driver);
+    controller(fixture).selectDriver(driver.capability, driver.id);
+  }
+  assert.ok(state);
+  const agent = agentEntity(
+    await fixture.createAgent(namespace.id, "Package refresh Agent", nativeValues("package"), {
+      executionMode: "dedicated",
+      harnessAuth: null,
+    }),
+  );
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const id = "occ-plugin:google@1.1.0";
+  const supersededId = "occ-plugin:google@1.0.0";
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  const saveAndWait = async () => {
+    const saved = page.waitForResponse(
+      (response) => response.url().endsWith(path) && response.request().method() === "PATCH",
+    );
+    await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+    return saved;
+  };
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.equal((await saveAndWait()).status(), 200);
+  // Simulate the persisted pre-upgrade Selection: the same plugin under its retired
+  // versioned key, which the current catalog no longer resolves. The recovery path is
+  // then walked through the real Console: the Configured list must still offer the
+  // superseded entry for removal, because a saved map that keeps it cannot pass save.
+  await state.transact((unit) =>
+    unit.agents.updateConfiguration(
+      namespace.id,
+      agent.id,
+      agent.configurationId,
+      undefined,
+      undefined,
+      undefined,
+      { [supersededId]: { enabled: true } },
+    ),
+  );
+  await page.reload();
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  const supersededRow = dialog.getByRole("button", { name: supersededId, exact: true });
+  await supersededRow.waitFor();
+  await supersededRow.click();
+  await dialog.getByRole("button", { name: "More actions", exact: true }).click();
+  await dialog.getByRole("button", { name: `Remove ${supersededId}`, exact: true }).click();
+  assert.equal(await dialog.getByRole("button", { name: supersededId, exact: true }).count(), 0);
+  await dialog.getByRole("button", { name: "Available plugins", exact: true }).click();
+  await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  assert.equal((await saveAndWait()).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, {
+    [id]: { enabled: true },
+  });
 });
 
 test("A Namespace publisher can import without Agents, then an Agent owner can select the release", async (t) => {
@@ -618,7 +695,7 @@ async function openPendingCatalog(
 }
 
 async function openPendingConfiguredCatalog(t: TestContext) {
-  const id = "occ-plugin:google@1.0.0";
+  const id = "occ-plugin:google@1.1.0";
   const picker = await openPendingCatalog(t, "openclaw", id);
   const { page, dialog, configure, catalogUrl, releaseCapabilities } = picker;
   const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
@@ -1268,7 +1345,7 @@ for (const moveToBack of [false, true]) {
       once: true,
       afterServer: true,
     });
-    const id = "occ-plugin:google@1.0.0";
+    const id = "occ-plugin:google@1.1.0";
     const enable = (name: string) =>
       dialog.getByRole("checkbox", { name: `Enable ${name}`, exact: true });
     await row.click();
@@ -1945,7 +2022,7 @@ test("Unreadable Plugin selections JSON keeps tool details without claiming inhe
   await ui.checkDraft();
 });
 
-const googlePluginId = "occ-plugin:google@1.0.0";
+const googlePluginId = "occ-plugin:google@1.1.0";
 const slackPluginId = "occ-plugin:slack@1.0.0";
 const managedTool = "Controlled Slack tool";
 const accessDenied = { status: 403, code: "FORBIDDEN" } as const;
@@ -4096,6 +4173,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "Approver search",
     {
       defaultPresets: [preset],
+      dedicatedModelDelivery: () => "direct",
     },
   );
   const driver = new CodexPluginDriver();
@@ -5082,28 +5160,36 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
 // update and is skipped for this reader, so they show as text, as a version's snapshot does
 // (finding 2447).
 test("A reader sees the version draft's default plugin approvers and can read long plugin JSON", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers", {
+    dedicatedModelDelivery: () => "direct",
+  });
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
+  const token = await fixture.createStaticSource(
+    namespace.id,
+    "Reader plugin fixture token",
+    "at-controlled-console-token",
+    "codex-pat",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Reader Approver Agent",
     nativeValues("reader-approvers", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: null },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: token.id },
+      credentialSources: [{ sourceId: token.id }],
+    },
   );
-  const token = await fixture.createSecret(
-    namespace.id,
-    "Reader plugin fixture token",
-    "fixture-value",
-  );
-  await fixture.grantAgentSecretOperate(agent, token.ref);
+  await fixture.grantAgentSourceOperate(agent, token.id);
   const pluginId = `codex-plugin:${"workspace".repeat(6)}@openai-curated-remote`;
   const plugins = { [pluginId]: { enabled: true } };
   const approver = "team:TTEST123:user:UREADER1";
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    harnessAuth: { method: "codex_pat", source: token.ref },
+    harnessAuth: { method: "credential_source", sourceId: token.id },
+    credentialSources: [{ sourceId: token.id }],
     plugins,
     pluginApprovers: [{ channel: "slack", id: approver }],
   });
@@ -5454,7 +5540,7 @@ test("plugin prefetch remains usable after leaving during its debounce", async (
     }),
   );
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const initialSelections = { "occ-plugin:google@1.0.0": { enabled: false } };
+  const initialSelections = { "occ-plugin:google@1.1.0": { enabled: false } };
   const saved = record(
     await fixture.request("PATCH", agentPath, {
       body: { configurationId: agent.configurationId, plugins: initialSelections },

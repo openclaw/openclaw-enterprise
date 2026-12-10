@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-03
-last_updated_session: authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff
+updated: 2026-12-08
+last_updated_session: authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472
 ---
 
 # Controller Worker Flow
@@ -28,17 +28,16 @@ See the [controller reference](../reference/controller.md) and
 ```mermaid
 graph TD
     subgraph Admission["HTTP API and PostgreSQL"]
-        A["Authenticate and authorize the mutation"] --> B["Commit state, audit, and work together"]
+        A["Authenticate and authorize the mutation"] --> B["Commit business state and work"]
     end
     subgraph Worker["Independent controller worker"]
         C["Validate startup and attach lifecycle Drivers"] --> D["Recover expired claims and claim eligible work"]
         B --> D
         D -->|claim saved| E["Reload exact resources and current IAM state"]
-        D -->|claim audit insert fails| D
         E --> F{"Authorized and valid?"}
         F -->|scoped deployment| S{"Dispatch fence passes?"}
         S -->|yes| G["Invoke Compute under the claim"]
-        S -->|no| H["Persist refusal and audit"]
+        S -->|no| H["Persist refusal; queue observation"]
         F -->|other work| G
         F -->|no| H
         G --> I{"Observed result"}
@@ -116,9 +115,7 @@ Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
 five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects claims. With auditing, PostgreSQL commits
-the claim and `controller_work.claimed` together before processing. Audit failure
-leaves work queued. Attempt IDs remain unique across refunds. Lease tokens stay private.
+`FOR UPDATE SKIP LOCKED` protects claims. PostgreSQL commits the claim before processing and attempts `controller_work.claimed` independently. Audit failure cannot stop dispatch. Attempt IDs remain unique across refunds. Lease tokens stay private.
 
 If shutdown starts during `claim()`, the worker defers the unprocessed claim
 under its lease, restoring the attempt. Audited claims record `WORKER_STOPPING`
@@ -183,7 +180,9 @@ Namespace dispatch uses `OpenClawController.observeNamespaceLifecycle` and
 [ordered, claim-cancelled setup and cleanup](../reference/drivers/namespace-lifecycle.md).
 Results join claim-protected audit evidence. Version dispatch can bind the Agent
 before passing its snapshot to `prepareRevision`. Invalid observations fail.
-Pending observations defer convergence.
+Pending observations defer convergence. Typed Compute refusals that no retry
+clears fail the deployment at once; see
+[early failures](../reference/controller/reconciliation.md#deferred-namespace-and-agent-convergence).
 
 `ControllerWorker.withRevisionDispatch` locks IAM configuration, the Namespace
 and Agent for scoped binding, preparation and activation. PostgreSQL Read
@@ -294,25 +293,23 @@ defers without an attempt record.
 `packages/occ/src/state/postgres-work-queue.ts:PostgresWorkQueue.defer`,
 `packages/occ/src/state/postgres-work-queue.ts:PostgresWorkQueue.retry`
 
-Pending convergence refunds the attempt and requeues unready versions on the
-cadence in
-[pending deployment progress](../reference/agents/deployment.md#pending-deployment-progress),
-others with backoff. Compute's `pendingReason` selects the pending code.
-`PostgresWorkQueue.defer` appends `reconcile` evidence only when its outcome or
-code changes. `retry` outcomes consume attempts; permanent failure, exhaustion, deadline, or `AUTHENTICATION_FAILED`
-terminates work. See [outcomes](../reference/controller.md) and
-[timing controls](../reference/settings/operations.md#controller-worker-environment).
+Pending convergence refunds the attempt. The Worker
+[rechecks unready versions](../reference/agents/deployment.md#pending-deployment-progress)
+and backs off otherwise.
+Compute supplies `pendingReason`. Deferrals normally append `reconcile` evidence
+only when the outcome or code changes. Retries consume attempts. Permanent failure, exhaustion,
+deadline or `AUTHENTICATION_FAILED` ends work. See [outcomes](../reference/controller.md)
+and [timing controls](../reference/settings/operations.md#controller-worker-environment).
 
-`ControllerWorker.readRefusalWait` can mark a scoped candidate untouched only on
-its original first claim, with no earlier attempt evidence and no rescheduling.
-The worker clears that state before a potential effect. An explicit permanent
-admission refusal then records `candidateNotStarted` with the matching terminal
-code; a deferred, recovered or already-dispatched claim cannot supply it.
+If admission refuses the first claim before any effect, the Worker can record
+`candidateNotStarted`. Otherwise `stopRefusedCandidate` stops inactive exclusive
+versions and prepared shared versions with no active version. Pod waits yield.
+Held failures retain diagnostics. Startup copies can require cleanup at timeout
+or retry exhaustion.
 
-Otherwise, before publishing a permanent refusal (except a held runtime failure,
-deadline or exhausted retries), `ControllerWorker.stopRefusedCandidate` stops an
-inactive exclusive candidate or one prepared without a selected version. Pod
-waits yield to due work.
+After stop and retirement, the queue records `candidateStopped` unless an
+earlier claim expired. That claimant could still write. For a shared successor without repository policy,
+this lets an older unpublished version resume startup under current permissions.
 
 An unfinished stop defers as `REFUSED_CANDIDATE_STOP_PENDING`, preserving the
 refusal across retries, deadlines and recovered claims. Rechecks back off to five
@@ -428,6 +425,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-08 20:47: Fail a changed immutable revision snapshot at once. (authoring-run/266cd98a-9010-4bf2-b47d-e8471db03472 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 - 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
 - 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
@@ -436,6 +434,5 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 - 2026-11-22 10:32: Trace revision finalization through the committed result. (authoring-run/07ab0ce1-dc1f-41fa-99cb-21af375ac8cb - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 - 2026-11-22 10:30: Trace shared Agent Stop and Delete settlement. (authoring-run/e04921d4-0e64-4748-963f-ea2bdbee1215 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 - 2026-11-22 09:29: Trace Read Committed for scoped deployment. (authoring-run/a23751cb-afdb-4ffa-88ca-2294ad51d576 - db0227da135c6bf5e437038ec1fdbbfcc46ba548)
-- 2026-11-14 10:00: Hint tenant access on delete. (fix-4929)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

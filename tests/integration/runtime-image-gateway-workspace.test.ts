@@ -531,6 +531,9 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         memoryFlush: { enabled: false },
         codexProvider: {
           models: codexProvider.models,
+          // The launcher marks the projected catalog (openclaw/openclaw#216474): the
+          // marker survives the transport pinning, so the first-start migrations keep it.
+          nativeCodexRouting: true,
           baseUrl: "http://127.0.0.1:9",
           api: "openai-responses",
         },
@@ -609,6 +612,10 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
       // Keep the real packaged Gateway and Codex plugin; replace only the native peer
       // at its authenticated WebSocket boundary. The network-none container cannot
       // call a provider, and the peer deliberately refuses before any model turn.
+      // The Gateway starts with a writable configuration and no managed-mode launcher,
+      // so OpenClaw's first-start config migrations run: the projection's
+      // nativeCodexRouting opt-in (openclaw/openclaw#216474) keeps its
+      // models.providers.codex catalog and codex/<model> refs executable through them.
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
         waitUntilReady: false,
@@ -690,6 +697,9 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         approvalPolicy: "on-request",
         remoteWorkspaceRoot: "/sandbox/enterprise",
       });
+      // Unmanaged, as in the subagent case above: the first start applies OpenClaw's
+      // config migrations, and the projection's nativeCodexRouting opt-in keeps its
+      // codex/<model> refs selectable so the approval reaches a reviewer.
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
         waitUntilReady: false,

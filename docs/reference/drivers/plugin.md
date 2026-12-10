@@ -72,7 +72,7 @@ Read `data.capabilities.pluginCatalogs` in `GET /installation` for each Driver a
 | <a id="method-inspect-package"></a>`inspectPackage`                          | Optional    | Inspects an archive and optional marketplace entry. Without it OCC cannot import packages.                                                                                                                                     |
 | <a id="method-validate-agent-configuration"></a>`validateAgentConfiguration` | Optional    | Checks selections against Agent Configuration values. When present, OCC repeats the check at deployment because Configuration can change after save.                                                                           |
 | <a id="method-validate-placement"></a>`validatePlacement`                    | Optional    | Checks Harness mode, Compute and credential delivery. OCC passes the Sandbox, an undefined `gateway` and eligible `stagedPluginIds`. OCC checks Harness compatibility for nonempty selections even without this method.        |
-| <a id="method-hosted-account-requests"></a>`hostedAccountRequests`           | Optional    | Takes saved selections without a token and returns exact GET and POST destinations. Without this method OCC adds no [hosted plugin requests](codex-plugin.md#hosted-requests-with-a-managed-pat) to the managed account route. |
+| <a id="method-hosted-account-requests"></a>`hostedAccountRequests`           | Optional    | Takes saved selections without a token and returns exact GET and POST destinations. Without this method OCC adds no [hosted plugin requests](codex-plugin.md#hosted-plugin-requests) to the existing model credential binding. |
 
 ### Package import
 

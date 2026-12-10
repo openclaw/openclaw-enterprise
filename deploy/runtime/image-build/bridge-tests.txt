@@ -29,6 +29,7 @@ packages/gateway-client/src/client.node-invocation.test.ts
 src/gateway/node-registry-pairing.test.ts
 src/gateway/server.node-bootstrap-reconnect.test.ts
 packages/gateway-client/src/reconnect-policy.test.ts
+src/node-host/runtime.test.ts
 src/node-host/runtime.worker-hosting.test.ts
 src/node-host/gateway-cloudflare-access.test.ts
 packages/gateway-protocol/src/frame-guards.test.ts

@@ -1,5 +1,5 @@
 export const maxInstallationInvocations = 8;
-const stages = ["workspace-helm", "gateway-helm", "gateway-pod-ready"] as const;
+const stages = ["workspace-storage", "gateway-helm", "gateway-pod-ready"] as const;
 type InstallationStage = (typeof stages)[number];
 
 export interface InstallationPhase {
@@ -24,7 +24,7 @@ export function installationPhase(value: unknown): InstallationPhase | undefined
     row.invocation < 1 ||
     row.invocation > maxInstallationInvocations + 1 ||
     (row.invocation === maxInstallationInvocations + 1 &&
-      (row.stage !== "workspace-helm" || row.outcome !== "entered")) ||
+      (row.stage !== "workspace-storage" || row.outcome !== "entered")) ||
     (row.outcome !== "entered" && row.outcome !== "passed" && row.outcome !== "failed") ||
     typeof row.offsetMs !== "number" ||
     !Number.isSafeInteger(row.offsetMs) ||

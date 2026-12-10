@@ -34,6 +34,7 @@ export function openShellWorkspaceProtocol(): WorkspaceProtocol {
     },
     async createWorkspace(name, labels) {
       const workspace: OpenShellWorkspaceResponse = {
+        id: crypto.randomUUID(),
         name,
         labels: structuredClone(labels),
         phase: "WORKSPACE_PHASE_ACTIVE",
