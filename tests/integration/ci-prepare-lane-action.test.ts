@@ -64,6 +64,177 @@ test("selected certificate source build checks resources before material setup",
   }
 });
 
+test("effective cgroup resources preserve root, ancestor and partition semantics", async () => {
+  const { observeEffectiveResources: observe } =
+    await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const root = "/sys/fs/cgroup";
+  const all = "cpuset cpu memory";
+  const GiB = 1024 ** 3;
+  const files: Record<string, string> = {
+    "/proc/meminfo": "MemAvailable: 33554432 kB\n",
+    "/proc/self/cgroup": "0::/\n",
+    "/proc/self/mountinfo": "29 1 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n",
+    [`${root}/cgroup.controllers`]: all,
+    [`${root}/cgroup.subtree_control`]: all,
+    [`${root}/cpuset.cpus.effective`]: "0-15",
+  };
+  const read = async (path: string) => {
+    if (!(path in files)) {
+      throw Object.assign(new Error(`Missing ${path}`), { code: "ENOENT" });
+    }
+    return files[path]!;
+  };
+  assert.deepEqual(await observe(read, () => 12), {
+    memoryAvailable: 32 * GiB,
+    cpusAvailable: 12,
+  });
+  const group = (path: string, max: string, used: number, cpu: string, cpuset: string) => {
+    Object.assign(files, {
+      [`${path}/cgroup.controllers`]: all,
+      [`${path}/cgroup.subtree_control`]: all,
+      [`${path}/cgroup.type`]: "domain",
+      [`${path}/memory.max`]: max,
+      [`${path}/memory.current`]: String(used),
+      [`${path}/cpu.max`]: cpu,
+      [`${path}/cpuset.cpus.effective`]: cpuset,
+    });
+  };
+  files["/proc/self/cgroup"] = "0::/parent/leaf\n";
+  group(`${root}/parent`, String(30 * GiB), 9 * GiB, "650000 100000", "0-9");
+  group(`${root}/parent/leaf`, String(24 * GiB), 2 * GiB, "800000 100000", "2-9");
+  assert.deepEqual(await observe(read, () => 12), {
+    memoryAvailable: 21 * GiB,
+    cpusAvailable: 6,
+  });
+  files[`${root}/parent/leaf/memory.max`] = String(8 * GiB);
+  files[`${root}/parent/leaf/cpu.max`] = "250000 100000";
+  assert.deepEqual(await observe(read, () => 12), {
+    memoryAvailable: 6 * GiB,
+    cpusAvailable: 2,
+  });
+  files[`${root}/parent/leaf/memory.max`] = "max";
+  files[`${root}/parent/leaf/cpu.max`] = "max 100000";
+  files[`${root}/parent/cpuset.cpus.effective`] = "";
+  files[`${root}/parent/leaf/cpuset.cpus.effective`] = "4-7";
+  assert.deepEqual(await observe(read, () => 12), {
+    memoryAvailable: 21 * GiB,
+    cpusAvailable: 4,
+  });
+  // Disabling a controller for children removes their local interface, but
+  // does not remove the parent's quota or effective CPU restriction.
+  files[`${root}/parent/cpuset.cpus.effective`] = "0-7";
+  files[`${root}/parent/cgroup.subtree_control`] = "";
+  files[`${root}/parent/leaf/cgroup.controllers`] = "";
+  files[`${root}/parent/leaf/cgroup.subtree_control`] = "";
+  for (const name of ["memory.max", "memory.current", "cpu.max", "cpuset.cpus.effective"]) {
+    delete files[`${root}/parent/leaf/${name}`];
+  }
+  assert.deepEqual(await observe(read, () => 5), {
+    memoryAvailable: 21 * GiB,
+    cpusAvailable: 5,
+  });
+});
+
+test("effective cgroup resources refuse incomplete, ambiguous or changing observations", async () => {
+  const { observeEffectiveResources: observe } =
+    await import("../../scripts/ci/hosted-source-build-resources.ts");
+  const root = "/sys/fs/cgroup";
+  const all = "cpuset cpu memory";
+  const files: Record<string, string> = {
+    "/proc/meminfo": "MemAvailable: 33554432 kB\n",
+    "/proc/self/cgroup": "0::/leaf\n",
+    "/proc/self/mountinfo": "29 1 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n",
+    [`${root}/cgroup.controllers`]: all,
+    [`${root}/cgroup.subtree_control`]: all,
+    [`${root}/cpuset.cpus.effective`]: "0-15",
+    [`${root}/leaf/cgroup.controllers`]: all,
+    [`${root}/leaf/cgroup.subtree_control`]: "",
+    [`${root}/leaf/cgroup.type`]: "domain",
+    [`${root}/leaf/memory.max`]: "17179869184",
+    [`${root}/leaf/memory.current`]: "1073741824",
+    [`${root}/leaf/cpu.max`]: "800000 100000",
+    [`${root}/leaf/cpuset.cpus.effective`]: "0-7",
+  };
+  const read = (data: Record<string, string>) => async (path: string) => {
+    if (!(path in data)) {
+      throw Object.assign(new Error(`Missing ${path}`), { code: "ENOENT" });
+    }
+    return data[path]!;
+  };
+  const changes: Array<[string, string | undefined, RegExp]> = [
+    ["/proc/self/cgroup", "0::/../leaf\n", /Noncanonical/],
+    ["/proc/self/cgroup", "0::/leaf\n1:cpu:/other\n", /Unified cgroup/],
+    ["/proc/self/mountinfo", files["/proc/self/mountinfo"]!.repeat(2), /Unknown cgroup mount/],
+    [
+      "/proc/self/mountinfo",
+      "29 1 0:26 /hidden /sys/fs/cgroup rw - cgroup2 cgroup rw",
+      /Unknown cgroup mount/,
+    ],
+    [`${root}/cgroup.controllers`, "cpu cpuset", /Unavailable subtree controller/],
+    [`${root}/memory.max`, "max", /Unexpected memory.max/],
+    [`${root}/memory.current`, "0", /Unexpected memory.current/],
+    [`${root}/cpu.max`, "max 100000", /Unexpected cpu.max/],
+    [`${root}/cpuset.cpus.effective`, undefined, /Unexpected cpuset/],
+    [`${root}/leaf/cgroup.type`, "threaded", /Unsupported cgroup type/],
+    [`${root}/leaf/cgroup.controllers`, "cpu cpuset", /controller ancestry/],
+    [`${root}/leaf/cgroup.subtree_control`, "cpu cpu", /Duplicate cgroup/],
+    [`${root}/leaf/memory.max`, undefined, /Unexpected memory.max/],
+    [`${root}/leaf/memory.current`, undefined, /Unexpected memory.current/],
+    [`${root}/leaf/memory.current`, "", /Malformed/],
+    [`${root}/leaf/memory.max`, "1e9", /Malformed/],
+    [`${root}/leaf/memory.current`, "9007199254740992", /Unknown/],
+    [`${root}/leaf/cpu.max`, undefined, /Unexpected cpu.max/],
+    [`${root}/leaf/cpu.max`, "max 0", /Invalid CPU period/],
+    [`${root}/leaf/cpu.max`, "0 100000", /Invalid CPU quota/],
+    [`${root}/leaf/cpu.max`, "max 100000 ignored", /Malformed cpu.max/],
+    [`${root}/leaf/cpuset.cpus.effective`, undefined, /Unexpected cpuset/],
+    [`${root}/leaf/cpuset.cpus.effective`, "4-1", /assertion|expression|false/i],
+    [`${root}/leaf/cpuset.cpus.effective`, "", /Empty live cpuset/],
+  ];
+  for (const [path, value, expected] of changes) {
+    const changed = { ...files };
+    if (value === undefined) {
+      delete changed[path];
+    } else {
+      changed[path] = value;
+    }
+    await assert.rejects(
+      observe(read(changed), () => 8),
+      expected,
+      path,
+    );
+  }
+  await assert.rejects(
+    observe(
+      async (path) => {
+        if (path === `${root}/memory.max`) {
+          throw Object.assign(new Error("permission refused"), { code: "EACCES" });
+        }
+        return read(files)(path);
+      },
+      () => 8,
+    ),
+    /permission refused/,
+  );
+  for (const changedPath of [
+    "/proc/self/cgroup",
+    "/proc/self/mountinfo",
+    `${root}/cgroup.subtree_control`,
+  ]) {
+    let reads = 0;
+    await assert.rejects(
+      observe(
+        async (path) => {
+          const value = await read(files)(path);
+          return path === changedPath && ++reads > 1 ? `${value}changed` : value;
+        },
+        () => 8,
+      ),
+      /Changed cgroup/,
+    );
+  }
+});
+
 test("certificate resource policy counts physical copies and refuses incomplete fit", async () => {
   const { certificateSourceBuildPolicy: policy, evaluateCertificateSourceBuild: evaluate } =
     await import("../../scripts/ci/hosted-source-build-resources.ts");

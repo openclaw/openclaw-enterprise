@@ -316,6 +316,9 @@ export function evaluateCertificateSourceBuild(
 
 function countCpus(value: string): number {
   const cpus = new Set<number>();
+  if (value.trim() === "") {
+    return 0;
+  }
   for (const part of value.trim().split(",")) {
     assert(/^\d+(?:-\d+)?$/.test(part), "Unknown cpuset");
     const [start, end = start] = part.split("-").map(Number);
@@ -327,58 +330,151 @@ function countCpus(value: string): number {
   return cpus.size;
 }
 
-async function effectiveResources() {
-  const meminfo = await readFile("/proc/meminfo", "utf8");
+const cgroupRoot = "/sys/fs/cgroup";
+const requiredControllers = ["memory", "cpu", "cpuset"] as const;
+type ReadResourceText = (path: string) => Promise<string>;
+
+function resourceInteger(value: string, name: string): number {
+  assert(/^\d+$/.test(value), `Malformed ${name}`);
+  const result = Number(value);
+  whole(result, name);
+  return result;
+}
+
+function controllers(value: string): Set<string> {
+  const names = value.trim() === "" ? [] : value.trim().split(/\s+/);
+  assert(
+    names.every((name) => /^[a-z][a-z0-9_]*$/.test(name)),
+    "Malformed cgroup controllers",
+  );
+  assert(new Set(names).size === names.length, "Duplicate cgroup controller");
+  return new Set(names);
+}
+
+// The root has no memory.max/current or cpu.max. A namespaced subtree can
+// present itself as '/', so require the actual root interfaces before treating
+// those absent files as unlimited. Walk every visible ancestor for quotas;
+// controller enablement proves when a descendant has no local controller file.
+export async function observeEffectiveResources(
+  readText: ReadResourceText = (path) => readFile(path, "utf8"),
+  parallelism: () => number = availableParallelism,
+) {
+  const meminfo = await readText("/proc/meminfo");
   const available = /^MemAvailable:\s+(\d+) kB$/m.exec(meminfo)?.[1];
   assert(available, "Missing MemAvailable");
-  let memoryAvailable = Number(available) * 1024;
-  let cpusAvailable = availableParallelism();
-  const membership = /^0::(\/[^\n]*)$/m.exec(await readFile("/proc/self/cgroup", "utf8"))?.[1];
-  assert(membership, "Unified cgroup required");
-  const mount = (await readFile("/proc/self/mountinfo", "utf8"))
-    .split("\n")
-    .find((line) => line.includes(" - cgroup2 "))
-    ?.split(" ");
-  assert(mount?.[3] === "/" && mount[4] === "/sys/fs/cgroup", "Unknown cgroup mount");
-  let current = resolve("/sys/fs/cgroup", `.${membership}`);
-  assert(current === "/sys/fs/cgroup" || current.startsWith("/sys/fs/cgroup/"));
-  for (;;) {
-    const limitFile = async (name: string, rootDefault: string) => {
-      try {
-        return (await readFile(join(current, name), "utf8")).trim();
-      } catch (error) {
-        if (current === "/sys/fs/cgroup" && (error as NodeJS.ErrnoException).code === "ENOENT") {
-          return rootDefault;
-        }
-        throw error;
-      }
-    };
-    const max = await limitFile("memory.max", "max");
-    const used = Number((await readFile(join(current, "memory.current"), "utf8")).trim());
-    whole(used, "cgroup memory.current");
-    if (max !== "max") {
-      const limit = Number(max);
-      whole(limit, "cgroup memory.max");
-      memoryAvailable = Math.min(memoryAvailable, Math.max(0, limit - used));
-    }
-    const [quota, periodText] = (await limitFile("cpu.max", "max 100000")).split(/\s+/);
-    const period = Number(periodText);
-    assert(Number.isSafeInteger(period) && period > 0);
-    if (quota !== "max") {
-      const limit = Number(quota);
-      whole(limit, "CPU quota");
-      cpusAvailable = Math.min(cpusAvailable, Math.floor(limit / period));
-    }
-    cpusAvailable = Math.min(
-      cpusAvailable,
-      countCpus(await readFile(join(current, "cpuset.cpus.effective"), "utf8")),
-    );
-    if (current === "/sys/fs/cgroup") {
-      break;
-    }
-    current = dirname(current);
+  let memoryAvailable = resourceInteger(available, "MemAvailable") * 1024;
+  whole(memoryAvailable, "MemAvailable bytes");
+  let cpusAvailable = parallelism();
+  whole(cpusAvailable, "available parallelism");
+  assert(cpusAvailable > 0, "No available CPUs");
+  const membershipText = await readText("/proc/self/cgroup");
+  const memberships = membershipText.trim().split("\n");
+  assert(memberships.length === 1 && memberships[0]?.startsWith("0::/"), "Unified cgroup required");
+  const membership = memberships[0]!.slice(3);
+  assert(
+    resolve(membership) === membership &&
+      !membership.includes("\\") &&
+      [...membership].every(
+        (character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127,
+      ),
+    "Noncanonical cgroup membership",
+  );
+  const mountinfo = await readText("/proc/self/mountinfo");
+  const mounts = mountinfo.split("\n").filter((line) => line.includes(" - cgroup2 "));
+  const mount = mounts[0]?.split(" ");
+  assert(
+    mounts.length === 1 && mount?.[3] === "/" && mount[4] === cgroupRoot,
+    "Unknown cgroup mount",
+  );
+  const leaf = resolve(cgroupRoot, `.${membership}`);
+  assert(leaf === cgroupRoot || leaf.startsWith(`${cgroupRoot}/`), "Escaped cgroup root");
+  const paths = [leaf];
+  while (paths[0] !== cgroupRoot) {
+    paths.unshift(dirname(paths[0]!));
   }
-  return { memoryAvailable, cpusAvailable };
+  const observed = new Map<string, string>();
+  const stable = async (path: string) => {
+    const value = (await readText(path)).trim();
+    observed.set(path, value);
+    return value;
+  };
+  const optional = async (path: string) => {
+    try {
+      return (await readText(path)).trim();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
+      }
+      throw error;
+    }
+  };
+  let inherited = new Set<string>();
+  let effectiveCpuset = cpusAvailable;
+  for (const current of paths) {
+    const root = current === cgroupRoot;
+    const availableControllers = controllers(await stable(join(current, "cgroup.controllers")));
+    const enabled = controllers(await stable(join(current, "cgroup.subtree_control")));
+    assert(
+      [...enabled].every((name) => availableControllers.has(name)),
+      "Unavailable subtree controller",
+    );
+    if (root) {
+      assert(
+        requiredControllers.every((name) => availableControllers.has(name)),
+        "Required unified controllers unavailable",
+      );
+    } else {
+      assert((await stable(join(current, "cgroup.type"))) === "domain", "Unsupported cgroup type");
+      assert(
+        requiredControllers.every((name) => availableControllers.has(name) === inherited.has(name)),
+        "Changed cgroup controller ancestry",
+      );
+    }
+    const has = (name: string) => root || inherited.has(name);
+    const field = async (name: string, required: boolean) => {
+      const value = await optional(join(current, name));
+      assert(
+        required ? value !== undefined : value === undefined,
+        `Unexpected ${name} interface at ${current}`,
+      );
+      return value;
+    };
+    const memoryMax = await field("memory.max", !root && has("memory"));
+    const memoryCurrent = await field("memory.current", !root && has("memory"));
+    if (memoryMax !== undefined && memoryCurrent !== undefined) {
+      const used = resourceInteger(memoryCurrent, "cgroup memory.current");
+      if (memoryMax !== "max") {
+        const limit = resourceInteger(memoryMax, "cgroup memory.max");
+        memoryAvailable = Math.min(memoryAvailable, Math.max(0, limit - used));
+      }
+    }
+    const cpuMax = await field("cpu.max", !root && has("cpu"));
+    if (cpuMax !== undefined) {
+      const match = /^(max|\d+) (\d+)$/.exec(cpuMax);
+      assert(match, "Malformed cpu.max");
+      const period = resourceInteger(match[2]!, "CPU period");
+      assert(period > 0, "Invalid CPU period");
+      if (match[1] !== "max") {
+        const quota = resourceInteger(match[1]!, "CPU quota");
+        assert(quota > 0, "Invalid CPU quota");
+        cpusAvailable = Math.min(cpusAvailable, Math.floor(quota / period));
+      }
+    }
+    const cpuset = await field("cpuset.cpus.effective", has("cpuset"));
+    if (cpuset !== undefined) {
+      // A partition parent can give CPUs to its child and have an empty own
+      // effective set. The nearest enabled set describes this task's CPUs.
+      effectiveCpuset = countCpus(cpuset);
+    }
+    inherited = enabled;
+  }
+  assert(effectiveCpuset > 0, "Empty live cpuset");
+  assert((await readText("/proc/self/cgroup")) === membershipText, "Changed cgroup membership");
+  assert((await readText("/proc/self/mountinfo")) === mountinfo, "Changed cgroup mount");
+  for (const [path, value] of observed) {
+    assert((await readText(path)).trim() === value, "Changed cgroup controller state");
+  }
+  return { memoryAvailable, cpusAvailable: Math.min(cpusAvailable, effectiveCpuset) };
 }
 
 async function filesystem(
@@ -503,7 +599,7 @@ export async function consumeCertificateSourceBuildSetup(execute: Execute) {
       command(commandName, args, 10_000),
     );
   }
-  const resources = await effectiveResources();
+  const resources = await observeEffectiveResources();
   resources.memoryAvailable = Math.min(resources.memoryAvailable, prior.serverCapacity.memoryBytes);
   resources.cpusAvailable = Math.min(resources.cpusAvailable, prior.serverCapacity.cpus);
   const result = evaluateCertificateSourceBuild(
@@ -703,7 +799,7 @@ export async function guardCertificateSourceBuild(phase: ResourcePhase, execute:
   for (const [name, path] of Object.entries(paths)) {
     roots[name as Root] = await filesystem(path, command);
   }
-  const resources = await effectiveResources();
+  const resources = await observeEffectiveResources();
   whole(info.MemTotal, "Docker memory");
   whole(info.NCPU, "Docker CPUs");
   resources.memoryAvailable = Math.min(resources.memoryAvailable, info.MemTotal);
