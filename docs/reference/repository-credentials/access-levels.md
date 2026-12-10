@@ -292,6 +292,14 @@ including Stop. Admission-only opt-outs preserve saved grants during recovery
 while Source, Namespace and Agent authority covers that repository.
 Recovery preserves older exact grants and never expands saved requests or subjects.
 
+### Commit checks and statuses reads
+
+Checks or Commit statuses in the App approval admit GETs on API-eligible
+repositories: `/repos/OWNER/REPO/commits/**` for either, and `check-runs/**`
+and `check-suites/**` for Checks. Tokens request `read` only. New deployments
+gain the routes after approval. Removing the permission from the App withdraws
+revisions deployed with it.
+
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
 <a id="cut-over-existing-registrations"></a>
@@ -322,8 +330,7 @@ On [managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-
 `policy.network.endpoints` must allow `api.github.com:443`. When permitted,
 any Sandbox process can send that request; Box separately limits shell programs.
 
-Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
-are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
+Earlier REST routes and limits are in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
 The separate [prepared native Git broker](prepared-native-git.md) is outside 1.0;
 its draft-PR feature is not equivalent to a Source-backed Git grant.
 

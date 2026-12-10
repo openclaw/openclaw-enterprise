@@ -182,6 +182,8 @@ Native compilers retain enforcement and withdrawal.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:githubActionsReadRequests`
 adds credentialed GET run, job and artifact families per verified repository.
+`githubCheckStatusReadRequests` adds `commits/**` for Checks or Commit statuses
+and `check-runs/**` and `check-suites/**` for Checks; migration 0138 checks them.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
 Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
@@ -411,7 +413,5 @@ and Pod generation without printing credentials.
 - 2026-12-07 09:01: Distinguish unassigned Agents from saved accounts. (authoring-run/ae17c483-ed71-491a-92cf-52e3ff268d7b - aeff3bab7164521509f3bab0833aab2da86b3f78)
 - 2026-12-07 00:54: Clarify empty Box selections. (authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9 - 80f3cc8100da223d25944c299bdecf6d0a0bc43a)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
-- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
-- 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
 
 [Earlier changes](agent-repository-credentials/history.md)
