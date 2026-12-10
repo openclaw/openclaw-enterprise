@@ -614,6 +614,7 @@ runs:
         if-no-files-found: ignore
         retention-days: 7
     - name: Verify selected QA Advisory cases and cleanup
+      id: verify-advisory
       if: always() && inputs.advisory-paths != ''
       shell: bash
       env:
@@ -709,6 +710,7 @@ runs:
           upload-browser-diagnostics=${{ steps.upload-browser-diagnostics.conclusion }}
           aggregate-results=${{ steps.aggregate-results.conclusion }}
           attempt-results=${{ steps.attempt-results.conclusion }}
+          verify-advisory=${{ steps.verify-advisory.conclusion }}
       run: |
         declare -A conclusions
         first=unavailable
