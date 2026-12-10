@@ -1730,6 +1730,10 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   );
   await t.test("an Agent editor assigns the account granted to the Namespace", async (child) => {
     const { page: memberCreate } = await openRepositoryCreate(child, setup, member.credentials);
+    // The administrator's draft above already holds the default name.
+    await openCreateTab(memberCreate, "basics");
+    await memberCreate.getByLabel("Agent name", { exact: true }).fill("Member assistant");
+    await openCreateTab(memberCreate, "repositories");
     const choice = memberCreate.getByLabel("GitHub account and Client");
     assert.equal(await choice.isEnabled(), true);
     assert.equal(await choice.locator("option").count(), 2);
