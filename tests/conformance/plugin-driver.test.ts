@@ -660,6 +660,40 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
         tool.installation.configuration.kind === "inline",
     ),
   );
+  // Switching one sibling to public access must preserve the other's credential routes.
+  const mixed = {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: release.digest,
+      servers: {
+        local: servers.local,
+        remote: { public: true, toolNames: ["read"], tools: servers.local.tools },
+      },
+    },
+  };
+  driver.validatePolicies({ [id]: mixed }, undefined, releases);
+  assert.deepEqual(driver.credentials.selectedBindings({ pluginId: id, selection: mixed }), {
+    local: { default: "cs_first" },
+  });
+  const description = await driver.describeDeployment({
+    plugin,
+    release,
+    selection: mixed,
+    connections: { local: connections.local },
+  });
+  const remote = description.tools.find(({ id }) => id === "remote");
+  assert.ok(remote?.kind === "installation" && remote.installation.kind === "hosted-mcp");
+  assert.equal(remote.installation.endpoint, "https://remote.example/portal");
+  assert.deepEqual(remote.selectedTools, ["read"]);
+  assert.deepEqual(description.credentials, { local: deployment.credentials.local });
+  assert.deepEqual(
+    description.networkRequirements,
+    deployment.networkRequirements.filter(({ toolId }) => toolId === "local"),
+  );
+  await assert.rejects(
+    driver.describeDeployment({ plugin, release, selection: mixed, connections }),
+    /account must match/,
+  );
   // An Agent owner must not redirect a slot to another server, or add an approval override for an unselected tool.
   await assert.rejects(
     driver.describeDeployment({

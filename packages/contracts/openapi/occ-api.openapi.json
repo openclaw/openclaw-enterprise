@@ -23726,10 +23726,15 @@
                     "properties": {
                       "catalog": {
                         "const": "namespace",
-                        "description": "List imported plugins available to Codex in this Namespace without using a hosted account.",
+                        "description": "List imported plugins available in this Namespace without using a hosted account.",
                         "type": "string"
                       },
-                      "harnessId": { "const": "codex", "type": "string" },
+                      "harnessId": {
+                        "anyOf": [
+                          { "const": "openclaw", "type": "string" },
+                          { "const": "codex", "type": "string" }
+                        ]
+                      },
                       "q": { "maxLength": 1024, "type": "string" }
                     },
                     "required": ["harnessId", "catalog"],
@@ -39057,7 +39062,7 @@
                     "properties": {
                       "catalog": {
                         "const": "namespace",
-                        "description": "List imported plugins available to Codex in this Namespace without using a hosted account.",
+                        "description": "List imported plugins available in this Namespace without using a hosted account.",
                         "type": "string"
                       },
                       "q": { "maxLength": 1024, "type": "string" }

@@ -1908,7 +1908,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               reservedEnvironments,
               codexImports,
             );
-      if (codexImports && credentialDeployment) {
+      if (pluginState?.importedReleases && credentialDeployment) {
         // Check destinations against every injection route, including model and
         // direct Sources. This comparison grants no additional network access.
         const publicEndpoints: DeploymentRequestMatch[] = [];

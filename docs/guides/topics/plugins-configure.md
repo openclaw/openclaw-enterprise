@@ -73,10 +73,8 @@ Gateway can select a same-name workspace skill over the imported skill.
    and excluded components. Select **Publish to Namespace**. Publication
    creates an immutable release. It grants no credentials.
 3. With Namespace `read` and Agent `read` and `update`, open the dedicated
-   Agent's **Plugins** tab. On OpenClaw, select the release in **Configure plugins**;
-   for each server you enable, select an approved Source, then
-   [load and select tools](#configure-a-hosted-mcp-plugin). On Codex, list
-   Namespace releases with `catalog: "namespace"`. Clear any hosted selections.
+   Agent's **Plugins** tab. List Namespace releases with `catalog: "namespace"`.
+   On Codex, clear any hosted selections before switching catalogs.
    In **Plugin selections JSON** or the API, set `occ-import:<digest>` to
    `{"enabled": true}` for skills alone. For MCP, select [public or managed access](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
    and enable at least one tool per connected server. Use the [details endpoint](../../reference/drivers/plugin.md#selection-and-catalogs)
@@ -94,10 +92,12 @@ for release identity, credential checks, and native skill precedence.
 ## Configure a hosted MCP plugin
 
 A hosted MCP package pins its server endpoint and declares a credential slot.
-On a dedicated OpenClaw Agent, select a ready TokenService Source for that slot
-and choose **Load tools**. Select the tools the Agent may use, then save the
-Plugin selection. The worker advertises
-those tools; the Sandbox enforces the selection for both worker and script calls. See
+On dedicated OpenClaw, imported servers that allow [public access](../../reference/namespace-plugin-releases.md#hosted-mcp-servers)
+can run without a Source. The worker advertises only selected tools. Gateway
+approval applies to native calls. Direct script calls bypass Gateway review.
+
+For managed access, choose a ready TokenService Source and select **Load tools**.
+The Sandbox enforces the selection for both worker and script calls. See
 [Get started with managed OpenClaw plugins](openclaw-plugins.md) for a complete
 walkthrough. [Managed MCP plugins](../../reference/agent-plugins.md#current-support)
 

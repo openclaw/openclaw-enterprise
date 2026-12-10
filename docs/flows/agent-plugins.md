@@ -81,7 +81,7 @@ graph TD
 [Import](../../apps/controller/src/http/discovery-handlers.ts) requires Namespace `publish_plugins`
 for archives, pinned GitHub packages and MCP URLs.
 [Publication](../../packages/occ/src/plugin-releases.ts) verifies both digests and atomically saves
-release and audit. Selection requires Namespace `read`. Codex queries `occ-plugin` with `catalog: "namespace"`.
+release and audit. Selection requires Namespace `read`. `catalog: "namespace"` lists `occ-plugin` releases.
 
 ### Credential-scoped discovery
 
@@ -89,7 +89,7 @@ release and audit. Selection requires Namespace `read`. Codex queries `occ-plugi
 
 `plugin-discovery.ts:withPluginDiscoveryCredential` checks caller and saved-Agent Source access. OCC resolves the bearer through TokenService and passes it and consent account metadata to PluginDriver. OCC rechecks authority before dispatch; cancellation discards late credentials.
 
-For MCP, [discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` at the published endpoint. Public Codex requests omit credentials. `getCatalogPlugin` filters tools. OCC checks IDs and ownership. Changing access clears selections. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
+For MCP, [discovery](../../apps/controller/src/connections/mcp-tool-discovery.ts) calls `tools/list` at the published endpoint. Public requests omit credentials. `getCatalogPlugin` filters tools. OCC checks IDs and ownership. Changing access clears selections. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
 A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or checks the saved Agent and slot before PATCH, then confirms by GET. Console applies the binding to the draft and its clean copy, keeping other edits unsaved. The page retains the confirmed selections across tabs. Retry, account changes, or Save cancel pending attachment before dispatch. Check saved state after an uncertain PATCH.
 

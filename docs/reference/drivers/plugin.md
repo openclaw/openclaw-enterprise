@@ -83,10 +83,11 @@ Preview and publication require `publish_plugins` on the Namespace. Selecting a
 [published release](../namespace-plugin-releases.md) requires `read` there.
 On dedicated Codex, `occ-plugin` supplies local plugins. Skills-only entries have `enablement_only` policy.
 For a new Agent, send `{"harnessId":"codex","catalog":"namespace"}` to the plugin list endpoint.
+Use `"harnessId":"openclaw"` for dedicated OpenClaw.
 For a saved Agent, send `{"catalog":"namespace"}`. Both requests accept an optional
 `q`. Omit credentials and cursors. Use the returned `occ-import:<digest>` as
-`pluginId` for details. For MCP, choose a compatible Source and [bind selected tools](../namespace-plugin-releases.md#hosted-mcp-servers).
-Native discovery continues to use `codex-plugin` when the request omits `catalog`.
+`pluginId` for details. For MCP, choose public access or a compatible Source and [bind selected tools](../namespace-plugin-releases.md#hosted-mcp-servers).
+Native Codex discovery continues to use `codex-plugin` when the request omits `catalog`.
 Clear existing selections before switching Drivers.
 
 ### Selection and catalogs

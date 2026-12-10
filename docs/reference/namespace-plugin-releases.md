@@ -131,28 +131,32 @@ Omit a server to leave it disconnected. Use separate server entries to bind
 different accounts and tool lists. OCC checks each Source and tool selection at
 deployment.
 
-**Codex** requires distinct server names and at least one tool per connected
-server. A model API key grants no MCP access. Per-tool approval overrides are
-unsupported. Choose access independently for each server.
+On dedicated OpenClaw and Codex Agents, choose access independently for
+each server. Use distinct server names. A model API key grants no MCP access.
 
 - **Public.** When the catalog slot has `publicAccess: true`, use
   `{"public": true, "toolNames": ["search_docs"]}` as the server entry.
   To list available tools, send `"managedConnection": {"slot": "docs", "public": true}`
   with the plugin ID to the [details endpoint](drivers/plugin.md#selection-and-catalogs).
   Use the published server name for `slot`. Save only the tool IDs you choose.
-  A server may still require authentication. Codex can probe OAuth metadata
-  anonymously. Startup refuses cached MCP credentials. Public access needs no
-  Source or Sandbox and grants no additional network access. Use a different
-  host or port from any credential route.
+  Select at least one tool. A server may still require authentication.
+  Public access needs no Source or credential proxy. The Agent's network
+  policy must allow the endpoint. Use a different host or port from any
+  credential route.
 - **Managed.** Use the `sourceId` example above. The Sandbox and Credential
-  Proxy must support credential delivery for the Codex executables, endpoint,
+  Proxy must support credential delivery for the Harness executables, endpoint,
   MCP methods and selected tools. OpenShell provides this capability today.
   If credentials are unavailable, deployment fails without switching to public access.
 
-**OpenClaw** accepts a `tools` map alongside `toolNames`. For example,
+**Codex** requires at least one tool per connected server and supports
+enablement only. Public servers work without a Sandbox. Codex can probe
+OAuth metadata anonymously. Startup refuses cached MCP credentials.
+
+**OpenClaw** uses its regular worker Sandbox. For public and managed
+servers it accepts a `tools` map alongside `toolNames`. For example,
 `"tools": {"publish_report": {"approval": "all_actions"}}` requests human
-approval for an enabled native `publish_report` call. A script using the same
-credential can still call an enabled tool without Gateway review. See
+approval for an enabled native `publish_report` call. Gateway approval covers native calls.
+Scripts with direct network access can bypass Gateway review. See
 [managed MCP approval](drivers/openclaw-plugin.md#limits).
 
 Changing a release or removing a server from the draft leaves the running
