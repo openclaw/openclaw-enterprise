@@ -56,16 +56,20 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
    | Authorization URL | `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` |
    | Token URL         | `https://login.microsoftonline.com/consumers/oauth2/v2.0/token`     |
 
-2. Request `https://graph.microsoft.com/Mail.Read` and `offline_access`.
-   Allow `GET` to `graph.microsoft.com` on port `443` at
-   `/v1.0/me/mailFolders/inbox/messages`. Append `/**` to read messages by ID.
-   Leave **Use shared callback URL** off and save the Template.
-3. Copy the saved [Callback URL](../../reference/connection-templates.md#register-the-callback)
+2. Set **OAuth scope limit** to **Limit to allowed scopes**. In **Allowed OAuth scopes**,
+   enter `https://graph.microsoft.com/Mail.Read offline_access`. The manual Template
+   requests both scopes whenever someone connects an account. If you keep
+   **No template limit**, enter both in **Additional scopes** when you connect.
+3. Under **API destinations**, allow only `GET` to `graph.microsoft.com` on port
+   `443` at `/v1.0/me/mailFolders/inbox/messages/**`. The suffix allows reads
+   by ID and access to descendants, including attachments. For the collection
+   alone, omit `/**`. Leave **Use shared callback URL** off and save the Template.
+4. Copy the saved [Callback URL](../../reference/connection-templates.md#register-the-callback)
    into the Entra app as a **Web** redirect URI. Check that the app supports
    the account type and has delegated Microsoft Graph `Mail.Read` permission.
    In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
    Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
-4. [Select Outlook Mail and connect the account](#select-a-plugin-and-account).
+5. [Select Outlook Mail and connect the account](#select-a-plugin-and-account).
    After deployment, ask for the subjects of the five most recent inbox messages.
    To check reads by ID, ask the Agent to summarize one of them.
 
