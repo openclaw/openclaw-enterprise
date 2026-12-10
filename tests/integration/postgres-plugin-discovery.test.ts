@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
@@ -102,11 +103,6 @@ test(
   "a dedicated Agent saves CLI, HTTP skill and MCP OAuth selections and admits them with its required model",
   requiresPostgres,
   async (t) => {
-    const cleanup: { restoreStarter?: () => Promise<void> } = {};
-    // Test cleanup runs in registration order. Restore the shared starter before closing Fastify.
-    t.after(async () => {
-      await cleanup.restoreStarter?.();
-    });
     const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
     assert.ok(slack);
     const slot = slack.credentials[slack.slotId]!;
@@ -341,36 +337,7 @@ test(
     assert.equal(metadata.consent.issuer, slot.issuer);
     assert.equal(metadata.consent.resource, slot.mcp.resource);
     assert.equal(metadata.consent.mcpServerUrl, slack.url);
-    const googleTemplates = await inject("GET", "/connection-templates");
-    assert.equal(googleTemplates.statusCode, 200, googleTemplates.body);
-    const starter = (googleTemplates.json().data as ConnectionTemplate[]).find(
-      ({ namespaceId, displayName }) => namespaceId === undefined && displayName === "Google OAuth",
-    );
-    assert.ok(starter && starter.current.mode === "manual");
-    const {
-      issuer,
-      authorizationUrl,
-      tokenUrl,
-      revocationUrl,
-      authorizationParameters,
-      scopes,
-      destinations,
-    } = starter.current;
-    const original = {
-      mode: "manual",
-      issuer,
-      authorizationUrl,
-      tokenUrl,
-      revocationUrl,
-      authorizationParameters,
-      scopes,
-      destinations,
-    };
-    const starterPath = `/connection-templates/${starter.id}`;
-    cleanup.restoreStarter = async () => {
-      const restored = await inject("PATCH", starterPath, original);
-      assert.equal(restored.statusCode, 200, restored.body);
-    };
+    const { issuer, tokenUrl, destinations } = googleExample;
     const googleClient = await inject("POST", "/credential-clients", {
       kind: "oauth2",
       namespaceId,
@@ -385,22 +352,20 @@ test(
     const googleClientId = googleClient.json().data.id;
     const gmailScopes = ["https://www.googleapis.com/auth/gmail.modify"];
     const gmail = { host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/me/messages" };
-    const googleSettings = {
-      ...original,
-      scopes: gmailScopes,
-    };
-    const approved = await inject("PATCH", starterPath, {
+    const googleSettings = { ...googleExample, scopes: gmailScopes };
+    const approved = await inject("POST", "/connection-templates", {
       ...googleSettings,
       destinations: [gmail],
     });
-    assert.equal(approved.statusCode, 200, approved.body);
-    const gmailConsent = approved.json().data.current;
+    assert.equal(approved.statusCode, 201, approved.body);
+    const { id: googleTemplateId, current: gmailConsent } = approved.json().data;
+    const googleTemplatePath = "/connection-templates/" + googleTemplateId;
     const googleSource = await owner.createSource(
       {
         type: "oauth2-refresh-token",
         namespaceId,
         name: "Google Workspace account",
-        connectionTemplateId: starter.id,
+        connectionTemplateId: googleTemplateId,
         credentialClientId: googleClientId,
         consent: {
           kind: "connection_template",
@@ -600,7 +565,7 @@ test(
     assert.equal(choices.statusCode, 200, choices.body);
     assert.deepEqual(
       choices.json().data.map(({ id }: ConnectionTemplate) => id),
-      [starter.id],
+      [googleTemplateId],
     );
     const unknown = await inject("GET", templatesUrl + "&slotId=unknown", undefined, app);
     assert.deepEqual(unknown.json().data, []);
@@ -1232,7 +1197,7 @@ test(
           sourceId: googleSource.id,
           sourceType: "oauth2-refresh-token",
           tokenServiceInstanceId: instanceId,
-          connectionTemplate: { id: starter.id, version: gmailConsent.version },
+          connectionTemplate: { id: googleTemplateId, version: gmailConsent.version },
         },
         {
           sourceId,
@@ -1352,7 +1317,7 @@ test(
 
     // The earlier exact Template admitted only list. A GET subtree also admits
     // message and attachment reads, without adding HEAD or the separate send POST.
-    const getOnly = await inject("PATCH", starterPath, {
+    const getOnly = await inject("PATCH", googleTemplatePath, {
       ...googleSettings,
       destinations: [{ ...gmail, path: gmail.path + "/**", methods: ["GET"] }],
     });
@@ -1368,10 +1333,10 @@ test(
       [{ type: "http", method: "GET", path: gmail.path + "/**" }],
     );
 
-    // Restore the starter destinations and also approve Google's public discovery endpoint.
+    // Use the example destinations and also approve Google's public discovery endpoint.
     // The admin changes only destinations. The existing account keeps its original grant.
     const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
-    const broadened = await inject("PATCH", starterPath, {
+    const broadened = await inject("PATCH", googleTemplatePath, {
       ...googleSettings,
       destinations: [...destinations, discovery],
     });
@@ -1386,7 +1351,7 @@ test(
     assert.deepEqual(
       next.credentialSources?.find(({ sourceId }) => sourceId === googleSource.id)
         ?.connectionTemplate,
-      { id: starter.id, version: nextVersion },
+      { id: googleTemplateId, version: nextVersion },
     );
     const googleBinding = next.credentialDeployment.bindings.find(
       ({ sourceRef }) => sourceRef.id === googleSource.id,

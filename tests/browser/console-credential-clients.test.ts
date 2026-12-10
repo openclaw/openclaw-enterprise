@@ -4,6 +4,7 @@ import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 
+import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
@@ -141,13 +142,25 @@ test("Credentials opens the unified inventory and lets an Installation administr
     .and(page.locator('[aria-current="page"]'))
     .waitFor();
   await sections.getByRole("link", { name: "Connection templates" }).click();
-  await page.getByText("Setup required", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const create = dialog(page, "Create connection template");
+  assert.equal(await create.getByLabel("Start from").count(), 0);
+  await create.getByRole("button", { name: "Import JSON" }).click();
+  await create.getByLabel("Template JSON").fill(JSON.stringify(googleExample));
+  await create.getByRole("button", { name: "Use JSON" }).click();
+  await create.getByText("API destinations (26)", { exact: true }).waitFor();
+  // Importing JSON leaves a fresh installation empty until the administrator saves.
+  assert.deepEqual((await fixture.request("GET", "/connection-templates")).data, []);
+  assert.equal(await create.getByLabel("Template availability").inputValue(), namespace.id);
+  await create.getByLabel("Template availability").selectOption({ label: "Installation-wide" });
+  await create.getByRole("button", { name: "Create template", exact: true }).click();
+  await page.getByText("Saved Google OAuth, version 1.", { exact: true }).waitFor();
   const registerGoogle = page.getByRole("button", { name: "Register client using Google OAuth" });
-  // The starter already identifies the issuer and token URL. Only sign-in needs the callback.
   await registerGoogle.click();
   const registration = dialog(page, "Register credential client");
-  await registration.getByText(/You can register a client now/).waitFor();
-  assert.equal(await registration.getByLabel("Callback URL", { exact: true }).count(), 0);
+  const registeredCallback = await registration
+    .getByLabel("Callback URL", { exact: true })
+    .inputValue();
   await registration.getByLabel("Client name").fill("Shared Google client");
   await registration.getByLabel("Client ID", { exact: true }).fill("google-test-client");
   await registration
@@ -163,7 +176,6 @@ test("Credentials opens the unified inventory and lets an Installation administr
   await page
     .getByText("Registered Shared Google client. Manage it in Credential clients.")
     .waitFor();
-  await page.getByText("Setup required", { exact: true }).waitFor();
   const editGoogle = page.getByRole("button", { name: "Edit Google OAuth", exact: true });
   await editGoogle.click();
   const googleEditor = dialog(page, "Edit connection template");
@@ -171,9 +183,8 @@ test("Credentials opens the unified inventory and lets an Installation administr
     await googleEditor.getByLabel("Template availability").locator("option:checked").textContent(),
     "Installation-wide",
   );
-  assert.equal(await googleEditor.getByLabel("Callback URL", { exact: true }).count(), 0);
   assert.equal(await googleEditor.getByLabel("Use shared callback URL").isChecked(), false);
-  // Edit the installed template in place. Saving must not append another Google template.
+  // Editing the saved template must not append another Google template or change the callback.
   const summary = googleEditor.locator("summary").filter({ hasText: /^API destinations \(26\)$/ });
   const table = googleEditor.getByRole("table", { name: "HTTPS destinations" });
   assert.equal(await table.isVisible(), false);
@@ -212,6 +223,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
   assert.equal(template.current.configured, true);
   assert.equal(template.current.useSharedCallback, false);
   const callback = template.current.redirectUri;
+  assert.equal(callback, registeredCallback);
   assert.equal(new URL(callback).origin, fixture.origin);
   assert.match(new URL(callback).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
   assert.equal(template.current.version, 2);
@@ -740,29 +752,37 @@ test("an administrator configures manual OAuth destination HTTP methods, Plugin-
 test("a manual OAuth template with methods on only some destinations reads as not direct", async (t) => {
   const fixture = await clientConsoleFixture(t);
   const namespace = await fixture.createNamespace("Manual OAuth partial methods", { ready: true });
-  const created = await fixture.request("POST", "/connection-templates", {
-    body: {
-      displayName: "Partial API",
-      namespaceId: namespace.id,
-      mode: "manual",
-      issuer: "https://identity.example.test",
-      authorizationUrl: "https://identity.example.test/authorize",
-      tokenUrl: "https://identity.example.test/token",
-      scopes: [],
-      destinations: [
-        { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
-        { host: "files.example.org", port: 443, path: "/**" },
-      ],
-    },
-  });
-  assert.equal(created.status, 201);
-
   const { page } = await newPage(t, fixture, { browser });
   await login(
     page,
     fixture,
     `/console/credentials/connection-templates?namespace=${encodeURIComponent(namespace.id)}`,
   );
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const form = dialog(page, "Create connection template");
+  await form.getByRole("button", { name: "Import JSON" }).click();
+  const draft = {
+    displayName: "Partial API",
+    mode: "manual",
+    authorizationParameters: { custom_hint: "report " },
+    issuer: "https://identity.example.test",
+    authorizationUrl: "https://identity.example.test/authorize",
+    tokenUrl: "https://identity.example.test/token",
+    scopes: [],
+    destinations: [
+      { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+      { host: "files.example.org", port: 443, path: "/**" },
+    ],
+  };
+  const json = form.getByLabel("Template JSON");
+  // A portable draft must not choose its own availability.
+  await json.fill(JSON.stringify({ ...draft, namespaceId: namespace.id }));
+  await form.getByRole("button", { name: "Use JSON" }).click();
+  await form.getByText(/Remove credentials, namespaceId/).waitFor();
+  await json.fill(JSON.stringify(draft));
+  await form.getByRole("button", { name: "Use JSON" }).click();
+  assert.equal(await form.getByLabel("Template availability").inputValue(), namespace.id);
+  await form.getByRole("button", { name: "Create template", exact: true }).click();
   const row = page.getByRole("row").filter({
     has: page.getByRole("rowheader", { name: "Partial API", exact: true }),
   });
@@ -770,7 +790,12 @@ test("a manual OAuth template with methods on only some destinations reads as no
   assert.equal(await row.getByText(/^Methods:/).count(), 0);
 
   await row.getByRole("button", { name: "Edit Partial API" }).click();
-  await dialog(page, "Edit connection template")
+  const edit = dialog(page, "Edit connection template");
+  assert.equal(
+    await edit.getByLabel("Authorization parameters (optional)").inputValue(),
+    "custom_hint=report ",
+  );
+  await edit
     .getByText(
       /To attach a credential without a plugin, select at least one method on every destination\.$/,
     )
@@ -860,10 +885,9 @@ test("an administrator registers independent OAuth clients with exact availabili
 test("a Template neither assigns nor fences an independent credential client", async (t) => {
   const fixture = await clientConsoleFixture(t);
   const namespace = await fixture.createNamespace("Customer support", { ready: true });
-  const google = (await fixture.request("GET", "/connection-templates")).data.find(
-    (template: { displayName: string }) => template.displayName === "Google OAuth",
-  );
-  assert.ok(google);
+  const created = await fixture.request("POST", "/connection-templates", { body: googleExample });
+  assert.equal(created.status, 201);
+  const google = created.data;
   const registered = await fixture.request("POST", "/credential-clients", {
     body: {
       kind: "oauth2",

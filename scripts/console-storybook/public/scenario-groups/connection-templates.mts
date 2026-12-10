@@ -18,13 +18,47 @@ const discoverMcp = [
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
+  credentialsImportTemplate: {
+    group: "Pages/Credentials",
+    name: "Import template JSON",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "empty",
+    actions: [
+      ...openTemplate,
+      click("Import JSON"),
+      {
+        selector: "#template-json",
+        value: JSON.stringify(
+          {
+            displayName: "Reports",
+            mode: "manual",
+            issuer: "https://identity.example.com",
+            authorizationUrl: "https://identity.example.com/authorize",
+            tokenUrl: "https://identity.example.com/token",
+            scopes: ["reports.read"],
+            destinations: [
+              { host: "api.example.com", port: 443, path: "/reports/**", methods: ["GET"] },
+            ],
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    description:
+      "Use JSON fills the editor. Review the provider, permissions and availability before saving.",
+    steps: [
+      "Remove the final brace and choose Use JSON. Check the error, restore the brace and try again.",
+      "Check the Reports name, reports.read scope and GET destination. Cancel and confirm the catalog stays empty.",
+    ],
+  },
   credentialsPluginTemplatePrefill: {
     group: "Pages/Credentials",
     name: "Create an OAuth Template from a Plugin slot",
     path: "/console/credentials/connection-templates?namespace=ns_00000000-0000-4000-8000-000000000001&create=1&mcpServerUrl=https%3A%2F%2Fmcp.example.com%2Fmcp&issuer=https%3A%2F%2Fidentity.example.com",
     oauthCatalog: "ready",
     description:
-      "An Installation admin arrives from a Plugin slot in a separate tab. The editor preselects this Namespace and the slot's MCP server URL without saving or discovering anything automatically.",
+      "A saved link preselects this Namespace and the MCP server URL. The administrator can inspect them before discovery.",
   },
   credentialsPluginTemplateEdit: {
     group: "Pages/Credentials",
@@ -120,7 +154,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: [{ selector: '[aria-label="Register client using Google OAuth"]', click: true }],
     description:
-      "The Google starter supplies the issuer and token URL before setup. This preview never contacts Google.",
+      "An existing Google Template supplies the issuer and token URL before setup. This preview never contacts Google.",
     steps: [
       "Check that the issuer and Template token URL are read-only. Add another allowed HTTPS URL. Use only sample values for the client ID and secret in this preview.",
       "Cancel, edit Google OAuth and save the template. Open Register client again to copy the callback URL for Google.",
@@ -201,7 +235,7 @@ export const connectionTemplateScenarios = {
     additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "On this shared Client, add Operations to acme/site without changing Engineering. Installation policy limits grants to Read on handbook and blocks grants on payroll. Check the note about public Git reads. Review installations to approve another account.",
+      "Engineering has an older Write grant on acme/site without PR writes. Check its description, then add Operations and compare Read and Write.",
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",
@@ -268,7 +302,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: [editGoogle],
     description:
-      "Review the sample Gmail, Calendar and Drive routes. Save the starter before using it for sign-in.",
+      "Review the sample Gmail, Calendar and Drive routes. Save the existing Template before using it for sign-in.",
   },
   credentialsUnconfirmedTemplate: {
     group: "Pages/Credentials",
@@ -398,6 +432,7 @@ export const connectionTemplateScenarios = {
     emptyNamespaces?: true;
     additionalNamespaceNames?: readonly string[];
     oauthCatalog?:
+      | "empty"
       | "ready"
       | "missing-origin"
       | "manual-shared"

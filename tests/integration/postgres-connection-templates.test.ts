@@ -14,7 +14,7 @@ import {
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
+import googleExample from "../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/connection-templates/google.json" with { type: "json" };
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
@@ -162,10 +162,7 @@ test(
     const catalog = await inject("GET", "/connection-templates");
     assert.equal(catalog.statusCode, 200, catalog.body);
     assert.ok(catalog.json().data.some((entry: { id: string }) => entry.id === scopedId));
-    const oauthDraft = catalog
-      .json()
-      .data.find((entry: ConnectionTemplate) => entry.displayName === "Google OAuth");
-    assert.ok(oauthDraft);
+    const sharedOAuthId = await createManualDraft(inject);
     const oauthId = await createManualDraft(inject, namespaceId);
     await installClientOwner(controller, state);
     const registered = await inject("POST", "/credential-clients", clientInput(namespaceId));
@@ -181,7 +178,8 @@ test(
     assert.ok(ownerTemplates.includes(shared.id));
     assert.ok(ownerTemplates.includes(scopedId));
     assert.ok(ownerTemplates.includes(oauthId));
-    assert.ok(ownerTemplates.includes(oauthDraft.id));
+    assert.ok(ownerTemplates.includes(sharedOAuthId));
+    assert.ok(peerTemplates.includes(sharedOAuthId));
     assert.ok(peerTemplates.includes(shared.id));
     assert.ok(!peerTemplates.includes(scopedId));
     assert.ok(!peerTemplates.includes(oauthId));
@@ -319,43 +317,11 @@ test(
 );
 
 test(
-  "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
+  "an administrator creates a Google OAuth template from the bundled example and preserves saved destination versions",
   requiresPostgres,
   async (t) => {
     const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
-    const list = await inject("GET", "/connection-templates");
-    assert.equal(list.statusCode, 200, list.body);
-    const templates: ConnectionTemplate[] = list.json().data;
-    const shipped = templates.filter(
-      (template) => template.namespaceId === undefined && template.displayName === "Google OAuth",
-    );
-    assert.equal(shipped.length, 1);
-    const [seed] = shipped;
-    assert.ok(seed);
-    const version = seed.current;
-    assert.equal(version.mode, "manual");
-    assert.equal(version.configured, false);
-    assert.equal(version.useSharedCallback, false);
-    assert.equal(version.redirectUri, undefined);
-    assert.equal(version.issuer, "https://accounts.google.com");
-    assert.equal("oauthClientId" in version, false);
-    assert.deepEqual(version.scopes, []);
-    assert.deepEqual(version.authorizationParameters, {
-      access_type: "offline",
-      prompt: "consent",
-    });
-    const defaults = version.destinations;
-    assert.ok(
-      defaults.some((row) => row.host === "gmail.googleapis.com" && row.path === "/gmail/**"),
-    );
-    assert.deepEqual(
-      defaults.filter((row) => row.host === "www.googleapis.com"),
-      [
-        { host: "www.googleapis.com", port: 443, path: "/calendar/**" },
-        { host: "www.googleapis.com", port: 443, path: "/drive/**" },
-      ],
-    );
-    // Run the destructive version checks on a Namespace copy so this database stays reusable.
+    const { destinations: defaults, ...google } = googleExample;
     const ns = await inject("POST", "/namespaces", { name: "Google API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
     const namespaceId = ns.json().data.id;
@@ -363,44 +329,27 @@ test(
     await installClientOwner(controller, state);
     const matching = await inject("POST", "/credential-clients", {
       kind: "oauth2",
-      issuer: version.issuer,
+      issuer: google.issuer,
       clientId: randomUUID(),
-      displayName: "Starter client",
-      allowedTokenUrls: [version.tokenUrl],
+      displayName: "Google client",
+      allowedTokenUrls: [google.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(matching.statusCode, 201, matching.body);
     const connections = "/namespaces/" + namespaceId + "/connections";
-    const choices = await inject(
-      "GET",
-      connections + "/oauth-clients?connectionTemplateId=" + seed.id,
-    );
-    assert.deepEqual(choices.json().data, []);
-    const denied = await inject("POST", connections, {
-      connectionTemplateId: seed.id,
-      oauthClientId: matching.json().data.id,
-    });
-    assert.notEqual(denied.statusCode, 201);
-    const google = {
-      displayName: "Google Workspace account",
-      mode: version.mode,
-      issuer: version.issuer,
-      authorizationUrl: version.authorizationUrl,
-      tokenUrl: version.tokenUrl,
-      revocationUrl: version.revocationUrl,
-      scopes: version.scopes,
-      authorizationParameters: version.authorizationParameters,
-    };
     const created = await inject("POST", "/connection-templates", {
-      ...google,
-      namespaceId: ns.json().data.id,
-      destinations: defaults,
+      ...googleExample,
+      namespaceId,
     });
     assert.equal(created.statusCode, 201, created.body);
     const template = created.json().data;
     const url = "/connection-templates/" + template.id;
     assert.equal(template.current.configured, true);
     assert.ok(template.current.redirectUri);
+    assert.deepEqual(template.current.authorizationParameters, {
+      access_type: "offline",
+      prompt: "consent",
+    });
 
     // A second controller reads the same saved version without a public callback origin.
     const withoutOrigin = await createPostgresAgentApp(t, { ...options, appOptions: {} });
@@ -1342,9 +1291,10 @@ test(
   async (t) => {
     const serverUrl = "https://mcp.example.test/mcp";
     const resource = "https://mcp.example.test";
-    const second = "https://second.example.test";
+    const second = "https://second.example.test/tenant";
     const metadataUrl = resource + "/metadata";
     const endpoints = {
+      issuer: issuer + "/",
       authorization_endpoint: issuer + "/authorize",
       token_endpoint: issuer + "/token?tenant=acme",
     };
@@ -1372,7 +1322,6 @@ test(
         }
         assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
         return Response.json({
-          issuer,
           ...advertised,
           response_types_supported: ["code"],
           scopes_supported: ["messages.read", "messages.write"],
@@ -1392,11 +1341,22 @@ test(
     assert.equal(preview.statusCode, 200, preview.body);
     assert.deepEqual(preview.json().data.issuers, [issuer, second]);
     assert.deepEqual(fetched, [serverUrl, metadataUrl]);
-    const choice = await inject("POST", "/connection-templates/discover", {
-      serverUrl,
-      issuer: "https://wrong.example.test",
-    });
-    assert.equal(choice.statusCode, 400, choice.body);
+    // A tenant path or an extra slash must not select a different issuer.
+    for (const invalid of ["https://wrong.example.test", second + "/", issuer + "//"]) {
+      const before = fetched.length;
+      const choice = await inject("POST", "/connection-templates/discover", {
+        serverUrl,
+        issuer: invalid,
+      });
+      assert.equal(choice.statusCode, 400, choice.body);
+      assert.deepEqual(fetched.slice(before), [serverUrl, metadataUrl]);
+    }
+
+    // A provider can keep the root slash even when its resource omitted it.
+    const selected = await inject("POST", "/connection-templates/discover", { serverUrl, issuer });
+    assert.equal(selected.statusCode, 200, selected.body);
+    assert.equal(selected.json().data.issuer, endpoints.issuer);
+    assert.deepEqual(selected.json().data.issuers, [endpoints.issuer, second]);
 
     // Reject unusable endpoints during discovery without echoing provider input.
     for (const [override, path] of [
@@ -1412,7 +1372,12 @@ test(
     }
     advertised = endpoints;
 
-    const config = { mode: "mcp_discovery", displayName: "Team messaging", serverUrl, issuer };
+    const config = {
+      mode: "mcp_discovery",
+      displayName: "Team messaging",
+      serverUrl,
+      issuer: selected.json().data.issuer,
+    };
     assert.equal(
       (await inject("POST", "/connection-templates", { ...config, scopes: ["unadvertised"] }))
         .statusCode,
@@ -1446,6 +1411,7 @@ test(
     assert.deepEqual(unrestricted.json().data.current.observed.requestedScopes, ["messages.read"]);
     const { current } = result.json().data;
     assert.equal(current.configured, true);
+    assert.equal(current.issuer, endpoints.issuer);
     assert.equal(current.useSharedCallback, false);
     assert.deepEqual(current.scopes, ["messages.read"]);
     assert.deepEqual(current.observed.resourceScopes, ["messages.read", "messages.write"]);
