@@ -612,7 +612,9 @@ async function checkCodexImportedMcp(
   const files = readLocalMarketplace(runtime, runtime.nativePluginArchive);
   const mcp = files[".mcp.json"];
   assert.ok(typeof mcp === "string");
-  if (mode === "public") assert.ok(!mcp.includes("bearer_token_env_var"));
+  if (mode === "public") {
+    assert.ok(!mcp.includes("bearer_token_env_var"));
+  }
   assert.partialDeepStrictEqual(JSON.parse(mcp), {
     mcpServers: {
       inventory: {
