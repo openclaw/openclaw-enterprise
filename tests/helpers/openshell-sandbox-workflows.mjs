@@ -1991,6 +1991,17 @@ async function prepareProductionInstallation(
     // This is the existing authenticated Envoy route, including the host TLS relay.
     gatewayAdminUrl: `wss://${workspaceGatewayHostname(workspaceGateway)}:${workspaceGateway.routing.endpointPort}/namespaces/${namespaceId}/agents/${agent.data.id}`,
     gatewayApiKeySecretName: workspaceGateway.apiKeySecretName,
+    async gatewayAdminForPrincipal(principalId) {
+      const installation = await new PostgresPlatformState(observerPool).loadInstallation();
+      assert.ok(installation);
+      const transport = await drivers.computeDriver.getGatewayBrowserRequest(
+        deployed.data,
+        { installationId: installation.id, principalId, mode: "admin" },
+        AbortSignal.timeout(15_000),
+      );
+      assert.ok(transport, "Compute must publish the delegated administrator route");
+      return transport;
+    },
     platformNamespace,
     credentials: adminCredentials,
     ...(upstreamGit === undefined ? {} : { upstreamGit }),
@@ -4574,15 +4585,15 @@ export function registerGatewayToolPolicyTest() {
       );
       const apiKey = Buffer.from(apiSecret.data.occ, "base64").toString();
       const { GatewayClient } = await import(controllerRequire.resolve("@openclaw/gateway-client"));
-      const connectGateway = async () => {
+      const connectGateway = async (transport) => {
         const connected = Promise.withResolvers();
-        // Envoy authenticates the fixture API key and supplies the configured identity.
+        // Envoy authenticates the API key. Compute supplies the delegated browser identity.
         // The Gateway derives controlUiAdmin after authentication; no internal flags
         // or device-auth exceptions are supplied by this test.
         const connectedClient = new GatewayClient({
-          url: topology.gatewayAdminUrl,
+          url: transport?.endpoint ?? topology.gatewayAdminUrl,
           origin: controlUiOrigin,
-          edgeAuthHeaders: { "x-api-key": apiKey },
+          edgeAuthHeaders: { "x-api-key": apiKey, ...transport?.headers },
           clientName: "openclaw-control-ui",
           mode: "ui",
           role: "operator",
@@ -4845,8 +4856,11 @@ export function registerGatewayToolPolicyTest() {
       const createMarker = `CREATE-${randomUUID()}`;
       const planCall = toolCallSpec("automations", { action: "plan", names: [name] });
       const createCall = toolCallSpec("automations", { action: "add", job: jobDefinition });
-      // The pinned runtime reserves the creation slot on this turn's tool surface.
-      await turn(`First: ${planCall.prompt} After it succeeds: ${createCall.prompt}`, createMarker);
+      // The single name binds implicitly. Supplying either ID selects explicit slot binding.
+      await turn(
+        `First: ${planCall.prompt} After it succeeds: ${createCall.prompt} Omit position, planId and slotId for this single name.`,
+        createMarker,
+      );
       await native.assertSessionToolCallEvidence(topology.agent, {
         sessionKey,
         turnMarker: createMarker,
@@ -4932,7 +4946,16 @@ export function registerGatewayToolPolicyTest() {
         scheduledEvidence,
       });
 
-      const foreignJob = await client.request("cron.add", {
+      // A creator can edit personal automations across sessions. Use another authenticated
+      // profile as well as a different owner session and account.
+      const foreignClient = await connectGateway(
+        await topology.gatewayAdminForPrincipal(randomUUID()),
+      );
+      const caller = await client.request("users.self", {});
+      const creator = await foreignClient.request("users.self", {});
+      assert.ok(caller.profile.id && creator.profile.id);
+      assert.notEqual(creator.profile.id, caller.profile.id);
+      const foreignJob = await foreignClient.request("cron.add", {
         ...jobDefinition,
         name: `foreign-${randomUUID()}`,
         owner: {
@@ -4941,6 +4964,7 @@ export function registerGatewayToolPolicyTest() {
           accountId: `foreign-${randomUUID()}`,
         },
       });
+      await foreignClient.stopAndWait();
       const foreignBefore = await client.request("cron.get", { id: foreignJob.id });
       const foreignMarker = `FOREIGN-${randomUUID()}`;
       const foreignCall = toolCallSpec("automations", {
