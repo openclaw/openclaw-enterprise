@@ -542,7 +542,9 @@ export function deployableManagedMcpToolNames(
   names: readonly string[],
   harnessId = "openclaw",
 ) {
-  if (harnessId === "codex") return new Set(names.filter(literalMcpToolName));
+  if (harnessId === "codex") {
+    return new Set(names.filter(literalMcpToolName));
+  }
   const candidates = [...new Set(names)].filter((name) => openClawToolNameFits(install, name));
   const counts = new Map<string, number>();
   for (const name of candidates) {
