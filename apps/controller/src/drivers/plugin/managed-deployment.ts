@@ -7,7 +7,6 @@ import type {
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   managedCredentialBinding,
-  importedMcpInstall,
   resolveImportedMcpSelections,
   managedCliDeploymentNetworks,
   managedMcpCredentialBinding,
@@ -167,30 +166,25 @@ export function describeImportedDeployment(
       "Imported deployment requires the exact published release.",
     );
   }
-  const { managed, publicTools } = resolveImportedMcpSelections(
+  const { managed, imported } = resolveImportedMcpSelections(
     { [id]: selection },
     { [id]: release },
   );
   const tools: PluginDeploymentTool[] = [];
   const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
   const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};
-  for (const server of release.mcpServers) {
-    const install = importedMcpInstall(release, server);
-    const anonymous = publicTools.get(install.id);
-    if (anonymous) {
+  for (const binding of imported) {
+    const { install } = binding;
+    if ("public" in binding) {
       // Public tools use existing Agent egress and cannot receive a credential projection.
-      tools.push(mcpDeploymentTool(install, anonymous.toolNames));
+      tools.push(mcpDeploymentTool(install, binding.toolNames));
       continue;
     }
-    const effective = managed[install.id];
-    if (!effective) {
-      continue;
-    }
-    const accounts = connections[server.name];
+    const accounts = connections[install.slotId];
     const deployment = describeManagedDeployment(install, {
       plugin: { catalog: "driver", pluginId: install.id },
-      selection: effective,
-      connections: accounts ? { [server.name]: accounts } : {},
+      selection: managed[install.id]!,
+      connections: accounts ? { [install.slotId]: accounts } : {},
     });
     tools.push(...deployment.tools);
     networkRequirements.push(...deployment.networkRequirements);
