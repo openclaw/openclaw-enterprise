@@ -9,8 +9,9 @@ Design 1.0.
 
 ## Public Git reads
 
-OpenShell allows [public Git reads](public-git-reads.md) by default, independent
-of these access levels and unaffected by a `none` repository limit.
+OpenShell and eligible Strands Box Sandboxes allow [public Git reads](public-git-reads.md)
+by default, independent of these access levels and unaffected by a `none`
+repository limit.
 
 ## Console-managed access
 

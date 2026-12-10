@@ -64,7 +64,7 @@ access; the ceiling grants no access. An absent or empty ceiling delegates no
 additions. A changed ceiling governs future admission and pending application;
 it does not revoke already running access automatically. The separate field
 `sandboxNetworkPolicyDefaults` selects optional Driver rules, such as
-OpenShell [public Git reads](repository-credentials/public-git-reads.md).
+[public Git reads](repository-credentials/public-git-reads.md).
 
 ```yaml
 sandboxNetworkPolicyCeiling:
@@ -189,8 +189,9 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
-Repository grants govern managed access. OpenShell separately allows
-[public Git reads](repository-credentials/public-git-reads.md) by default.
+Repository grants govern managed access. OpenShell and eligible Strands Box
+Sandboxes separately allow [public Git reads](repository-credentials/public-git-reads.md)
+by default.
 
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
 omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. Keep the Sandbox network ceiling.

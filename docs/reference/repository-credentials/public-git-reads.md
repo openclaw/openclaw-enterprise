@@ -1,7 +1,7 @@
-# Public Git reads on OpenShell
+# Public Git reads
 
-By default, any OpenShell Sandbox process can clone and fetch public GitHub
-dependencies over HTTPS without an App. Use a `.git` URL for
+By default, any process in an OpenShell or eligible Strands Box Sandbox can
+clone and fetch public GitHub dependencies over HTTPS without an App. Use a `.git` URL for
 [managed private access](access-levels.md#native-git-delivery): a selected
 private repository addressed without `.git` is sent without the credential, so
 Git asks for a username or reports 401. The public rule
@@ -22,8 +22,9 @@ Driver rules. Startup rejects unknown, duplicate or unsupported names.
   numeric destinations, and keeps the operator rule.
 - Set `[]` to disable optional defaults, for example to allow only selected
   repositories. Check other grants and retire older revisions.
-- Set `[github-public-git]` to pin the rule. Only OpenShell supports it.
-  Startup rejects operator rules that conflict with it.
+- Set `[github-public-git]` to pin the rule. OpenShell and eligible Strands
+  Box Installations support it. Startup rejects operator rules that conflict
+  with it.
 
 Remove a local `source-control` passthrough to combine public and managed Git.
 Driver defaults use neither the
@@ -47,3 +48,16 @@ The refusal names the conflict. Remove or narrow the addition or Template
 destination, or set `sandboxNetworkPolicyDefaults: []` and deploy a new
 revision. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 governs managed access only.
+
+## Strands Box
+
+Strands Box gets the default only with the managed stock launcher, the Strands
+Box Credential Proxy and `github.com:443` in `policy.network.endpoints`.
+Otherwise omission skips it and `[github-public-git]` fails startup. A direct
+Source Template destination on `github.com:443` is refused as on OpenShell.
+Box admits the same clone and fetch paths, with
+[some differences](../../flows/agent-sandbox-policy.md#strands-box-public-reads).
+
+Upgrade the Box runtime image together with the controller. An older image
+sends the Git placeholder header on every github.com request, and GitHub
+answers 401 to a public clone that carries it.
