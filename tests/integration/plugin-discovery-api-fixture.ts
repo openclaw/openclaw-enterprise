@@ -84,6 +84,7 @@ export type ConsoleFixture = Awaited<ReturnType<typeof createDiscoveryConsole>>;
 
 type DiscoveryOptions = Omit<ConsoleOptions, "state" | "auditSink"> & {
   supported?: boolean;
+  discoveryCredential?: PluginDriver["discoveryCredential"];
   additionalPluginDriver?: PluginDriver;
   onCatalogDetails?: () => Promise<void>;
 };
@@ -92,6 +93,7 @@ export async function createFixture(
   t: TestContext,
   {
     supported = true,
+    discoveryCredential = "none",
     additionalPluginDriver,
     onCatalogDetails,
     secretDriver = createTestSecretDriver(),
@@ -111,7 +113,7 @@ export async function createFixture(
     harnessId: "codex",
     capability: "plugin",
     implementation: "test-plugin-catalog",
-    discoveryCredential: "none",
+    discoveryCredential,
     policyCapabilities: {
       toolDefaults: { enabled: false, approval: [], reviewer: [] },
       tools: { enabled: false, approval: [], reviewer: [] },

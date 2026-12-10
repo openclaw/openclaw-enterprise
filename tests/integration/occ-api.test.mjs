@@ -1352,19 +1352,13 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assert.equal(republished.status, 409, JSON.stringify(republished.body));
   assert.match(republished.body.error.message, /different package archive/);
   const pluginId = `occ-import:${saved.data.digest}`;
-  const byDigest = await controller.request("POST", `${nsPath}/agents/plugins`, {
-    body: { harnessId: "openclaw", q: saved.data.digest.slice(0, 12) },
-  });
-  assert.equal(
-    byDigest.data.plugins.some((entry) => entry.id === pluginId),
-    true,
-  );
   const googleId = "occ-plugin:google@1.1.2";
   const plugins = { [pluginId]: { enabled: true }, [googleId]: { enabled: false } };
-  for (const [path, expected] of [
+  const visibility = [
     [nsPath, true],
     [otherPath, false],
-  ]) {
+  ];
+  for (const [path, expected] of visibility) {
     // The create form validates the unsaved Configuration against this Namespace's release.
     const preflight = await controller.request("POST", `${path}/agents/validate`, {
       body: {
@@ -1377,6 +1371,22 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     if (!expected) {
       assert.match(preflight.body.error.message, /imported plugin release is unavailable/);
     }
+  }
+  // Draft catalog metadata is readable even when Compute cannot deliver the release.
+  const unsupported = createReadyComputeDriver("compute-without-imports", {
+    resolveHarnessConfiguration: model.resolveHarnessConfiguration,
+    validateHarnessAuth() {},
+  });
+  controller.fixture.controller.registerDriver(unsupported);
+  controller.fixture.controller.selectDriver("compute", unsupported.id);
+  const byDigest = await controller.request("POST", `${nsPath}/agents/plugins`, {
+    body: { harnessId: "openclaw", q: saved.data.digest.slice(0, 12) },
+  });
+  assert.equal(
+    byDigest.data.plugins.some((entry) => entry.id === pluginId),
+    true,
+  );
+  for (const [path, expected] of visibility) {
     const catalog = await controller.request("POST", `${path}/agents/plugins`, {
       body: { harnessId: "openclaw", q: "import-probe" },
     });
@@ -1388,6 +1398,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
     const imports = await controller.request("POST", `${path}/agents/plugins`, {
       body: { harnessId: "openclaw", catalog: "namespace" },
     });
+    assert.equal(imports.status, 200, JSON.stringify(imports.body));
     assert.deepEqual(
       imports.data.plugins.map(({ id }) => id),
       expected ? [pluginId] : [],
@@ -1402,6 +1413,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       assert.equal(details.status, 400, JSON.stringify(details.body));
     }
   }
+  controller.fixture.controller.selectDriver("compute", compute.id);
   const create = async (namespaceId, harness = "openclaw") => {
     const config = await createConfiguration(
       controller,
