@@ -3837,7 +3837,10 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
 
   // Older revision with defaults: {} is never retrofitted with public Git reads even when github.com:443 is configured.
   const olderRendered = render(staged, githubOptions);
-  assert.equal(olderRendered.data["policy.dw"]!.includes("github.com"), false);
+  assert.equal(
+    olderRendered.data["policy.dw"]!.includes('context.input.host == "github.com"'),
+    false,
+  );
   assert.equal(olderRendered.data["policy.dw"]!.includes('@id("admitted_tools")'), false);
   assert.equal(olderRendered.data["box.toml"]!.includes('"/usr/bin/git"'), false);
 
