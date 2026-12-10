@@ -433,6 +433,7 @@
                   "reason": {
                     "anyOf": [
                       { "const": "missing_oidc", "type": "string" },
+                      { "const": "named_oidc_unsupported", "type": "string" },
                       { "const": "missing_recovery", "type": "string" },
                       { "const": "missing_source", "type": "string" },
                       { "const": "provider_mismatch", "type": "string" }

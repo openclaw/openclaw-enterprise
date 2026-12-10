@@ -92,6 +92,14 @@ export const settingsScenarios = {
     description:
       "SCIM enablement is unavailable until an operator configures OIDC. The disabled action has a visible accessible reason. API responses are simulated.",
   },
+  scimNamedOidcUnsupported: {
+    group: "Pages/Settings",
+    name: "SCIM unavailable with named OIDC",
+    path: "/console/settings",
+    scimState: "named_oidc_unsupported",
+    description:
+      "SCIM enablement is unavailable when named OIDC providers are active. The page identifies named OIDC providers and explains that flat single-provider OIDC settings are required. API responses are simulated.",
+  },
   scimMissingRecovery: {
     group: "Pages/Settings",
     name: "SCIM requires recovery",

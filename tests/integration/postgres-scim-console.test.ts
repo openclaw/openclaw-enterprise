@@ -9,7 +9,12 @@ import {
   preparePostgresSignInInstallation,
   type SignInApp,
 } from "../helpers/postgres-sign-in-installation.ts";
-import { clientAddresses, oidcUpgradeSettings } from "../helpers/production-sign-in.mjs";
+import { namedOidcProviders } from "../helpers/postgres-sign-in-test-boundaries.ts";
+import {
+  clientAddresses,
+  defaultInstallSettings,
+  oidcUpgradeSettings,
+} from "../helpers/production-sign-in.mjs";
 
 async function takeBearer(page: Page) {
   const dialog = page.getByRole("dialog", { name: "SCIM bearer token" });
@@ -39,6 +44,11 @@ test(
     t.after(() => reservation.release());
     const host = "console.example.test";
     const origin = "https://" + host + ":" + reservation.port;
+    const baseSecrets = {
+      "occ-auth/secret": randomBytes(32).toString("base64url"),
+      "occ-oidc-login/client-id": "scim-console-client",
+      "occ-oidc-login/client-secret": randomBytes(32).toString("base64url"),
+    };
     const fixture = await preparePostgresSignInInstallation(
       t,
       () => [resources.browser, resources.ingress, resources.app],
@@ -46,14 +56,135 @@ test(
         oidc: true,
         email: "scim-console-owner@example.test",
         password: randomBytes(24).toString("base64url"),
-        secrets: {
-          "occ-auth/secret": randomBytes(32).toString("base64url"),
-          "occ-oidc-login/client-id": "scim-console-client",
-          "occ-oidc-login/client-secret": randomBytes(32).toString("base64url"),
-        },
+        secrets: baseSecrets,
       },
     );
     const { admin } = await fixture.onboard({ remoteAddress: clientAddresses()() });
+
+    await t.test(
+      "reports named_oidc_unsupported when named OIDC providers are configured",
+      async (subtest) => {
+        const namedReservation = await reservePort();
+        subtest.after(() => namedReservation.release());
+        const namedOrigin = "https://" + host + ":" + namedReservation.port;
+        const { corp, partner } = namedOidcProviders(subtest, {
+          corp: {
+            issuer: {
+              issuer: "https://corp.idp.example.test/",
+              authorizationUrl: "https://corp.idp.example.test/authorize",
+              tokenUrl: "https://corp.idp.example.test/oauth/token",
+              jwksUrl: "https://corp.idp.example.test/.well-known/jwks.json",
+            },
+            clientId: "scim-named-corp-client",
+            clientSecret: randomBytes(24).toString("base64url"),
+          },
+          partner: {
+            issuer: {
+              issuer: "https://partner.idp.example.test/",
+              authorizationUrl: "https://partner.idp.example.test/authorize",
+              tokenUrl: "https://partner.idp.example.test/oauth/token",
+              jwksUrl: "https://partner.idp.example.test/.well-known/jwks.json",
+            },
+            clientId: "scim-named-partner-client",
+            clientSecret: randomBytes(24).toString("base64url"),
+          },
+        });
+        let namedApp: SignInApp | undefined;
+        let namedIngress: Awaited<ReturnType<typeof startHttpsIngress>> | undefined;
+        let namedBrowser: Browser | undefined;
+        try {
+          namedApp = await fixture.composeApp(
+            {
+              ...defaultInstallSettings,
+              OCC_AUTH_BASE_URL: namedOrigin,
+              OCC_AUTH_RECOVERY_USER_ID: admin.id,
+              OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
+              OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+              OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.example.test",
+              OCC_AUTH_OIDC_PROVIDERS: "corp,partner",
+              ...corp.settings,
+              ...partner.settings,
+              OCC_AUTH_OIDC_CORP_DISPLAY_NAME: "Corp SSO",
+              OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: "Partner SSO",
+            },
+            { secrets: { ...baseSecrets, ...corp.secrets, ...partner.secrets } },
+          );
+          const namedUpstream = new URL(await namedApp.listen({ host: "127.0.0.1", port: 0 }));
+          namedIngress = await startHttpsIngress({
+            port: namedReservation.port,
+            upstreamPort: Number(namedUpstream.port),
+            originHost: host,
+            tls: undefined,
+            reusePort: namedReservation.reusePort,
+          });
+          await namedReservation.release();
+          namedBrowser = await chromium.launch({
+            headless: true,
+            chromiumSandbox: true,
+            ...(process.env.OCC_TEST_BROWSER_EXECUTABLE
+              ? { executablePath: process.env.OCC_TEST_BROWSER_EXECUTABLE }
+              : {}),
+            env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" },
+            args: [
+              "--no-proxy-server",
+              "--host-resolver-rules=MAP " + host + " 127.0.0.1",
+              chromiumTrustArg([namedIngress.cert]),
+            ],
+          });
+          const namedPage = await namedBrowser.newPage();
+          const namedPageErrors: string[] = [];
+          namedPage.on("pageerror", (error) => namedPageErrors.push(error.message));
+          await namedPage.goto(namedOrigin + "/console/settings");
+          await namedPage.getByRole("button", { name: "Recovery sign-in", exact: true }).click();
+          await namedPage.getByLabel("Email", { exact: true }).fill(admin.email);
+          await namedPage.getByLabel("Password", { exact: true }).fill(admin.password);
+          const namedScimStatus = namedPage.waitForResponse(
+            (response) =>
+              response.url() === namedOrigin + "/api/auth/scim" &&
+              response.request().method() === "GET",
+          );
+          await namedPage.getByRole("button", { name: "Sign in", exact: true }).click();
+          const namedStatusResponse = await namedScimStatus;
+          assert.equal(namedStatusResponse.status(), 200);
+          const statusBody = (await namedStatusResponse.json()) as {
+            data?: { oidc?: unknown; availability?: unknown };
+          };
+          assert.equal(statusBody.data?.oidc, null);
+          assert.deepEqual(statusBody.data?.availability, {
+            available: false,
+            reason: "named_oidc_unsupported",
+          });
+
+          const namedSection = namedPage.locator(".scim-administration");
+          await namedSection
+            .getByText("Named OIDC providers (SCIM unsupported)", { exact: true })
+            .waitFor();
+          await namedSection
+            .getByText(
+              "SCIM provisioning requires flat single-provider OIDC settings and is unavailable with named OIDC providers.",
+              { exact: true },
+            )
+            .waitFor();
+          assert.equal(
+            await namedSection
+              .getByText("Configure OIDC sign-in in the control plane before enabling SCIM.")
+              .count(),
+            0,
+          );
+          const enableButton = namedSection.getByRole("button", {
+            name: "Enable SCIM",
+            exact: true,
+          });
+          assert.equal(await enableButton.getAttribute("aria-disabled"), "true");
+          assert.equal(await enableButton.getAttribute("aria-describedby"), "scim-prerequisite");
+          assert.deepEqual(namedPageErrors, []);
+        } finally {
+          await namedBrowser?.close();
+          await namedIngress?.close();
+          await namedApp?.close();
+        }
+      },
+    );
     const app = await fixture.composeApp({
       ...oidcUpgradeSettings(admin.id),
       OCC_AUTH_BASE_URL: origin,

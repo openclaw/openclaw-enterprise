@@ -35,6 +35,7 @@ export interface ScimOperatorConfiguration {
   readonly oidc?: Readonly<NonNullable<ScimConfigurationStatus["oidc"]>> & {
     readonly providerId: string;
   };
+  readonly namedOidcConfigured?: boolean;
   readonly recoveryOnly: boolean;
 }
 
@@ -105,6 +106,9 @@ export class PostgresScimConfiguration {
     unit: PlatformUnitOfWork,
     source: SourceRow | undefined,
   ): Promise<ScimConfigurationAvailability> {
+    if (this.operator.namedOidcConfigured) {
+      return { available: false, reason: "named_oidc_unsupported" };
+    }
     if (!this.operator.oidc) {
       return { available: false, reason: "missing_oidc" };
     }

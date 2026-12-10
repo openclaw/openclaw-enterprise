@@ -37,6 +37,8 @@ type Notice = { tone: "info" | "success" | "warning" | "danger"; text: string };
 const prerequisites = {
   missing_source: "Configure a SCIM source in the control plane before enabling SCIM.",
   missing_oidc: "Configure OIDC sign-in in the control plane before enabling SCIM.",
+  named_oidc_unsupported:
+    "SCIM provisioning requires flat single-provider OIDC settings and is unavailable with named OIDC providers.",
   missing_recovery: "Configure a working recovery administrator before enabling SCIM.",
   provider_mismatch:
     "The configured identity provider differs from this directory. Ask an installation operator to resolve the provider configuration.",
@@ -320,7 +322,15 @@ export function renderScimSettings(context: Context) {
         "dl",
         { className: "scim-details" },
         element("dt", {}, "Identity provider"),
-        element("dd", {}, status.oidc?.displayName ?? "Not configured"),
+        element(
+          "dd",
+          {},
+          status.oidc?.displayName ??
+            (status.availability.available === false &&
+            status.availability.reason === "named_oidc_unsupported"
+              ? "Named OIDC providers (SCIM unsupported)"
+              : "Not configured"),
+        ),
         element("dt", {}, "Group provisioning"),
         element("dd", {}, status.capabilities.groups ? "On" : "Off"),
         element("dt", {}, "Bearer token"),

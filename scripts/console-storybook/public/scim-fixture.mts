@@ -9,6 +9,7 @@ const initialOperations = {
   revoked: "revoke",
   missing_source: null,
   missing_oidc: null,
+  named_oidc_unsupported: null,
   missing_recovery: null,
   provider_mismatch: "issue",
 } as const;
@@ -24,6 +25,7 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
   const unavailable =
     selected === "missing_source" ||
     selected === "missing_oidc" ||
+    selected === "named_oidc_unsupported" ||
     selected === "missing_recovery" ||
     selected === "provider_mismatch";
   const enabled = configured && selected !== "disabled";
@@ -37,7 +39,7 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
     providerId: configured ? "oidc:" + "a".repeat(64) : null,
     baseUrl: "https://control.example.test/scim/v2",
     oidc:
-      selected === "missing_oidc"
+      selected === "missing_oidc" || selected === "named_oidc_unsupported"
         ? null
         : {
             displayName: "Example identity provider",

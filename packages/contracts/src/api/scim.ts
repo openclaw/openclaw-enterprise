@@ -47,6 +47,7 @@ export const ScimConfigurationStatusSchema = Type.Object(
           available: Type.Literal(false),
           reason: Type.Union([
             Type.Literal("missing_oidc"),
+            Type.Literal("named_oidc_unsupported"),
             Type.Literal("missing_recovery"),
             Type.Literal("missing_source"),
             Type.Literal("provider_mismatch"),

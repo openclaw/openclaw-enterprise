@@ -22,6 +22,7 @@ import networkPolicySchema from "../../scripts/console-storybook/public/network-
 import { createFixtureFetch } from "../../scripts/console-storybook/public/preview-rules.mts";
 
 import { settingsScenarios } from "../../scripts/console-storybook/public/scenario-groups/settings.mts";
+import { createScimFixture } from "../../scripts/console-storybook/public/scim-fixture.mts";
 
 const controller = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
 const { loadYaml } = controller("@kubernetes/client-node");
@@ -268,6 +269,24 @@ test("Settings stories distinguish read-only access from an endpoint refusal", (
   assert.deepEqual(refused.rules, [
     { path: "/installation/driver-configurations", status: 403, code: "FORBIDDEN" },
   ]);
+});
+
+test("Settings SCIM named OIDC unsupported fixture matches the API contract", async () => {
+  const scenario = settingsScenarios.scimNamedOidcUnsupported;
+  assert.equal(scenario.path, "/console/settings");
+  assert.equal(scenario.scimState, "named_oidc_unsupported");
+  const respond = createScimFixture(scenario);
+  const reply = respond("/api/auth/scim", "GET", {});
+  assert.ok(reply);
+  assert.equal(reply.status, 200);
+  const body = (await reply.json()) as {
+    data?: { oidc?: unknown; availability?: unknown };
+  };
+  assert.equal(body.data?.oidc, null);
+  assert.deepEqual(body.data?.availability, {
+    available: false,
+    reason: "named_oidc_unsupported",
+  });
 });
 
 test("directory preview uses Credential Sources and rejects malformed lookups", async () => {

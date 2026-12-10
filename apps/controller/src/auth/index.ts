@@ -2288,6 +2288,7 @@ export async function createPostgresControllerAuth(
                   },
                 },
               }),
+          namedOidcConfigured: oidcProviders.some(({ key }) => key !== undefined),
           recoveryOnly: guarded && passwordSignIn === "recovery-only",
         },
         iamDriver.id,
