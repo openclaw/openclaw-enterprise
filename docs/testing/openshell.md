@@ -336,61 +336,51 @@ OpenClaw Control UI URLs. Trust startup's browser CA first. Finish with
 
 ### Guided native OpenClaw redeployment
 
-`tests/integration/local-first-agent-real.test.mjs` provisions Compose-plus-k3d and
-Kubernetes-only stacks through public Local Setup. Hosted jobs prepare
-[current-source images](ci.md); local runs build by default. Only the Compose file
-accepts `OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE` for a verified development
-controller, paired with `OCC_KUBERNETES_RUNTIME_IMAGE`.
-Installer tests use `OPENAI_API_KEY` and verify exact CredentialSource access.
-The first run checks a nonce and custom prompt. Reuse checks a new nonce
-without that prompt or helper-environment credentials, retaining the exact Agent,
-revision, Namespace, and model. [CI results](ci/openshell-execution.md#interpret-timing-and-proof)
-retain stage timings.
+`tests/integration/local-first-agent-real.test.mjs` uses Local Setup with
+Compose plus k3d or Kubernetes alone. [CI](ci.md) prepares images from source.
+Local runs build by default. Only Compose accepts a verified
+`OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE` paired with `OCC_KUBERNETES_RUNTIME_IMAGE`.
 
-After checking Local Setup's ready default Namespace, the test runs distinct
-Codex and native Agents concurrently with separate static TokenService Sources
-using the `openai` preset and `OPENAI_API_KEY`. Native OpenClaw uses the pinned
-runtime and production Drivers. A test-owned Installation authorizes the pinned
-OpenClaw Node executable to reach `api.openai.com:443`. If the test uses an
-existing Installation, configure that ceiling before running it. Both operations
-drain before shared denial checks and teardown.
+Use `OPENAI_API_KEY` and the `openai` preset. On existing Installations,
+allow the pinned OpenClaw Node executable to reach `api.openai.com:443`.
+Test Installations configure this automatically.
 
-The test edits `USER.md` in the shared Agent workspace through the workspace
-API. Before and after Pod replacement, a process running as the launcher
-user reads that file. The test checks its SHA-256 hash against the saved
-content. The confined worker must receive `EACCES` when it reads that same
-path.
+Installer checks cover CredentialSource access, a custom prompt and a nonce.
+Reuse preserves the Agent, revision, Namespace and model with a fresh nonce,
+without the prompt or helper credentials. Once the default Namespace is ready,
+Codex and OpenClaw Agents run concurrently with separate static TokenService
+Sources. Both finish before shared denial checks and teardown.
+[CI records stage timings](ci/openshell-execution.md#interpret-timing-and-proof).
 
-On the first model turn, the worker runs `exec` to create and hash a separate
-file in its session workspace. The test waits for the enrolled node's setup
-to expire, stops the first revision and redeploys. The wait can add up to ten
-minutes. The successor must retain the owned setup Secret,
-credential, expiry and device identity while recording its own enrolled revision.
-Completion receipts must match while present. Empty status is allowed only after
-the Gateway's 20-minute retention window. Durable Secret and execution assertions still
-apply; emitted events are not counted. Checks also cover replacement Sandbox and
-Pod UIDs, retained workspace PVC/subpath, and every owner file's bytes. After replacement,
-the test resumes the same session ID and key. On the next model turn, the
-worker uses `exec` to read the session file and verify its original SHA-256
-hash. Run placement must identify the replacement Harness
-and required worker profile. A fresh session would miss lost worktrees despite
-surviving session metadata.
+The native test uses production Drivers and the pinned runtime. Before and
+after Pod replacement, it verifies these conditions.
 
-Before and after Pod replacement, the native worker runs an offline Yarn
-script and writes to its workspace and model home. It must fail to read a
-launcher-private test file or open the tools for writing. Each `exec` result
-must include a fresh nonce omitted from the model prompt. The test runs Bun
-if installed. To require Bun, build the runtime with
-[`/opt/devtools/bin/bun`](../../deploy/runtime/README.md#select-optional-native-tools)
-and set `OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN=1`.
+- The launcher user can read the shared `USER.md`. Its SHA-256 must match
+  the workspace API edit. The worker must get `EACCES` on that path.
+- The worker runs an offline Yarn script and writes to its session workspace
+  and model home. It cannot read a launcher-private file or open tools for writing.
+  Each `exec` result includes a fresh nonce absent from the prompt.
+- Bun runs if installed. To require it, include
+  [`/opt/devtools/bin/bun`](../../deploy/runtime/README.md#select-optional-native-tools)
+  and set `OCC_TEST_LOCAL_FIRST_AGENT_REQUIRE_BUN=1`.
 
-Previously captured guided live proof covers native OpenClaw only and predates
-the current Sandbox-owned initialization. It does not establish fresh proof
-for the merged images, guided Codex, or ChatGPT OAuth.
+The worker creates and hashes a session file. After setup expires (up to ten
+minutes), the test stops and redeploys the Agent. It checks Sandbox and Pod
+UIDs and successor enrollment. The workspace PVC and subpath, each owner
+file's bytes, setup Secret, credential, expiry and device identity must
+persist. Completion receipts must match while present. Only after the Gateway's
+20-minute retention window may status be empty. Secret and execution checks
+remain mandatory. The test does not count events.
 
-For interactive native testing, choose OpenAI, OpenClaw and Dedicated in
-[Create Agent](../reference/console/create-and-deploy.md#create-an-agent) and select
-a TokenService API-key Source for the native Agent.
+With the same session ID and key, the worker verifies the session file's
+original SHA-256 through `exec`. Run placement must identify the replacement
+Harness and required worker profile.
+
+Earlier native-only results predate Sandbox initialization and cannot qualify
+current images, guided Codex or ChatGPT OAuth.
+
+For interactive testing, select OpenAI, OpenClaw, Dedicated and a TokenService
+API-key Source in [Create Agent](../reference/console/create-and-deploy.md#create-an-agent).
 
 <a id="managed-compute-prototype"></a>
 <a id="provider-replacement"></a>
