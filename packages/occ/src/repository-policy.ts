@@ -413,7 +413,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     query: Partial<GitHubAssignment> = {},
   ): Promise<RepositoryPicker> {
     namespaceIdentity(namespaceId);
-    const assigned = await editableAssignment(principalId, namespaceId, agentId);
+    await editableAssignment(principalId, namespaceId, agentId);
     const namespace = await dependencies.transactions.read((state) =>
       exactNamespace(state, namespaceId),
     );
@@ -455,7 +455,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
           "The Namespace must be ready to discover GitHub repositories.",
         );
       }
-      return liveOptions(principalId, namespaceId, agentId, assigned, query);
+      return liveOptions(principalId, namespaceId, agentId, query);
     }
     if (query.githubAppClientId || query.githubInstallationId) {
       return staleRepositoryPolicy();

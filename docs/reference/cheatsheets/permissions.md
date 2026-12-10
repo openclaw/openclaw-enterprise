@@ -156,14 +156,17 @@ operation was not authorized.`
   With managed Native IAM, OCC can
   [grant the Agent access at deployment](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
   Otherwise the selected IAM policy must already authorize the Agent.
-- GitHub App administration, optional Installation limits, Namespace grants and
-  assigning or changing an Agent's Client require `installation:administer`. This
-  also covers changing or clearing a Console-managed GitHub installation.
-  An authorized Agent editor can choose repositories
-  for the assigned Client and account within Namespace policy. Deploying the saved GitHub access also requires
-  `agent:manage_policy` and `sandbox_policy:read` and `update`. The caller needs
-  `credential_source:operate` on the Source and `credential_source:create` in the
-  Namespace if deployment needs to create one.
+- GitHub App Client administration, optional Installation limits, Namespace
+  grants, and (with configured repository policy) assigning or changing an
+  Agent's GitHub App Client require `installation:administer`. With
+  Console-managed Git, an editor with Agent `create` or exact `update` can
+  assign, change, or clear a Client and GitHub account granted to the Namespace
+  and choose repositories within those grants. Deploying saved GitHub access
+  also requires `agent:manage_policy` and `sandbox_policy:read` and `update`.
+  Credential Source permissions are separate: deployment needs
+  `credential_source:operate` on the Source (and `credential_source:create` in
+  the Namespace if deployment must create one), while Source rotation and
+  deletion use their own `credential_source` permissions.
 - Selecting or changing an [Agent Gateway channel proxy credential](../agents/network-proxy.md)
   requires `credential_source:operate` on the exact Source in the Agent's
   Namespace. Deployment also checks the Agent service principal's access.

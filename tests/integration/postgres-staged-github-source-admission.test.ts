@@ -97,6 +97,7 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 import {
   deploymentPermissions,
+  liveDeploymentPermissions,
   settleNamespaceWork,
   namespaceMember,
   deployWithTemporaryOperate,
@@ -1754,6 +1755,190 @@ function openShellGitCase(mode: "configured" | "live") {
         metadata: "read",
         contents: "read",
       });
+
+      // The Namespace grant is the delegation. An Agent editor who is not an Installation
+      // administrator assigns the account to a Read and a Write Agent and deploys both.
+      const freshSource = active!.credentialDeployment!.bindings.find(
+        ({ consumer }) => consumer.kind === "repository",
+      )!.sourceRef.id;
+      const delegate = await namespaceMember(members, "Delegated Agent editor", [
+        ...liveDeploymentPermissions,
+        { action: "create", resourceKind: "agent" },
+        { action: "update", resourceKind: "agent" },
+        { action: "operate", resourceKind: "agent" },
+      ]);
+      const asEditor = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: object) =>
+        app.inject({ method, url, headers: delegate.headers, ...(payload && { payload }) });
+      const editorAccounts = await asEditor("GET", `${base}/agents/repository-options`);
+      assert.equal(editorAccounts.statusCode, 200, editorAccounts.body);
+      assert.deepEqual(
+        (editorAccounts.json() as RepositoryOptionListResponse).meta.githubInstallations?.map(
+          ({ githubAppClientId, githubInstallationId }) => ({
+            githubAppClientId,
+            githubInstallationId,
+          }),
+        ),
+        [pair],
+      );
+      const editorChoice = async (access: "read" | "write") => {
+        const listed = await asEditor(
+          "GET",
+          `${base}/agents/repository-options?${new URLSearchParams(pair)}`,
+        );
+        assert.equal(listed.statusCode, 200, listed.body);
+        return {
+          ...pair,
+          defaultProfile: "github-repository",
+          repositories: (
+            listed.json().data as {
+              repositoryRef: string;
+              githubSelection: { repository: string; review: string };
+            }[]
+          ).map(({ repositoryRef, githubSelection }) => ({
+            repositoryRef,
+            repository: githubSelection.repository,
+            review: githubSelection.review,
+            access,
+          })),
+        };
+      };
+      const editorAgent = (repositoryAccess: object) =>
+        asEditor("POST", `${base}/agents`, {
+          name: `Delegated ${randomUUID()}`,
+          configurationId: config.json().data.id,
+          executionMode: "dedicated",
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+          repositoryAccess,
+        });
+      // Neither another installation, another Namespace's Client, nor an approved account
+      // through a usable Client whose grant is scoped to another Namespace is offered or
+      // saved, and every refusal comes before any GitHub token.
+      const freshPreview = await request(
+        "POST",
+        "/credential-clients/github-app/preview",
+        credentials,
+      );
+      assert.equal(freshPreview.statusCode, 200, freshPreview.body);
+      const foreignLive = await request("POST", "/credential-clients", {
+        ...credentials,
+        kind: "github-app",
+        displayName: "Other Namespace reader",
+        namespaceId: otherNamespaceId,
+        registrationId: randomUUID(),
+        installations: freshPreview.json().data.installations,
+      });
+      assert.equal(foreignLive.statusCode, 201, foreignLive.body);
+      const otherGranted = await request("POST", "/credential-clients", {
+        ...credentials,
+        kind: "github-app",
+        displayName: "Shared Client granted elsewhere",
+        registrationId: randomUUID(),
+        installations: freshPreview.json().data.installations,
+      });
+      assert.equal(otherGranted.statusCode, 201, otherGranted.body);
+      const otherGrantedClientId: string = otherGranted.json().data.id;
+      const otherGrantedPath = `/credential-clients/${otherGrantedClientId}/github-app/installations/${fixtureInstallationId}/repositories`;
+      const otherGrantedList = await request("GET", otherGrantedPath);
+      assert.equal(otherGrantedList.statusCode, 200, otherGrantedList.body);
+      const otherGrantedSave = await request("PUT", otherGrantedPath, {
+        version: otherGrantedList.json().data.version,
+        changes: [
+          {
+            repository: repositories[0]!.repository,
+            repositoryId: repositories[0]!.repositoryId,
+            namespaces: [{ namespaceId: otherNamespaceId, access: "read" }],
+          },
+        ],
+      });
+      assert.equal(otherGrantedSave.statusCode, 200, otherGrantedSave.body);
+      const readChoice = await editorChoice("read");
+      const tokensBeforeRefusals = github.issuesOfTokens.length;
+      const editorAccountsAfterExtra = await asEditor("GET", `${base}/agents/repository-options`);
+      assert.equal(editorAccountsAfterExtra.statusCode, 200, editorAccountsAfterExtra.body);
+      assert.deepEqual(
+        (
+          editorAccountsAfterExtra.json() as RepositoryOptionListResponse
+        ).meta.githubInstallations?.map(({ githubAppClientId, githubInstallationId }) => ({
+          githubAppClientId,
+          githubInstallationId,
+        })),
+        [pair],
+      );
+      for (const unrelated of [
+        { ...pair, githubInstallationId: "999" },
+        {
+          githubAppClientId: foreignLive.json().data.id,
+          githubInstallationId: fixtureInstallationId,
+        },
+        {
+          githubAppClientId: otherGrantedClientId,
+          githubInstallationId: fixtureInstallationId,
+        },
+      ]) {
+        const listed = await asEditor(
+          "GET",
+          `${base}/agents/repository-options?${new URLSearchParams(unrelated)}`,
+        );
+        assert.equal(listed.statusCode, 409, listed.body);
+        const refused = await editorAgent({ ...readChoice, ...unrelated });
+        assert.equal(refused.statusCode, 409, refused.body);
+      }
+      assert.equal(github.issuesOfTokens.length, tokensBeforeRefusals);
+      const editorDeploy = async (repositoryAccess: object) => {
+        const created = await editorAgent(repositoryAccess);
+        assert.equal(created.statusCode, 201, created.body);
+        const id: string = created.json().data.id;
+        const admitted = await asEditor("POST", `${base}/agents/${id}/deploy`, {});
+        assert.equal(admitted.statusCode, 202, admitted.body);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, id, admitted.json().data.id),
+        );
+        return {
+          sourceId: revision?.credentialDeployment?.bindings.find(
+            ({ consumer }) => consumer.kind === "repository",
+          )?.sourceRef.id,
+          grants: revision?.sandboxPolicy?.repositoryNetworkPolicy?.grants.map((g) => g.access),
+        };
+      };
+      // The Read Agent reuses the Source whose verified scope matches.
+      const delegatedReader = await editorDeploy(readChoice);
+      assert.deepEqual(delegatedReader, { sourceId: freshSource, grants: ["read", "read"] });
+      await change("write", "none");
+      const delegatedWriter = await editorDeploy(await editorChoice("write"));
+      assert.ok(delegatedWriter.sourceId && delegatedWriter.sourceId !== freshSource);
+      assert.deepEqual(delegatedWriter.grants, ["write", "write"]);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "write",
+      });
+      const audited = await pool.query(
+        `SELECT count(*)::int AS n FROM occ.audit_events
+         WHERE actor_id=$1 AND action='openclaw.agents.create' AND outcome='success'`,
+        [delegate.id],
+      );
+      assert.equal(audited.rows[0].n, 2);
+      // The editor still has no Client, grant or shared Source administration.
+      const grants = await request("GET", path);
+      assert.equal(grants.statusCode, 200, grants.body);
+      const { repository, repositoryId } = repositories[0]!;
+      for (const [method, url, payload] of [
+        ["POST", "/credential-clients", { ...credentials, kind: "github-app", displayName: "No" }],
+        [
+          "PUT",
+          path,
+          {
+            version: grants.json().data.version,
+            changes: [{ repository, repositoryId, namespaces: [{ namespaceId, access: "read" }] }],
+          },
+        ],
+        ["DELETE", `${base}/credential-sources/${freshSource}`, undefined],
+      ] as const) {
+        const denied = await asEditor(method, url, payload);
+        assert.equal(denied.statusCode, 403, `${method} ${url}: ${denied.body}`);
+      }
+      // Restore Write + PR creation grants for the later checks/statuses write scenario.
+      await change("write", "both");
 
       // Even after the installation loses Issues read, the original version can clear the peer.
       assert.equal((await clear(version)).statusCode, 200);

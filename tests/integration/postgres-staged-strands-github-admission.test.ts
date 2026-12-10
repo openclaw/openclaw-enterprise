@@ -982,8 +982,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           },
         );
       }
-      // A separate Namespace editor can select an approved repository but cannot
-      // change the account or use a guessed installation to trigger another reveal.
+      // A separate Namespace editor can select an approved repository. A guessed installation
+      // has no Namespace grant and is refused before any GitHub token.
       const credentials = { email: `editor-${randomUUID()}@example.test`, password: randomUUID() };
       const editor = await inject("POST", "/api/auth/accounts", {
         ...credentials,
@@ -1029,13 +1029,17 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         agentPath,
         body({ ...assigned, githubInstallationId: "999" }),
       );
-      assert.equal(switched.statusCode, 403, switched.body);
+      assert.equal(switched.statusCode, 409, switched.body);
+      // Removing the account follows the same rule as changing it: the saved version.
       const cleared = await edit(
         "PATCH",
         agentPath,
         body({ defaultProfile: assigned.defaultProfile, repositories: [] }),
       );
-      assert.equal(cleared.statusCode, 403, cleared.body);
+      assert.equal(cleared.statusCode, 409, cleared.body);
+      assert.deepEqual(cleared.json().error.details, [
+        { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+      ]);
       assert.equal(github.issuesOfTokens.length, before);
       const offered = await edit("GET", `${optionsPath}?${new URLSearchParams(pair)}`);
       assert.equal(offered.statusCode, 200, offered.body);
@@ -1123,11 +1127,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 ...(payload && { payload }),
               });
             const beforeForbidden = github.issuesOfTokens.length;
-            const unsolicited = await otherEdit("PATCH", secondPath, body(selected));
-            assert.equal(unsolicited.statusCode, 403, unsolicited.body);
             const crossAgent = await otherEdit("PATCH", agentPath, body(selected));
             assert.equal(crossAgent.statusCode, 403, crossAgent.body);
             assert.equal(github.issuesOfTokens.length, beforeForbidden);
+            // Agent update is enough to assign an account the Namespace holds a grant through.
+            const unsolicited = await otherEdit("PATCH", secondPath, body(selected));
+            assert.equal(unsolicited.statusCode, 200, unsolicited.body);
+            assert.deepEqual(unsolicited.json().data.repositoryAccess, selected);
             const secondAssigned = await active.request("PATCH", secondPath, body(assigned));
             assert.equal(secondAssigned.statusCode, 200, secondAssigned.body);
             const secondOffered = await otherEdit(

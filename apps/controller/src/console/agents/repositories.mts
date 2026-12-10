@@ -439,11 +439,10 @@ export function createRepositoryFields(
     pairField.hidden = !installations || (!installations.length && !selectedInstallationId);
     keepPairField.hidden =
       requiresRepositories() ||
-      context.installationAdmin !== true ||
       !installations ||
       !selectedInstallationId ||
       state.selected.size > 0;
-    keepPair.disabled = state.disabled || context.installationAdmin !== true;
+    keepPair.disabled = state.disabled;
     if (installations) {
       clientField.hidden = true;
       const index = installations.findIndex(assigned);
@@ -475,7 +474,7 @@ export function createRepositoryFields(
         ),
       );
       pair.value = String(index);
-      pair.disabled = state.disabled || context.installationAdmin !== true;
+      pair.disabled = state.disabled;
       return;
     }
     clientField.hidden = !hasPolicy();
