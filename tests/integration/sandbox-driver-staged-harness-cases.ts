@@ -32,7 +32,7 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   importedMcpInstall,
-  managedHttpInstalls,
+  managedInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -47,10 +47,12 @@ import { encodeReplacementRuntime } from "../../apps/controller/src/drivers/comp
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
+  ANY_EXECUTABLE,
   admitRepositoryNetworkPolicy,
   intersectCredentialRequests,
   type AgentRevision,
   type DeploymentCredentialBinding,
+  type DeploymentPolicy,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -85,11 +87,11 @@ const inbox = "/v1.0/me/mailFolders/inbox/messages";
 async function withSkillRead(model: AgentRevision, path: string) {
   const outlook = path === inbox;
   const install = outlook
-    ? managedHttpInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0")
+    ? managedInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0")
     : managedGoogleInstall;
   assert.ok(install);
   const host = outlook ? "graph.microsoft.com" : "gmail.googleapis.com";
-  const binary = outlook ? "/**" : managedGoogleInstall.binaryPath;
+  const binary = outlook ? ANY_EXECUTABLE : managedGoogleInstall.binaryPath;
   const deployment = model.credentialDeployment!;
   const source = { ...deployment.bindings[0]!.sourceRef, id: outlook ? "cs_outlook" : "cs_google" };
   const selection = {
@@ -1002,8 +1004,8 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   model: process.env.OPENAI_API_KEY,
   plugin: process.env.GOOGLE_TOKEN,
   inheritedWorkerExecution: Object.hasOwn(process.env, "OPENCLAW_NODE_WORKER_EXECUTION"),
-  pluginAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.GOOGLE_TOKEN, "cli"),
-  wrongSourceAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.OPENAI_API_KEY, "cli"),
+  pluginAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.GOOGLE_TOKEN, { requireAlias: true }),
+  wrongSourceAccepted: isManagedPluginPlaceholder("GOOGLE_TOKEN", process.env.OPENAI_API_KEY, { requireAlias: true }),
   modelAliasPresent: Object.hasOwn(process.env, ${JSON.stringify(modelAlias)}),
   pluginAliasPresent: Object.hasOwn(process.env, ${JSON.stringify(pluginAlias)}),
   aliasMapPresent: Object.hasOwn(process.env, ${JSON.stringify(managedCredentialAliasesEnvironment)})
@@ -1137,26 +1139,44 @@ async function prepareLocalWorker(
   return { home, receipt, environment };
 }
 
-export async function verifyHttpSkillActivation(t: TestContext) {
+// Keep the network and injection grants consistent so only the release can reject the change.
+function credentialRoutes(policy: DeploymentPolicy, host: string) {
+  const routes = [
+    ...policy.networkAccessPolicy.allowed,
+    ...policy.injectionPolicies.flatMap(({ allowedRequests }) => allowedRequests),
+  ].filter((request) => request.host === host);
+  assert.ok(routes.length);
+  return routes;
+}
+
+export async function verifyPluginDirectReader(t: TestContext) {
   const { gateway, driver, revision, context, sandbox } = await stagedModelFixture({
     nativeSourceOwner: true,
     harnessId: "openclaw",
     agentGrant: false,
     skill: "outlook",
   });
-  const bindings = revision.credentialDeployment!.bindings;
-  // An all-process grant must stay within this package's own reviewed GET routes.
   const deployment = revision.credentialDeployment!;
+  const { bindings } = deployment;
   const widened = structuredClone(deployment);
-  for (const request of [
-    ...widened.networkAccessPolicy.allowed,
-    ...widened.injectionPolicies.flatMap(({ allowedRequests }) => allowedRequests),
-  ]) {
-    if (request.host === "graph.microsoft.com") {
-      Object.assign(request.requestPolicy!, { path: "/v1.0/me/**" });
-    }
+  for (const request of credentialRoutes(widened, "graph.microsoft.com")) {
+    Object.assign(request.requestPolicy!, { path: "/v1.0/me/**" });
   }
   assert.throws(() => compileOpenShellCredentialPolicy(widened), /unsupported/);
+
+  // Replacing the declared wildcard would also change how the worker gets the placeholder.
+  const substituted = structuredClone(deployment);
+  for (const request of credentialRoutes(substituted, "graph.microsoft.com")) {
+    Object.assign(request, { binary: "/usr/bin/curl" });
+  }
+  assert.throws(() => compileOpenShellCredentialPolicy(substituted), /unsupported/);
+  const wrongSlot = structuredClone(deployment);
+  Object.assign(wrongSlot.bindings[1]!.consumer, { requirement: "other" });
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongSlot), /unsupported/);
+  const wrongEnv = structuredClone(deployment);
+  Object.assign(wrongEnv.bindings[1]!.projection, { environment: "OTHER_TOKEN" });
+  assert.throws(() => compileOpenShellCredentialPolicy(wrongEnv), /unsupported/);
+
   const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
   gateway.sandboxes.set(sandbox.name, {
     ...sandbox,
@@ -1177,7 +1197,7 @@ export async function verifyHttpSkillActivation(t: TestContext) {
       );
     },
   );
-  // A skill-only account must enable the direct reader without a separate direct Source.
+  // An explicitly shared account can use the reader without a separate direct Source.
   const modelKey = openShellSourceCredentialEnvironment("cs_fixture");
   const mailKey = openShellSourceCredentialEnvironment("cs_outlook");
   const mail = "openshell:resolve:env:s" + "b".repeat(64) + "_" + mailKey;
@@ -1189,7 +1209,7 @@ export async function verifyHttpSkillActivation(t: TestContext) {
     },
   });
   assert.equal(activation.status, 0);
-  await waitFor("HTTP skill worker launch", () => existsSync(receipt), 5000);
+  await waitFor("Outlook worker launch", () => existsSync(receipt), 5000);
   const { toolData } = JSON.parse(readFileSync(receipt, "utf8"));
   assert.deepEqual(JSON.parse(toolData.directCredentialPlaceholders), { OUTLOOK_MAIL_TOKEN: mail });
 }
@@ -1296,7 +1316,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<void> {
   const release = { name: "Inventory", digest: "a".repeat(64), mcpServers: [server] };
   const install = imported
     ? importedMcpInstall(release, server)
-    : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+    : managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
   assert.ok(install);
   const pluginId = imported ? `occ-import:${release.digest}` : install.id;
   const slot = install.slotId;
@@ -1901,6 +1921,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
   Object.assign(mixedSubject.credentialDeployment!.injectionPolicies[0]!.allowedRequests[0]!, {
     subject: "agent",
   });
+  const widenedPlugin = structuredClone(revision);
+  for (const route of credentialRoutes(widenedPlugin.credentialDeployment!, googleRequest.host)) {
+    Object.assign(route, { binary: ANY_EXECUTABLE });
+  }
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
       {
@@ -1923,6 +1947,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
             ],
           },
         },
+      },
+      {
+        reason: "An executable-restricted Google account cannot be shared with every process",
+        revision: widenedPlugin,
       },
       {
         reason: "a persisted injection cannot combine Agent and executable subjects",

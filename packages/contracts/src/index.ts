@@ -2116,6 +2116,7 @@ export {
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,
+  requestCovered,
   validateInjectionRules,
 } from "./deployment-request-match.ts";
 

@@ -9,11 +9,9 @@ import {
   managedCredentialBinding,
   importedMcpInstall,
   managedSelectionsForImportedReleases,
-  managedCliDeploymentNetworks,
   managedMcpCredentialBinding,
   managedMcpRequests,
-  type ManagedCliInstall,
-  type ManagedHttpInstall,
+  type ManagedSkillInstall,
   type ManagedMcpInstall,
 } from "./managed-catalog.ts";
 
@@ -37,14 +35,14 @@ function mcpNetworks(
 }
 
 export function describeManagedDeployment(
-  install: ManagedCliInstall | ManagedHttpInstall | ManagedMcpInstall,
+  install: ManagedSkillInstall | ManagedMcpInstall,
   input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
 ): PluginDeploymentDescription {
   // Released packages currently project one account onto one fixed worker environment variable.
   const [requirement, slot] = Object.entries(install.credentials)[0]!;
   const selections = { [install.id]: input.selection };
-  const mcp = install.kind === "mcp" ? managedMcpCredentialBinding(selections, install) : undefined;
-  const binding = install.kind !== "mcp" ? managedCredentialBinding(selections, install) : mcp;
+  const mcp = "server" in install ? managedMcpCredentialBinding(selections, install) : undefined;
+  const binding = "skill" in install ? managedCredentialBinding(selections, install) : mcp;
   const accounts = input.connections[requirement] ?? {};
   const sourceRef = accounts.default;
   if (
@@ -69,13 +67,13 @@ export function describeManagedDeployment(
 
   let consumer: PluginDeploymentTool;
   const imageDirectory =
-    install.kind === "mcp" && install.importedPluginId !== undefined
+    "server" in install && install.importedPluginId !== undefined
       ? undefined
       : `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
   const tools: PluginDeploymentTool[] = [];
   let credentialRules: PluginDeploymentNetworkRequirement[] = [];
   let networkOnlyRules: PluginDeploymentNetworkRequirement[] = [];
-  if (install.kind !== "mcp") {
+  if ("skill" in install) {
     const skill = {
       kind: "installation",
       id: install.skill,
@@ -88,12 +86,7 @@ export function describeManagedDeployment(
       selectedTools: [],
     } as const;
     // Both images verify the skill. The Gateway discovers it and the worker runs its requests.
-    if (install.kind === "http") {
-      consumer = { ...skill, role: "harness" };
-      if (sourceRef) {
-        credentialRules = install.networks;
-      }
-    } else {
+    if ("executable" in install) {
       tools.push(skill);
       consumer = {
         kind: "installation",
@@ -106,11 +99,12 @@ export function describeManagedDeployment(
         },
         selectedTools: [install.executable],
       };
-      const networks = managedCliDeploymentNetworks(install);
-      networkOnlyRules = networks.networkOnly;
-      if (sourceRef) {
-        credentialRules = networks.credential;
-      }
+    } else {
+      consumer = { ...skill, role: "harness" };
+    }
+    networkOnlyRules = install.networks.networkOnly;
+    if (sourceRef) {
+      credentialRules = install.networks.credential;
     }
   } else {
     const selectedTools = mcp?.toolNames ?? [];

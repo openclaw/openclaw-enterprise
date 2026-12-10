@@ -6,10 +6,6 @@
     "mode": "dedicated",
     "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
   },
-  "capabilities": {
-    "gateway": ["skill"],
-    "harness": ["cli"]
-  },
   "credentials": {
     "account": {
       "label": "Google account",

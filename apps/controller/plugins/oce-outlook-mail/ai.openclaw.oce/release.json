@@ -4,10 +4,6 @@
     "mode": "dedicated",
     "computeImplementations": ["occ/kubernetes", "kubernetes-local"]
   },
-  "capabilities": {
-    "gateway": ["skill"],
-    "harness": ["http"]
-  },
   "skill": "oce-outlook-mail",
   "skillSha256": "6382a20bc2128e92acdcc96b6e13813d3979fdc8bfb32bc8df7f9502948ff699",
   "credentials": {
@@ -39,6 +35,7 @@
   },
   "requests": [
     {
+      "binary": "/**",
       "method": "GET",
       "host": "graph.microsoft.com",
       "path": "/v1.0/me/mailFolders/inbox/messages/**"

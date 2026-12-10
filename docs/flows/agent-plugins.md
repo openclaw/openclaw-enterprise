@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
 updated: 2026-12-09
-last_updated_session: authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4
+last_updated_session: authoring-run/4989a010-4cd2-42b9-9750-efe06deeeed7
 ---
 
 # Agent Plugin Deployment Flow
@@ -50,7 +50,7 @@ graph TD
   B -->|qualified| R["Reconcile saved revision"]
   R -->|imported skills| U2["Mount selected skills read-only on Gateway"]
   U2 -->|native skill discovery| I
-  R -->|connected HTTP skill| L
+  R -->|direct requests| L
   R -->|managed MCP| K["Project worker MCP and Gateway tool selections"]
   K --> L["Sandbox applies account and tool request policy"]
   L --> I
@@ -89,13 +89,13 @@ Selection requires Namespace `read`.
 
 For managed MCP, `getCatalogPlugin` filters tool aliases. OCC checks unique IDs and ownership. Account changes clear selected tools. [Hosted reads](../reference/drivers/plugin-bundled.md#selection-and-catalogs) reject redirects and credential echoes. Duplicate IDs return `503 PLUGIN_DISCOVERY_INVALID_RESPONSE`.
 
-For HTTP skills, [Console](../../apps/controller/src/console/agents/plugin-connection.mts) and the [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) match the Template’s issuer, authorization URL and token URL to one release entry.
+For Outlook, [Console](../../apps/controller/src/console/agents/plugin-connection.mts) and the [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) require one matching issuer, authorization URL and token URL set.
 
-A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or rechecks the saved Agent and slot before PATCH, then confirms by GET. It updates the draft and clean copy across tabs without saving other edits. Retry, account changes or Save cancel pending attachment before dispatch. After an uncertain PATCH, check saved state.
+A [nonce-bound popup](../../apps/controller/src/console/agents/plugin-connection.mts) returns the Source. [Console](../../apps/controller/src/console/agents/plugins.mts) stages it or rechecks the Agent and slot before PATCH. GET confirms attachment across tabs without saving other edits. Retry, account changes or Save cancel pending attachment before dispatch. Check saved state after uncertain PATCH results.
 
 On `409 RESOURCE_CONFLICT`, [Console](../../apps/controller/src/console/agents/plugin-discovery.mts) removes stale **Add**, preserves drafts and offers **Load plugins** (catalog), **Load tools** (connection) or **Retry tools** (details).
 
-A saved catalog/details `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs. Failure or cancellation preserves both tabs' guidance and IDs. Success hides the button. Reload plugins, then tools with an eligible Source.
+A saved catalog/details `403` clears **Add** and tools. **Recheck access** validates Driver, policy, release, bindings and Source IDs. Failure or cancellation preserves both tabs. Success hides the button. Reload plugins and tools with an eligible Source.
 
 After recovery, **Recheck accounts** checks empty slots on enabled cards. Both rechecks cancel discovery and clear results while preserving drafts and approvers. `409 AGENT_DELETING` blocks recovery.
 
@@ -124,13 +124,13 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 OCC checks `operate`, Template and slot eligibility for [selected Sources](../../packages/occ/src/plugin-credential-bindings.ts) on save. Deployment rechecks caller and Agent authority, intersects reviewed requests with the Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-Worker checks Driver–Harness compatibility. Both runtimes verify Compute descriptors.
+The [Driver](../../apps/controller/src/drivers/plugin/managed-catalog.ts) derives installations and routes from release declarations. [Compute](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts) verifies file digests.
 
-- **HTTP skills.** [Compute](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts) verifies the skill on Gateway and worker. A connected [account](../../apps/controller/src/drivers/plugin/managed-deployment.ts) gives all Sandbox processes [reviewed routes](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) through the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
-- **CLI packages.** Gateway loads skills. [Google](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates public discovery. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
+- **Outlook.** [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) checks the binding against the release. Every admitted request specifies `binary: "/**"`, so any process can use the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
+- **Google.** Gateway loads the skill. [Discovery](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) stays public. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
 - **Imported skills.** Compute mounts Namespace releases read-only by digest. [Workspace skills can take precedence](../reference/namespace-plugin-releases.md#skill-selection).
 - **Hosted MCP.** Worker advertises selected tools by digest and server. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
-- **Native runtime plugins.** The [Codex Driver](../../apps/controller/src/drivers/plugin/index.ts) supplies the [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests). Both [account presets](../../apps/controller/src/composition/model-credential-presets.ts) declare `hostedAccountPresentation`, adding requests to OAuth or PAT model bindings. OpenShell denies `HEAD` on hosted reads. Codex installs enabled packages and verifies policy.
+- **Codex.** The [Driver](../../apps/controller/src/drivers/plugin/index.ts) supplies [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests). Both [account presets](../../apps/controller/src/composition/model-credential-presets.ts) use `hostedAccountPresentation` for OAuth or PAT model bindings. OpenShell denies `HEAD` on hosted reads. Codex verifies native installations.
 
 [Withdrawal](../reference/credential-sources/withdrawal.md) removes injection for that binding alone.
 
@@ -315,6 +315,7 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
+- 2026-12-09 20:08: Trace release declarations and executable selectors. (authoring-run/4989a010-4cd2-42b9-9750-efe06deeeed7 - 04db2d4586a55de3e643b0c9cd682ec77330007f)
 - 2026-12-09 18:32: Trace OAuth endpoint selection for HTTP skills. (authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4 - 2c527f8dfbe7a318c16b8a031f32342ed48ed23c)
 - 2026-12-09 17:40: Trace account delivery for bundled HTTP skills. (authoring-run/d0906e9c-95d9-48bf-9e87-f763af0e30d8 - 3a5dc855cf4aa5dba5b8dccd2230c8bcff6bca2f)
 

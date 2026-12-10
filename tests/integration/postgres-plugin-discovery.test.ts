@@ -22,11 +22,11 @@ import { OpenClawController, type UpdateAgentInput } from "../../packages/occ/sr
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
+import { managedGoogleInstall as google } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
-  managedCliInstalls,
-  managedHttpInstalls,
+  managedInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -107,11 +107,7 @@ test(
     t.after(async () => {
       await cleanup.restoreStarter?.();
     });
-    const google = managedCliInstalls.find(
-      ({ packageName }) => packageName === "oce-google-workspace",
-    );
-    assert.ok(google);
-    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+    const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.1");
     assert.ok(slack);
     const slot = slack.credentials[slack.slotId]!;
     const scope = "channels:read";
@@ -424,7 +420,7 @@ test(
 
     // Exercise a real Template and Client with a synthetic delegated grant. Narrow the
     // reviewed inbox subtree to the collection, even though the Template permits POST too.
-    const outlook = managedHttpInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0");
+    const outlook = managedInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0");
     assert.ok(outlook);
     const authority = "https://login.microsoftonline.com/consumers";
     const outlookIssuer = authority + "/v2.0";

@@ -34,7 +34,7 @@ import {
   SandboxNetworkPolicyConfiguration,
   requireConfiguration,
   type ErrorDetail,
-  type DeploymentCredentialBinding,
+  type DeploymentPolicy,
 } from "@openclaw-enterprise/contracts";
 import {
   assertNoManagedMcpRouteOverlap,
@@ -44,7 +44,6 @@ import {
 } from "./managed-mcp-policy.ts";
 import {
   managedSkillCredentialBindings,
-  managedHttpInstalls,
   managedMcpCredentialBinding,
   managedMcpInstalls,
   managedInstallsForReleases,
@@ -163,12 +162,20 @@ import {
 
 type ConfigurationRecord = Readonly<Record<string, unknown>>;
 
-// Only HTTP skills share the direct reader. CLI and MCP credentials stay in their adapters.
-function usesDirectCredentialReader({ consumer }: DeploymentCredentialBinding): boolean {
-  return (
-    consumer.kind === "credential_source" ||
-    (consumer.kind === "plugin" && managedHttpInstalls.some(({ id }) => id === consumer.pluginId))
-  );
+// Only plugin requests admitted for every executable can share the direct reader.
+function directCredentialBindings(policy?: DeploymentPolicy) {
+  if (!policy) {
+    return [];
+  }
+  return policy.bindings.filter(({ consumer, bindingRef }) => {
+    if (consumer.kind !== "plugin") {
+      return consumer.kind === "credential_source";
+    }
+    const requests = policy.injectionPolicies.find(
+      (injection) => injection.bindingRef === bindingRef,
+    )?.allowedRequests;
+    return requests?.length && requests.every(({ binary }) => binary === ANY_EXECUTABLE);
+  });
 }
 
 export interface OpenShellKubernetesNetworkPeer {
@@ -2151,6 +2158,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness projections are invalid.");
     }
     const projectionEnvironments = new Set(projections.map(({ environment }) => environment));
+    const directBindings = directCredentialBindings(context.revision.credentialDeployment);
     const preparedProjections = projections.map(
       ({ bindingRef, environment, placeholder, account }) => {
         const binding = bindings.find((candidate) => candidate.bindingRef === bindingRef)!;
@@ -2165,7 +2173,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
             "The staged Harness projection conflicts with native custody.",
           );
         }
-        const direct = usesDirectCredentialReader(binding);
+        const direct = directBindings.includes(binding);
         const plugin = binding.consumer.kind === "plugin" && !direct;
         const runtimeEnvironment = nativeEnvironment ?? (plugin ? environment : undefined);
         return {
@@ -2358,8 +2366,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       ...this.gitScopeAnnotations(context.revision),
     };
     const selector = { name: sandbox.resourceName, workspace };
-    const directBindings =
-      context.revision.credentialDeployment?.bindings.filter(usesDirectCredentialReader) ?? [];
+    const directBindings = directCredentialBindings(context.revision.credentialDeployment);
     const providerEnvironment = new Set([
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,

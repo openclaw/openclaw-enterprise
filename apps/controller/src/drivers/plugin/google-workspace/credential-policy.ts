@@ -1,11 +1,11 @@
 import {
-  intersectCredentialRequests,
   pathCovered,
-  type ConnectionTemplateVersion,
   type PluginDeploymentNetworkRequirement,
 } from "@openclaw-enterprise/contracts";
-import type { ManagedCliInstall } from "../managed-catalog.ts";
+
 import { googleCatalog, googleDiscoveryRoutes } from "./operations.ts";
+
+type Executable = { executable: string; binaryPath: string };
 
 const googleDiscovery = googleDiscoveryRoutes().map(({ host, path }) => ({
   host,
@@ -40,7 +40,7 @@ const googleActions = Object.values(googleCatalog.operations).flatMap(
 );
 
 function googleRequest(
-  install: ManagedCliInstall,
+  install: Executable,
   { host, method, path }: { host: string; method: string; path: string },
 ): PluginDeploymentNetworkRequirement["match"] {
   return {
@@ -52,7 +52,7 @@ function googleRequest(
 }
 
 function googleNetworks(
-  install: ManagedCliInstall,
+  install: Executable,
   purpose: "action" | "discovery",
 ): PluginDeploymentNetworkRequirement[] {
   const routes = purpose === "action" ? googleActions : googleDiscovery;
@@ -71,17 +71,10 @@ function googleNetworks(
 
 export const googleWorkspaceCredentialPolicy = {
   packageName: "oce-google-workspace",
-  deploymentNetworks(install: ManagedCliInstall) {
+  deploymentNetworks(install: Executable) {
     return {
       networkOnly: googleNetworks(install, "discovery"),
       credential: googleNetworks(install, "action"),
     };
-  },
-  allowsRequest(install: ManagedCliInstall, template: ConnectionTemplateVersion): boolean {
-    return googleActions.some(
-      (route) =>
-        intersectCredentialRequests([googleRequest(install, route)], template.destinations).length >
-        0,
-    );
   },
 };

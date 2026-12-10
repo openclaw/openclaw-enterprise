@@ -67,7 +67,7 @@ test("credentialless Diffs keeps its pinned Gateway installation when its tool i
 
 test("OpenClaw reports selected credential Sources without validating the release", () => {
   const driver = new OCCPluginDriver();
-  const pluginId = "occ-plugin:slack@1.0.0";
+  const pluginId = "occ-plugin:slack@1.0.1";
   const selection = {
     enabled: true,
     driverPolicy: { releaseSha256: "0".repeat(64), credentials: { account: "cs_selected" } },
@@ -89,7 +89,7 @@ test("OpenClaw reports selected credential Sources without validating the releas
 
 test("OpenClaw refuses malformed or disabled credential selections", () => {
   const driver = new OCCPluginDriver();
-  const pluginId = "occ-plugin:slack@1.0.0";
+  const pluginId = "occ-plugin:slack@1.0.1";
 
   for (const selection of [
     { enabled: true, driverPolicy: { credentials: "cs_selected" } },
@@ -108,7 +108,7 @@ test("Google deployment grants the Gmail messages subtree only for GET", async (
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
-    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.0");
+    .find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.1");
   assert.ok(slot);
   const source = {
     kind: "credential_source",
@@ -271,8 +271,8 @@ test("Outlook lists and accepts only complete Microsoft OAuth endpoint sets", as
 
 test("released Google and Slack slots accept authorized typed Template Sources without inspecting credential material", async () => {
   const driver = new OCCPluginDriver();
-  const googleId = "occ-plugin:google@1.1.0";
-  const slackId = "occ-plugin:slack@1.0.0";
+  const googleId = "occ-plugin:google@1.1.1";
+  const slackId = "occ-plugin:slack@1.0.1";
   const createdAt = "2026-11-24T00:00:00.000Z";
   const id = (prefix: string) => `${prefix}_${randomUUID()}`;
   const googleTemplateId = id("ctp");
@@ -546,7 +546,7 @@ test("Slack describes only the selected account at its single default projection
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
-    .find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.0");
+    .find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1");
   assert.ok(slot);
   const selected = {
     kind: "credential_source",
@@ -575,8 +575,8 @@ test("Slack describes only the selected account at its single default projection
 test("managed Plugin placement requires staged credential delivery for every bound Plugin", () => {
   const driver = new OCCPluginDriver();
   const slots = driver.credentials.choices([]);
-  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.0")!;
-  const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.0")!;
+  const google = slots.find(({ pluginId }) => pluginId === "occ-plugin:google@1.1.1")!;
+  const slack = slots.find(({ pluginId }) => pluginId === "occ-plugin:slack@1.0.1")!;
   const selection = (slot: typeof google) => ({
     enabled: true,
     driverPolicy: {

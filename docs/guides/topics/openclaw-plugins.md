@@ -118,7 +118,7 @@ The worker advertises the selected names. With a compatible Credential Proxy and
 ## Update a Plugin after a package refresh
 
 OCE publishes changed release bytes under a new package version, such as
-`occ-plugin:google@1.1.0`. A saved Agent selection keeps the versioned ID it
+`occ-plugin:google@1.1.1`. A saved Agent selection keeps the versioned ID it
 was saved with, so it no longer resolves after a package refresh.
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**.

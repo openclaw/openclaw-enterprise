@@ -23,9 +23,9 @@ and runtime configuration when an Agent revision starts.
 | Agent                            | Catalog selection               | Runtime capability                                                                      |
 | -------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------- |
 | Embedded OpenClaw                | `occ-plugin:diffs`              | Native `diffs` tool from `@openclaw/diffs@2026.8.2`.                                    |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.0`       | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:google@1.1.1`       | Google Workspace skill in the Gateway and `gog` CLI on the worker.                      |
 | Dedicated OpenClaw on Kubernetes | `occ-plugin:outlook-mail@1.0.0` | Inbox reads through a skill and a Microsoft OAuth account.                              |
-| Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.0`        | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
+| Dedicated OpenClaw on Kubernetes | `occ-plugin:slack@1.0.1`        | Hosted Slack MCP server at `https://mcp.slack.com/mcp`.                                 |
 | Dedicated OpenClaw on Kubernetes | `occ-import:<digest>`           | [Namespace release](../namespace-plugin-releases.md) with skills or hosted MCP servers. |
 
 Bundled dedicated entries come from the reviewed [managed package index](../../../apps/controller/plugins/marketplace.json). An Agent can combine bundled packages. The complete Agent policy vocabulary belongs to the [Agent plugin reference](../agent-plugins.md).
@@ -131,7 +131,9 @@ accepts a manual Microsoft Entra Template for personal accounts (`consumers`),
 work or school accounts (`organizations`), or both (`common`). The issuer,
 authorization URL and token URL must match one complete set in the release.
 
-The skill requests `GET graph.microsoft.com:443/v1.0/me/mailFolders/inbox/messages/**`.
+The [release request](../../../apps/controller/plugins/README.md) sets `binary` to
+`/**` (`ANY_EXECUTABLE`) for `GET graph.microsoft.com:443/v1.0/me/mailFolders/inbox/messages/**`.
+A direct request must specify the executable selector.
 OCC intersects this rule with the current manual OAuth Template and checks
 the Installation network ceiling. OpenShell denies `HEAD` and injects the
 bearer only on approved requests. Every process in the Sandbox can use the
