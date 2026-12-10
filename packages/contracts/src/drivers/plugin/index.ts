@@ -150,7 +150,7 @@ export interface PluginDriver extends Driver {
     readonly source?: CredentialSource | undefined;
     readonly delivery?: InstallationCapabilities["dedicatedModelDelivery"];
   }): PluginCompatibility;
-  /** Check a Source before OCC resolves its token. Return only nonsecret account metadata. */
+  /** Required for credentialed discovery. Qualify a Source before OCC resolves its token. */
   discoveryAccount?(
     source: CredentialSource,
   ): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined;

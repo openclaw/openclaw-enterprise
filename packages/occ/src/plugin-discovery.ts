@@ -1,4 +1,8 @@
-import { namespacePluginDriver, namespaceTarget } from "./driver-registry.ts";
+import {
+  namespacePluginDriver,
+  namespaceTarget,
+  supportsCatalogDiscovery,
+} from "./driver-registry.ts";
 import { pluginOwner } from "./agent-plugin-validation.ts";
 import type { DedicatedModelDelivery } from "./agent-credential-delivery.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
@@ -252,6 +256,28 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     input: PluginCatalogInput,
     signal?: AbortSignal,
   ): Promise<PluginCatalogPage> {
+    function visiblePlugins(
+      plugins: PluginCatalogPage["plugins"],
+      driver: PluginDriver,
+      harness: PluginHarness,
+    ) {
+      // A draft can inspect a release before choosing a deployment. Saved Agents have a placement.
+      if (!("agentId" in context)) {
+        return plugins;
+      }
+      return plugins.filter((entry) => {
+        try {
+          dependencies.validatePluginPlacement(driver, { [entry.id]: { enabled: true } }, harness);
+          return true;
+        } catch (error) {
+          if (error instanceof ConfigurationHarnessError) {
+            return false;
+          }
+          throw error;
+        }
+      });
+    }
+
     if (input.catalog === "namespace") {
       return withLocalTarget(
         principalId,
@@ -268,14 +294,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           const releases = await state.pluginReleases.list(namespaceId, {
             textSkillsOnly: namespaceTarget(driver, harness.id)?.textSkillsOnly === true,
           });
-          const plugins = importedCatalogEntries(releases, input.q);
-          if (plugins.length) {
-            dependencies.validatePluginPlacement(
-              driver,
-              Object.fromEntries(plugins.map(({ id }) => [id, { enabled: true }])),
-              harness,
-            );
-          }
+          const plugins = visiblePlugins(
+            importedCatalogEntries(releases, input.q),
+            driver,
+            harness,
+          );
           const credentialSlots = await readableCredentialSlots(
             state,
             principalId,
@@ -318,23 +341,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       const releases = await read((state) => state.pluginReleases.list(namespaceId));
       plugins = [...plugins, ...importedCatalogEntries(releases, input.q)];
     }
-    if ("agentId" in context) {
-      plugins = plugins.filter((entry) => {
-        try {
-          dependencies.validatePluginPlacement(driver, { [entry.id]: { enabled: true } }, harness);
-          return true;
-        } catch (error) {
-          if (error instanceof ConfigurationHarnessError) {
-            return false;
-          }
-          throw error;
-        }
-      });
-      if (!plugins.some(({ id }) => importedPluginDigest(id))) {
-        return { ...page, plugins };
-      }
-    }
-    if (!driver.credentials) {
+    plugins = visiblePlugins(plugins, driver, harness);
+    if (
+      !driver.credentials ||
+      ("agentId" in context && !plugins.some(({ id }) => importedPluginDigest(id)))
+    ) {
       return { ...page, plugins };
     }
     const credentialSlots = await read(async (state) => {
@@ -393,7 +404,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           if (!release) {
             throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
           }
-          dependencies.validatePluginPlacement(driver, { [pluginId]: { enabled: true } }, harness);
+          if ("agentId" in context) {
+            dependencies.validatePluginPlacement(
+              driver,
+              { [pluginId]: { enabled: true } },
+              harness,
+            );
+          }
           return importedCatalogEntry(release);
         },
       );
@@ -418,7 +435,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   }
 
   function supportsDiscovery(driver: PluginDriver, harness: PluginHarness) {
-    return harness.mode === "dedicated" && !!driver.discoverCatalog && !!driver.getCatalogPlugin;
+    return harness.mode === "dedicated" && supportsCatalogDiscovery(driver);
   }
 
   function driverCatalog(driver: PluginDriver, harness: PluginHarness) {
@@ -868,7 +885,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         source: modelSource,
         delivery: dependencies.dedicatedModelDelivery(),
       }) ??
-      (driver.discoveryCredential !== "none" && !modelSource
+      (driver.discoveryCredential !== "none" &&
+      (!modelSource || !driver.discoveryAccount?.(modelSource))
         ? { discoveryUnavailableReason: "credential_required" }
         : {});
     if (!owner && compatibility.deploymentUnavailableReason === "incompatible_login") {
