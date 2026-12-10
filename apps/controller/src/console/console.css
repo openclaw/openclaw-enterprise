@@ -3557,6 +3557,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin: 0;
   border: 0;
 }
+.template-import {
+  float: inline-end;
+  margin-block-start: calc(-1 * var(--space-1));
+}
 .connection-template-fields legend {
   font-weight: var(--weight-semibold);
   margin-block-start: var(--space-4);

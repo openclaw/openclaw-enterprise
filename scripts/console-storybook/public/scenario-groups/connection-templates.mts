@@ -18,19 +18,6 @@ const discoverMcp = [
   click("Discover OAuth settings"),
 ];
 export const connectionTemplateScenarios = {
-  credentialsExampleTemplate: {
-    group: "Pages/Credentials",
-    name: "Start from a plugin example",
-    path: "/console/credentials/connection-templates",
-    oauthCatalog: "empty",
-    actions: openTemplate,
-    description:
-      "A new Installation has no saved Templates. Review the Google OAuth example, then cancel to check the empty list or choose Create template to save it.",
-    steps: [
-      "Choose Google OAuth under Start from. Check the issuer, token URL and API destinations. Switch to Microsoft Graph — Personal and verify the consumer endpoints and inbox permissions.",
-      "Select Blank template to clear the example. Choose Google OAuth again and save. Check that the catalog lists one Template at version 1.",
-    ],
-  },
   credentialsImportTemplate: {
     group: "Pages/Credentials",
     name: "Import template JSON",
@@ -38,7 +25,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "empty",
     actions: [
       ...openTemplate,
-      { selector: "#connection-template-start", value: "import" },
+      click("Import JSON"),
       {
         selector: "#template-json",
         value: JSON.stringify(

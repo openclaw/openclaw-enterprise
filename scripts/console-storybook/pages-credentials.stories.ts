@@ -47,7 +47,6 @@ export const CredentialSourceCreateConflictUnknown = story(
 export const CredentialSourceCreateDenied = story("credentialsSourceCreateDenied");
 
 export const ConnectionTemplates = story("credentialsTemplateCatalog");
-export const ExampleTemplate = story("credentialsExampleTemplate");
 export const ImportTemplate = story("credentialsImportTemplate");
 export const PluginTemplatePrefill = story("credentialsPluginTemplatePrefill");
 export const PluginTemplateEdit = story("credentialsPluginTemplateEdit");

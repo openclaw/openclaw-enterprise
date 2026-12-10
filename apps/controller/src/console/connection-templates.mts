@@ -6,7 +6,6 @@ import type {
   StandardHttpMethod,
   StaticKeyDestination,
 } from "@openclaw-enterprise/contracts";
-import examples from "./connection-template-examples.mjs";
 import { templateImport } from "./connection-template-import.mjs";
 import { STANDARD_HTTP_METHODS, type TemplateDraft } from "./connection-template-draft.mjs";
 import { isOAuthTemplate, type OAuthTemplate } from "./credential-consent.mjs";
@@ -507,18 +506,12 @@ function sharedCallbackField(checkbox: HTMLInputElement) {
   );
 }
 
-export function templateExamplesFor(pluginId?: string) {
-  return examples
-    .filter((example) => !pluginId || example.pluginId === pluginId)
-    .map(({ draft }) => draft);
-}
-
 export function openConnectionTemplateEditor(
   context: Context,
   options: {
     parent: HTMLElement;
     namespaces: readonly TemplateNamespace[];
-    pluginId?: string;
+    examples?: readonly TemplateDraft[];
     example?: TemplateDraft | undefined;
     currentNamespace: string | null;
     template?: ConnectionTemplate | undefined;
@@ -706,10 +699,11 @@ export function openConnectionTemplateEditor(
     ),
     staticDestinations.element,
   );
+  const nameField = field({ label: "Template name", control: name });
   const inputs = element(
     "fieldset",
     { className: "connection-template-fields" },
-    field({ label: "Template name", control: name }),
+    nameField,
     field({ label: "Template availability", control: scope }),
     field({ label: "Authentication method", control: authentication }),
     staticFields,
@@ -989,23 +983,6 @@ export function openConnectionTemplateEditor(
   authentication.addEventListener("change", showMode);
   showMode();
   if (!template && !options.prefill?.mcpServerUrl) {
-    const choices = templateExamplesFor(options.pluginId);
-    const start = element(
-      "select",
-      { id: "connection-template-start" },
-      option("blank", "Blank template"),
-      option("import", "Import JSON"),
-      ...(choices.length
-        ? [
-            element(
-              "optgroup",
-              { label: "Plugin examples" },
-              ...choices.map((draft, i) => option(String(i), draft.displayName)),
-            ),
-          ]
-        : []),
-    );
-    inputs.prepend(field({ label: "Start from", control: start }));
     function apply(draft?: TemplateDraft) {
       const oauth = draft?.mode === "static" ? undefined : draft;
       const provider = oauth?.mode === "manual" ? oauth : undefined;
@@ -1036,36 +1013,63 @@ export function openConnectionTemplateEditor(
       status.textContent = "";
       showMode();
     }
-    let previous = options.example ? String(choices.indexOf(options.example)) : "blank";
-    if (options.example) {
-      start.value = previous;
-      apply(options.example);
-    }
-    start.addEventListener("change", () => {
-      if (start.value !== "import") {
-        previous = start.value;
-        apply(choices[Number(start.value)]);
-        return;
-      }
-      start.value = previous;
+    function importJson(trigger: HTMLElement, onLoaded?: () => void) {
       function finish() {
         importer.remove();
         inputs.hidden = actions.hidden = status.hidden = false;
-        start.focus();
+        trigger.focus();
       }
       const importer = templateImport((draft) => {
         finish();
         apply(draft);
-        if (!start.querySelector('[value="loaded"]')) {
-          start.append(element("option", { value: "loaded", disabled: true }, "Imported JSON"));
-        }
-        previous = start.value = "loaded";
+        onLoaded?.();
         name.focus();
       }, finish);
       inputs.hidden = actions.hidden = status.hidden = true;
       inputs.before(importer);
       importer.querySelector("textarea")?.focus();
-    });
+    }
+    const choices = options.examples;
+    if (choices?.length) {
+      const start = element(
+        "select",
+        { id: "connection-template-start" },
+        option("blank", "Blank template"),
+        option("import", "Import JSON"),
+        element(
+          "optgroup",
+          { label: "Plugin examples" },
+          ...choices.map((draft, i) => option(String(i), draft.displayName)),
+        ),
+      );
+      inputs.prepend(field({ label: "Start from", control: start }));
+      if (options.example) {
+        start.value = String(choices.indexOf(options.example));
+        apply(options.example);
+      }
+      let previous = start.value;
+      start.addEventListener("change", () => {
+        if (start.value !== "import") {
+          previous = start.value;
+          apply(choices[Number(start.value)]);
+          return;
+        }
+        start.value = previous;
+        importJson(start, () => {
+          if (!start.querySelector('[value="loaded"]')) {
+            start.append(element("option", { value: "loaded", disabled: true }, "Imported JSON"));
+          }
+          previous = start.value = "loaded";
+        });
+      });
+    } else {
+      const load = button("Import JSON", () => importJson(load), {
+        tone: "link",
+        size: "sm",
+        className: "template-import",
+      });
+      nameField.prepend(load);
+    }
   }
   dialog.showModal();
   name.focus();

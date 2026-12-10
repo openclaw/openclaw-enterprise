@@ -33,12 +33,17 @@ Agent needs the credential. This requires `operate` on that Source.
 
 ## Start from an example or JSON
 
-As an Installation administrator, open **Credentials → Connection templates →
-Create connection template**. Under **Start from**, choose a plugin example
-or **Import JSON**. For JSON, paste one object or choose a file, then select
-**Use JSON**. Follow the [`POST /connection-templates` request format](../../reference/api.md#post-connectiontemplates)
-and omit `namespaceId`. Keep client secrets and tokens out of the JSON.
-For a complete example, see [Microsoft Graph for work or school accounts](../../../apps/controller/plugins/oce-microsoft-graph/ai.openclaw.oce/connection-templates/organizations.json).
+Installation administrators can open the same editor in two places.
+
+- For a plugin example, [open the plugin in the Agent editor](../topics/openclaw-plugins.md#select-a-plugin-and-account)
+  and choose **Create connection template**. Google Workspace fills in its
+  example. Microsoft Graph offers account types under **Start from**.
+  You can also select an example under **Connect account → Create from plugin**.
+- For a blank template, open **Credentials → Connection templates → Create connection template**.
+  To load settings, choose **Import JSON**, paste one object or choose a file,
+  then select **Use JSON**. Follow the [`POST /connection-templates` request format](../../reference/api.md#post-connectiontemplates)
+  and omit `namespaceId`. Keep client secrets and tokens out of the JSON.
+  See [Microsoft Graph for work or school accounts](../../../apps/controller/plugins/oce-microsoft-graph/ai.openclaw.oce/connection-templates/organizations.json).
 
 Choose **Template availability** in the editor. Verify the provider URLs,
 requested scopes, destinations and HTTP methods, then choose **Create template**.
@@ -55,7 +60,8 @@ Plugin updates leave saved Templates unchanged.
    issuer in `iss` on every authorization response, including errors.
    Save the Template. For an existing Template marked **Setup required**,
    choose **Edit**, review all settings and save.
-2. Choose **Edit** and copy the **Callback URL**. If you see **Public origin
+2. In **Credentials → Connection templates**, choose **Edit** on the saved
+   Template and copy the **Callback URL**. If you see **Public origin
    required**, ask the Installation operator to
    [configure the public origin](../../reference/connection-templates.md#register-the-callback).
    Register the exact URL as an authorized redirect URI in Google Cloud.

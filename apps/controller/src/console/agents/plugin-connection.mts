@@ -3,7 +3,8 @@ import type {
   ConnectionTemplate,
   OAuthClient,
 } from "@openclaw-enterprise/contracts";
-import { openConnectionTemplateEditor, templateExamplesFor } from "../connection-templates.mjs";
+import { openConnectionTemplateEditor } from "../connection-templates.mjs";
+import examples from "../connection-template-examples.mjs";
 import type { TemplateDraft } from "../connection-template-draft.mjs";
 import { requestFailure } from "../api-client.mjs";
 import {
@@ -115,7 +116,9 @@ export function pluginConnectionControl(
   const createAllowed = context.installationAdmin === true;
   const server =
     slot.recipient?.mode === "mcp_discovery" ? slot.recipient.serverUrl : slot.serverUrl;
-  const pluginExamples = templateExamplesFor(slot.pluginId);
+  const pluginExamples = examples
+    .filter((example) => example.pluginId === slot.pluginId)
+    .map(({ draft }) => draft);
   function createTemplate(example?: TemplateDraft, pickerDialog?: HTMLDialogElement) {
     if (context.installationAdmin !== true) {
       return;
@@ -130,7 +133,7 @@ export function pluginConnectionControl(
       parent: pickerDialog ?? root,
       namespaces: [context.namespace ?? { id: context.namespaceId, name: context.namespaceId }],
       currentNamespace: context.namespaceId,
-      pluginId: slot.pluginId,
+      examples: pluginExamples,
       example,
       ...(server && { prefill: { mcpServerUrl: server } }),
       onSaved: (saved) => refresh(saved.id),

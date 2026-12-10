@@ -70,8 +70,10 @@ removes the original store. Register again only after the reservation clears.
 ## Create a template
 
 Open **Credentials → Connection templates → Create connection template**.
-Under **Start from**, choose **Blank template**, a plugin example or
-[Import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
+The editor opens blank. Enter settings or [import JSON](../guides/console/secrets.md#start-from-an-example-or-json).
+The Console offers plugin examples only when you open the editor from
+[plugin details or **Connect account**](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account).
+
 Review the settings before saving. **Template availability** starts with
 the current readable Namespace. If there is none, choose availability.
 Choose **Installation-wide** to share across Namespaces. The authentication
@@ -83,8 +85,8 @@ and **Path** under **API destinations**. A terminal `/**` includes the path
 subtree. Choose **Create template**. Use **Edit** and **Save changes** to
 rename the Template or change destinations. Static Templates need no Client.
 
-New Installations start without a Google Template. To create one, choose
-[Google OAuth](../guides/console/secrets.md#register-a-google-oauth-client).
+New Installations start without a Google Template. To create one, use the
+[Google Workspace example](../guides/console/secrets.md#register-a-google-oauth-client).
 Existing Templates and connections keep their settings.
 
 For manual OAuth, select methods under **API destinations**. Leaving a row

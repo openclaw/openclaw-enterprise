@@ -26,14 +26,12 @@ saved Credential Source** shows the same notice when a Preset fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
-## Create a template from an example or JSON
+## Import a template from JSON
 
-Open **Pages/Credentials → Start from a plugin example**. Check that **Start from**
-defaults to **Blank template**. Choose **Google OAuth**, review the settings
-and cancel. Confirm the list stays empty. Choose **Create connection template**,
-then **Microsoft Graph — Work or school**. Check the issuer, requested
-scopes and inbox destination. Change **Template availability** and save.
-Check the new row and its availability.
+Open **Pages/Credentials → Manual OAuth template**. The form opens blank.
+Choose **Import JSON** beside **Template name**. Cancel the import and check
+that the form keeps your edits. Plugin examples are available from the
+Agent editor when configuring the corresponding plugin.
 
 Open **Import template JSON**. Remove the last brace and select **Use JSON**.
 Check the error and restore the brace. Select **Use JSON** again and inspect

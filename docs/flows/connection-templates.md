@@ -56,9 +56,10 @@ graph TD
 
 `apps/controller/src/console/connection-templates.mts:openConnectionTemplateEditor`, `packages/occ/src/connection-administration.ts:createConnectionTemplate`, `packages/occ/src/connection-administration.ts:updateConnectionTemplate`, `packages/occ/src/state/postgres-connection-templates.ts:postgresConnectionTemplates`, and `apps/controller/src/connections/mcp-discovery.ts:discoverMcpAuthorization`
 
-Plugin examples and imported JSON fill the Console editor. Administrators
-also reach it from `apps/controller/src/console/agents/plugin-connection.mts:pluginConnectionControl`.
-They choose availability and review the settings. On save, OCC checks Installation
+From Credentials, administrators enter settings or import JSON. In the Agent editor,
+`apps/controller/src/console/agents/plugin-connection.mts:pluginConnectionControl`
+opens the same form with examples for the selected plugin.
+Administrators choose availability and review the settings. On save, OCC checks Installation
 administration and the selected Namespace. New Installations start without a Google Template.
 
 For Static Templates, OCC validates and canonicalizes each complete method, host, port and path rule. Credential policies use the same path validator (`packages/contracts/src/request-path.ts:validRequestPath`). PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.

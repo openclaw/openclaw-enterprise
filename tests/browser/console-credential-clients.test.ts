@@ -144,9 +144,12 @@ test("Credentials opens the unified inventory and lets an Installation administr
   await sections.getByRole("link", { name: "Connection templates" }).click();
   await page.getByRole("button", { name: "Create connection template" }).click();
   const create = dialog(page, "Create connection template");
-  await create.getByLabel("Start from").selectOption({ label: "Google OAuth" });
+  assert.equal(await create.getByLabel("Start from").count(), 0);
+  await create.getByRole("button", { name: "Import JSON" }).click();
+  await create.getByLabel("Template JSON").fill(JSON.stringify(googleExample));
+  await create.getByRole("button", { name: "Use JSON" }).click();
   await create.getByText("API destinations (26)", { exact: true }).waitFor();
-  // Choosing an example leaves a fresh installation empty until the administrator saves.
+  // Importing JSON leaves a fresh installation empty until the administrator saves.
   assert.deepEqual((await fixture.request("GET", "/connection-templates")).data, []);
   assert.equal(await create.getByLabel("Template availability").inputValue(), namespace.id);
   await create.getByLabel("Template availability").selectOption({ label: "Installation-wide" });
@@ -757,7 +760,7 @@ test("a manual OAuth template with methods on only some destinations reads as no
   );
   await page.getByRole("button", { name: "Create connection template" }).click();
   const form = dialog(page, "Create connection template");
-  await form.getByLabel("Start from").selectOption({ label: "Import JSON" });
+  await form.getByRole("button", { name: "Import JSON" }).click();
   const draft = {
     displayName: "Partial API",
     mode: "manual",

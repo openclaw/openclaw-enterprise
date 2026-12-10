@@ -49,7 +49,8 @@ Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
 `443` for `/**` in the Installation network ceiling. Any process in the
 Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#microsoft-graph-requests).
 
-1. As an Installation administrator, [create a Connection Template](../../reference/connection-templates.md#create-a-template).
+1. As an Installation administrator, [open Microsoft Graph in the Agent editor](#select-a-plugin-and-account).
+   In the plugin details, choose **Create connection template**.
    Under **Start from**, choose the Microsoft Graph example that matches your
    [Entra registration](../../../apps/controller/plugins/oce-microsoft-graph/README.md#choose-the-account-type-in-microsoft-entra).
    For a single tenant, choose **Microsoft Graph — Work or school** and
@@ -61,12 +62,13 @@ Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plug
    `443` at `/v1.0/me/mailFolders/inbox/messages/**`. The suffix allows reads
    by ID and access to descendants, including attachments. For the collection
    alone, omit `/**`. Leave **Use shared callback URL** off and save the Template.
-4. Copy the saved [Callback URL](../../reference/connection-templates.md#register-the-callback)
+4. In **Credentials → Connection templates**, copy the saved
+   [Callback URL](../../reference/connection-templates.md#register-the-callback)
    into the Entra app as a **Web** redirect URI. Check that the app supports
    the account type and has delegated Microsoft Graph `Mail.Read` permission.
    In the Template's **Actions** column, choose [Register client](../../reference/connection-templates.md#register-a-client).
    Keep the issuer and token URL, select `client_secret_post` and enter the client ID and secret.
-5. [Select Microsoft Graph and connect the account](#select-a-plugin-and-account).
+5. Return to Microsoft Graph in the Agent editor and [connect the account](#select-a-plugin-and-account).
    After deployment, ask for the subjects of the five most recent inbox messages.
    To check reads by ID, ask the Agent to summarize one of them.
 

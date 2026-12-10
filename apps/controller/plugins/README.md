@@ -31,7 +31,8 @@ OCC offers manual Templates whose API destinations permit at least one request f
 
 The [Google Workspace](./oce-google-workspace/ai.openclaw.oce/connection-templates/google.json)
 and [Microsoft Graph](./oce-microsoft-graph/ai.openclaw.oce/connection-templates/)
-examples fill the [Connection Template editor](../../../docs/guides/console/secrets.md#start-from-an-example-or-json).
+examples appear only when an administrator opens the [Connection Template editor](../../../docs/guides/console/secrets.md#start-from-an-example-or-json)
+from the corresponding plugin in the Agent editor.
 They use the create request format without `namespaceId`. The administrator
 chooses availability and reviews the settings before saving. The examples
 have no effect on account eligibility or existing Templates.
