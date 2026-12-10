@@ -3842,7 +3842,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
 });
 
-test("Strands Box compiles GitHub commit checks and statuses reads with guardRepositoryRead and rejects writes", () => {
+test("Strands Box compiles GitHub commit checks and statuses reads with guardRepositoryFamily and rejects writes", () => {
   const sourceId = "src-model-checks";
   const repoSourceId = "src-repo-checks";
   const checksMatches = [
@@ -3956,11 +3956,11 @@ test("Strands Box compiles GitHub commit checks and statuses reads with guardRep
       assert.ok(cedar.includes(`context.input.path like ${JSON.stringify(`${base}/*`)}`), base);
       assert.ok(
         cedar.includes(`!(context.input.path like ${JSON.stringify(`${base}/*..*`)})`),
-        `guardRepositoryRead must protect ${base}`,
+        `guardRepositoryFamily must protect ${base}`,
       );
       assert.ok(
         cedar.includes(`!(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`),
-        `guardRepositoryRead must block dot-plus segments on ${base}`,
+        `guardRepositoryFamily must block dot-plus segments on ${base}`,
       );
     }
     assert.ok(cedar.includes('!(context.input.path like "*%*")'));

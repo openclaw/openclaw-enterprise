@@ -228,7 +228,7 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
   "HEAD",
 ]);
 
-type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryRead?: boolean };
+type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryFamily?: boolean };
 
 /** Cedar's * crosses dots. The negative match fixes the number of DNS labels. */
 function hostPredicate(host: string): string {
@@ -272,7 +272,7 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
-function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
+function cedarPathPredicate(path: string, guardRepositoryFamily = false): string {
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -281,7 +281,7 @@ function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
     return 'context.input.path like "/*"';
   }
   const family = `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
-  if (!guardRepositoryRead) {
+  if (!guardRepositoryFamily) {
     return family;
   }
   // Box forwards the canonical URI path. Exclude escapes and segments an origin
@@ -339,8 +339,8 @@ export function interceptedEndpoint(
 ) {
   const predicates = [
     ...requests.map(
-      ({ method, path, guardRepositoryRead }) =>
-        `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryRead)}`,
+      ({ method, path, guardRepositoryFamily }) =>
+        `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryFamily)}`,
     ),
     ...extraPredicates,
   ];
@@ -532,7 +532,7 @@ export function compileStockRoutes(
       group.requests.push({
         method,
         path: req.path,
-        guardRepositoryRead:
+        guardRepositoryFamily:
           guardedRequests?.some((guarded) => isDeepStrictEqual(guarded, match)) ?? false,
       });
     }

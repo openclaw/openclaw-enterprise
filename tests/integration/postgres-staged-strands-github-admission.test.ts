@@ -173,7 +173,7 @@ const boxGitCases = [
     { kind: "discovery", when: "serving", reduction: "reader" },
   ],
   [
-    "Strands Box grants commit checks and statuses reads with guardRepositoryRead until revoked",
+    "Strands Box grants commit checks and statuses reads with guardRepositoryFamily until revoked",
     { kind: "discovery", when: "serving", reduction: "checks-reader" },
   ],
   [
@@ -2472,7 +2472,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               checks: "read",
               statuses: "read",
             });
-            // Rendered Strands Box inputs must enforce guardRepositoryRead on commits/check-runs/check-suites.
+            // Rendered Strands Box inputs must enforce guardRepositoryFamily on commits/check-runs/check-suites.
             const boxDeploy = harness.getObject<V1Deployment>("Deployment", harness.harnessName)!;
             const inputsName = boxDeploy.spec!.template!.spec!.volumes!.find(
               (v) => v.name === "inputs",
