@@ -11,7 +11,7 @@ import {
   startupCodexLogin,
   type CredentialSource,
   type InspectedPluginPackage,
-  type PluginCatalogRelease,
+  type PluginConnectionRelease,
   type PluginDiscoveryDecision,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
@@ -428,22 +428,6 @@ function splitOpenClawSelections(selections: PluginDesiredState) {
   return { managed, native, imported };
 }
 
-function importedCatalogEntry(
-  release: PluginCatalogRelease,
-  harnessId?: string,
-): PluginCatalogEntry {
-  return {
-    id: `occ-import:${release.digest}`,
-    ...(release.mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
-    name: [release.name, release.version, `(${release.digest.slice(0, 12)})`]
-      .filter(Boolean)
-      .join(" "),
-    ...(release.description === undefined ? {} : { description: release.description }),
-    selectableWithoutTools: harnessId !== "codex" || release.hasSkills,
-    tools: [],
-  };
-}
-
 function codexAccount(
   source: CredentialSource,
 ): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined {
@@ -638,6 +622,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     return {
       catalog: "namespace",
       textSkillsOnly: true,
+      requiresToolsForMcpOnly: true,
       ...(hostedCredential && { hostedCredential }),
       policyCapabilities: {
         approvers: { agent: true, plugin: false, tools: false },
@@ -648,45 +633,28 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     };
   }
 
-  async discoverCatalog(
-    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
-    _signal?: AbortSignal,
-    namespace?: {
-      readonly releases: readonly PluginCatalogRelease[];
-      readonly namespaceOnly: boolean;
-      readonly harnessId: string;
-    },
-  ): Promise<PluginCatalogPage> {
-    if (input.cursor) {
-      return { plugins: [], nextCursor: null };
-    }
+  async discoverCatalog(input: {
+    readonly q?: string;
+    readonly cursor?: string;
+  }): Promise<PluginCatalogPage> {
     const q = input.q?.toLowerCase() ?? "";
-    const bundled = namespace?.namespaceOnly ? [] : managedInstalls.map((pkg) => pkg.entry);
-    const imported =
-      namespace?.releases.map((release) => importedCatalogEntry(release, namespace.harnessId)) ??
-      [];
-    const plugins = [...bundled, ...imported].filter(({ id, name, description }) =>
-      [id, name, description ?? ""].some((value) => value.toLowerCase().includes(q)),
-    );
+    const plugins = input.cursor
+      ? []
+      : managedInstalls
+          .map((pkg) => pkg.entry)
+          .filter(({ id, name, description }) =>
+            [id, name, description].some((value) => value.toLowerCase().includes(q)),
+          );
     return { plugins: this.catalog(plugins), nextCursor: null };
   }
 
   async getCatalogPlugin(input: {
     readonly pluginId: string;
     readonly discoveredMcpToolNames?: readonly string[];
-    readonly release?: PluginCatalogRelease;
-    readonly harnessId?: string;
+    readonly release?: PluginConnectionRelease;
     readonly slotId?: string;
   }): Promise<PluginCatalogEntry> {
     if (importedPluginDigest(input.pluginId)) {
-      if (
-        input.release &&
-        input.pluginId === `occ-import:${input.release.digest}` &&
-        input.slotId === undefined &&
-        input.discoveredMcpToolNames === undefined
-      ) {
-        return importedCatalogEntry(input.release, input.harnessId);
-      }
       const install = importedSlot(input.pluginId, input.slotId ?? "", input.release);
       if (!install || !input.release) {
         throw new PluginPolicyValidationError("unknownPlugin", this.id, input.pluginId);
@@ -695,7 +663,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
       return {
         id: input.pluginId,
         name: input.release.name,
-        selectableWithoutTools: input.harnessId !== "codex" || input.release.hasSkills,
+        selectableWithoutTools: true,
         tools: [...names].map((name) => ({ id: name, name, ownerId: input.pluginId })),
       };
     }
