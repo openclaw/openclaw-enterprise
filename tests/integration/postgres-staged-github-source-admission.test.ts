@@ -36,6 +36,11 @@ import {
 import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { PUBLIC_GIT_READ_RULE_NAME } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
+import {
+  MANAGED_POLICY_BASELINE,
+  openShellPolicyBaselineDigest,
+} from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -497,6 +502,10 @@ function openShellGitCase(mode: "configured" | "live") {
         return {
           workspace,
           version: target.admission.policy_version,
+          configuration_instance_id: target.admission.instance_id,
+          config_revision: target.admission.config_revision,
+          provider_attachment_epoch:
+            gateway.sandboxes.get(sandboxName)?.spec?.provider_attachment_epoch,
           policy_hash: target.admission.policy_hash,
           configuration_admitted: true,
           policy: structuredClone(target.effectivePolicy),
@@ -773,6 +782,7 @@ function openShellGitCase(mode: "configured" | "live") {
         loadedPolicy,
         effectivePolicy,
         admission: {
+          instance_id: randomUUID(),
           policy_version: 1,
           policy_hash: "a".repeat(64),
           config_revision: "1",
@@ -800,6 +810,7 @@ function openShellGitCase(mode: "configured" | "live") {
           "openclaw.dev/namespace-id": namespaceId,
           "openclaw.dev/agent-id": revision.agentId,
           "openclaw.dev/revision-id": revision.id,
+          [MANAGED_POLICY_BASELINE]: openShellPolicyBaselineDigest(baseline),
         },
         spec: {
           policy: baseline,
@@ -1259,6 +1270,12 @@ function openShellGitCase(mode: "configured" | "live") {
         source.tokenServiceInstanceId,
         provider.name,
       );
+      const publicReads = asRecord(revision.sandboxPolicy?.defaults[PUBLIC_GIT_READ_RULE_NAME]);
+      assert.ok(publicReads);
+      assert.deepEqual(
+        asRecord(target.loadedPolicy.network_policies)?.[PUBLIC_GIT_READ_RULE_NAME],
+        publicReads,
+      );
       target.serving = true;
       // Resume with the exact target retained by normal Kubernetes preparation.
       const k8s = createDedicatedDeployKubernetesFixture(
@@ -1345,10 +1362,17 @@ function openShellGitCase(mode: "configured" | "live") {
       const removed = await run(key);
       assert.equal(removed.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
       assert.deepEqual(confirmedDetaches, [provider.name]);
-      const remaining = effective(target.loadedPolicy).endpoints.map(
-        (endpoint) => asRecord(endpoint?.credential_binding)?.provider,
+      const remaining = effective(target.loadedPolicy).endpoints;
+      assert.ok(
+        remaining.every(
+          (endpoint) => asRecord(endpoint?.credential_binding)?.provider !== provider.name,
+        ),
       );
-      assert.ok(!remaining.includes(provider.name));
+      // Withdrawing the Repository Provider leaves only the revision's anonymous Git reads.
+      const git = remaining.filter((endpoint) => endpoint?.host === "github.com");
+      assert.deepEqual(git, publicReads.endpoints);
+      assert.equal(git.length, 1);
+      assert.equal(git[0]?.credential_binding, undefined);
       assert.deepEqual(gateway.sandboxes.get(sandboxName)?.spec?.providers, [modelDelivery.name]);
       assert.ok(!gateway.providers.has(provider.name));
       assert.equal(
@@ -3398,10 +3422,11 @@ function openShellGitCase(mode: "configured" | "live") {
 
     // Supervisor readiness still cannot clear pending delivery if Gateway policy omits injection.
     delete gitEndpoint.provider_credentialed;
+    const readsBeforeServing = target.policyReads;
     target.serving = true;
     await waitFor(
       "two maintenance sweeps to recheck the invalid Repository policy",
-      () => target.policyReads >= 2 || undefined,
+      () => target.policyReads >= readsBeforeServing + 2 || undefined,
       20_000,
     );
     assert.equal((await readReceipt()).deliveryPending, true);
@@ -3630,6 +3655,7 @@ function openShellGitCase(mode: "configured" | "live") {
       loadedPolicy: writeLoadedPolicy,
       effectivePolicy: writeEffectivePolicy,
       admission: {
+        instance_id: randomUUID(),
         policy_version: 1,
         policy_hash: "b".repeat(64),
         config_revision: "1",
@@ -3649,6 +3675,7 @@ function openShellGitCase(mode: "configured" | "live") {
       annotations: {
         "openclaw.dev/agent-id": secondRepoPeerRevision.agentId,
         "openclaw.dev/revision-id": secondRepoPeerRevision.id,
+        [MANAGED_POLICY_BASELINE]: openShellPolicyBaselineDigest(writeBaseline),
       },
       spec: {
         policy: writeBaseline,

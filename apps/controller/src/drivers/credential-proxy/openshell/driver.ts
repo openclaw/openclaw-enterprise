@@ -33,6 +33,7 @@ import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
 import { reduceStagedCredentialPolicy } from "../../sandbox/openshell/staged-credential-policy.ts";
 import type { OpenShellSandboxDriver } from "../../sandbox/openshell/driver.ts";
 import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
+import { assertPublicGitReads } from "../../sandbox/openshell/git-network-policy.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellBindingProviderName,
@@ -41,6 +42,7 @@ import {
   type OpenShellCredentialRoute,
 } from "../../sandbox/openshell/credential-policy.ts";
 import {
+  matchesManagedPolicyBaseline,
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
 } from "../../sandbox/openshell/policy.ts";
@@ -505,7 +507,6 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           sandbox,
           signal,
         );
-        const expected = this.repositoryPolicies(context, sandbox, routes).combined;
         const [config, policyStatus] = await Promise.all([
           client.getSandboxConfig(workspace, sandboxName, signal),
           client.getSandboxPolicyStatus(workspace, sandboxName, signal),
@@ -518,7 +519,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           config.policy_hash !== desired.policyHash ||
           config.configuration_admitted !== true ||
           config.configuration_error ||
-          !sameOpenShellPolicy(revision.policy, expected) ||
+          !sameOpenShellPolicy(
+            revision.policy,
+            this.repositoryPolicies(context, sandbox, revision.policy, routes).combined,
+          ) ||
           !openShellPushedPolicyMatches(revision.policy, config.policy, routes) ||
           !this.repositoryEffectivePolicyMatches(
             revision.policy,
@@ -765,6 +769,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       if (repositoryPolicy) {
         const target = await this.readSandboxTarget(context, input);
+        this.requireRepositoryBaseline(target.sandbox, repositoryPolicy.idle);
         const status = await target.client.getPolicyStatus!(
           { workspace: target.workspace, sandbox: target.name },
           context.signal,
@@ -904,30 +909,41 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         !config.provider_attachment_epoch ||
         config.provider_attachment_epoch !== target.sandbox.spec?.provider_attachment_epoch ||
         !/^[0-9a-f]{64}$/.test(String(revision.policy_hash)) ||
-        !openShellPushedPolicyMatches(revision.policy, config.policy, routes) ||
-        (routes.some(({ binding }) => binding.consumer.kind === "repository") &&
-          (!sameOpenShellPolicy(
-            revision.policy,
-            this.repositoryPolicies(context, target.sandbox, routes).combined,
-          ) ||
-            !this.repositoryEffectivePolicyMatches(
-              revision.policy,
-              config.policy,
-              context,
-              target.sandbox,
-              routes,
-            )))
+        !openShellPushedPolicyMatches(revision.policy, config.policy, routes)
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
       const effectiveNetworks = asRecord(asRecord(config.policy)?.network_policies);
+      // A withdrawn Repository leaves its revision's public Git policy in force.
+      // Check the whole policy even when only other Providers remain attached.
+      if (admittedRoutes.some(({ binding }) => binding.consumer.kind === "repository")) {
+        if (
+          !sameOpenShellPolicy(
+            revision.policy,
+            this.repositoryPolicies(context, target.sandbox, revision.policy, routes).combined,
+          ) ||
+          !this.repositoryEffectivePolicyMatches(
+            revision.policy,
+            config.policy,
+            context,
+            target.sandbox,
+            routes,
+          )
+        ) {
+          throw new OpenShellCredentialDeliveryRefusedError();
+        }
+      } else {
+        const defaults = context.revision.sandboxPolicy?.defaults;
+        assertPublicGitReads(defaults, asRecord(asRecord(revision.policy)?.network_policies));
+        assertPublicGitReads(defaults, effectiveNetworks);
+      }
       if (
         !effectiveNetworks ||
         admittedRoutes.some(
           (route) =>
             !active.has(route.binding.bindingRef) &&
             openShellNetworkRouteMayOverlap(
-              openShellNetworksOverlappingCredentialPath(effectiveNetworks, route.path),
+              openShellNetworksOverlappingCredentialPath(effectiveNetworks, route),
               route,
             ),
         )
@@ -1000,7 +1016,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       if (error instanceof CredentialDeploymentFailedError) {
         return { state: "failed", code: error.code };
       }
-      if (error instanceof OpenShellCredentialDeliveryRefusedError) {
+      if (
+        error instanceof OpenShellCredentialDeliveryRefusedError ||
+        error instanceof SandboxNetworkPolicyConflictError
+      ) {
         return { state: "failed", code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" };
       }
       if (error instanceof ActivationPendingError || statusCode(error) === 5) {
@@ -1263,10 +1282,16 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
 
   private repositoryPolicies(
     context: CredentialDeploymentContext,
-    sandbox: Parameters<typeof assertOpenShellPushedTarget>[0],
+    sandbox: OpenShellSandboxResponse,
+    currentPolicy: unknown,
     routes: readonly OpenShellCredentialRoute[],
   ) {
-    const baseline = asRecord(sandbox?.spec?.policy);
+    // A managed Sandbox keeps its original spec.policy across stopped replacements.
+    // Rebuild the revision's idle policy from the observed policy and verify the
+    // same fixed rules that the Sandbox recorded before attaching Providers.
+    const baseline = asRecord(
+      this.sandbox.workspaceStorage === "provider" ? currentPolicy : sandbox.spec?.policy,
+    );
     if (
       !baseline ||
       context.revision.sandboxPolicy?.driverId !== this.sandbox.id ||
@@ -1274,14 +1299,29 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     ) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
+    let policies;
     try {
-      return openShellRepositoryDeploymentPolicy(
+      policies = openShellRepositoryDeploymentPolicy(
         context.revision,
         baseline,
         routes,
         this.nativeSourceOwner,
       );
     } catch {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    this.requireRepositoryBaseline(sandbox, policies.idle);
+    return policies;
+  }
+
+  private requireRepositoryBaseline(
+    sandbox: OpenShellSandboxResponse,
+    idle: Readonly<Record<string, unknown>>,
+  ): void {
+    if (
+      this.sandbox.workspaceStorage === "provider" &&
+      !matchesManagedPolicyBaseline(sandbox, idle)
+    ) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
   }
@@ -1292,7 +1332,6 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     target: Awaited<ReturnType<OpenShellCredentialProxyDriver["readSandboxTarget"]>>,
     routes: readonly OpenShellCredentialRoute[],
   ) {
-    const policies = this.repositoryPolicies(context, target.sandbox, routes);
     if (!target.client.getPolicyStatus || !target.client.updatePolicy) {
       throw new DependencyUnavailableError("The combined credential policy is unavailable.");
     }
@@ -1300,8 +1339,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       { workspace: target.workspace, sandbox: target.name },
       context.signal,
     );
+    const policies = this.repositoryPolicies(context, target.sandbox, status.policy, routes);
     requireLoadedRepositoryPolicy(status, policies);
-    await this.readSandboxTarget(context, expected);
+    const after = await this.readSandboxTarget(context, expected);
+    this.requireRepositoryBaseline(after.sandbox, policies.idle);
     return policies;
   }
 
@@ -1331,11 +1372,19 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         (route) => route.binding.consumer.kind === "repository" && providers.has(route.provider),
       )
     ) {
-      const { combined, repositoryPublicRuleNames } = this.repositoryPolicies(
-        context,
-        sandbox,
-        routes,
-      );
+      let policies;
+      try {
+        policies = this.repositoryPolicies(context, sandbox, policy, routes);
+      } catch (error) {
+        if (!(error instanceof OpenShellCredentialDeliveryRefusedError)) {
+          throw error;
+        }
+        // A stored policy that fails the revision check is a withdrawal conflict.
+        throw new SandboxNetworkPolicyConflictError(
+          "The stored Repository download policy does not match the admitted revision.",
+        );
+      }
+      const { combined, repositoryPublicRuleNames } = policies;
       const admitted = asRecord(combined.network_policies);
       for (const name of repositoryPublicRuleNames) {
         if (
@@ -1414,14 +1463,15 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
+    const request = { workspace: target.workspace, sandbox: target.name };
+    const current = await client.getPolicyStatus(request, context.signal);
     const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
       context,
       target.sandbox,
+      current.policy,
       routes,
     );
     const admittedNetworks = asRecord(admitted.network_policies);
-    const request = { workspace: target.workspace, sandbox: target.name };
-    const current = await client.getPolicyStatus(request, context.signal);
     const currentNetworks = asRecord(asRecord(current.policy)?.network_policies);
     if (
       !admittedNetworks ||

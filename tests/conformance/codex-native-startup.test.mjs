@@ -863,6 +863,7 @@ test("Codex app-server gives sandboxed commands the Pod's CA path, never the hoo
       native: [login(), readyTurn],
       environment: {
         NODE_EXTRA_CA_CERTS: hookCa,
+        GIT_SSL_CAINFO: "/run/openshell-supervisor-ca/material/ca-bundle.crt",
         ...(shellCa === undefined ? {} : { OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS: shellCa }),
       },
     });
@@ -876,6 +877,7 @@ test("Codex app-server gives sandboxed commands the Pod's CA path, never the hoo
     assert.deepEqual(caArguments, expected, name);
     // Hook commands inherit the app-server's own environment.
     assert.equal(env.NODE_EXTRA_CA_CERTS, hookCa, name);
+    assert.equal(env.GIT_SSL_CAINFO, "/run/openshell-supervisor-ca/material/ca-bundle.crt", name);
     assert.equal(Object.hasOwn(env, "OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS"), false, name);
   }
 });
@@ -1594,7 +1596,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
 
   async function runScenario(
     subtest,
-    { workerRepositories, forwardDirectPlaceholders, projections, activateEnv },
+    { workerRepositories, forwardDirectPlaceholders, publicWorkerGit, projections, activateEnv },
   ) {
     const home = await temporaryDirectory(subtest, "staged-direct-placeholder-");
     const marker = join(home, "launch.json");
@@ -1614,6 +1616,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       ],
       workerRepositories,
       forwardDirectPlaceholders,
+      publicWorkerGit,
     );
     const supervisor = spawn(process.execPath, ["-e", launcher], {
       env: {
@@ -1649,11 +1652,12 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
   }
 
   await t.test(
-    "Dedicated OpenClaw forwards deterministic directCredentialPlaceholders without repository",
+    "Dedicated OpenClaw keeps public Git trust with direct placeholders and no repository binding",
     async (sub) => {
       const outcome = await runScenario(sub, {
         workerRepositories: undefined,
         forwardDirectPlaceholders: true,
+        publicWorkerGit: true,
         projections: [
           { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
           crmProjection,
@@ -1675,6 +1679,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       assert.equal(outcome.crm, crmPlaceholder);
       assert.equal(outcome.billing, billingPlaceholder);
       assert.deepEqual(JSON.parse(outcome.workerExecution), {
+        gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
         toolData: {
           directCredentialPlaceholders: JSON.stringify({
             BILLING_API_TOKEN: billingPlaceholder,
@@ -1702,6 +1707,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       const outcome = await runScenario(sub, {
         workerRepositories: ["acme/demo"],
         forwardDirectPlaceholders: true,
+        publicWorkerGit: true,
         projections: [
           {
             bindingRef: "repository",

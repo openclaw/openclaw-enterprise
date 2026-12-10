@@ -1,6 +1,6 @@
 ---
 created: 2026-10-15
-updated: "2026-12-07"
+updated: "2026-12-10"
 last_updated_session: "authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18"
 ---
 
@@ -85,8 +85,14 @@ also refuses live application to that revision. Unreadable scoped revisions
 report `protectedExecution: null`.
 
 Deployment admits saved additions against the Installation ceiling and the
-Sandbox Driver's policy. When the Proxy builds policy for native Git, it rejects
-general network grants that overlap an admitted Repository credential route.
+Sandbox Driver's policy. `composeInstallationConfiguration` passes
+[Installation defaults](../reference/sandbox-policies.md#authority-and-admission)
+to the OpenShell Driver, and deployment freezes eligible
+[public reads](../reference/repository-credentials/public-git-reads.md)
+(outside the 16,384-grant ceiling/addition limits). Only
+`apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts:publicGitReadRule`
+may overlap an admitted Repository credential route; withdrawal preserves this
+uncredentialed rule.
 
 `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` derives
 repository access from verified Sources and grants. The integration declares
@@ -137,7 +143,10 @@ OpenShell's placeholder.
 
 `packages/occ/src/sandbox-policy.ts:admitDeploymentSnapshot` freezes Driver
 defaults and additions in `AgentRevision.sandboxPolicy`. The OpenShell Driver
-provisions from that snapshot.
+provisions from that snapshot. When a stopped Sandbox is reused, the Proxy
+verifies the current policy against the replacement revision's baseline before
+composing managed Git routes. OpenClaw workers use the Supervisor CA for
+inspected GitHub reads, even without a Git credential.
 
 For a saved repository policy and a bound Channel Secret,
 `packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
@@ -275,6 +284,7 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
+- 2026-12-10: Trace OpenShell public Git defaults, OpenClaw worker CA trust, and managed baseline checks.
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)

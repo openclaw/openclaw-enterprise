@@ -1,12 +1,26 @@
 import { CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import { managedCredentialAliasesEnvironment } from "./plugin-runtime.ts";
 
+// The dedicated worker filters GIT_SSL_CAINFO. Its image config selects the
+// Supervisor CA for GitHub. Only an admitted projection supplies Git tool data.
+export const publicWorkerGitTrust = {
+  gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
+} as const;
+
 /** The canonical Sandbox process stays idle until Compute activates its prepared launch. */
 export function stagedHarnessSupervisor(
   command: readonly string[],
   workerRepositories?: readonly string[],
   forwardDirectPlaceholders: boolean | "codex" = false,
+  publicWorkerGit = false,
 ): string {
+  // Preserve the exact supervisor command for revisions without the public rule.
+  const resetWorker = publicWorkerGit
+    ? `environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(${JSON.stringify(publicWorkerGitTrust)});`
+    : "delete environment.OPENCLAW_NODE_WORKER_EXECUTION;";
+  // Direct placeholders also carry tool data. Only a Git projection overrides the public config.
+  const publicGitDefaults = publicWorkerGit ? `...${JSON.stringify(publicWorkerGitTrust)}, ` : "";
+  const managedGitConfig = 'gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig"';
   if (!forwardDirectPlaceholders) {
     return String.raw`
 const fs = require("node:fs");
@@ -37,7 +51,7 @@ const server = net.createServer((peer) => {
       const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
       if (plan.state !== "prepared") throw new Error();
       const environment = { ...process.env };
-      delete environment.OPENCLAW_NODE_WORKER_EXECUTION;
+      ${resetWorker}
       delete environment.OCE_CODEX_CHATGPT_ACCOUNT;
       delete environment[${JSON.stringify(managedCredentialAliasesEnvironment)}];
       const pluginAliases = {};
@@ -59,7 +73,7 @@ const server = net.createServer((peer) => {
         if (workerRepositories && projection.environment === "GITHUB_TOKEN") {
           if (projection.placeholder.kind !== "runtime" || projection.runtimeEnvironment !== undefined || !/^openshell:resolve:env:s[0-9a-f]{64}_GITHUB_TOKEN$/.test(value)) throw new Error();
           environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({
-            gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+            ${managedGitConfig},
             toolData: { gitRepositories: workerRepositories.join(" "), gitPlaceholder: value },
           });
         }
@@ -130,7 +144,7 @@ const server = net.createServer((peer) => {
       const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
       if (plan.state !== "prepared") throw new Error();
       const environment = { ...process.env };
-      delete environment.OPENCLAW_NODE_WORKER_EXECUTION;
+      ${resetWorker}
       delete environment.OCE_CODEX_CHATGPT_ACCOUNT;
       delete environment[${JSON.stringify(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT)}];
       delete environment[${JSON.stringify(managedCredentialAliasesEnvironment)}];
@@ -216,7 +230,7 @@ const server = net.createServer((peer) => {
       }
       if (Object.keys(toolData).length > 0) {
         environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({
-          ...(toolData.gitPlaceholder !== undefined && { gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig" }),
+          ${publicGitDefaults}...(toolData.gitPlaceholder !== undefined && { ${managedGitConfig} }),
           toolData,
         });
       }
