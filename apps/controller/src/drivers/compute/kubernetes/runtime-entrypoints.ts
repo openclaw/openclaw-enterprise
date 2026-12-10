@@ -3028,12 +3028,14 @@ function requireWorkspaceNodePlugins(config) {
 const MANAGED_MCP_POLICY_ID = "oce-managed-mcp-policy";
 const MANAGED_MCP_POLICY_PATH = "/usr/local/lib/oce/platform-plugins/" + MANAGED_MCP_POLICY_ID;
 
-// This platform extension is shipped in the selected immutable runtime image,
-// outside the operator-selectable catalog. Only a selection containing Ask needs it.
+// OpenClaw can match an alias after the selected upstream name disappears.
+// Public tools have no credential proxy to enforce the raw server/tool pair,
+// so always register the platform policy for them, even without Ask.
 function configureManagedMcpPolicy(config, installs) {
   const mcp = installs.flatMap(({ mcp }) => mcp ? [mcp] : []);
-  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) {
-    // The Agent's registry can still discover the extension after the last Ask
+  const needsApproval = mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0);
+  if (!needsApproval && !mcp.some((server) => server.public === true)) {
+    // The Agent's registry can still discover the extension after the last
     // rule is removed. Disable it without config so native startup does not
     // validate a missing servers map. Preserve an explicit operator entry.
     if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined) {
@@ -3056,7 +3058,7 @@ function configureManagedMcpPolicy(config, installs) {
   }
   // TODO(OpenClaw policySubject): native Slack plugin approver overrides reject
   // subject-less node-policy prompts, so Agent-wide reviewers cannot approve them.
-  if (config.channels?.slack && config.channels.slack.enabled !== false &&
+  if (needsApproval && config.channels?.slack && config.channels.slack.enabled !== false &&
       Object.keys(config.approvals?.plugin?.slack?.plugins ?? {}).length > 0) {
     throw new Error("Managed MCP approval cannot use native Slack per-plugin approver overrides.");
   }

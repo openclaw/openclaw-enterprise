@@ -28,7 +28,7 @@ Reject ambiguous selections, empty tool lists and unsupported per-tool approval 
 
 ## Deliver a revision
 
-On dedicated OpenClaw, the Gateway receives the tool and approval policy. The worker receives the endpoint and allowed tool names. Public connections have an explicit public marker and no credential environment variable or authorization header. They use the worker's existing network access. The dedicated worker still requires a Sandbox that can provision it.
+On dedicated OpenClaw, the Gateway receives the tool and approval policy. The worker receives the endpoint and allowed tool names. Public connections have an explicit public marker and no credential environment variable or authorization header. They use the worker's existing network access. OpenClaw can interpret a missing tool name as an alias. Register the Gateway policy for every public server so only selected server and tool names authorize calls, even without an approval prompt. The dedicated worker still requires a Sandbox that can provision it.
 
 The Kubernetes Compute Driver stages the reviewed skill files and selected servers together as native Codex plugins. Keep the package representation separate from its delivery mechanism so a later artifact store can replace ConfigMap delivery. A Sandbox Driver that provisions the Harness must advertise that it can deliver the package.
 
