@@ -371,9 +371,22 @@ export function createCredentialClientAdministration({
             ...githubSettings,
           };
     let outcome: "no_write" | "unknown" | undefined;
-    const reserve = async (state: PlatformUnitOfWork) => {
+    const inference = client.kind === "entra-inference";
+    const isolation = inference ? { readCommitted: true } : undefined;
+    async function checkAdministrator(state: PlatformUnitOfWork) {
       await authorizeAdministration(principalId);
       await holdSession?.(state);
+    }
+    // Take the IAM lock before either transaction checks the grant. Read Committed
+    // observes a withdrawal that committed while we waited, even on a stricter pool.
+    async function beginRegistration(state: PlatformUnitOfWork) {
+      if (inference) {
+        await authority.holdAuthority(state);
+      }
+      await checkAdministrator(state);
+    }
+    const reserve = async (state: PlatformUnitOfWork) => {
+      await beginRegistration(state);
       const namespace =
         client.namespaceId === undefined
           ? undefined
@@ -381,8 +394,11 @@ export function createCredentialClientAdministration({
       if (namespace?.status === "deleting") {
         throw new ResourceStateConflictError("The Namespace is being deleted.");
       }
-      if (client.kind === "entra-inference" && namespace?.status !== "ready") {
-        throw new ResourceStateConflictError("Choose a ready Namespace.");
+      if (inference) {
+        if (namespace?.status !== "ready") {
+          throw new ResourceStateConflictError("Choose a ready Namespace.");
+        }
+        await checkAdministrator(state);
       }
       if (secret === undefined) {
         await state.credentialClients.create(registration);
@@ -415,11 +431,10 @@ export function createCredentialClientAdministration({
       outcome = "no_write";
     };
     try {
-      await transact(reserve);
+      await transact(reserve, isolation);
       if (secret !== undefined) {
         await transact(async (state) => {
-          await authorizeAdministration(principalId);
-          await holdSession?.(state);
+          await beginRegistration(state);
           if (
             client.kind === "entra-inference" &&
             (await lockNamespace(state, client.namespaceId)).status !== "ready"
@@ -431,6 +446,9 @@ export function createCredentialClientAdministration({
             throw new ResourceStateConflictError(
               "The client reservation expired. Register the client again.",
             );
+          }
+          if (inference) {
+            await checkAdministrator(state);
           }
           const instance = clientRegistration(reserved);
           const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
@@ -455,9 +473,10 @@ export function createCredentialClientAdministration({
             reserved.kind === "entra-inference" ||
             (reserved.kind === "github-app" && reserved.installations)
           ) {
-            await authority.holdAuthority(state);
-            await authorizeAdministration(principalId);
-            await holdSession?.(state);
+            if (!inference) {
+              await authority.holdAuthority(state);
+            }
+            await checkAdministrator(state);
             if (
               reserved.namespaceId &&
               (await lockNamespace(state, reserved.namespaceId)).status !== "ready"
@@ -469,7 +488,7 @@ export function createCredentialClientAdministration({
           if (audit) {
             await state.audit.append(audit(id));
           }
-        });
+        }, isolation);
       }
     } catch (error) {
       // A lost publication COMMIT response can reach here too. The conditional
