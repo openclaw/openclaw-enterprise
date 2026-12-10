@@ -26,6 +26,22 @@ saved Credential Source** shows the same notice when a Preset fixes the Source.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 
+## Limit OAuth methods
+
+Open **Pages/Credentials → Manual OAuth template**. Under **API destinations**,
+enter `graph.microsoft.com` and `/v1.0/me/events`. Check that the hint explains
+what happens when all methods are unchecked. Select **GET** for calendar reads.
+Select **POST** to allow event creation too. Clear **POST** to return to GET only.
+
+## Choose manual OAuth scopes
+
+Open **Pages/Credentials → Manual OAuth requested scopes**. Enter two scopes
+in **Requested scopes**. Switch **Scope selection** to **Choose when connecting**.
+Check that the field disappears and the hint explains provider defaults.
+Switch back to **Use fixed scopes** and check that both entries remain.
+Change **OAuth configuration** to MCP discovery. Check that the editor now
+shows **OAuth scope limit** and **Allowed OAuth scopes**.
+
 ## Register a client from a saved template
 
 Open **Pages/Credentials → Connection templates**. Choose **Register client**

@@ -88,13 +88,18 @@ Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
 `/drive/**`. Save the full settings before connecting an account. Google
 connections request offline access for refresh after consent.
 
-In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Select allowed methods for direct API attachment, or leave all unchecked for Plugin-only templates; direct access needs methods on every destination. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
+In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Leaving all methods unchecked on a row allows every method the plugin declares for that destination, including writes. Attaching a credential without a plugin requires explicit methods on every row. The catalog summarizes configured methods, **Plugin-only**, or **Not direct** when only some destinations have methods. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
 
-A new OAuth Template starts with **No template limit** (`scopes: []`).
-To restrict requests, select **Limit to allowed scopes** and enter the
-**Allowed OAuth scopes**. A manual Template requests every listed scope.
-For MCP, the account owner chooses from the list. Each request must include
-the scopes the MCP server requires, even without a Template limit.
+For manual OAuth, **Scope selection** controls each new connection.
+
+- **Use fixed scopes** requests every entry in **Requested scopes**.
+  The account owner cannot change the list at sign-in.
+- **Choose when connecting** (default, `scopes: []`) lets the account owner enter
+  **Additional scopes**. A blank field omits `scope` and uses provider defaults.
+
+For MCP, **OAuth scope limit** lets you restrict the account owner's choices
+to **Allowed OAuth scopes**. Every request must include the scopes the server
+requires, even with **No template limit**.
 
 There is no scope-count limit. The issuer can grant additional scopes.
 The Source records the actual grant. Refresh cannot add scopes.
@@ -215,17 +220,20 @@ OCC generates the Source name. If setup stops, check for an [interrupted OpenShe
 Eligible Plugin selections can use a ready Source at Agent admission. See
 [current support limits](credential-sources.md#implementation-status) for verified delivery paths.
 
-To connect through the API, follow these steps.
+Connect through the API in three steps.
 
-1. Use a signed-in browser session. List available templates at
-   `GET /namespaces/{namespaceId}/connection-templates`. OCC requires
-   `credential_source:create` for that Namespace. The list can include Static
-   Templates. For OAuth consent, select a template whose `current.mode`
-   is `manual` or `mcp_discovery`. Check that `current.configured` is true
-   and `current.redirectUri` is present.
+1. In a signed-in browser, call `GET /namespaces/{namespaceId}/connection-templates`
+   with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
+   supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
+   Unknown or ambiguous slots return no matches. A single parameter returns `400`.
+   Unfiltered results can include Static Templates. For OAuth, choose a configured
+   `manual` or `mcp_discovery` Template with `current.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
-   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. A manual
+   `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. To start
+   consent only with the settings you reviewed, send `current.version` as
+   `expectedTemplateVersion`. If the version changed, OCC returns `409`.
+   Refresh the list and review the new settings. A manual
    Template with configured scopes uses the full list, so omit `selectedScopes`.
    For MCP, send `selectedScopes` with every required scope and stay within
    any configured list. If there are no required or configured scopes, omit

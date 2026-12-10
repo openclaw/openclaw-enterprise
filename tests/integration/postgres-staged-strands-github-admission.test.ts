@@ -173,6 +173,10 @@ const boxGitCases = [
     { kind: "discovery", when: "serving", reduction: "reader" },
   ],
   [
+    "Strands Box grants commit checks and statuses reads with guardRepositoryFamily until revoked",
+    { kind: "discovery", when: "serving", reduction: "checks-reader" },
+  ],
+  [
     "Box omits issue creation without the API host",
     { kind: "discovery", when: "serving", reduction: "pull_request", omit: "api.github.com" },
   ],
@@ -380,10 +384,15 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
 
-    const reader =
+    const checksReader =
       scenario.kind === "discovery" &&
       scenario.when === "serving" &&
-      scenario.reduction === "reader";
+      scenario.reduction === "checks-reader";
+    const reader =
+      checksReader ||
+      (scenario.kind === "discovery" &&
+        scenario.when === "serving" &&
+        scenario.reduction === "reader");
     const permissions = {
       metadata: "read",
       contents: "write",
@@ -474,11 +483,29 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       additionalPermissions: [
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "write", pull_requests: "write", issues: "write" },
+        {
+          metadata: "read",
+          contents: "write",
+          issues: "write",
+          pull_requests: "read",
+          checks: "read",
+          statuses: "read",
+        },
+        { metadata: "read", contents: "write", checks: "read", statuses: "read" },
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
+        { metadata: "read", contents: "read", checks: "read", statuses: "read" },
         { metadata: "read", contents: "write" },
       ],
     });
+    if (checksReader) {
+      github.installations[0]!.permissions = {
+        metadata: "read",
+        contents: "read",
+        checks: "read",
+        statuses: "read",
+      };
+    }
     const apiOrigin = await listen(
       t,
       createServer(tls, async (request, response) => {
@@ -792,7 +819,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const work = await state.read((view) => view.operations.findWork(key));
         return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
       });
-    const request = (host: string, method: "GET" | "POST", path: string) => ({
+    const request = (
+      host: string,
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+      path: string,
+    ) => ({
       subject: "agent",
       host,
       ports: [{ from: 443, to: 443 }],
@@ -1386,22 +1417,47 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     // Only the configured API endpoint admits REST on this revision.
     const api = omit !== "api.github.com";
     const gitPath = `/${fixtureRepository}.git`;
+    const writeSubtree = (family: "issues" | "pulls") =>
+      (["POST", "PATCH", "PUT", "DELETE"] as const).map((method) =>
+        request("api.github.com", method, `/repos/${fixtureRepository}/${family}/**`),
+      );
     const repository = [
       request("github.com", "GET", `${gitPath}/info/refs`),
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
       ...(!reader ? [request("github.com", "POST", `${gitPath}/git-receive-pack`)] : []),
+      // One Write repository with the reads admitted: each creation route carries its write subtree.
       ...(api && !reader
-        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)]
+        ? [
+            request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`),
+            ...(scenario.kind === "discovery" ? writeSubtree("pulls") : []),
+          ]
         : []),
       ...(api && !reader && scenario.kind === "discovery"
-        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`)]
+        ? [
+            request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`),
+            ...writeSubtree("issues"),
+          ]
         : []),
-      ...(api && scenario.kind === "discovery"
+      ...(api && scenario.kind === "discovery" && !checksReader
         ? [
             request("api.github.com", "GET", `/repos/${fixtureRepository}/issues/**`),
             request("api.github.com", "GET", `/repos/${fixtureRepository}/pulls/**`),
             request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/issues/**`),
             request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/pulls/**`),
+          ]
+        : []),
+      ...(api && scenario.kind === "discovery"
+        ? [
+            request("api.github.com", "GET", `/repos/${fixtureRepository}/commits/**`),
+            request("api.github.com", "GET", `/repos/${fixtureRepository}/check-runs/**`),
+            request("api.github.com", "GET", `/repos/${fixtureRepository}/check-suites/**`),
+            request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/commits/**`),
+            request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/check-runs/**`),
+            request(
+              "api.github.com",
+              "GET",
+              `/repositories/${fixtureRepositoryId}/check-suites/**`,
+            ),
           ]
         : []),
     ];
@@ -2409,15 +2465,184 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             (x) => x.index === github.authenticationAttempts.at(-1)?.tokenIndex,
           );
           assert.ok(token);
-          if (reader) {
+          if (checksReader) {
+            assert.deepEqual(token.permissions, {
+              metadata: "read",
+              contents: "read",
+              checks: "read",
+              statuses: "read",
+            });
+            // Rendered Strands Box inputs must enforce guardRepositoryFamily on commits/check-runs/check-suites.
+            const boxDeploy = harness.getObject<V1Deployment>("Deployment", harness.harnessName)!;
+            const inputsName = boxDeploy.spec!.template!.spec!.volumes!.find(
+              (v) => v.name === "inputs",
+            )!.configMap!.name!;
+            const inputs = harness.getObject<V1ConfigMap>("ConfigMap", inputsName)!.data!;
+            const checkPrefixes = [
+              `/repos/${fixtureRepository}`,
+              `/repositories/${fixtureRepositoryId}`,
+            ];
+            for (const prefix of checkPrefixes) {
+              for (const resource of ["commits", "check-runs", "check-suites"] as const) {
+                const basePath = `${prefix}/${resource}`;
+                assert.ok(
+                  inputs["box.toml"]!.includes(`"api.github.com:443${basePath}"`),
+                  basePath,
+                );
+                assert.ok(
+                  inputs["policy.dw"]!.includes(
+                    `!(context.input.path like ${JSON.stringify(`${basePath}/*..*`)})`,
+                  ),
+                  `Box Cedar must guard ${basePath}`,
+                );
+              }
+            }
+            // SQL rejects POST/PATCH/DELETE on Strands Box checks/statuses routes.
+            const storedSpec = (
+              await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
+                revisionId,
+              ])
+            ).rows[0].admitted_spec;
+            const retarget = (path: string, change: { method?: string; path?: string }) => {
+              const mutated = structuredClone(storedSpec);
+              for (const list of [
+                mutated.credential_deployment.networkAccessPolicy.allowed,
+                mutated.credential_deployment.injectionPolicies.find(
+                  (p: { bindingRef: string }) => p.bindingRef === "repository",
+                ).allowedRequests,
+              ]) {
+                const entry = list.find(
+                  (r: { requestPolicy?: { path?: string } }) => r.requestPolicy?.path === path,
+                );
+                Object.assign(entry.requestPolicy, change);
+              }
+              return mutated;
+            };
+            const validSpec = async (spec: unknown) =>
+              (
+                await pool.query(
+                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+                  [JSON.stringify(spec), namespaceId],
+                )
+              ).rows[0].valid;
+            // GitHub's pagination links use the numeric form: GET only, the Agent's repository only.
+            assert.equal(await validSpec(storedSpec), true);
+            for (const prefix of checkPrefixes) {
+              for (const badMethod of ["POST", "PATCH", "DELETE"] as const) {
+                assert.equal(
+                  await validSpec(retarget(`${prefix}/commits/**`, { method: badMethod })),
+                  false,
+                  `SQL must reject ${badMethod} on Strands Box ${prefix}/commits/**`,
+                );
+              }
+            }
+            const otherSpec = retarget(`/repositories/${fixtureRepositoryId}/commits/**`, {
+              path: "/repositories/999/commits/**",
+            });
+            assert.equal(await validSpec(otherSpec), false, "another repository's ID");
+            await assert.rejects(
+              pool.query(
+                `INSERT INTO occ.agent_revisions
+                  (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+                SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+                FROM occ.agent_revisions WHERE id=$2`,
+                ["rev_" + randomUUID(), revisionId, JSON.stringify(otherSpec)],
+              ),
+              {
+                code: "23514",
+                message: "GitHub checks and statuses reads require the verified Source repository",
+              },
+            );
+          } else if (reader) {
             assert.deepEqual(token.permissions, {
               metadata: "read",
               contents: "read",
               issues: "read",
               pull_requests: "read",
+              checks: "read",
+              statuses: "read",
             });
           } else {
             assert.equal(token.permissions.issues, api ? "write" : undefined);
+            if (api && scenario.kind === "discovery") {
+              // SQL admits the Box write subtrees only for the Agent subject, beside their creation route.
+              const storedSpec = (
+                await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
+                  revisionId,
+                ])
+              ).rows[0].admitted_spec;
+              type StoredRule = {
+                subject?: string;
+                binary?: string;
+                requestPolicy?: { method?: string; path?: string };
+              };
+              const valid = async (edit: (rules: StoredRule[]) => StoredRule[]) => {
+                const mutated = structuredClone(storedSpec);
+                const policy = mutated.credential_deployment;
+                const injection = policy.injectionPolicies.find(
+                  (p: { bindingRef: string }) => p.bindingRef === "repository",
+                );
+                policy.networkAccessPolicy.allowed = edit(policy.networkAccessPolicy.allowed);
+                injection.allowedRequests = edit(injection.allowedRequests);
+                const { rows } = await pool.query(
+                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+                  [JSON.stringify(mutated), namespaceId],
+                );
+                return rows[0].valid as boolean;
+              };
+              const issues = `/repos/${fixtureRepository}/issues`;
+              assert.equal(await valid((rules) => rules), true);
+              assert.equal(
+                await valid((rules) =>
+                  rules.filter(
+                    (rule) =>
+                      !(
+                        rule.requestPolicy?.method === "POST" && rule.requestPolicy.path === issues
+                      ),
+                  ),
+                ),
+                false,
+                "an issues write subtree needs issue creation",
+              );
+              assert.equal(
+                await valid((rules) =>
+                  rules.map((rule) => {
+                    if (rule.requestPolicy?.path !== `${issues}/**`) {
+                      return rule;
+                    }
+                    const { subject: _agent, ...workload } = rule;
+                    return rule.requestPolicy.method === "GET"
+                      ? rule
+                      : { ...workload, binary: "/**" };
+                  }),
+                ),
+                false,
+                "a Strands Box write subtree is for the Agent subject only",
+              );
+              const pulls = `/repos/${fixtureRepository}/pulls`;
+              const without =
+                (...drop: ((rule: StoredRule) => boolean)[]) =>
+                (rules: StoredRule[]) =>
+                  rules.filter((rule) => !drop.some((test) => test(rule)));
+              const pullWrites = (rule: StoredRule) =>
+                rule.requestPolicy?.method !== "GET" &&
+                rule.requestPolicy?.path?.startsWith(pulls) === true;
+              const issueWrites = (rule: StoredRule) =>
+                rule.requestPolicy?.method !== "GET" && rule.requestPolicy?.path === `${issues}/**`;
+              const issueReads = (rule: StoredRule) =>
+                rule.requestPolicy?.method === "GET" && rule.requestPolicy.path === `${issues}/**`;
+              assert.equal(
+                await valid(without(pullWrites)),
+                false,
+                "an issues write subtree needs pull request creation",
+              );
+              assert.equal(
+                await valid(without(issueReads)),
+                false,
+                "a write subtree needs its family's reads",
+              );
+              assert.equal(await valid(without(pullWrites, issueWrites, issueReads)), true);
+            }
           }
           if (scenario.reduction === "installation") {
             // The same repository is granted Read under a Namespace-scoped Client.
@@ -2459,6 +2684,60 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             );
             assert.equal(options.statusCode, 200, options.body);
             assert.equal(options.json().data[0].githubSelection.access, "read");
+          } else if (checksReader) {
+            Reflect.deleteProperty(github.installations[0]!.permissions, "checks");
+            Reflect.deleteProperty(github.installations[0]!.permissions, "statuses");
+            const lost = await active.request(
+              "GET",
+              `/credential-clients/${liveClient}/github-app/installations`,
+            );
+            assert.equal(lost.statusCode, 200, lost.body);
+            assert.ok(await state.read((view) => view.operations.findWork(removal)));
+            await assert.rejects(
+              pool.query(
+                `INSERT INTO occ.agent_revisions
+                  (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+                SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+                FROM occ.agent_revisions WHERE id=$2`,
+                ["rev_" + randomUUID(), revisionId],
+              ),
+              {
+                code: "23514",
+                message:
+                  "GitHub checks and statuses reads require current approval for the repository",
+              },
+            );
+            // The numeric form alone needs the same current approval.
+            const numericOnly = structuredClone(
+              (
+                await pool.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1", [
+                  revisionId,
+                ])
+              ).rows[0].admitted_spec,
+            );
+            const keepNumeric = (r: { requestPolicy?: { path?: string } }) =>
+              !/^\/repos\/.+\/(commits|check-runs|check-suites)\/\*\*$/u.test(
+                r.requestPolicy?.path ?? "",
+              );
+            for (const p of numericOnly.credential_deployment.injectionPolicies) {
+              p.allowedRequests = p.allowedRequests.filter(keepNumeric);
+            }
+            numericOnly.credential_deployment.networkAccessPolicy.allowed =
+              numericOnly.credential_deployment.networkAccessPolicy.allowed.filter(keepNumeric);
+            await assert.rejects(
+              pool.query(
+                `INSERT INTO occ.agent_revisions
+                  (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+                SELECT $1,namespace_id,agent_id,revision_number+1,$3::jsonb,admitted_at,backend_id,gateway_managed_mode
+                FROM occ.agent_revisions WHERE id=$2`,
+                ["rev_" + randomUUID(), revisionId, JSON.stringify(numericOnly)],
+              ),
+              {
+                code: "23514",
+                message:
+                  "GitHub checks and statuses reads require current approval for the repository",
+              },
+            );
           } else if (reader) {
             await updatePolicy(liveClient, { changes: [{ ...identity, namespaces: [] }] });
             assert.ok(await state.read((view) => view.operations.findWork(removal)));
@@ -2475,7 +2754,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(github.issuesOfTokens.length, before);
           assert.equal((await settled(removal)).state, "succeeded");
           await waitFor("withdrawn Box release", () => release() === undefined || undefined);
-          if (reader) {
+          if (reader && !checksReader) {
             // A new approval does not extend the old revision or restore its release.
             await changeAccess(liveClient, "publish");
             const retained = await state.read((view) =>
