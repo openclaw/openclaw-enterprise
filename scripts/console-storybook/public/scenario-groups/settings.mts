@@ -60,7 +60,8 @@ export const settingsScenarios = {
     scimState: "groups",
     description: "The directory provisions users and groups. API responses are simulated.",
     steps: [
-      "Disable group provisioning. Check that members keep access and the token stays active.",
+      "Check that the group provisioning notice explains which access a SCIM group deletion removes.",
+      "Disable group provisioning. Check that the notice explains that access continues and the token stays active.",
       "Enable group provisioning. Check the full sync reminder.",
       "Select Disable SCIM. Automatic account creation and group assignment at sign-in stay off in this example. Cancel to keep provisioning.",
     ],

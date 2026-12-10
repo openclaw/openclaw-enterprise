@@ -15,6 +15,7 @@ interface Resource {
   displayName: string;
   active: boolean;
   members: { value: string }[];
+  groups: { value: string }[];
   totalResults: number;
 }
 
@@ -142,12 +143,14 @@ export async function verifyQaScimStaging(): Promise<void> {
     try {
       assert.equal(user.displayName, "QA Tester");
       await scim("Users", "POST", 409, profile);
-      const members = [{ value: user.id }];
-      const group = await scim("Groups", "POST", 201, { displayName: name, members });
+      const group = await scim("Groups", "POST", 201, { displayName: name, members: [] });
       assert.ok(group.displayName === name, "unexpected group");
       groupPath = "Groups/" + id(group);
       const renamed = name + "-renamed";
-      await scim(groupPath, "PUT", 200, { displayName: renamed, members });
+      await scim(groupPath, "PUT", 200, {
+        displayName: renamed,
+        members: [{ value: user.id, type: "value" }],
+      });
       await scim(groupPath, "PUT", 400, { displayName: name, members: [{ value: randomUUID() }] });
       const saved = await scim(groupPath);
       assert.equal(saved.displayName, renamed);
@@ -162,8 +165,15 @@ export async function verifyQaScimStaging(): Promise<void> {
         });
         assert.equal((await scim(userPath)).active, active);
       }
+      // Some directories delete populated Groups without first removing each member.
+      assert.deepEqual(
+        (await scim(userPath)).groups.map((entry) => entry.value),
+        [group.id],
+      );
+      await scim(groupPath, "DELETE", 204);
+      groupPath = undefined;
+      assert.deepEqual((await scim(userPath)).groups, []);
     } finally {
-      // Group deletion preserves native access. Delete the User first to withdraw membership.
       await scim(userPath, "DELETE", 204);
       await scim(userPath, "GET", 404);
       if (groupPath) {

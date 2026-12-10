@@ -282,7 +282,8 @@ export class PostgresScimGroups {
     const current = await this.get(context, id, true, true);
     const next = transform(current);
     if (next === null) {
-      // Retire the resource and unlink native IAM before removing the directory edges.
+      // The membership trigger needs the native group ID, which retirement clears.
+      await this.query(context, "DELETE FROM occ.scim_group_memberships WHERE group_id=$1", [id]);
       await this.query(
         context,
         "UPDATE occ.scim_groups SET deleted=true,updated_at=clock_timestamp() WHERE group_id=$1",

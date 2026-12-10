@@ -285,7 +285,7 @@ test(
     assert.equal((await request("/ResourceTypes/Group")).status, 200);
 
     await t.test(
-      "matching and membership govern permissions in the same OIDC session",
+      "directory membership governs access across group deletion and OIDC sign-ins",
       async (subtest) => {
         const native = "group_config_members";
         await fixture.pool.query(
@@ -293,18 +293,21 @@ test(
          VALUES ('binding_group_fixture',$1,$2,'installation',$3)`,
           [native, roles.reader.id, installation.id],
         );
-        const login = await oidcSignIn(
-          server,
-          consoleOrigin,
-          fixture.oidc,
-          { subject: "group-small-first-external" },
-          address(),
-        );
-        const cookie = await assertConsoleSignIn(server, login.callback, first);
-        const session = await currentSession(server, cookie);
-        const headers = { cookie, origin: consoleOrigin, "x-occ-session-key": session.sessionKey };
-        const permission = async () =>
-          (await server.inject({ url: "/installation", headers })).statusCode;
+        async function signIn() {
+          const login = await oidcSignIn(
+            server,
+            consoleOrigin,
+            fixture.oidc,
+            { subject: "group-small-first-external" },
+            address(),
+          );
+          const cookie = await assertConsoleSignIn(server, login.callback, first);
+          const session = await currentSession(server, cookie);
+          return { cookie, origin: consoleOrigin, "x-occ-session-key": session.sessionKey };
+        }
+        let headers = await signIn();
+        const permission = async (sessionHeaders = headers) =>
+          (await server.inject({ url: "/installation", headers: sessionHeaders })).statusCode;
         // The default group initially grants access without a directory membership.
         assert.equal(await permission(), 200);
         const principalId = await accountPrincipalId(fixture.pool, first);
@@ -398,12 +401,38 @@ test(
         }
         assert.equal(await permission(), 200);
         assert.equal((await request(path, "PUT", groupInput("New Name", [late]))).status, 400);
+        // A directory Group owns only its own memberships. This local grant must survive.
+        await fixture.pool.query("INSERT INTO occ.iam_groups(id,name) VALUES ('local','Local')");
+        await fixture.pool.query(
+          "INSERT INTO occ.iam_group_memberships(group_id,principal_id) VALUES ('local',$1)",
+          [returningPrincipal],
+        );
         const current = await nativeIAM();
         assert.deepEqual(current.bindings, baseline.bindings);
+        const concurrent = await signIn();
+        assert.equal(await permission(concurrent), 200);
+
+        // Ping deletes populated Groups without first sending a membership update.
         assert.equal((await request(path, "DELETE")).status, 204);
-        assert.deepEqual(await nativeIAM(), current);
-        assert.equal(await permission(), 200);
-        // User deletion must also clear native memberships retained by Group deletion.
+        assert.equal((await request(path)).status, 404);
+        assert.equal(await permission(), 403);
+        assert.equal(await permission(concurrent), 403);
+        assert.deepEqual(await nativeIAM(), {
+          ...current,
+          memberships: current.memberships.filter((row) => row.group_id !== native),
+        });
+
+        // Reactivation must neither restore the grant nor revive either session.
+        for (const active of [false, true]) {
+          const update = patch([{ op: "replace", path: "active", value: active }]);
+          assert.equal((await request("/Users/" + first, "PATCH", update)).status, 200);
+          assert.ok(!(await currentSession(server, headers.cookie))?.user);
+          assert.ok(!(await currentSession(server, concurrent.cookie))?.user);
+        }
+        headers = await signIn();
+        assert.equal(await permission(), 403);
+
+        // User deletion also clears the independent local membership.
         assert.equal((await request("/Users/" + reprovisioned, "DELETE")).status, 204);
         assert.deepEqual(
           (
@@ -466,6 +495,30 @@ test(
       },
     );
     const nativeBefore = await nativeIAM();
+
+    await t.test("Ping group PUT accepts only current directory users", async () => {
+      const created = group(await request("/Groups", "POST", groupInput("Ping Team")), 201);
+      const path = "/Groups/" + created.id;
+      const replace = (member: Record<string, unknown>) =>
+        request(path, "PUT", { ...groupInput(created.displayName), members: [member] });
+      const saved = group(await replace({ value: first, type: "value" }));
+      assert.deepEqual(saved.members, [
+        { value: first, type: "User", $ref: advertised + "/Users/" + first },
+      ]);
+      for (const member of [
+        { value: accounts.native.id, type: "value" },
+        { value: created.id, type: "value" },
+        { value: second, type: "value", $ref: advertised + "/Users/" + first },
+        { value: second, type: "value", $ref: advertised + "/Groups/" + second },
+        { value: second, type: "unknown" },
+      ]) {
+        const rejected = await replace(member);
+        assert.equal(rejected.status, 400);
+        assert.equal(object(rejected.body).scimType, "invalidValue");
+      }
+      assert.deepEqual(await readGroup(created.id), saved);
+      assert.equal((await request(path, "DELETE")).status, 204);
+    });
 
     await t.test("directory identifiers, projections, and source isolation", async () => {
       const created = group(
