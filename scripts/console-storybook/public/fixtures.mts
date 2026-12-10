@@ -94,6 +94,7 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     runtimePod?: string;
     diagnosticsState?: string;
     rules?: Parameters<typeof createFixtureFetch>[0];
+    automations?: "empty" | "populated";
     signedOut?: boolean;
     pendingSignIn?: PendingSignIn;
     expiredSession?: boolean;
@@ -234,6 +235,17 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   let serial = 100;
   const nextId = (prefix: string) =>
     `${prefix}_00000000-0000-4000-8000-${String(serial++).padStart(12, "0")}`;
+  const automations = new Map<string, Record<string, unknown>>();
+  if (scenario.automations === "populated") {
+    automations.set("automation-preview", {
+      id: "automation-preview",
+      name: "Weekday handoff",
+      enabled: true,
+      schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" },
+      payload: { kind: "agentTurn", message: "Summarize the open work for the next shift." },
+      configRevision: "preview-1",
+    });
+  }
   const configurationStore = createConfigurationStore(scenario, namespaceId, createdAt, nextId);
   const { configs } = configurationStore;
   const credentials: Parameters<typeof createAgentLifecycle>[1]["credentials"] = new Map();
@@ -974,6 +986,54 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         const saved = lifecycle.lookupAgent(id);
         if (!saved) {
           return error(404);
+        }
+        if (scenario.automations && suffix.startsWith("/automations")) {
+          const [, , automationId, view] = suffix.split("/");
+          const input = body as Record<string, unknown>;
+          if (!automationId && method === "GET") {
+            return response({ jobs: [...automations.values()], nextOffset: null });
+          }
+          if (!automationId && method === "POST") {
+            const id = nextId("automation");
+            const { name, enabled, schedule, prompt } = input;
+            const job = {
+              id,
+              name,
+              enabled,
+              schedule,
+              configRevision: nextId("config"),
+              payload: { kind: "agentTurn", message: prompt },
+            };
+            automations.set(id, job);
+            return response(job, 201);
+          }
+          const job = automationId && automations.get(automationId);
+          if (!job) {
+            return error(404, "NOT_FOUND");
+          }
+          if (method === "GET") {
+            return response(view === "runs" ? { entries: [], nextOffset: null } : job);
+          }
+          if (
+            (method === "DELETE"
+              ? url.searchParams.get("expectedConfigRevision")
+              : input.expectedConfigRevision) !== job.configRevision
+          ) {
+            return error(409, "RESOURCE_CONFLICT");
+          }
+          if (method === "DELETE") {
+            automations.delete(automationId);
+            return new Response(null, { status: 204 });
+          }
+          const { expectedConfigRevision: _revision, prompt, ...patch } = input;
+          const updated = {
+            ...job,
+            ...patch,
+            configRevision: nextId("config"),
+            ...(prompt === undefined ? {} : { payload: { kind: "agentTurn", message: prompt } }),
+          };
+          automations.set(automationId, updated);
+          return response(updated);
         }
         const policyReply = networkPolicy.serve(id, suffix, method, body, url);
         if (policyReply !== undefined) {

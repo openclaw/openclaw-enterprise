@@ -7,10 +7,10 @@ The examples use `openclaw-system` and `openclaw-enterprise-api`.
 
 [Run preflight](production-upgrade.md#rehearse-before-the-maintenance-window)
 with the candidate image (Helm rendering alone cannot check Secret values, and
-resume skips this check). Because the preflight Job disables Kubernetes Service
-links, also check any `OCC_AUTH_OIDC_*` names injected only into the serving API
-by Service links, admission policies or local overrides—unknown names fail
-startup even when OIDC is off.
+resume skips this check). The chart disables Kubernetes Service links on
+control-plane Pods, matching the preflight Job. Still check any
+`OCC_AUTH_OIDC_*` names injected only into the serving API by custom admission
+policies or local overrides—unknown names fail startup even when OIDC is off.
 
 On `API sign-in check failed`, confirm cleanup, verify the image includes the
 parser, and review chart values and Secrets privately against the
@@ -88,8 +88,9 @@ Diff `data.methods` from `GET /api/auth/accounts/:userId` before and after a
 single [confirmed attachment](oidc-sign-in.md#attach-and-detach) (expect one
 added method and version `+1`), and record `methodId`, full `providerId`,
 `subject`, issuer, client ID and user ID privately. If already attached, match
-your record, trace `authentication.method.attach` (`details.userId` and
-`details.methodId`—issuer, client, provider ID and subject are omitted), or
+your record, trace `authentication.method.attach` (`details.userId`,
+`details.methodId` and `details.providerId`—issuer, client and subject are
+omitted), or
 [trace a successful sign-in](../topics/audit-log.md#investigate-an-external-sign-in).
 Stop if evidence conflicts; a label, provider ID prefix or subject alone is
 ambiguous.

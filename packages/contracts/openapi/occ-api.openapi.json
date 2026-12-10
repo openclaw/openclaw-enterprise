@@ -25333,10 +25333,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
+                                      "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "tokenUrl"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -40631,10 +40630,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
+                                      "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "tokenUrl"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -40987,10 +40985,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
+                                      "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "tokenUrl"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -49462,6 +49459,32 @@
         "operationId": "listUsableConnectionTemplates",
         "parameters": [
           {
+            "description": "Filter manual OAuth Templates for this plugin. Requires slotId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "occ-plugin:microsoft-graph@1.0.1"
+              }
+            },
+            "in": "query",
+            "name": "pluginId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
+          {
+            "description": "Credential slot on the specified plugin. Requires pluginId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "account"
+              }
+            },
+            "in": "query",
+            "name": "slotId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
+          {
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -49648,6 +49671,7 @@
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
+                  "expectedTemplateVersion": { "minimum": 1, "type": "integer" },
                   "oauthClientId": {
                     "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"

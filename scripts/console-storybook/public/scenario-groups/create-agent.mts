@@ -988,8 +988,8 @@ export const createAgentFormScenarios = {
       pages: {
         initial: {
           plugins: [
-            { id: "occ-plugin:google@1.1.0", name: "Google Workspace", tools: [] },
-            { id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] },
+            { id: "occ-plugin:google@1.1.2", name: "Google Workspace", tools: [] },
+            { id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] },
           ],
           nextCursor: null,
         },
@@ -1003,7 +1003,7 @@ export const createAgentFormScenarios = {
       { selector: ".plugin-json > summary", click: true },
       {
         selector: "#agent-plugins",
-        value: JSON.stringify({ "occ-plugin:slack@1.0.0": { enabled: false } }, null, 2),
+        value: JSON.stringify({ "occ-plugin:slack@1.0.1": { enabled: false } }, null, 2),
       },
       click("Configure plugins"),
     ],
@@ -2820,11 +2820,11 @@ export const createAgentProvisioningScenarios = {
     pluginDiscovery: {
       pages: {
         initial: {
-          plugins: [{ id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] }],
+          plugins: [{ id: "occ-plugin:slack@1.0.1", name: "Slack", tools: [] }],
           nextCursor: null,
           credentialSlots: [
             {
-              pluginId: "occ-plugin:slack@1.0.0",
+              pluginId: "occ-plugin:slack@1.0.1",
               releaseSha256: "a".repeat(64),
               id: "account",
               label: "Slack account",

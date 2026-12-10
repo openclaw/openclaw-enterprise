@@ -35,6 +35,7 @@ import {
   SandboxNetworkPolicyConfiguration,
   requireConfiguration,
   type ErrorDetail,
+  type DeploymentPolicy,
 } from "@openclaw-enterprise/contracts";
 import {
   assertNoManagedMcpRouteOverlap,
@@ -43,7 +44,7 @@ import {
   verifyManagedMcpPolicy,
 } from "./managed-mcp-policy.ts";
 import {
-  managedCliCredentialBindings,
+  managedSkillCredentialBindings,
   managedMcpCredentialBinding,
   managedMcpInstalls,
   managedInstallsForReleases,
@@ -170,6 +171,22 @@ import {
 } from "../../compute/workspace-setup-runtime.ts";
 
 type ConfigurationRecord = Readonly<Record<string, unknown>>;
+
+// Only plugin requests admitted for every executable can share the direct reader.
+function directCredentialBindings(policy?: DeploymentPolicy) {
+  if (!policy) {
+    return [];
+  }
+  return policy.bindings.filter(({ consumer, bindingRef }) => {
+    if (consumer.kind !== "plugin") {
+      return consumer.kind === "credential_source";
+    }
+    const requests = policy.injectionPolicies.find(
+      (injection) => injection.bindingRef === bindingRef,
+    )?.allowedRequests;
+    return requests?.length && requests.every(({ binary }) => binary === ANY_EXECUTABLE);
+  });
+}
 
 export interface OpenShellKubernetesNetworkPeer {
   readonly namespaceName: string;
@@ -2189,6 +2206,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness projections are invalid.");
     }
     const projectionEnvironments = new Set(projections.map(({ environment }) => environment));
+    const directBindings = directCredentialBindings(context.revision.credentialDeployment);
     const preparedProjections = projections.map(
       ({ bindingRef, environment, placeholder, account }) => {
         const binding = bindings.find((candidate) => candidate.bindingRef === bindingRef)!;
@@ -2203,9 +2221,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
             "The staged Harness projection conflicts with native custody.",
           );
         }
-        // The supervisor records the admitted Plugin key even when the Provider uses
-        // the Plugin's own environment name. The worker checks this map before forwarding.
-        const plugin = binding.consumer.kind === "plugin";
+        const direct = directBindings.includes(binding);
+        const plugin = binding.consumer.kind === "plugin" && !direct;
         const runtimeEnvironment = nativeEnvironment ?? (plugin ? environment : undefined);
         return {
           bindingRef,
@@ -2214,7 +2231,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
           ...(account === undefined ? {} : { account }),
           ...(runtimeEnvironment === undefined ? {} : { runtimeEnvironment }),
           ...(plugin && { plugin: true }),
-          ...(binding.consumer.kind === "credential_source" ? { direct: true } : {}),
+          ...(direct && { direct: true }),
         };
       },
     );
@@ -2351,10 +2368,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (staged && context.requirements.credentialAttachments.length > 0) {
       credentialPolicyFailure();
     }
-    if (!staged && managedCliCredentialBindings(context.revision.plugins?.plugins).length) {
+    if (!staged && managedSkillCredentialBindings(context.revision.plugins?.plugins).length) {
       throw new SandboxRevisionUnsupportedError(
         "SANDBOX_HARNESS_UNSUPPORTED",
-        "A managed CLI account requires staged Credential Proxy delivery.",
+        "A managed skill account requires staged Credential Proxy delivery.",
       );
     }
     const mcpPolicies = staged
@@ -2397,10 +2414,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       ...this.gitScopeAnnotations(context.revision),
     };
     const selector = { name: sandbox.resourceName, workspace };
-    const directBindings =
-      context.revision.credentialDeployment?.bindings.filter(
-        ({ consumer }) => consumer.kind === "credential_source",
-      ) ?? [];
+    const directBindings = directCredentialBindings(context.revision.credentialDeployment);
     const providerEnvironment = new Set([
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,
@@ -3189,9 +3203,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (managedCliCredentialBindings(revision.plugins?.plugins).length) {
+      if (managedSkillCredentialBindings(revision.plugins?.plugins).length) {
         throw new SandboxNetworkPolicyConflictError(
-          "A managed CLI account requires staged Credential Proxy delivery.",
+          "A managed skill account requires staged Credential Proxy delivery.",
         );
       }
       return undefined;

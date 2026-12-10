@@ -13,10 +13,7 @@ import {
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
-import {
-  isGitHubActionsReadRequest,
-  isGitHubRepositoryReadRequest,
-} from "../../repo/github/access/registry.ts";
+import { isGitHubApiReadRequest } from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
 
 // Box's Shell names a path under the operator home (/home/node) as ~/...
@@ -506,9 +503,7 @@ export function compileStockRoutes(
   const repositoryReads = policy.injectionPolicies
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
-    .filter(
-      (request) => isGitHubRepositoryReadRequest(request) || isGitHubActionsReadRequest(request),
-    );
+    .filter(isGitHubApiReadRequest);
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
