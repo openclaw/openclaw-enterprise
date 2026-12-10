@@ -2490,10 +2490,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
         ? {}
         : workspaceNodeNetworkPolicy(runtimeCredentialMaterial.binding);
     const composedPolicies = asRecord(create.spec.policy.network_policies);
-    const publicGit = assertPublicGitReads(
-      context.revision.sandboxPolicy?.defaults,
-      composedPolicies,
-    );
     for (const { install, network } of mcpPolicies) {
       assertNoManagedMcpRouteOverlap(composedPolicies, install, [network.name]);
     }
@@ -2511,10 +2507,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     const reconciled = await this.reconcileHarness(context, sandbox, create, mcpPolicies);
-    // Provider expansion can add routes absent from the launch policy.
-    // Staged revisions verify the effective policy after Provider attachment.
-    const checkPublicGit = !staged && publicGit;
-    if (mcpPolicies.length || checkPublicGit) {
+    if (mcpPolicies.length) {
       const config = await client.getSandboxConfig?.(
         workspace,
         sandbox.resourceName,
@@ -2522,24 +2515,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
       for (const policy of mcpPolicies) {
         verifyManagedMcpPolicy(config, policy, workspace);
-      }
-      if (checkPublicGit) {
-        if (
-          config?.workspace !== workspace ||
-          config.policy_source !== 1 ||
-          config.global_policy_version ||
-          config.configuration_admitted !== true ||
-          config.configuration_error ||
-          config.policy_validation_failure_mode !== "fail_closed"
-        ) {
-          throw new OpenShellSandboxConfigurationFailure(
-            "OpenShell has not admitted the public Git read policy.",
-          );
-        }
-        assertPublicGitReads(
-          context.revision.sandboxPolicy?.defaults,
-          asRecord(asRecord(config.policy)?.network_policies),
-        );
       }
     }
     if (!staged) {
@@ -3181,7 +3156,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     ) {
       throw new DependencyUnavailableError("The effective reduced Sandbox policy is unconfirmed.");
     }
-    assertPublicGitReads(snapshot.defaults, effectiveNetworks);
   }
 
   protected stagedPolicyForAttachments(
@@ -3236,12 +3210,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     const attached = this.stagedPolicyForAttachments(context.revision, sandbox, baseline, snapshot);
     let candidate: Readonly<Record<string, unknown>> =
       attached?.admitted ?? openShellPolicyCandidate(baseline, snapshot);
-    if (context.revision.sandboxPolicy?.repositoryNetworkPolicy === undefined) {
-      assertPublicGitReads(
-        context.revision.sandboxPolicy?.defaults,
-        asRecord(candidate.network_policies),
-      );
-    }
     if (
       attached &&
       context.revision.credentialDeployment!.bindings.some(
@@ -3325,7 +3293,6 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("A required staged model Provider is absent.");
     }
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
-    assertPublicGitReads(context.revision.sandboxPolicy?.defaults, candidate.network_policies);
     const baselineRules = asRecord(baseline.network_policies);
     for (const install of managedMcpInstalls) {
       const binding = managedMcpCredentialBinding(context.revision.plugins?.plugins, install);

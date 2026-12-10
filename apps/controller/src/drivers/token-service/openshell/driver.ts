@@ -98,11 +98,6 @@ export interface OpenShellTokenServiceOptions {
     source?: Readonly<OAuthCredentialSource>,
   ) => Promise<OAuthConnectionClient>;
   readonly credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">;
-  readonly nativeRepositoryRefreshReady?: (
-    namespace: Readonly<Namespace>,
-    sourceRef: CredentialSourceReference,
-    signal: AbortSignal,
-  ) => Promise<boolean>;
   readonly githubApp?: GitHubAppPolicy;
   readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
 }
@@ -720,31 +715,13 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ): Promise<CredentialRefreshStatus> {
     signal.throwIfAborted();
     const ref = this.ownedRef(operation);
-    const { status, repositoryNamespace } = await this.options.state.transact(async (tx) => {
+    return this.options.state.transact<CredentialRefreshStatus>(async (tx) => {
       const saved = await this.lockSource(tx, ref, "ready");
       if (saved.source.type === "github-app-installation") {
         await this.github.assertScope(saved.source, tx);
       }
-      return {
-        status: await this.providers.getRefreshStatus(saved, signal),
-        repositoryNamespace:
-          saved.source.type === "github-app-installation" ? saved.namespace : undefined,
-      };
+      return this.providers.getRefreshStatus(saved, signal);
     });
-    // Recipient observation reads the same Source. Release its lock before consulting the Proxy.
-    if (status.state === "ready" && repositoryNamespace && this.options.credentialProxy) {
-      try {
-        const placed = await this.options.resolveNamespace(repositoryNamespace);
-        if (await this.options.nativeRepositoryRefreshReady?.(placed, ref, signal)) {
-          return status;
-        }
-      } catch {
-        // A failed recipient read leaves delivery unconfirmed even when the token is ready.
-      }
-      // Gateway status identifies the Provider, not the request that minted its current token.
-      throw new CredentialDeliveryFailedError(false);
-    }
-    return status;
   }
 
   async removeSource(

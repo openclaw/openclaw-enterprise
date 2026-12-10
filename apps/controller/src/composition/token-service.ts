@@ -179,19 +179,7 @@ export async function installTokenServiceDriver(
       backend,
       storeIdentity,
       state,
-      ...(proxy && {
-        credentialProxy: proxy,
-        nativeRepositoryRefreshReady: (namespace, sourceRef, signal) =>
-          proxy.nativeRepositoryRefreshReady(
-            namespace,
-            sourceRef,
-            (agentId, revisionId) =>
-              state.read((view) =>
-                view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
-              ),
-            signal,
-          ),
-      }),
+      ...(proxy && { credentialProxy: proxy }),
       ...(options.githubAppIssuerOptions && {
         githubAppIssuerOptions: options.githubAppIssuerOptions,
       }),

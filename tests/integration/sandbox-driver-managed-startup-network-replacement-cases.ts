@@ -95,13 +95,6 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       activeVersion,
       state: policyState,
     });
-    client.getSandboxConfig = async (workspace) => ({
-      workspace,
-      policy_source: 1,
-      configuration_admitted: true,
-      policy_validation_failure_mode: "fail_closed",
-      policy: structuredClone(currentPolicy()),
-    });
     client.getService = async () =>
       harnessService(currentSandbox().name, "", "http://codex.example.test:8080/");
     client.updatePolicy = async (request) => {

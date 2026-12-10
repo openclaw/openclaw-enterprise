@@ -9,7 +9,6 @@ import {
 import {
   isLabelGlob,
   requireConfiguration,
-  requireNoSandboxNetworkPolicyDefaults,
   validateSandboxDeploymentNetworkGrants,
   type AgentRevision,
   type CredentialDeploymentConfiguration,
@@ -28,7 +27,6 @@ import {
   type SandboxHarnessStatusContext,
   type SandboxLogContext,
   type SandboxNamespaceContext,
-  type SandboxNetworkPolicyDefault,
   type SandboxPolicyObservation,
   type SandboxPolicySnapshot,
   type SandboxResourceRef,
@@ -189,14 +187,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     selection: {
       readonly managed?: boolean;
       readonly id: string;
-      readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
       readonly authentication: KubernetesAuthentication;
       readonly dns: KubernetesWorkloadPeer;
       readonly routing: KubernetesGatewayRoutingOptions;
     },
   ) {
     requireConfiguration(StrandsBoxSandboxDriver, options);
-    requireNoSandboxNetworkPolicyDefaults(selection.sandboxNetworkPolicyDefaults);
     this.options = immutableCopy(options);
     this.routing = immutableCopy(selection.routing);
     this.dns = immutableCopy(selection.dns);

@@ -411,20 +411,12 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   assert.equal(live.version, version, "a conflicting policy must never be overwritten");
 
   live.policy = admitted;
-  let omitPublicReads = true;
-  gateway.getSandboxConfig = async (workspace) => {
-    const policy = structuredClone(live.policy);
-    if (omitPublicReads) {
-      delete (policy.network_policies as Record<string, unknown>)["oce-public-git-reads"];
-    }
-    return { workspace, policy, version: live.version, configuration_admitted: true };
-  };
-  // The reduced source policy alone cannot prove the public rule survived Provider expansion.
-  await assert.rejects(
-    driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef),
-    /public Git/i,
-  );
-  omitPublicReads = false;
+  gateway.getSandboxConfig = async (workspace) => ({
+    workspace,
+    policy: live.policy,
+    version: live.version,
+    configuration_admitted: true,
+  });
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
   assert.deepEqual(live.policy, idle);
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);

@@ -1276,9 +1276,6 @@ async function composeInstallationConfiguration(
           packageRoot,
           options.packageRoot !== undefined,
         );
-  if (!sandboxSelection || sandboxPackage || options.createSandboxDriver) {
-    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
-  }
   const boxPackage =
     sandboxSelection?.id === "strands-box-sandbox" && sandboxPackage === undefined
       ? await import("../drivers/sandbox/strands-box/driver.ts")
@@ -1287,6 +1284,9 @@ async function composeInstallationConfiguration(
     sandboxSelection !== undefined && sandboxPackage === undefined && boxPackage === undefined
       ? await loadBundledOpenShellSandboxDriver()
       : undefined;
+  if (!bundledSandboxPackage || options.createSandboxDriver) {
+    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
+  }
 
   let sandbox =
     sandboxSelection === undefined
@@ -1607,7 +1607,6 @@ async function composeInstallationConfiguration(
         {
           id: sandbox.id,
           managed: managedBox,
-          ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,

@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-09"
-last_updated_session: "authoring-run/8ce7e394-e7e1-4314-a665-f78b561bd921"
+updated: "2026-12-10"
+last_updated_session: "authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18"
 ---
 
 # Agent sandbox policy flow
@@ -28,7 +28,7 @@ graph TD
   Draft --> Preview["Preview draft<br/>without writes"]
   Preview -->|errors| Draft
   Preview -->|valid| U2["Review proposal"]
-  Cfg --> Grants["Choose repositories or confirm<br/>no managed grants"]
+  Cfg --> Grants["Choose repository grants<br/>or confirm deny all"]
   Grants --> A
   U2 --> A["OCC save admission<br/>IAM, schema and ceiling"]
   A --> P["PostgreSQL<br/>desired policy version"]
@@ -48,81 +48,65 @@ Other admission checks apply.
 
 ### 1. Admit and persist desired additions
 
-`apps/controller/src/index.ts` delegates authorization through `OpenClawController`
-to `packages/occ/src/sandbox-policy.ts` before reading policy request bodies.
-Save requires Agent `manage_policy` and SandboxPolicy `update`. Apply also requires
-policy `read`. Admission repeats these checks.
+`apps/controller/src/index.ts` delegates authorization before reading policy request
+bodies through `OpenClawController` to
+`packages/occ/src/sandbox-policy.ts`. Save requires Agent `manage_policy` and
+SandboxPolicy `update`; apply also requires policy `read`. Admission repeats checks.
 
 `SandboxNetworkGrantsSchema` and the [SQL validator](../../migrations/0126_sandbox_policy_capacity.sql)
-limit ceilings and additions to 16,384 grants each. Driver defaults count toward
-neither limit. `createSandboxNetworkGrantChecker` indexes executable transport
-coverage. Restricted requests and Agent-wide ceilings retain full matching.
-The compiled ceiling count bounds cached union intervals. See
-[limits](../reference/sandbox-policies.md).
+limit ceilings and additions to 16,384 grants. `createSandboxNetworkGrantChecker`
+indexes executable transport coverage; restricted requests and Agent-wide ceilings retain full matching. Cached union
+intervals stay within the compiled ceiling count. See [limits](../reference/sandbox-policies.md).
 
-`internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON updates,
-prints JSON (default) or YAML and rejects unsupported formats before requests.
+`internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON updates and outputs JSON
+(default) or YAML, rejecting unsupported formats before requests.
 
-`SetupDiscovery.discoverConfigurations` lists selected Driver contributions.
-Installation `administer` permits [startup inspection](driver-plugin-loading.md#4-load-current-policy-and-hand-off-lifecycle-ownership).
-Agent discovery shares policy GET descriptors and requires Agent and policy `read`.
-Additions cannot select Drivers.
+`SetupDiscovery.discoverConfigurations` lists selected contributions. Installation
+`administer` permits [startup inspection](driver-plugin-loading.md#4-load-current-policy-and-hand-off-lifecycle-ownership); Agent discovery requires Agent/policy
+`read`. Submitted additions cannot select a Driver.
 
-`validateAgentSandboxPolicy` checks permissions, editing, versions, pending
-work, schemas and Driver rules. `packages/contracts/src/deployment-policy.ts:networkGrantAdmissionDetails`
-checks executable, host and port against ceiling, wildcard and range support.
-Preview writes nothing. Save and deploy revalidate.
+`validateAgentSandboxPolicy` checks Agent and policy authorization, editing, version,
+pending work, grant schemas and Driver rules. `networkGrantAdmissionDetails` in
+`packages/contracts/src/deployment-policy.ts` checks executables, hosts and ports against the
+Installation ceiling and Sandbox wildcard and range support. Preview writes nothing; save and deploy repeat admission.
 
-Validation identifies failed fields and checks. Stale or denied requests retain resource errors.
+Validation names failed fields and checks. Stale or denied requests retain resource errors.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.
 
-OpenShell derives preset and Template [model requests](../reference/credential-sources.md#implementation-status)
-for `/**` outside the ceiling. Revisions separate network and injection policies.
+On OpenShell, model admission derives the preset or Template requests for every process
+(`/**`); the Installation ceiling does not gate them. Revisions
+store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
-`packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` locks Namespace
-and Agent, requiring Agent `manage_policy` and SandboxPolicy `update`.
-Active managed credentials permit clearing additions but block nonempty
-saves and live application. Unreadable scoped revisions report `protectedExecution: null`.
+`packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
+`manage_policy` and SandboxPolicy `update` and locks Namespace and Agent.
+When a managed credential revision is active, the controller refuses saves
+with nonempty additions and allows authorized callers to clear additions. It
+also refuses live application to that revision. Unreadable scoped revisions
+report `protectedExecution: null`.
 
-`composeInstallationConfiguration` passes [Installation defaults](../reference/sandbox-policies.md#authority-and-admission)
-to the Driver. Deployment rechecks admission and freezes eligible
-[public reads](../reference/repository-credentials/access-levels.md#public-git-reads).
-Only `apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts:publicGitReadRule`
-may overlap managed Git. Withdrawal preserves this uncredentialed rule.
+Deployment admits saved additions against the Installation ceiling and the
+Sandbox Driver's policy. `composeInstallationConfiguration` passes
+[Installation defaults](../reference/sandbox-policies.md#authority-and-admission)
+to the OpenShell Driver, and deployment freezes eligible
+[public reads](../reference/repository-credentials/access-levels.md#public-git-reads)
+(outside the 16,384-grant ceiling/addition limits). Only
+`apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts:publicGitReadRule`
+may overlap an admitted Repository credential route; withdrawal preserves this
+uncredentialed rule.
 
-On [OCC renewal](credential-source-lifecycle.md), `pushCredentialUpdate`
-checks serving recipients' loaded and effective Git policies before writing
-and again at acknowledgment. Concurrent drift can invalidate acknowledgment
-after the conditional write commits.
-
-For an explicit native GitHub refresh, `nativeRepositoryRefreshReady` checks
-each serving recipient against its frozen revision. If the token is ready but
-delivery is unconfirmed, OCC records a delivery failure. Gateway status cannot
-identify which request minted the token, so OCC credits no mutation to that
-failed request.
-
-The Gateway also renews without OCC. The installed check compares the applied
-generation, bindings and policy with the initial observation around each Git
-read. This checks continuity at those points only. It cannot prove the initial
-grant set or observe every background rotation.
-After a Git detach receipt, `removeDeployment` rechecks the reduced policy
-and remaining Providers before confirming withdrawal on a surviving Sandbox.
-
-`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` refuses
-a separate policy before Source enrollment. Selections, registry, ceiling and
-verified Sources determine grants. The integration declares GET-only storage rules.
-`packages/occ/src/sandbox-policy-admission.ts:checkedSandboxPolicySnapshot`
-submits them through `admitNetworkPolicy` separately from Agent additions and
+`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` derives
+repository access from verified Sources and grants. The integration declares
+GET-only storage rules. `packages/occ/src/sandbox-policy-admission.ts:checkedSandboxPolicySnapshot`
+submits them through `admitNetworkPolicy`, separately from Agent additions, and
 rejects changed or omitted results. The revision freezes the approved policy.
+`admitCredentialPolicy` checks overlap after all credential bindings contribute.
 
-`admitCredentialPolicy` checks overlap across bindings. If the ceiling permits
-`/usr/bin/curl` on `api.github.com:443`, it separates [public metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
-from injection. On withdrawal, OpenShell removes downloads owned by the
-withdrawn binding and retains the public metadata GET.
 `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
-tracks rule ownership. Strands Box compiles equivalent Cedar rules. See
+compiles generic rules and tracks binding ownership for withdrawal. Public
+metadata remains available. Strands Box compiles equivalent Cedar rules.
 [Sandbox limits](../reference/drivers/sandbox.md#optional-network-policy-operations)
-and [GitHub eligibility](../reference/repository-credentials/access-levels.md#github-actions-download-egress).
+and [GitHub eligibility](../reference/repository-credentials/access-levels.md#github-actions-download-egress)
+have separate reference owners.
 
 `apps/controller/src/http/sandbox-policy.ts` stages an observation of the approved
 additions and version in the save transaction. The only facet is `networking`.
@@ -138,8 +122,7 @@ removes its policy and exact IAM access.
 
 For the separate Sandbox policy list, omission preserves saved grants. OCC
 checks SandboxPolicy `read` before handling an empty list in a PUT. Withdrawal
-saves an empty list of managed grants. Independent public Git reads can still work.
-A PUT with `resetLegacyRepositoryPolicy: true`
+saves the empty list as deny-all. A PUT with `resetLegacyRepositoryPolicy: true`
 removes that list. The Agent must be stopped with no selected revision,
 unfinished deployment, or saved Git access. Its latest Stop must have succeeded
 if one was requested. Reset preserves ordinary additions and historical
@@ -147,21 +130,23 @@ revision policy snapshots. PUT uses Read Committed
 to observe revocations during IAM lock waits. Live application refuses
 explicit lists.
 
-Removing Git selections from the draft requests withdrawal and preserves
-independent model access. `supportsScopedRepositoryHistory` rejects unscoped
-Git history. Supported standalone model-only Agents can add Git after Stop.
-Deployment rechecks scope and Driver identities. Git scopes OpenShell's HTTPS
-placeholder by repository.
+On the Source-backed path, an authorized operator edits Git access in the Agent
+draft. Removing the selections requests withdrawal from the active revision
+and leaves independently admitted model access in place. OCC and the Worker
+reject earlier unscoped Git history through `supportsScopedRepositoryHistory`.
+A supported standalone model-only history can add Git after Stop.
+Deployment rechecks the scope and enforcing Driver identities before saving
+the revision. Git uses a repository-scoped HTTPS credential helper with
+OpenShell's placeholder.
 
 ### 2. Freeze deployment or enqueue live application
 
 `packages/occ/src/sandbox-policy.ts:admitDeploymentSnapshot` freezes Driver
 defaults and additions in `AgentRevision.sandboxPolicy`. The OpenShell Driver
-provisions from that snapshot. When a stopped Sandbox is reused,
-its creation spec can describe an earlier revision. The Proxy checks the
-current policy against the replacement revision's baseline before composing
-managed Git routes. OpenClaw workers use the Supervisor CA for inspected
-GitHub reads, even without a Git credential.
+provisions from that snapshot. When a stopped Sandbox is reused, the Proxy
+verifies the current policy against the replacement revision's baseline before
+composing managed Git routes. OpenClaw workers use the Supervisor CA for
+inspected GitHub reads, even without a Git credential.
 
 For a saved repository policy and a bound Channel Secret,
 `packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
@@ -299,16 +284,11 @@ credentialed hosts, ports and paths before persistence.
 
 ## Changelog
 
-- 2026-12-09 07:50: Trace native Git refresh delivery, audit attribution and post-detach checks. (authoring-run/8ce7e394-e7e1-4314-a665-f78b561bd921 - d6abed6d30a373d6a076bad0b42fe283f5073f7b)
-
-- 2026-12-08 00:58: Trace public Git defaults alongside the grant limits and binding-owned downloads. (authoring-run/f3de6384-602c-4673-a7b9-3001530b836c - 93f6bc8d6f4b90a0a8e35cfa5b135894136dd5d8)
-
+- 2026-12-10: Trace OpenShell public Git defaults, OpenClaw worker CA trust, and managed baseline checks.
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
 - 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
-- 2026-12-07 17:45: Trace Installation defaults and Git renewal checks. (authoring-run/bcaadf43-863f-44b9-a882-3534c7bac853 - 673b1176451f4a6305136429200e18912b6b5175)
-- 2026-12-05 19:00: Trace public Git alongside managed grants. (authoring-run/3db349b4-1d71-4e8a-a3a0-ff0b542a0514 - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)

@@ -71,10 +71,6 @@ jq -n --arg cluster "$CLUSTER_NAME" --arg controller "${CONTROLLER_IMAGE:?}" --a
   --argjson apiCidrs "${API_CIDRS:?}" -f "$assets/values.jq" > "$RUN_DIR/values.json"
 ```
 
-New Agent revisions can clone public GitHub repositories over HTTPS by default.
-To omit this rule, set the top-level `"sandboxNetworkPolicyDefaults": []`
-in `$RUN_DIR/installation.json` before installing OCC.
-
 Templates disable channels. For Slack, [enable managed channel egress and verify
 its dependencies](channel-egress.md#enable-channels-in-the-kubernetes-and-eks-quickstarts)
 in the generated files **before** continuing.
@@ -260,6 +256,6 @@ Register credentials only after `request GET "$base"` reports `status: ready`.
 The Installation selects OCC TokenService, OpenShell Sandbox and Credential Proxy.
 
 It also configures the Console-managed GitHub Backend and Repo Driver without
-an App key or repository grants. For private repositories or writes,
+an App key or repository grants. For GitHub access,
 [register the App and assign repositories](../repository-credentials.md#register-the-app),
 then save and deploy the Agent's selections.
