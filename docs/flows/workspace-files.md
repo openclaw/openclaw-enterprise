@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-12-09
-last_updated_session: authoring-run/5855801a-8664-435d-9b8a-8b840c39113f
+updated: 2026-12-10
+last_updated_session: authoring-run/4efe02dc-def6-42b2-8d51-159949836c18
 ---
 
 # Agent Workspace Files Flow
@@ -197,12 +197,13 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   subject to explicit denies. `addNodeEnrollmentState` preserves
   Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
   deletion (mode `0700`, nonroot initializer).
-- Kubernetes runs `setup --baseline`. When bootstrap is enabled, non-interactive
-  setup seeds missing files with temporary state before either child starts.
-  `admitRevision` selects this step for new OpenShell Codex revisions without
-  private setup. Retries preserve stored commands. Failure blocks startup.
-  Stop waits for setup. Under `tini`, Codex uses the managed PATH and node
-  awaits pairing. Neither receives OCC's key.
+- Kubernetes runs `setup --baseline`. With bootstrap enabled, non-interactive
+  setup seeds missing files using temporary state before startup.
+  `admitRevision` selects seeding for new OpenShell Codex revisions without
+  private setup. Retries retain commands. `replacementRuntime` validates
+  Repository snapshots against the saved launch version and current provider.
+  Failure blocks startup. Stop waits for setup. Under `tini`, Codex uses the
+  managed PATH and node awaits pairing. Neither receives OCC's key.
 - Both supervisors watch setup files. A validated change replaces the node
   group after exit. Malformed input leaves it running. Operator stop cancels
   [renewal](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
@@ -359,6 +360,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-10 04:03: Trace retry validation. (authoring-run/4efe02dc-def6-42b2-8d51-159949836c18 - d5575b5efeec7568d6e58985eb1410d4711bd882)
 - 2026-12-09 18:06: Explain OpenShell Codex seeding. (authoring-run/5855801a-8664-435d-9b8a-8b840c39113f - ee2e6fc13743c1af77a0e8bcae3cd8546ac0e406)
 - 2026-12-07 15:44: Trace native workspace seeding before runtime startup. (authoring-run/e04df1ae-d3a5-4880-b255-807d084e26c2 - 91bb5771996ae71bedb4a115c9f8d10059a359dc)
 - 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)

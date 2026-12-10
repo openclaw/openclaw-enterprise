@@ -17079,6 +17079,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   }
 
   admitRevision(revision: Readonly<AgentRevision>): string | undefined {
+    return this.computeAdmission(revision, "new");
+  }
+
+  private computeAdmission(
+    revision: Readonly<AgentRevision>,
+    purpose: "new" | "stored",
+  ): string | undefined {
     this.validateGatewayManagedMode(revision);
     this.revisionCallbacks(revision);
     let runtime =
@@ -17093,7 +17100,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       const prefix = this.providerCodexLaunchPrefix(revision, this.sandboxDriver);
       if (prefix !== undefined) {
-        runtime = prefix + (runtime ?? "");
+        // A retained repository revision must reproduce its original launch marker.
+        // Still derive the provider, policy and every other admission input afresh.
+        const legacy =
+          purpose === "stored" &&
+          prefix === OPENSHELL_CODEX_LAUNCH &&
+          this.savedRuntimeAdmission(revision)?.startsWith(LEGACY_OPENSHELL_CODEX_LAUNCH);
+        runtime = (legacy ? LEGACY_OPENSHELL_CODEX_LAUNCH : prefix) + (runtime ?? "");
       }
     }
     if (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime) {
@@ -17124,7 +17137,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   snapshotRuntimeInputs(revision: Readonly<AgentRevision>): string | undefined {
     if (revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined) {
-      return encodeReplacementRuntime(this.repositoryRuntimeInputs(revision));
+      return encodeReplacementRuntime(this.repositoryRuntimeInputs(revision, "new"));
     }
     // Optional completion metadata must not introduce a new admission failure
     // when this Compute cannot identify the selected Sandbox execution contract.
@@ -17148,7 +17161,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     });
   }
 
-  private repositoryRuntimeInputs(revision: Readonly<AgentRevision>): ReplacementRuntime {
+  private repositoryRuntimeInputs(
+    revision: Readonly<AgentRevision>,
+    purpose: "new" | "stored",
+  ): ReplacementRuntime {
     const stagedRepository =
       isNativeStagedRepositoryRevision(revision) &&
       this.stagedRepositoryComposition(revision.sandboxDriverId) &&
@@ -17160,7 +17176,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       !stagedRepository ||
       !revision.sandboxPolicy?.repositoryNetworkPolicy?.grants.length ||
       revision.compute.admission === undefined ||
-      revision.compute.admission !== this.admitRevision(revision)
+      revision.compute.admission !== this.computeAdmission(revision, purpose)
     ) {
       throw new ConfigurationFailure(
         "Repository network policy requires an admitted staged Repository runtime.",
@@ -17200,7 +17216,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (saved === null || scoped !== (saved?.scope === "repository-policy")) {
       throw new ConfigurationFailure("AgentRevision runtime admission is invalid.");
     }
-    if (scoped && !isDeepStrictEqual(saved, this.repositoryRuntimeInputs(revision))) {
+    if (scoped && !isDeepStrictEqual(saved, this.repositoryRuntimeInputs(revision, "stored"))) {
       throw new ConfigurationFailure(
         "The admitted repository runtime images or policy no longer match; deploy a new Agent revision.",
       );
