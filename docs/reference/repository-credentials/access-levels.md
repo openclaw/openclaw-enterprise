@@ -31,7 +31,8 @@ of 20 entries. A longer list fails the check even for a first-page match.
 Deployment checks the selected installation's full repository list.
 
 Assign at most 1,000 repositories per Namespace for a Client and GitHub account.
-The administrator assigns one Client and GitHub installation to the Agent.
+An Agent editor assigns the Agent one Client and GitHub account through which
+the Namespace holds a grant; Client and Source administration stays with the administrator.
 An editor can select up to 16 eligible repositories by name. Use one Git access
 level for the revision. With Write, the pull request permission must also match.
 GitHub applies token permissions across the whole set.

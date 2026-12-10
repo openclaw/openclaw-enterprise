@@ -29,8 +29,8 @@ Older OpenShell revisions retain executable restrictions.
 
 ```mermaid
 graph TD
-  Preview["<b>Console</b><br/>Verify App and preview accounts<br/>before saving the key"] --> Approve["<b>Installation administrator</b><br/>Approve installations, grant Namespace access<br/>and assign Client and account"]
-  Approve --> Draft["Editor selects repositories"]
+  Preview["<b>Console</b><br/>Verify App and preview accounts<br/>before saving the key"] --> Approve["<b>Installation administrator</b><br/>Approve installations<br/>and grant Namespace access"]
+  Approve --> Draft["Agent editor assigns a granted account<br/>and selects repositories"]
   Registry["Configured Git"] --> Draft
   Draft -->|None| Empty["<b>No Git binding</b><br/>Box rejects a Client ID alone"]
   Draft -->|One or more| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
