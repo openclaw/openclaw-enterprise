@@ -11,11 +11,10 @@ import {
   type AgentPluginCredentialSlot,
   type Configuration,
   type ConnectionTemplateVersion,
-  type CredentialSource,
   type StoredCredentialSource,
   type CredentialSourceReference,
   type HarnessExecutionMode,
-  type PluginDiscoveryDecision,
+  type PluginCompatibility,
   type McpDiscoveryConnection,
   type Namespace,
   type PluginCatalogEntry,
@@ -88,7 +87,7 @@ type PluginTarget = {
 
 type SavedPluginTarget = PluginTarget & {
   agent: Readonly<Agent>;
-  decision?: PluginDiscoveryDecision;
+  compatibility?: PluginCompatibility;
 };
 
 type Recheckable<T> = T & {
@@ -138,32 +137,6 @@ function importedCatalogEntries(releases: readonly PluginReleaseSummary[], q?: s
 }
 
 const PLUGIN_ID_SHAPE = /^[A-Za-z0-9._~:@-]{1,253}$/u;
-
-/** Drivers without a check retain their native catalog and credential contract. */
-export function checkPluginDiscovery(
-  driver: PluginDriver,
-  harness: PluginHarness,
-  source?: CredentialSource,
-  delivery?: DedicatedModelDelivery,
-): PluginDiscoveryDecision | undefined {
-  const decision = driver.checkDiscovery
-    ? driver.checkDiscovery({ harnessId: harness.id, source, delivery })
-    : driver.harnessId === harness.id
-      ? {
-          catalog: "default" as const,
-          ...(driver.discoveryCredential !== "none" &&
-            !source && { unavailableReason: "credential_required" as const }),
-        }
-      : undefined;
-  if (
-    decision &&
-    (harness.mode !== "dedicated" ||
-      (decision.catalog !== "namespace" && (!driver.discoverCatalog || !driver.getCatalogPlugin)))
-  ) {
-    return { ...decision, unavailableReason: "unsupported" };
-  }
-  return decision;
-}
 
 /**
  * Discovery's refusal for a plugin ID the selected Driver does not offer. It names the IDs only
@@ -434,12 +407,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return entry;
   }
 
+  function supportsDiscovery(driver: PluginDriver, harness: PluginHarness) {
+    return harness.mode === "dedicated" && !!driver.discoverCatalog && !!driver.getCatalogPlugin;
+  }
+
   function driverCatalog(driver: PluginDriver, harness: PluginHarness) {
-    const decision = checkPluginDiscovery(driver, harness);
-    if (!decision || decision.unavailableReason === "unsupported") {
+    if (!supportsDiscovery(driver, harness)) {
       throw new NotImplementedError("agent_plugins.discovery", "Plugin discovery is unavailable.");
     }
-    return decision.catalog;
+    return driver.catalogKind ?? "default";
   }
 
   async function withDriverCatalog<T>(
@@ -791,15 +767,19 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       principalId,
       namespaceId,
       agentId,
-      async ({ state, agent, driver, decision }) => {
-        if (!decision) {
+      async ({ state, agent, driver, compatibility }) => {
+        if (!compatibility) {
           throw new NotImplementedError("agent_plugins.driver", "This catalog is unavailable.");
         }
         return immutableCopy({
           driver: { id: driver.id, implementation: driver.implementation },
           ...driver.policyCapabilities,
-          catalog: decision.catalog,
-          ...(decision.unavailableReason && { unavailableReason: decision.unavailableReason }),
+          catalog: driver.catalogKind ?? "default",
+          ...compatibility,
+          ...(compatibility.deploymentUnavailableReason &&
+            driver.deploymentRequirement && {
+              deploymentRequirement: driver.deploymentRequirement,
+            }),
           ...(driver.credentials && agent.executionMode === "dedicated"
             ? {
                 credentialSlots: await savedCredentialSlots(
@@ -824,6 +804,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     agent: Readonly<Agent>,
     harness: PluginHarness,
   ) {
+    const driver = dependencies.pluginDriver(harness.id);
+    if (!supportsDiscovery(driver, harness)) {
+      return { driver, compatibility: { discoveryUnavailableReason: "unsupported" as const } };
+    }
+    if (!driver.checkCompatibility && driver.discoveryCredential === "none") {
+      return { driver, compatibility: {} };
+    }
     const binding = harnessAuthBinding(agent.harnessAuth);
     const source =
       binding?.method === "credential_source"
@@ -831,24 +818,16 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         : undefined;
     const modelSource =
       source?.ownerCapability === "token_service" && source.state === "ready" ? source : undefined;
-    const drivers = dependencies.enabledPluginDrivers();
-    const delivery = dependencies.dedicatedModelDelivery();
-    // Existing selections keep their owner, even after a login change.
-    const owner = agent.pluginDriver;
-    const driver = owner
-      ? drivers.find((d) => d.id === owner.id && d.implementation === owner.implementation)
-      : drivers.find((d) => d.harnessId === harness.id);
-    const decision = driver && checkPluginDiscovery(driver, harness, modelSource, delivery);
-    if (!owner && (!driver || decision?.unavailableReason === "incompatible_login")) {
-      const alternative = namespacePluginDriver(drivers, harness.id);
-      if (alternative) {
-        return {
-          driver: alternative,
-          decision: checkPluginDiscovery(alternative, harness, modelSource, delivery),
-        };
-      }
-    }
-    return { driver: driver ?? dependencies.pluginDriver(harness.id), decision };
+    const compatibility: PluginCompatibility =
+      driver.checkCompatibility?.({
+        harness,
+        source: modelSource,
+        delivery: dependencies.dedicatedModelDelivery(),
+      }) ??
+      (driver.discoveryCredential !== "none" && !modelSource
+        ? { discoveryUnavailableReason: "credential_required" }
+        : {});
+    return { driver, compatibility };
   }
 
   async function withSavedPluginTarget<T>(
@@ -917,7 +896,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           agent,
           driver,
           harness,
-          ...(capabilities?.decision && { decision: capabilities.decision }),
+          ...(capabilities && { compatibility: capabilities.compatibility }),
         });
       });
     };

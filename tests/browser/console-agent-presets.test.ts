@@ -1105,29 +1105,27 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  // Codex serves curated plugins only to ChatGPT logins: the API-key default cannot browse them.
+  // Browsing the curated catalog needs no credential. Deployment still needs an account.
   assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const linear = dialog.getByRole("button", { name: "Linear", exact: true });
+  await linear.waitFor();
   await dialog
-    .getByText("Codex plugins need a ChatGPT login. With an OpenAI API key", { exact: false })
+    .getByText("You can browse this catalog with an API key.", { exact: false })
     .waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Load plugins" }).isDisabled(), true);
   const catalogPath = `/namespaces/${namespace.id}/agents/plugins`;
-  assert.deepEqual(pathRequests(requests, "POST", catalogPath), []);
+  assert.deepEqual(
+    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
+    [{ harnessId: "codex" }],
+  );
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
 
   await openCreateTab(page, "basics");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const linear = dialog.getByRole("button", { name: "Linear", exact: true });
-  await linear.waitFor();
-  assert.deepEqual(
-    pathRequests(requests, "POST", catalogPath).map(({ body }) => body),
-    [{ harnessId: "codex" }],
-  );
   await linear.click();
   await dialog.getByRole("button", { name: "Add Linear", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {

@@ -111,15 +111,10 @@ export async function savesCuratedSelectionsInRevision(t: TestContext) {
   };
   t.mock.method(globalThis, "fetch", localFetch);
   const installation = await fixture.request("GET", "/installation");
-  assert.deepEqual(
-    fixture.fixtureResponse(installation, 200, InstallationResponse, "installation").data
-      .capabilities?.pluginCatalogs?.[0]?.pluginDiscovery,
-    {
-      credential: "none",
-      catalog: "default",
-      incompatibleAuthMethods: ["api_key"],
-    },
-  );
+  const curated = fixture.fixtureResponse(installation, 200, InstallationResponse, "installation")
+    .data.capabilities?.pluginCatalogs?.[0];
+  assert.deepEqual(curated?.pluginDiscovery, { credential: "none", catalog: "default" });
+  assert.ok(curated?.pluginDeployment?.requirement);
   const page = await fixture.request("POST", path, { body: { harnessId: "codex" } });
   const catalog = fixture.fixtureResponse(
     page,

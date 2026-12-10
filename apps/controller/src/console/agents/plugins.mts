@@ -7,7 +7,8 @@ import type {
   PluginApprovers,
   PluginDeploymentWarning,
   PluginDriver,
-  PluginDiscoveryDecision,
+  PluginCatalogKind,
+  PluginCompatibility,
 } from "@openclaw-enterprise/contracts";
 import { requestFailure, responseFields } from "../api-client.mjs";
 import { sameValue } from "../carry.mjs";
@@ -52,7 +53,9 @@ type PluginAgent = Pick<
 type PluginCapabilities = NonNullable<
   InstallationCapabilities["pluginCatalogs"]
 >[number]["pluginPolicies"] &
-  PluginDiscoveryDecision & {
+  PluginCompatibility & {
+    catalog: PluginCatalogKind;
+    deploymentRequirement?: string;
     discoveryCredential: NonNullable<PluginDriver["discoveryCredential"]>;
     credentialSlots?: readonly SavedAgentPluginCredentialSlot[];
   };
@@ -450,7 +453,7 @@ export function renderAgentPlugins(
     renderAccountConnection: (slot, stage, canStage) =>
       pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
-      !updateDenied && !!initialCapabilities && !initialCapabilities.unavailableReason,
+      !updateDenied && !!initialCapabilities && !initialCapabilities.discoveryUnavailableReason,
     canPrefetch: () =>
       initialCapabilities?.catalog === "combined" ||
       initialCapabilities?.discoveryCredential === "required",
@@ -464,9 +467,9 @@ export function renderAgentPlugins(
           ? "Checking plugin catalog availability…"
           : catalogCapabilityError === "unreadable"
             ? "Plugin browsing needs the plugin capabilities, which could not be read. Refresh this page, or edit existing plugin selections."
-            : initialCapabilities?.unavailableReason === "incompatible_login"
+            : initialCapabilities?.discoveryUnavailableReason === "incompatible_login"
               ? "Plugin browsing is unavailable with API-key authentication."
-              : initialCapabilities?.unavailableReason === "credential_required"
+              : initialCapabilities?.discoveryUnavailableReason === "credential_required"
                 ? "Hosted plugin browsing requires a TokenService account Source. Sign in with ChatGPT or re-enroll a service account token as a Source."
                 : "The selected Plugin Driver does not offer a catalog for this harness and execution mode. You can still edit existing plugin selections.",
     saveHint: "Changes are saved when you choose Save plugin selections.",
@@ -816,8 +819,9 @@ export function renderAgentPlugins(
             showNamespaceImport(discovery.fields.section);
           }
           sourceNotice.hidden =
-            capabilities.discoveryCredential !== "required" || !!capabilities.unavailableReason;
-          apiKeyNotice.hidden = capabilities.unavailableReason !== "incompatible_login";
+            capabilities.discoveryCredential !== "required" ||
+            !!capabilities.discoveryUnavailableReason;
+          apiKeyNotice.hidden = capabilities.deploymentUnavailableReason !== "incompatible_login";
           discovery.fields.setCapabilities(capabilities);
           discovery.update();
           defaultApprovers.hidden = capabilities.approvers?.agent !== true;

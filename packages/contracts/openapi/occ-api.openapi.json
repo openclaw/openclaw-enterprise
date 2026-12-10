@@ -19322,6 +19322,12 @@
                                       { "const": "codex", "type": "string" }
                                     ]
                                   },
+                                  "pluginDeployment": {
+                                    "additionalProperties": false,
+                                    "properties": { "requirement": { "type": "string" } },
+                                    "required": ["requirement"],
+                                    "type": "object"
+                                  },
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
                                     "properties": {
@@ -19337,10 +19343,6 @@
                                           { "const": "required", "type": "string" },
                                           { "const": "none", "type": "string" }
                                         ]
-                                      },
-                                      "incompatibleAuthMethods": {
-                                        "items": { "type": "string" },
-                                        "type": "array"
                                       }
                                     },
                                     "required": ["credential", "catalog"],
@@ -20719,6 +20721,12 @@
                                       { "const": "codex", "type": "string" }
                                     ]
                                   },
+                                  "pluginDeployment": {
+                                    "additionalProperties": false,
+                                    "properties": { "requirement": { "type": "string" } },
+                                    "required": ["requirement"],
+                                    "type": "object"
+                                  },
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
                                     "properties": {
@@ -20734,10 +20742,6 @@
                                           { "const": "required", "type": "string" },
                                           { "const": "none", "type": "string" }
                                         ]
-                                      },
-                                      "incompatibleAuthMethods": {
-                                        "items": { "type": "string" },
-                                        "type": "array"
                                       }
                                     },
                                     "required": ["credential", "catalog"],
@@ -22919,6 +22923,12 @@
                                       { "const": "codex", "type": "string" }
                                     ]
                                   },
+                                  "pluginDeployment": {
+                                    "additionalProperties": false,
+                                    "properties": { "requirement": { "type": "string" } },
+                                    "required": ["requirement"],
+                                    "type": "object"
+                                  },
                                   "pluginDiscovery": {
                                     "additionalProperties": false,
                                     "properties": {
@@ -22934,10 +22944,6 @@
                                           { "const": "required", "type": "string" },
                                           { "const": "none", "type": "string" }
                                         ]
-                                      },
-                                      "incompatibleAuthMethods": {
-                                        "items": { "type": "string" },
-                                        "type": "array"
                                       }
                                     },
                                     "required": ["credential", "catalog"],
@@ -41118,10 +41124,25 @@
                           },
                           "type": "array"
                         },
+                        "deploymentRequirement": { "type": "string" },
+                        "deploymentUnavailableReason": {
+                          "anyOf": [
+                            { "const": "incompatible_login", "type": "string" },
+                            { "const": "credential_required", "type": "string" },
+                            { "const": "unsupported", "type": "string" }
+                          ]
+                        },
                         "discoveryCredential": {
                           "anyOf": [
                             { "const": "required", "type": "string" },
                             { "const": "none", "type": "string" }
+                          ]
+                        },
+                        "discoveryUnavailableReason": {
+                          "anyOf": [
+                            { "const": "incompatible_login", "type": "string" },
+                            { "const": "credential_required", "type": "string" },
+                            { "const": "unsupported", "type": "string" }
                           ]
                         },
                         "driver": { "$ref": "#/components/schemas/def-1" },
@@ -41190,13 +41211,6 @@
                           },
                           "required": ["enabled", "approval", "reviewer"],
                           "type": "object"
-                        },
-                        "unavailableReason": {
-                          "anyOf": [
-                            { "const": "incompatible_login", "type": "string" },
-                            { "const": "credential_required", "type": "string" },
-                            { "const": "unsupported", "type": "string" }
-                          ]
                         }
                       },
                       "required": [

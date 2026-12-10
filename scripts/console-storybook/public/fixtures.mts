@@ -1045,26 +1045,28 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         }
         if (suffix === "/plugins/capabilities" && method === "GET" && scenario.pluginCapabilities) {
           const harness = scenario.harnessId ?? "codex";
-          const discovery = installationFixture(
+          const selected = installationFixture(
             installationScenario(scenario),
             createdAt,
-          ).capabilities?.pluginCatalogs?.find(
-            ({ harnessId }) => harnessId === harness,
-          )?.pluginDiscovery;
-          if (!discovery) {
+          ).capabilities?.pluginCatalogs?.find(({ harnessId }) => harnessId === harness);
+          if (!selected?.pluginDiscovery) {
             return error(404);
           }
-          const { catalog, credential: discoveryCredential } = discovery;
+          const { catalog, credential: discoveryCredential } = selected.pluginDiscovery;
+          const reason =
+            scenario.auth === "api-source" ? "incompatible_login" : "credential_required";
           return response({
             ...scenario.pluginCapabilities,
             discoveryCredential,
             catalog,
-            ...(scenario.auth === "api-source" &&
-            discovery.incompatibleAuthMethods?.includes("api_key")
-              ? { unavailableReason: "incompatible_login" }
-              : discoveryCredential === "required" && scenario.auth !== "oauth"
-                ? { unavailableReason: "credential_required" }
-                : {}),
+            ...(catalog === "default" &&
+              scenario.auth !== "oauth" && {
+                deploymentUnavailableReason: reason,
+                ...(selected.pluginDeployment && {
+                  deploymentRequirement: selected.pluginDeployment.requirement,
+                }),
+                ...(discoveryCredential === "required" && { discoveryUnavailableReason: reason }),
+              }),
             ...(publishedPlugin && {
               credentialSlots: [
                 {

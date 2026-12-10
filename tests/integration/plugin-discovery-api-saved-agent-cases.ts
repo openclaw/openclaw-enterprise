@@ -78,7 +78,8 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
       ...driver.policyCapabilities,
       discoveryCredential: "none",
       catalog: "default",
-      unavailableReason: "incompatible_login",
+      deploymentUnavailableReason: "incompatible_login",
+      deploymentRequirement: driver.deploymentRequirement,
     },
   );
 
@@ -215,5 +216,28 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
   );
   const catalog = await fixture.request("POST", path, { session, body: {} });
   assert.equal(catalog.status, 403, JSON.stringify(catalog.body));
+  // Hosted search and deployment both require a compatible account.
+  for (const [auth, reason] of [
+    [{ modelPreset: "openai" }, "incompatible_login"],
+    [{ harnessAuth: null }, "credential_required"],
+  ] as const) {
+    const unavailable = await fixture.createAgent(
+      namespace.id,
+      `Hosted ${reason}`,
+      createHarnessConfiguration("codex", "gpt-5.1"),
+      { executionMode: "dedicated", ...auth },
+    );
+    const plugins = `/namespaces/${namespace.id}/agents/${unavailable.id}/plugins`;
+    const result = await fixture.request("GET", `${plugins}/capabilities`);
+    const data = fixture.fixtureResponse(
+      result,
+      200,
+      AgentPluginPolicyCapabilitiesResponse,
+      reason,
+    ).data;
+    assert.equal(data.discoveryUnavailableReason, reason);
+    assert.equal(data.deploymentUnavailableReason, reason);
+    assert.equal((await fixture.request("POST", plugins, { body: {} })).status, 409);
+  }
   assert.equal(resolutions.mock.calls.length, 0);
 }

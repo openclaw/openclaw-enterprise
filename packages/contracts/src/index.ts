@@ -420,9 +420,9 @@ export interface InstallationCapabilities {
     readonly pluginPolicies: PluginPolicyCapabilities & { readonly driver: PluginDriverIdentity };
     readonly pluginDiscovery?: {
       readonly credential: "required" | "none";
-      readonly catalog: import("./drivers/plugin/index.ts").PluginDiscoveryDecision["catalog"];
-      readonly incompatibleAuthMethods?: readonly string[];
+      readonly catalog: import("./drivers/plugin/index.ts").PluginCatalogKind;
     };
+    readonly pluginDeployment?: { readonly requirement: string };
   }[];
   /** Present only when dedicated native OpenClaw can be admitted. */
   readonly nativeWorkers?: { readonly support: "pinned-runtime" | "custom-image" };
@@ -1890,7 +1890,8 @@ export type {
   PluginDriver,
   PluginDriverContext,
   PluginDiscoveryAuthentication,
-  PluginDiscoveryDecision,
+  PluginCatalogKind,
+  PluginCompatibility,
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,
