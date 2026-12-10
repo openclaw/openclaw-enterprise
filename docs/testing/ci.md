@@ -180,10 +180,24 @@ run, attempt and configuration. A failed sibling or missing cleanup fails the jo
 Only requested checks count. A passing job cannot establish an entire scenario
 across other jobs. The [existing merge and release checks](#checks) still apply.
 
-For HTTP chat, check the `http-chat` rows in each cell's [`matrix.json`](ci/qa-advisory.md#results-and-limits).
-The first ID in the conversation's `agentIds` must match the deployed Agent.
-The second ID identifies the peer used to check isolation. Each Agent must
-have one successful cleanup. The job summary omits these IDs.
+In each cell's [`matrix.json`](ci/qa-advisory.md#results-and-limits), match the
+`agentIds` on each feature check to the deployment and cleanup. A shared
+deployment or cleanup has no feature path. The job summary omits Agent IDs.
+
+| Caller                            | Required evidence                                                                                                                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `http-chat`                       | The first ID identifies the deployed Agent. The second identifies the peer that tests isolation. Each has one cleanup.                                                                           |
+| `console-secrets`                 | `credentials/manage-source` checks Source use and deletion. `installation/remove-namespace` checks the blocking Agent on the same installation.                                                  |
+| `model-ui`                        | `agent/chat` verifies the live reply. `agent/switch-model` requires a turn with the configured provider. Podman uses a dedicated Harness. The focused Kubernetes label uses an embedded Harness. |
+| `agent-audit`                     | `observability/trace-audit` links authorized reads to the deployment.                                                                                                                            |
+| Gateway startup with either store | `credentials/start-gateway` checks authorization, delivery and Secret removal before the stage ends.                                                                                             |
+
+For [OIDC](ci/qa-advisory.md#results-and-limits), check the `gateway-routing`
+result. The access test owns withdrawal and regrant. Its five child tests cover
+enrollment, linked sign-in, a paused automation, chat and recovery. They share
+users and a live Agent. Select `automation/manage-schedule` to credit the
+automation alone. All five children must still finish. For diagnosis, use
+`--file tests/integration/oidc-agent-chat-k3d-real.test.ts`.
 
 ### Native Podman advisory
 

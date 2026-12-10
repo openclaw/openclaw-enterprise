@@ -18,6 +18,7 @@ const selected = process.env.OCC_TEST_QA_MATRIX === "1";
 
 // Use the feature path for results. Keep the selector in test filters and
 // resource names because a path can contain slashes.
+const selectors = qaMatrix.files[0].ownership.selectors;
 const chatSelector = "http-chat";
 function agentChat(f) {
   return [
@@ -27,11 +28,10 @@ function agentChat(f) {
       await step(
         "human and service HTTP turns and isolated conversations",
         () => verifyQaHttpChat(f, agent),
-        (peerId) => [agent.id, peerId],
+        { agentIds: (peerId) => [agent.id, peerId] },
       );
     },
     {
-      path: qaMatrix.files[0].ownership.selectors[chatSelector].scenario,
       deployment: { apiKeyAuth: true, httpChat: true },
     },
   ];
@@ -697,12 +697,24 @@ test(
                     return true;
                   },
                 );
-                async function runScenario(parent, name, work, { path, deployment } = {}) {
+                async function runScenario(parent, name, work, { deployment } = {}) {
                   // Keep the preset's overall deadline; a shorter worker deadline
                   // could interrupt cleanup after individually valid stage durations.
                   await parent.test(name, async (scenarioContext) => {
-                    const step = (title, action, agentIds) =>
-                      stage(scenarioContext, cell, title, action, name, path && { path, agentIds });
+                    const selector = selectors[name];
+                    // Mixed selectors share the Agent. Only their feature steps have a path.
+                    const step = (title, action, agentIds, outcome) =>
+                      stage(
+                        scenarioContext,
+                        cell,
+                        title,
+                        action,
+                        name,
+                        selector?.advisory && {
+                          path: outcome ? selector.outcomes[outcome] : selector.scenario,
+                          agentIds,
+                        },
+                      );
                     const suffix = `-${name}`;
                     const owner = { closed: false };
                     try {
@@ -717,15 +729,18 @@ test(
                         },
                         (deployed) => [deployed.id],
                       );
-                      await work(agent, (title, action, agentIds) =>
-                        step(
-                          title,
-                          async () => {
-                            assert.ok(agent, "blocked by Agent deployment failure");
-                            return action();
-                          },
-                          agentIds,
-                        ),
+                      await work(
+                        agent,
+                        (title, action, { outcome, agentIds = () => [agent.id] } = {}) =>
+                          step(
+                            title,
+                            async () => {
+                              assert.ok(agent, "blocked by Agent deployment failure");
+                              return action();
+                            },
+                            agentIds,
+                            outcome,
+                          ),
                       );
                     } finally {
                       await cleanupQaScenario(f, owner, step);
@@ -745,13 +760,25 @@ test(
                   [
                     "console-secrets",
                     async (agent, step) => {
-                      await step(
-                        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
+                      const sourceReady = await step(
+                        "Console Credential Source lifecycle and Configuration references",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
                           await browser.verifyCredentialSource(agent);
+                          return true;
+                        },
+                        { outcome: "source-binding" },
+                      );
+                      await step(
+                        "Console Namespace deletion blockers",
+                        async () => {
+                          assert.ok(
+                            sourceReady,
+                            "blocked by Credential Source verification failure",
+                          );
                           await browser.verifyNamespaceDeletionBlockers(agent);
                         },
+                        { outcome: "namespace-deletion-blocker" },
                       );
                     },
                   ],
@@ -763,7 +790,9 @@ test(
                       const dedicated = f.sandbox === "openshell";
                       // Retain the exact revision's redacted cause before ordinary Agent cleanup.
                       const modelStep = (title, action) =>
-                        step(title, () => agent.native.withRuntimeFailureLogs(agent, action));
+                        step(title, () => agent.native.withRuntimeFailureLogs(agent, action), {
+                          outcome: "browser-reply",
+                        });
                       await modelStep(
                         "real model nonce, unauthenticated denial and exact identity",
                         async () => {
@@ -867,6 +896,7 @@ test(
                             model: custom,
                           });
                         },
+                        { outcome: "provider-change" },
                       );
                       await modelStep(
                         "trusted native UI and live WebSocket model response",

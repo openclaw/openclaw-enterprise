@@ -2,7 +2,8 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { planEvent } from "./qa-advisory.mjs";
+import { planEvent, requiredAdvisoryChecks } from "./qa-advisory.mjs";
+import matrix from "./test-suites/qa-matrix.json" with { type: "json" };
 import { isRecord, optionalRecord } from "./records.ts";
 import { defaultManifestPath, loadRunnerManifest, selectLane } from "./runner-inputs.ts";
 import { selectQaMatrix } from "../../tests/helpers/qa-selection.mjs";
@@ -63,30 +64,64 @@ function checkMatrix(tests: Row[], podman: boolean, failures: Set<string>) {
   const recorded = rows(report.outcomes);
   const deployment = "preset deployment and supported authentication";
   const cleanup = "ordinary Agent cleanup";
+  const selectors = matrix.files[0]!.ownership.selectors;
+  const sources = selectors["console-secrets"].outcomes;
+  const model = selectors["model-ui"].outcomes;
+  const chat = "human and service HTTP turns and isolated conversations";
   const gateway = "Source authorization, native Gateway delivery and revision cleanup";
-  // Gateway cases stop their Agent and verify Secret removal inside the feature stage.
-  const features = new Map([
-    ["agent-audit", ["authorized Agent reads and linked deployment audit records", cleanup]],
+  // Shared deployment and cleanup identify the Agent but prove no feature.
+  // Gateway workers stop their Agent and verify Secret removal inside the check.
+  const features = new Map<string, { stage: string; path: string }[]>([
+    ["http-chat", [{ stage: chat, path: selectors["http-chat"].scenario }]],
+    [
+      "agent-audit",
+      [
+        {
+          stage: "authorized Agent reads and linked deployment audit records",
+          path: selectors["agent-audit"].scenario,
+        },
+      ],
+    ],
     [
       "console-secrets",
       [
-        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
-        cleanup,
+        {
+          stage: "Console Credential Source lifecycle and Configuration references",
+          path: sources["source-binding"],
+        },
+        {
+          stage: "Console Namespace deletion blockers",
+          path: sources["namespace-deletion-blocker"],
+        },
       ],
     ],
     [
       "model-ui",
       [
-        "real model nonce, unauthenticated denial and exact identity",
-        podman
-          ? "dedicated configured-provider Source and real model turn"
-          : "embedded configured-provider Source and real model turn",
-        "trusted native UI and live WebSocket model response",
-        cleanup,
+        {
+          stage: "real model nonce, unauthenticated denial and exact identity",
+          path: model["browser-reply"],
+        },
+        {
+          stage: podman
+            ? "dedicated configured-provider Source and real model turn"
+            : "embedded configured-provider Source and real model turn",
+          path: model["provider-change"],
+        },
+        {
+          stage: "trusted native UI and live WebSocket model response",
+          path: model["browser-reply"],
+        },
       ],
     ],
-    ["gateway-startup-credentials", [gateway]],
-    ["vault-gateway-startup-credentials", [gateway]],
+    [
+      "gateway-startup-credentials",
+      [{ stage: gateway, path: selectors["gateway-startup-credentials"].scenario }],
+    ],
+    [
+      "vault-gateway-startup-credentials",
+      [{ stage: gateway, path: selectors["vault-gateway-startup-credentials"].scenario }],
+    ],
   ]);
   const expected: Row[] = [
     {
@@ -98,38 +133,39 @@ function checkMatrix(tests: Row[], podman: boolean, failures: Set<string>) {
   if (selection.browser) {
     expected.push({ cell: cell.installation, stage: "authenticated console login" });
   }
+  const agents = new Set<string>();
   for (const scenario of selection.scenarios) {
-    if (scenario === "http-chat") {
-      // Link deployment and both cleanups to the actual conversation. Two
-      // passes for the same Agent cannot prove that its peer stopped.
-      const chat = { cell: cell.cell, scenario, path: "agent/chat" };
-      const stage = "human and service HTTP turns and isolated conversations";
-      const ids = recorded.find(
-        (row) => row.scenario === scenario && row.stage === stage,
-      )?.agentIds;
-      if (
-        !Array.isArray(ids) ||
-        ids.length !== 2 ||
-        ids[0] === ids[1] ||
-        ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id))
-      ) {
-        failures.add("HTTP chat did not identify two distinct Agents.");
-        continue;
-      }
-      expected.push(
-        { ...chat, stage: deployment, agentIds: [ids[0]] },
-        { ...chat, stage, agentIds: ids },
-        ...ids.map((id) => ({ ...chat, stage: cleanup, agentIds: [id] })),
-      );
-      continue;
-    }
     const stages = features.get(scenario);
     if (!stages) {
       failures.add("The selected matrix case has no verification stages.");
       continue;
     }
-    for (const stage of [deployment, ...stages]) {
-      expected.push({ cell: cell.cell, scenario, stage });
+    // The chat turn identifies both the deployed Agent and its peer. Every
+    // other worker must use its own deployed Agent through the last check.
+    const isChat = scenario === "http-chat";
+    const ids = recorded.find(
+      (row) => row.scenario === scenario && row.stage === (isChat ? chat : deployment),
+    )?.agentIds;
+    if (
+      !Array.isArray(ids) ||
+      ids.length !== (isChat ? 2 : 1) ||
+      new Set(ids).size !== ids.length ||
+      ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id) || agents.has(id))
+    ) {
+      failures.add("The selected matrix case did not identify its own Agents.");
+      continue;
+    }
+    for (const id of ids) {
+      agents.add(id);
+    }
+    const worker = { cell: cell.cell, scenario };
+    const path = stages.length === 1 ? stages[0]!.path : undefined;
+    expected.push(
+      { ...worker, path, stage: deployment, agentIds: [ids[0]] },
+      ...stages.map((step) => ({ ...worker, ...step, agentIds: ids })),
+    );
+    if (!stages.some(({ stage }) => stage === gateway)) {
+      expected.push(...ids.map((id) => ({ ...worker, path, stage: cleanup, agentIds: [id] })));
     }
   }
 
@@ -188,6 +224,7 @@ function checkLane(job: Invocation, sha: string) {
   if (optionalRecord(result.cleanup)?.status !== "passed") {
     failures.add("The lane has no successful cleanup result.");
   }
+  const checks = "matrix" in job ? [] : requiredAdvisoryChecks(job.lane);
   for (const { path, expectedTests } of lane.files) {
     const [file, extra] = files.filter((entry) => entry.path === path);
     if (!file || extra) {
@@ -206,8 +243,8 @@ function checkLane(job: Invocation, sha: string) {
       failures.add(`File cleanup did not pass for ${path}.`);
     }
     const required = new Set(expectedTests);
-    for (const item of job.cases) {
-      if (item.file !== path || item.kind === "selector") {
+    for (const item of checks) {
+      if (item.file !== path) {
         continue;
       }
       required.add(item.name);

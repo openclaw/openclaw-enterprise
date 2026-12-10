@@ -73,7 +73,8 @@ function fileCases(entry, entries, select) {
   const shared = ownership.sharesCasesAndChecksWith;
   const source = shared ? entries.find((other) => other.path === shared)?.ownership : ownership;
   assert.ok(
-    source?.cases && !(shared && (ownership.cases || ownership.supportingChecks)),
+    source?.cases &&
+      !(shared && (ownership.cases || ownership.outcomeChecks || ownership.supportingChecks)),
     "Invalid shared Advisory cases",
   );
   assert.deepEqual(
@@ -92,6 +93,12 @@ function fileCases(entry, entries, select) {
     }
   }
   for (const [name, owner] of Object.entries(source.cases)) {
+    add(name, "case", owner);
+  }
+  // These children depend on their parent fixture. They cannot be started
+  // directly with the runner's top-level --test-name filter.
+  for (const [name, owner] of Object.entries(source.outcomeChecks ?? {})) {
+    assert.equal(typeof owner, "string", "Each outcome needs one Advisory owner");
     add(name, "case", owner);
   }
   for (const [name, owner] of Object.entries(source.supportingChecks ?? {})) {
@@ -113,6 +120,13 @@ function fileCases(entry, entries, select) {
     }
   }
   return cases;
+}
+
+// A path limits which results get credit. The runner still executes each
+// selected file in full, including the other outcomes that share its fixture.
+export function requiredAdvisoryChecks(lane) {
+  const entries = files(lane);
+  return entries.flatMap((entry) => fileCases(entry, entries, () => true));
 }
 
 function matrixInvocations(entry, select, labels, testFile) {
