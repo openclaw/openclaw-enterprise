@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-12-08
-last_updated_session: authoring-run/320a820f-86bd-47eb-9e0e-5bbca9334a33
+updated: 2026-12-09
+last_updated_session: authoring-run/d0906e9c-95d9-48bf-9e87-f763af0e30d8
 ---
 
 # Agent Plugin Deployment Flow
@@ -50,6 +50,7 @@ graph TD
   B -->|qualified| R["Reconcile saved revision"]
   R -->|imported skills| U2["Mount selected skills read-only on Gateway"]
   U2 -->|native skill discovery| I
+  R -->|connected HTTP skill| L
   R -->|managed MCP| K["Project worker MCP and Gateway tool selections"]
   K --> L["Sandbox applies account and tool request policy"]
   L --> I
@@ -121,14 +122,15 @@ Out-of-range **Plugin selections JSON** blocks [Save](../../apps/controller/src/
 
 On save, OCC checks `operate`, Template and slot eligibility for [Driver-reported Sources](../../packages/occ/src/plugin-credential-bindings.ts). Deployment rechecks caller and Agent authority, intersects reviewed requests with the approved Template and saves its version and policy. See [delivery limits](../reference/credential-sources.md#bind-a-source-to-an-agent).
 
-Worker checks Driver–Harness compatibility. Gateway and Worker verify Compute descriptors.
+Worker checks Driver–Harness compatibility. Both runtimes verify Compute descriptors.
 
-- **CLI packages.** Gateway loads skills. The [Google Plugin](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates discovery from credential requests. [OCC](../../packages/occ/src/plugin-credential-bindings.ts) intersects requests with the Source Template. A Gmail GET subtree includes messages and attachments. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the selected projection to its Provider key. The worker passes that placeholder in tool data to the `gog` launcher. OpenShell injects the bearer on admitted requests. See [Google enforcement limits](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
-- **Imported skills.** Worker selects by Namespace and digest. Compute mounts read-only. [Workspace skills can take precedence](../reference/namespace-plugin-releases.md#skill-selection).
-- **Hosted MCP.** Digest and name identify servers. Worker advertises selected tools. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
-- **Native runtime plugins.** When a plugin is enabled, the [Codex Driver](../../apps/controller/src/drivers/plugin/index.ts) supplies the [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests). Both [account presets](../../apps/controller/src/composition/model-credential-presets.ts) declare `hostedAccountPresentation`, so OCC adds the requests to the OAuth or PAT model binding. OpenShell denies `HEAD` on hosted reads. Codex installs enabled packages and verifies policy.
+- **HTTP skills.** [Compute](../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts) verifies the skill on Gateway and worker. A connected [account](../../apps/controller/src/drivers/plugin/managed-deployment.ts) gives all Sandbox processes [reviewed routes](../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts) through the [worker reader](../../deploy/runtime/openshell-direct-credentials.cjs).
+- **CLI packages.** Gateway loads skills. [Google](../../apps/controller/src/drivers/plugin/google-workspace/credential-policy.ts) separates public discovery. [OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) maps the Provider key, passes its placeholder to `gog` through worker tool data and injects on [approved requests](../reference/drivers/openclaw-plugin.md#google-workspace-requests).
+- **Imported skills.** Compute mounts Namespace releases read-only by digest. [Workspace skills can take precedence](../reference/namespace-plugin-releases.md#skill-selection).
+- **Hosted MCP.** Worker advertises selected tools by digest and server. Gateway enforces policy and grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. Credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
+- **Native runtime plugins.** The [Codex Driver](../../apps/controller/src/drivers/plugin/index.ts) supplies the [selected requests](../reference/drivers/codex-plugin.md#hosted-plugin-requests). Both [account presets](../../apps/controller/src/composition/model-credential-presets.ts) declare `hostedAccountPresentation`, adding requests to OAuth or PAT model bindings. OpenShell denies `HEAD` on hosted reads. Codex installs enabled packages and verifies policy.
 
-A completed [withdrawal](../reference/credential-sources/withdrawal.md) removes injection for the whole binding. Other bindings retain their own requests.
+[Withdrawal](../reference/credential-sources/withdrawal.md) removes injection for that binding alone.
 
 ### 3. Deliver requested state through Compute preparation
 
@@ -310,6 +312,8 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 17:40: Trace account delivery for bundled HTTP skills. (authoring-run/d0906e9c-95d9-48bf-9e87-f763af0e30d8 - 3a5dc855cf4aa5dba5b8dccd2230c8bcff6bca2f)
 
 - 2026-12-08 23:11: Trace Codex package inspection before publication. (authoring-run/320a820f-86bd-47eb-9e0e-5bbca9334a33 - 96c2c856147ef3f2f4dbc4c9f6c562ecb08924f3)
 - 2026-12-07 22:26: Trace hosted requests for both Codex logins. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)

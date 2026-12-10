@@ -2190,7 +2190,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   assert.equal(offered.catalog.status, 200);
   assert.deepEqual(
     offered.catalog.data.plugins.map((entry) => entry.id),
-    ["occ-plugin:google@1.1.0", packageId],
+    ["occ-plugin:google@1.1.0", packageId, "occ-plugin:outlook-mail@1.0.0"],
   );
   assert.equal(offered.details.status, 200, JSON.stringify(offered.details.body));
   assert.equal(offered.details.data.id, packageId);

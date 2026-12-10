@@ -34,6 +34,7 @@ import {
   SandboxNetworkPolicyConfiguration,
   requireConfiguration,
   type ErrorDetail,
+  type DeploymentCredentialBinding,
 } from "@openclaw-enterprise/contracts";
 import {
   assertNoManagedMcpRouteOverlap,
@@ -42,7 +43,8 @@ import {
   verifyManagedMcpPolicy,
 } from "./managed-mcp-policy.ts";
 import {
-  managedCliCredentialBindings,
+  managedSkillCredentialBindings,
+  managedHttpInstalls,
   managedMcpCredentialBinding,
   managedMcpInstalls,
   managedInstallsForReleases,
@@ -160,6 +162,14 @@ import {
 } from "../../compute/workspace-setup-runtime.ts";
 
 type ConfigurationRecord = Readonly<Record<string, unknown>>;
+
+// Only HTTP skills share the direct reader. CLI and MCP credentials stay in their adapters.
+function usesDirectCredentialReader({ consumer }: DeploymentCredentialBinding): boolean {
+  return (
+    consumer.kind === "credential_source" ||
+    (consumer.kind === "plugin" && managedHttpInstalls.some(({ id }) => id === consumer.pluginId))
+  );
+}
 
 export interface OpenShellKubernetesNetworkPeer {
   readonly namespaceName: string;
@@ -2155,9 +2165,8 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
             "The staged Harness projection conflicts with native custody.",
           );
         }
-        // The supervisor records the admitted Plugin key even when the Provider uses
-        // the Plugin's own environment name. The worker checks this map before forwarding.
-        const plugin = binding.consumer.kind === "plugin";
+        const direct = usesDirectCredentialReader(binding);
+        const plugin = binding.consumer.kind === "plugin" && !direct;
         const runtimeEnvironment = nativeEnvironment ?? (plugin ? environment : undefined);
         return {
           bindingRef,
@@ -2166,7 +2175,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
           ...(account === undefined ? {} : { account }),
           ...(runtimeEnvironment === undefined ? {} : { runtimeEnvironment }),
           ...(plugin && { plugin: true }),
-          ...(binding.consumer.kind === "credential_source" ? { direct: true } : {}),
+          ...(direct && { direct: true }),
         };
       },
     );
@@ -2303,10 +2312,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     if (staged && context.requirements.credentialAttachments.length > 0) {
       credentialPolicyFailure();
     }
-    if (!staged && managedCliCredentialBindings(context.revision.plugins?.plugins).length) {
+    if (!staged && managedSkillCredentialBindings(context.revision.plugins?.plugins).length) {
       throw new SandboxRevisionUnsupportedError(
         "SANDBOX_HARNESS_UNSUPPORTED",
-        "A managed CLI account requires staged Credential Proxy delivery.",
+        "A managed skill account requires staged Credential Proxy delivery.",
       );
     }
     const mcpPolicies = staged
@@ -2350,9 +2359,7 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
     };
     const selector = { name: sandbox.resourceName, workspace };
     const directBindings =
-      context.revision.credentialDeployment?.bindings.filter(
-        ({ consumer }) => consumer.kind === "credential_source",
-      ) ?? [];
+      context.revision.credentialDeployment?.bindings.filter(usesDirectCredentialReader) ?? [];
     const providerEnvironment = new Set([
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,
@@ -3118,9 +3125,9 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
-      if (managedCliCredentialBindings(revision.plugins?.plugins).length) {
+      if (managedSkillCredentialBindings(revision.plugins?.plugins).length) {
         throw new SandboxNetworkPolicyConflictError(
-          "A managed CLI account requires staged Credential Proxy delivery.",
+          "A managed skill account requires staged Credential Proxy delivery.",
         );
       }
       return undefined;

@@ -13,6 +13,7 @@ import {
   managedMcpCredentialBinding,
   managedMcpRequests,
   type ManagedCliInstall,
+  type ManagedHttpInstall,
   type ManagedMcpInstall,
 } from "./managed-catalog.ts";
 
@@ -36,14 +37,14 @@ function mcpNetworks(
 }
 
 export function describeManagedDeployment(
-  install: ManagedCliInstall | ManagedMcpInstall,
+  install: ManagedCliInstall | ManagedHttpInstall | ManagedMcpInstall,
   input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
 ): PluginDeploymentDescription {
   // Released packages currently project one account onto one fixed worker environment variable.
   const [requirement, slot] = Object.entries(install.credentials)[0]!;
   const selections = { [install.id]: input.selection };
   const mcp = install.kind === "mcp" ? managedMcpCredentialBinding(selections, install) : undefined;
-  const binding = install.kind === "cli" ? managedCredentialBinding(selections, install) : mcp;
+  const binding = install.kind !== "mcp" ? managedCredentialBinding(selections, install) : mcp;
   const accounts = input.connections[requirement] ?? {};
   const sourceRef = accounts.default;
   if (
@@ -74,8 +75,8 @@ export function describeManagedDeployment(
   const tools: PluginDeploymentTool[] = [];
   let credentialRules: PluginDeploymentNetworkRequirement[] = [];
   let networkOnlyRules: PluginDeploymentNetworkRequirement[] = [];
-  if (install.kind === "cli") {
-    tools.push({
+  if (install.kind !== "mcp") {
+    const skill = {
       kind: "installation",
       id: install.skill,
       role: "gateway",
@@ -85,22 +86,31 @@ export function describeManagedDeployment(
         sha256: install.skillSha256,
       },
       selectedTools: [],
-    });
-    consumer = {
-      kind: "installation",
-      id: install.executable,
-      role: "harness",
-      installation: {
-        kind: "image-executable",
-        path: install.binaryPath,
-        binarySha256ByPlatform: install.binarySha256ByPlatform,
-      },
-      selectedTools: [install.executable],
-    };
-    const networks = managedCliDeploymentNetworks(install);
-    networkOnlyRules = networks.networkOnly;
-    if (sourceRef) {
-      credentialRules = networks.credential;
+    } as const;
+    // Both images verify the skill. The Gateway discovers it and the worker runs its requests.
+    if (install.kind === "http") {
+      consumer = { ...skill, role: "harness" };
+      if (sourceRef) {
+        credentialRules = install.networks;
+      }
+    } else {
+      tools.push(skill);
+      consumer = {
+        kind: "installation",
+        id: install.executable,
+        role: "harness",
+        installation: {
+          kind: "image-executable",
+          path: install.binaryPath,
+          binarySha256ByPlatform: install.binarySha256ByPlatform,
+        },
+        selectedTools: [install.executable],
+      };
+      const networks = managedCliDeploymentNetworks(install);
+      networkOnlyRules = networks.networkOnly;
+      if (sourceRef) {
+        credentialRules = networks.credential;
+      }
     }
   } else {
     const selectedTools = mcp?.toolNames ?? [];
@@ -129,7 +139,7 @@ export function describeManagedDeployment(
   }
   tools.push(consumer);
 
-  // Managed CLI and MCP packages declare how their client formats the credential.
+  // Managed packages declare how their client formats the credential.
   // Only Bearer is qualified today. Do not default future formats to Authorization.
   if (slot.delivery.presentation !== "bearer") {
     throw new ConfigurationHarnessError("Unsupported managed Plugin credential presentation.");

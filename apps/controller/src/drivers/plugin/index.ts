@@ -15,7 +15,7 @@ import {
   ConfigurationValidationError,
 } from "@openclaw-enterprise/contracts";
 import {
-  managedCliCredentialBindings,
+  managedSkillCredentialBindings,
   managedInstalls,
   managedPluginCredentials,
   managedSelectionsForImportedReleases,
@@ -460,7 +460,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     const { managed, native, imported } = splitOpenClawSelections(selections);
     const skillNames = new Set(
       managed.flatMap((install) =>
-        selections[install.id]!.enabled && install.kind === "cli" ? [install.skill] : [],
+        selections[install.id]!.enabled && install.kind !== "mcp" ? [install.skill] : [],
       ),
     );
     for (const id of imported) {
@@ -505,7 +505,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         );
       }
     }
-    managedCliCredentialBindings(selections);
+    managedSkillCredentialBindings(selections);
     if (imported.length) {
       managedSelectionsForImportedReleases(selections, releases ?? {});
     } else {

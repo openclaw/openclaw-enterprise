@@ -321,7 +321,7 @@ const managedPluginCredentialEnvironments = JSON.parse(
   );
   return Object.values(release.credentials).map((slot) => ({
     env: (slot as { delivery: { env: string } }).delivery.env,
-    kind: release.capabilities.harness.includes("mcp") ? "mcp" : "cli",
+    kind: release.capabilities.harness[0],
   }));
 });
 
@@ -371,7 +371,7 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
     return { id, kind: "mcp", imported: true,
       mcp: { server, localServer: "oce_mcp_" + server, url, delivery: { env: environment }, toolNames, approvalToolNames } };
   }
-  if ((kind !== "cli" && kind !== "mcp") || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
+  if ((kind !== "cli" && kind !== "http" && kind !== "mcp") || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
     throw new Error("The managed plugin package type or name is invalid.");
   }
   const root = "/usr/local/lib/oce/plugin-catalog/" + packageName;
@@ -386,6 +386,10 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
   if (release?.capabilities.gateway.includes("skill")) {
     const directory = skills + "/" + release.skill;
     skill = { directory, instructions: directory + "/SKILL.md" };
+  }
+  if (kind === "http") {
+    if (release && !skill) throw new Error("The managed HTTP package requires a skill.");
+    return { id, kind, root, release, skills, skill, credential };
   }
   if (kind === "cli") {
     if (release && (
@@ -6300,6 +6304,7 @@ const pluginBins = [];
 const mcpServers = {};
 for (const install of installs) {
   const { kind, release } = install;
+  if (kind === "http" && release) verifiedPluginFile(install.skill.instructions, release.skillSha256);
   if (kind === "cli" && release) {
     const pluginBin = join(release.runtimeDirectory, "bin");
     const architecture = { x64: "linux-amd64", arm64: "linux-arm64" }[process.arch];

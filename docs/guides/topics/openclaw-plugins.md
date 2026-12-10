@@ -39,6 +39,28 @@ Give the selecting operator exact Source `read` and `operate`. The deployer
 and Agent service principal need exact Source `operate`; Native IAM can grant
 the Agent access transactionally when saving an eligible selection.
 
+## Connect an Outlook inbox
+
+Use dedicated OpenClaw on OpenShell. Allow `graph.microsoft.com` on port
+`443` for `/**` in the Installation network ceiling. Any process in the
+Sandbox can use the [approved mail routes](../../reference/drivers/openclaw-plugin.md#outlook-mail-requests).
+
+1. Create a [manual OAuth Template](../../reference/connection-templates.md#create-a-template)
+   for Microsoft work or school accounts. Set the issuer to
+   `https://login.microsoftonline.com/organizations/v2.0`, authorization URL to
+   `https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize`
+   and token URL to `https://login.microsoftonline.com/organizations/oauth2/v2.0/token`.
+   Request `https://graph.microsoft.com/Mail.Read` and `offline_access`.
+2. Allow `GET` to `graph.microsoft.com` on port `443` at
+   `/v1.0/me/mailFolders/inbox/messages`. Append `/**` to read messages by ID.
+3. Register the Template's callback as a Web redirect URI in a Microsoft Entra
+   app that accepts accounts from any organizational directory. Grant delegated
+   `Mail.Read`. [Register the Client](../../reference/connection-templates.md#register-a-client)
+   with the same issuer and token URL and use `client_secret_post`.
+4. [Select Outlook Mail and connect the account](#select-a-plugin-and-account).
+   After deployment, ask for the subjects of the five most recent inbox messages.
+   To check reads by ID, ask the Agent to summarize one of them.
+
 <a id="1-add-a-cli-plugin-google-workspace"></a>
 <a id="account-and-request-guard-prerequisites"></a>
 <a id="configure-the-plugin-in-the-console"></a>
@@ -47,7 +69,7 @@ the Agent access transactionally when saving an eligible selection.
 ## Select a Plugin and account
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**. The same picker is available when creating an Agent.
-2. Add **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
+2. Add **Outlook Mail** for inbox reads, **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
 3. Select a compatible Source in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete sign-in. For a static bearer, select an existing Source.
 4. For an unchanged, saved Plugin, **Connect and attach** can grant the Agent access immediately. For a new or edited Plugin, save the selection or create the Agent to grant access. The selected Source is included in deployment admission. You do not need a separate Agent credential attachment.
 

@@ -32,6 +32,7 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   importedMcpInstall,
+  managedHttpInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
@@ -79,51 +80,58 @@ function assertRetainedCommand(command: unknown, expected: string): void {
 }
 
 const collection = "/gmail/v1/users/me/messages";
+const inbox = "/v1.0/me/mailFolders/inbox/messages";
 
-async function withGoogleRead(model: AgentRevision, path: string) {
-  const google = managedGoogleInstall;
+async function withSkillRead(model: AgentRevision, path: string) {
+  const outlook = path === inbox;
+  const install = outlook
+    ? managedHttpInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0")
+    : managedGoogleInstall;
+  assert.ok(install);
+  const host = outlook ? "graph.microsoft.com" : "gmail.googleapis.com";
+  const binary = outlook ? "/**" : managedGoogleInstall.binaryPath;
   const deployment = model.credentialDeployment!;
-  const googleSource = { ...deployment.bindings[0]!.sourceRef, id: "cs_google" };
+  const source = { ...deployment.bindings[0]!.sourceRef, id: outlook ? "cs_outlook" : "cs_google" };
   const selection = {
     enabled: true,
     driverPolicy: {
-      releaseSha256: google.releaseSha256,
-      credentials: { account: googleSource.id },
+      releaseSha256: install.releaseSha256,
+      credentials: { account: source.id },
     },
   };
   const description = await new OCCPluginDriver().describeDeployment({
-    plugin: { catalog: "driver", pluginId: google.id },
+    plugin: { catalog: "driver", pluginId: install.id },
     selection,
-    connections: { account: { default: googleSource } },
+    connections: { account: { default: source } },
   });
   const account = description.credentials.account?.default;
   assert.ok(account);
   const reviewed = description.networkRequirements.find(
     ({ id, match }) =>
       account.requests.some((rule) => rule.networkRequirementId === id) &&
-      match.host === "gmail.googleapis.com" &&
+      match.host === host &&
       match.requestPolicy?.type === "http" &&
       match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === collection + "/**",
+      match.requestPolicy.path === (outlook ? path : collection) + "/**",
   )?.match;
-  assert.ok(reviewed?.binary === google.binaryPath);
-  const gmail = {
+  assert.ok(reviewed?.binary === binary);
+  const destination = {
     host: reviewed.host,
     port: 443,
     path,
     methods: ["GET"] as const,
   };
-  const [googleRequest] = intersectCredentialRequests([reviewed], [gmail]);
-  assert.ok(googleRequest?.binary === google.binaryPath);
+  const [request] = intersectCredentialRequests([reviewed], [destination]);
+  assert.ok(request?.binary === binary);
   const discovery = description.networkRequirements
     .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
     .map(({ match }) => match);
   const pluginBinding: DeploymentCredentialBinding = {
-    bindingRef: JSON.stringify(["plugin", google.id, "account", "default"]),
+    bindingRef: JSON.stringify(["plugin", install.id, "account", "default"]),
     sourceRef: account.sourceRef,
     consumer: {
       kind: "plugin",
-      pluginId: google.id,
+      pluginId: install.id,
       requirement: "account",
       connection: "default",
     },
@@ -140,38 +148,38 @@ async function withGoogleRead(model: AgentRevision, path: string) {
     ...model,
     plugins: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      plugins: { [google.id]: selection },
+      plugins: { [install.id]: selection },
     },
     credentialSources: [...model.credentialSources!, pluginSource],
     credentialDeployment: {
       ...deployment,
       networkAccessPolicy: {
-        allowed: [...deployment.networkAccessPolicy.allowed, googleRequest, ...discovery],
+        allowed: [...deployment.networkAccessPolicy.allowed, request, ...discovery],
       },
       bindings: [...deployment.bindings, pluginBinding],
       injectionPolicies: [
         ...deployment.injectionPolicies,
         {
           bindingRef: pluginBinding.bindingRef,
-          allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
         },
       ],
     },
   };
-  return { revision, gmail, googleRequest, pluginBinding, pluginSource };
+  return { revision, destination, request, pluginBinding, pluginSource };
 }
 
 async function stagedModelFixture({
   nativeSourceOwner,
   harnessId,
   agentGrant,
-  googleList = false,
+  skill,
   configuration = openShellWorkspaceHarnessConfiguration(),
 }: {
   nativeSourceOwner: boolean;
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
-  googleList?: boolean;
+  skill?: "google" | "outlook";
   configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
   const gateway = workspaceGatewayClient();
@@ -245,7 +253,16 @@ async function stagedModelFixture({
       ],
     },
   };
-  const revision = googleList ? (await withGoogleRead(model, collection)).revision : model;
+  const revision = skill
+    ? (await withSkillRead(model, skill === "outlook" ? inbox : collection)).revision
+    : model;
+  if (skill === "outlook") {
+    fixture.requirements.command = harnessRuntimeCommand(`(() => {
+require("node:fs").writeFileSync(process.env.MARKER, process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "");
+return;
+${NATIVE_WORKER_ENTRYPOINT}
+})();`);
+  }
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   const live = { policy: {} as Record<string, unknown>, version: 1 };
   gateway.createSandbox = async (request) => {
@@ -294,7 +311,7 @@ export async function verifyManagedGoogleWithdrawal(): Promise<void> {
       nativeSourceOwner: true,
       harnessId: "openclaw",
       agentGrant: false,
-      googleList: true,
+      skill: "google",
     });
   const bindings = revision.credentialDeployment!.bindings;
   const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
@@ -1070,16 +1087,13 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
   });
 }
 
-async function verifyWorkerGitActivation(
+async function prepareLocalWorker(
   t: TestContext,
   command: unknown,
-  repository: string,
-  gitPlaceholder: string,
-  modelEnvironment: string,
   prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
-): Promise<void> {
+) {
   assert.ok(Array.isArray(command));
-  const home = await temporaryDirectory(t, "staged-worker-git-");
+  const home = await temporaryDirectory(t, "staged-worker-");
   const receipt = join(home, "launch.json");
   const planPath = join(home, ".oce-staged-harness.json");
   const caPath = join(home, "ca.pem");
@@ -1120,6 +1134,75 @@ async function verifyWorkerGitActivation(
     assert.ok(status !== null);
     return status;
   });
+  return { home, receipt, environment };
+}
+
+export async function verifyHttpSkillActivation(t: TestContext) {
+  const { gateway, driver, revision, context, sandbox } = await stagedModelFixture({
+    nativeSourceOwner: true,
+    harnessId: "openclaw",
+    agentGrant: false,
+    skill: "outlook",
+  });
+  const bindings = revision.credentialDeployment!.bindings;
+  // An all-process grant must stay within this package's own reviewed GET routes.
+  const deployment = revision.credentialDeployment!;
+  const widened = structuredClone(deployment);
+  for (const request of [
+    ...widened.networkAccessPolicy.allowed,
+    ...widened.injectionPolicies.flatMap(({ allowedRequests }) => allowedRequests),
+  ]) {
+    if (request.host === "graph.microsoft.com") {
+      Object.assign(request.requestPolicy!, { path: "/v1.0/me/**" });
+    }
+  }
+  assert.throws(() => compileOpenShellCredentialPolicy(widened), /unsupported/);
+  const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
+  gateway.sandboxes.set(sandbox.name, {
+    ...sandbox,
+    spec: { ...sandbox.spec!, providers: [...(sandbox.spec!.providers as string[]), ...providers] },
+  });
+  const { receipt, environment } = await prepareLocalWorker(
+    t,
+    sandbox.spec!.command,
+    async (run) => {
+      gateway.execSandbox = async ({ command, stdin }) => run(command, stdin);
+      await driver.prepareStagedHarness(
+        context,
+        bindings.map(({ bindingRef, projection }) => ({
+          bindingRef,
+          environment: projection.environment,
+          placeholder: { kind: "runtime" },
+        })),
+      );
+    },
+  );
+  // A skill-only account must enable the direct reader without a separate direct Source.
+  const modelKey = openShellSourceCredentialEnvironment("cs_fixture");
+  const mailKey = openShellSourceCredentialEnvironment("cs_outlook");
+  const mail = "openshell:resolve:env:s" + "b".repeat(64) + "_" + mailKey;
+  const activation = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+    env: {
+      ...environment,
+      [modelKey]: "openshell:resolve:env:s" + "a".repeat(64) + "_" + modelKey,
+      [mailKey]: mail,
+    },
+  });
+  assert.equal(activation.status, 0);
+  await waitFor("HTTP skill worker launch", () => existsSync(receipt), 5000);
+  const { toolData } = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.deepEqual(JSON.parse(toolData.directCredentialPlaceholders), { OUTLOOK_MAIL_TOKEN: mail });
+}
+
+async function verifyWorkerGitActivation(
+  t: TestContext,
+  command: unknown,
+  repository: string,
+  gitPlaceholder: string,
+  modelEnvironment: string,
+  prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
+): Promise<void> {
+  const { home, receipt, environment } = await prepareLocalWorker(t, command, prepare);
   const activateEnvironment = {
     ...environment,
     [modelEnvironment]: `openshell:resolve:env:s${"b".repeat(64)}_${modelEnvironment}`,
@@ -1597,7 +1680,13 @@ ${NATIVE_WORKER_ENTRYPOINT}
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
   };
-  const { revision, gmail, googleRequest, pluginBinding, pluginSource } = await withGoogleRead(
+  const {
+    revision,
+    destination: gmail,
+    request: googleRequest,
+    pluginBinding,
+    pluginSource,
+  } = await withSkillRead(
     {
       ...base,
       credentialSources: [

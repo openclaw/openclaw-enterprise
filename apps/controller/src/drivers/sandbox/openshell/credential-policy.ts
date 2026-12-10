@@ -16,7 +16,11 @@ import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/util
 
 import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
-import { importedMcpInstall, managedMcpInstalls } from "../../plugin/managed-catalog.ts";
+import {
+  importedMcpInstall,
+  managedHttpInstalls,
+  managedMcpInstalls,
+} from "../../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
@@ -368,15 +372,34 @@ export function compileOpenShellCredentialPolicy(
     const provider = openShellBindingProviderName(binding, nativeSourceOwner);
     const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
     const digest = plugin && importedPluginDigest(plugin.pluginId);
+    const httpSkill = plugin && managedHttpInstalls.find(({ id }) => id === plugin.pluginId);
     let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
       requireExecutable(request);
-      // Plugin and managed MCP routes stay on the executable of their install.
-      if (plugin && request.binary === ANY_EXECUTABLE) {
-        credentialPolicyFailure();
-      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
+      // Only a bundled HTTP skill may use the worker-wide credential reader.
+      if (httpSkill && plugin) {
+        if (
+          request.binary !== ANY_EXECUTABLE ||
+          plugin.connection !== "default" ||
+          plugin.requirement !== httpSkill.slotId ||
+          environment !== httpSkill.credentials[httpSkill.slotId]!.delivery.env ||
+          protocol !== "rest" ||
+          port !== 443 ||
+          !httpSkill.networks.some(
+            ({ match }) =>
+              match.host === request.host &&
+              match.requestPolicy?.type === "http" &&
+              match.requestPolicy.method === method &&
+              pathCovered(path, match.requestPolicy.path),
+          )
+        ) {
+          credentialPolicyFailure();
+        }
+      } else if (plugin && request.binary === ANY_EXECUTABLE) {
+        credentialPolicyFailure();
+      }
       // Only the OCC issuer admits repository API reads on the current live App path.
       if (
         nativeSourceOwner &&

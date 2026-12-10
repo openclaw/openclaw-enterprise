@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { checkResourceAllowed, resourceUrlFromServerUrl } from "@modelcontextprotocol/client";
 import {
+  ANY_EXECUTABLE,
+  intersectCredentialRequests,
+  isAllowedDirectCredentialEnvironment,
+  validRequestPath,
+  type PluginDeploymentNetworkRequirement,
   isAllowedSecretBindingDestination,
   pathCovered,
   importedPluginDigest,
@@ -28,7 +33,7 @@ const httpsEndpoint = Type.String({ pattern: "^https://[a-z0-9.-]+/[a-zA-Z0-9/._
 const credentialSlot = Type.Object(
   {
     label: Type.String({ minLength: 1 }),
-    issuer: Type.String({ pattern: "^https://[a-z0-9.-]+$" }),
+    issuer: Type.Union([Type.String({ pattern: "^https://[a-z0-9.-]+$" }), httpsEndpoint]),
     tokenEndpoint: httpsEndpoint,
     delivery: Type.Object(
       {
@@ -41,7 +46,6 @@ const credentialSlot = Type.Object(
   },
   { additionalProperties: false },
 );
-export type ManagedCredentialSlot = Type.Static<typeof credentialSlot>;
 
 // A bundled package derives all runtime metadata from its reviewed image manifest.
 function loadManagedInstall(packageName: string) {
@@ -117,7 +121,7 @@ const bundledInstalls = marketplace.plugins.map(({ name, source }) => {
   }
   return loadManagedInstall(name);
 });
-function loadManagedCliInstall(install: ReturnType<typeof loadManagedInstall>) {
+function loadManagedSkill(install: ReturnType<typeof loadManagedInstall>) {
   const { release } = install;
   const credentials = release?.credentials;
   const gatewayCapabilities = asRecord(release?.capabilities)?.gateway;
@@ -135,17 +139,29 @@ function loadManagedCliInstall(install: ReturnType<typeof loadManagedInstall>) {
     !/^[a-z][a-z0-9-]*$/.test(release.skill) ||
     !Array.isArray(gatewayCapabilities) ||
     !gatewayCapabilities.includes("skill") ||
+    install.placement.harnessId !== "openclaw" ||
+    install.placement.mode !== "dedicated"
+  ) {
+    throw new Error(`Invalid managed skill release: ${install.packageName}.`);
+  }
+  const skillBytes = readFileSync(new URL(`skills/${release.skill}/SKILL.md`, install.directory));
+  const skillSha256 = createHash("sha256").update(skillBytes).digest("hex");
+  if (skillSha256 !== release.skillSha256) {
+    throw new Error(`The managed skill does not match its release: ${install.packageName}.`);
+  }
+  return { ...install, credentials, skill: release.skill, skillSha256 };
+}
+
+function loadManagedCliInstall(install: ReturnType<typeof loadManagedInstall>) {
+  const skill = loadManagedSkill(install);
+  const { release } = install;
+  if (
     !isNonEmptyString(release?.executable) ||
     !/^[a-z][a-z0-9-]*$/.test(release.executable) ||
     typeof release.runtimeDirectory !== "string" ||
     !/^\/usr\/local\/lib\/oce\/plugins\/[a-z][a-z0-9-]*$/.test(release.runtimeDirectory)
   ) {
     throw new Error(`Invalid managed CLI release: ${install.packageName}.`);
-  }
-  const skillBytes = readFileSync(new URL(`skills/${release.skill}/SKILL.md`, install.directory));
-  const skillSha256 = createHash("sha256").update(skillBytes).digest("hex");
-  if (skillSha256 !== release.skillSha256) {
-    throw new Error(`The managed CLI skill does not match its release: ${install.packageName}.`);
   }
   const artifacts = asRecord(release.artifacts);
   const binarySha256ByPlatform: Record<string, string> = {};
@@ -159,11 +175,8 @@ function loadManagedCliInstall(install: ReturnType<typeof loadManagedInstall>) {
     binarySha256ByPlatform[platform] = digest;
   }
   return {
-    ...install,
+    ...skill,
     kind: "cli" as const,
-    credentials,
-    skill: release.skill,
-    skillSha256,
     binarySha256ByPlatform,
     executable: release.executable,
     runtimeDirectory: release.runtimeDirectory,
@@ -171,6 +184,42 @@ function loadManagedCliInstall(install: ReturnType<typeof loadManagedInstall>) {
   };
 }
 export type ManagedCliInstall = ReturnType<typeof loadManagedCliInstall>;
+
+// A reviewed HTTP skill runs through the worker's existing tools. It installs no executable.
+const httpRequests = Type.Array(
+  Type.Object(
+    { host: Type.String(), method: Type.Literal("GET"), path: Type.String() },
+    { additionalProperties: false },
+  ),
+  { minItems: 1, uniqueItems: true },
+);
+
+function loadManagedHttpInstall(install: ReturnType<typeof loadManagedInstall>) {
+  const skill = loadManagedSkill(install);
+  const requests = install.release?.requests;
+  const [slotId, slot] = Object.entries(skill.credentials)[0]!;
+  if (
+    !isAllowedDirectCredentialEnvironment(slot.delivery.env) ||
+    !Check(httpRequests, requests) ||
+    requests.some(({ host, path }) => !exactDnsName(host) || !validRequestPath(path, true))
+  ) {
+    throw new Error(`Invalid managed HTTP skill: ${install.packageName}.`);
+  }
+  const networks: PluginDeploymentNetworkRequirement[] = requests.map(({ host, method, path }) => ({
+    id: `${method}:${host}:${path}`,
+    toolId: skill.skill,
+    purpose: "invocation",
+    match: {
+      binary: ANY_EXECUTABLE,
+      host,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method, path },
+    },
+  }));
+  return { ...skill, kind: "http" as const, slotId, networks };
+}
+export type ManagedHttpInstall = ReturnType<typeof loadManagedHttpInstall>;
+type ManagedSkillInstall = ManagedCliInstall | ManagedHttpInstall;
 
 const mcpSlot = Type.Object(
   {
@@ -277,6 +326,9 @@ export const managedInstalls = Object.freeze(
       if (harness[0] === "cli") {
         return loadManagedCliInstall(install);
       }
+      if (harness[0] === "http") {
+        return loadManagedHttpInstall(install);
+      }
       if (harness[0] === "mcp") {
         return loadManagedMcpInstall(install);
       }
@@ -285,6 +337,7 @@ export const managedInstalls = Object.freeze(
   }),
 );
 export const managedCliInstalls = managedInstalls.filter((install) => install.kind === "cli");
+export const managedHttpInstalls = managedInstalls.filter((install) => install.kind === "http");
 export const managedMcpInstalls = managedInstalls.filter((install) => install.kind === "mcp");
 
 type Releases = Readonly<Record<string, PluginConnectionRelease>>;
@@ -536,7 +589,7 @@ if (
 /** A selection holds references only. Installation without an account remains valid. */
 export function managedCredentialBinding(
   selections: PluginDesiredState | undefined,
-  install: ManagedCliInstall,
+  install: ManagedSkillInstall,
 ) {
   const selection = selections?.[install.id];
   const policy = selection?.driverPolicy;
@@ -566,8 +619,8 @@ export function managedCredentialBinding(
   return { install, slot, sourceId, credential };
 }
 
-export function managedCliCredentialBindings(selections: PluginDesiredState | undefined) {
-  return managedCliInstalls
+export function managedSkillCredentialBindings(selections: PluginDesiredState | undefined) {
+  return [...managedCliInstalls, ...managedHttpInstalls]
     .map((install) => managedCredentialBinding(selections, install))
     .filter((binding) => binding !== undefined);
 }
@@ -722,7 +775,7 @@ export function managedMcpSlotAcceptsSource(
 }
 
 function acceptsManagedSource(
-  install: ManagedCliInstall | ManagedMcpInstall,
+  install: ManagedSkillInstall | ManagedMcpInstall,
   requirement: string,
   source: CredentialSource,
   template?: ConnectionTemplateVersion,
@@ -731,7 +784,27 @@ function acceptsManagedSource(
     return requirement === install.slotId && managedMcpSlotAcceptsSource(install, source, template);
   }
   const slot = install.credentials[requirement];
-  return !!slot && cliCredentialPolicy(install)?.accepts(install, slot, source, template) === true;
+  if (
+    !slot ||
+    source.ownerCapability !== "token_service" ||
+    source.state !== "ready" ||
+    source.type !== "oauth2-refresh-token" ||
+    source.consent.kind !== "connection_template" ||
+    source.consent.revocationRequestedBy !== undefined ||
+    source.consent.revokedAt !== undefined ||
+    template?.mode !== "manual" ||
+    template.templateId !== source.connectionTemplateId ||
+    template.issuer !== slot.issuer ||
+    template.tokenUrl !== slot.tokenEndpoint
+  ) {
+    return false;
+  }
+  return install.kind === "http"
+    ? intersectCredentialRequests(
+        install.networks.map(({ match }) => match),
+        template.destinations,
+      ).length > 0
+    : cliCredentialPolicy(install)?.allowsRequest(install, template) === true;
 }
 
 export function managedPluginCredentials(
@@ -852,7 +925,7 @@ export function managedPluginCredentials(
         if (install) {
           const selected = { [pluginId]: selection };
           const binding =
-            install.kind === "cli"
+            install.kind !== "mcp"
               ? managedCredentialBinding(selected, install)
               : managedMcpCredentialBinding(selected, install);
           if (binding) {

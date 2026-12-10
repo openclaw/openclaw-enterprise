@@ -15,7 +15,6 @@ import {
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import type {
-  ConnectionEndpoint,
   ConnectionTemplate,
   DeploymentRequestPolicy,
 } from "../../packages/contracts/src/index.ts";
@@ -27,6 +26,7 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   managedCliInstalls,
+  managedHttpInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -99,7 +99,7 @@ test(
 );
 
 test(
-  "a dedicated Agent saves Google and Slack OAuth selections and admits them with its required model",
+  "a dedicated Agent saves CLI, HTTP skill and MCP OAuth selections and admits them with its required model",
   requiresPostgres,
   async (t) => {
     const cleanup: { restoreStarter?: () => Promise<void> } = {};
@@ -422,6 +422,61 @@ test(
       t.signal,
     );
 
+    // Exercise a real Template and Client with a synthetic delegated grant. Narrow the
+    // reviewed inbox subtree to the collection, even though the Template permits POST too.
+    const outlook = managedHttpInstalls.find(({ id }) => id === "occ-plugin:outlook-mail@1.0.0");
+    assert.ok(outlook);
+    const authority = "https://login.microsoftonline.com/organizations";
+    const outlookIssuer = authority + "/v2.0";
+    const outlookTokenUrl = authority + "/oauth2/v2.0/token";
+    const inbox = {
+      host: "graph.microsoft.com",
+      port: 443,
+      path: "/v1.0/me/mailFolders/inbox/messages",
+    };
+    const mailScopes = ["https://graph.microsoft.com/Mail.Read", "offline_access"];
+    const outlookTemplate = await inject("POST", "/connection-templates", {
+      namespaceId,
+      displayName: "Inbox",
+      mode: "manual",
+      issuer: outlookIssuer,
+      authorizationUrl: authority + "/oauth2/v2.0/authorize",
+      tokenUrl: outlookTokenUrl,
+      scopes: mailScopes,
+      destinations: [{ ...inbox, methods: ["GET", "POST"] }],
+    });
+    assert.equal(outlookTemplate.statusCode, 201, outlookTemplate.body);
+    const outlookClient = await inject("POST", "/credential-clients", {
+      kind: "oauth2",
+      namespaceId,
+      issuer: outlookIssuer,
+      displayName: "Inbox client",
+      clientId: randomUUID(),
+      allowedTokenUrls: [outlookTokenUrl],
+      tokenEndpointAuthMethod: "client_secret_post",
+      clientSecret: randomUUID(),
+    });
+    assert.equal(outlookClient.statusCode, 201, outlookClient.body);
+    const outlookTemplateId = outlookTemplate.json().data.id;
+    const outlookSource = await owner.createSource(
+      {
+        type: "oauth2-refresh-token",
+        namespaceId,
+        name: "Outlook inbox",
+        connectionTemplateId: outlookTemplateId,
+        credentialClientId: outlookClient.json().data.id,
+        consent: { kind: "connection_template", ownerPrincipalId: principal.id, version: 1 },
+        grant: {
+          accessToken: randomUUID(),
+          refreshToken: randomUUID(),
+          expiresAt: new Date(Date.now() + 3600000).toISOString(),
+          requestedScopes: mailScopes,
+          grantedScopes: ["Mail.Read"],
+        },
+      },
+      t.signal,
+    );
+
     // Use the selected production Compute, Sandbox, Credential Proxy and policy qualifier.
     // Control the Kubernetes SDK and OpenShell Gateway transports.
     const modelGrant = {
@@ -440,6 +495,7 @@ test(
       ...buildSandboxInstallation(),
       sandboxNetworkPolicyCeiling: [
         modelGrant,
+        { id: "outlook-mail", binary: "/**", host: inbox.host, ports: modelGrant.ports },
         {
           id: "google-apis",
           binary: google.binaryPath,
@@ -930,6 +986,13 @@ test(
     assert.deepEqual(saved.json().data.credentialSources, explicit);
     const plugins = {
       ...body.plugins,
+      [outlook.id]: {
+        enabled: true,
+        driverPolicy: {
+          releaseSha256: outlook.releaseSha256,
+          credentials: { account: outlookSource.id },
+        },
+      },
       [google.id]: {
         enabled: true,
         driverPolicy: {
@@ -939,6 +1002,7 @@ test(
       },
     };
     await grant("credential_source", googleSource.id);
+    await grant("credential_source", outlookSource.id);
     const googleSlots = await memberRequest("GET", "/plugins/capabilities");
     assert.equal(googleSlots.statusCode, 200, googleSlots.body);
     assert.ok(
@@ -947,6 +1011,11 @@ test(
         .data.credentialSlots.find((item: { pluginId: string }) => item.pluginId === google.id)
         ?.sources.some((item: { id: string }) => item.id === googleSource.id),
     );
+    const outlookSlot = googleSlots
+      .json()
+      .data.credentialSlots.find((item: { pluginId: string }) => item.pluginId === outlook.id);
+    assert.deepEqual(outlookSlot.sources, [{ id: outlookSource.id, name: "Outlook inbox" }]);
+    assert.equal(outlookSlot.toolDiscovery, undefined);
     const combined = await memberPatch({ configurationId, plugins });
     assert.equal(combined.statusCode, 200, combined.body);
     // A package version bump supersedes the saved versioned ID. Simulate the persisted
@@ -958,6 +1027,7 @@ test(
     const supersededId = "occ-plugin:google@1.0.0";
     const superseded = {
       [slack.id]: plugins[slack.id]!,
+      [outlook.id]: plugins[outlook.id]!,
       [supersededId]: {
         enabled: true,
         driverPolicy: {
@@ -1077,7 +1147,7 @@ test(
     assert.deepEqual(savedBoth.json().data.pluginApprovers, []);
     assert.deepEqual(savedBoth.json().data.plugins, plugins);
     assert.deepEqual(savedBoth.json().data.credentialSources, explicit);
-    for (const selectedId of [googleSource.id, sourceId]) {
+    for (const selectedId of [googleSource.id, outlookSource.id, sourceId]) {
       const grants = await pool.query(
         `SELECT r.permissions FROM occ.iam_access_bindings b JOIN occ.iam_roles r ON b.role_id=r.id
          WHERE b.namespace_id=$1 AND b.identity_subject_id=$2 AND b.resource_kind='credential_source' AND b.resource_id=$3`,
@@ -1140,6 +1210,12 @@ test(
       new Set([
         { sourceId: modelId, sourceType: "static", tokenServiceInstanceId: instanceId },
         {
+          sourceId: outlookSource.id,
+          sourceType: "oauth2-refresh-token",
+          tokenServiceInstanceId: instanceId,
+          connectionTemplate: { id: outlookTemplateId, version: 1 },
+        },
+        {
           sourceId: googleSource.id,
           sourceType: "oauth2-refresh-token",
           tokenServiceInstanceId: instanceId,
@@ -1154,10 +1230,11 @@ test(
       ]),
     );
     assert.deepEqual(revision.plugins?.plugins, plugins);
-    assert.equal(deployment.bindings.length, 3);
-    for (const [selectedId, plugin, environment] of [
-      [sourceId, slack, "SLACK_MCP_TOKEN"],
-      [googleSource.id, google, "GOG_ACCESS_TOKEN"],
+    assert.equal(deployment.bindings.length, 4);
+    for (const [selectedId, plugin, environment, endpoint, binary] of [
+      [sourceId, slack, "SLACK_MCP_TOKEN", slack.endpoint, slack.binaryPath],
+      [googleSource.id, google, "GOG_ACCESS_TOKEN", gmail, google.binaryPath],
+      [outlookSource.id, outlook, "OUTLOOK_MAIL_TOKEN", inbox, "/**"],
     ] as const) {
       const binding = deployment.bindings.find(({ sourceRef }) => sourceRef.id === selectedId);
       assert.ok(binding);
@@ -1172,7 +1249,6 @@ test(
         ({ bindingRef }) => bindingRef === binding.bindingRef,
       );
       assert.ok(injection);
-      const endpoint: ConnectionEndpoint = selectedId === sourceId ? slack.endpoint : gmail;
       // Emoji was discovered but left unselected; the exact policy must authorize only search.
       const policies: DeploymentRequestPolicy[] =
         selectedId === sourceId
@@ -1193,7 +1269,7 @@ test(
         new Set(
           policies.map((requestPolicy) => ({
             presentation: { header: "authorization" },
-            binary: plugin.binaryPath,
+            binary,
             host: endpoint.host,
             ports: modelGrant.ports,
             requestPolicy,

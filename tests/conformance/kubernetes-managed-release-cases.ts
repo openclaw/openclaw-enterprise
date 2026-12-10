@@ -8,9 +8,11 @@ import { join, posix } from "node:path";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   importedMcpInstall,
+  managedHttpInstalls,
   managedMcpInstalls,
   managedMcpRequests,
   type ManagedCliInstall,
+  type ManagedHttpInstall,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   canonicalPluginPackageContent,
@@ -51,7 +53,7 @@ import {
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 
 type ManagedMcpInstall = (typeof managedMcpInstalls)[number];
-type ManagedInstall = ManagedCliInstall | ManagedMcpInstall;
+type ManagedInstall = ManagedCliInstall | ManagedHttpInstall | ManagedMcpInstall;
 type StagedRevisionFields = Pick<
   AgentRevision,
   "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
@@ -85,6 +87,9 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
   assert.deepEqual(mixedMounts, mcpMounts, "imported skills require no additional Harness mounts");
   for (const enabled of [true, false]) {
     await checkSelection(createFixture, managedGoogleInstall, { enabled });
+    for (const install of managedHttpInstalls) {
+      await checkSelection(createFixture, install, { enabled });
+    }
   }
   for (const install of managedMcpInstalls) {
     for (const enabled of [true, false]) {
@@ -615,6 +620,25 @@ async function checkSelection(
   )?.value;
   assert.equal(manifestPath, mountedPath);
   assert.deepEqual(renderedRecord(JSON.parse(manifest), "runtime manifest").selections, selections);
+  if (install.kind === "http" && selection.enabled) {
+    const root = "/usr/local/lib/oce/plugin-catalog/" + install.packageName + "/";
+    const files: [string, string][] = [[mountedPath, manifest]];
+    for (const path of ["ai.openclaw.oce/release.json", "skills/" + install.skill + "/SKILL.md"]) {
+      files.push([root + path, await readFile(new URL(path, install.directory), "utf8")]);
+    }
+    const launched = await runOpenClawRuntimeHelper(undefined, [], {
+      workspaceNodeId: "native-worker",
+      files,
+      baseConfig: { gateway: { port: 8080 }, plugins: { allow: [] } },
+      env: {
+        OPENCLAW_MANAGED_PLUGIN_JSON: managed,
+        OPENCLAW_PLUGIN_RUNTIME_MANIFEST: manifestPath,
+      },
+    });
+    assert.partialDeepStrictEqual(launchedConfiguration(launched.files), {
+      skills: { load: { extraDirs: [root + "skills"] } },
+    });
+  }
   if (selection.tools) {
     await checkApprovalLauncher([managedGoogleInstall, install], [mountedPath, manifest], {
       OPENCLAW_MANAGED_PLUGIN_JSON: managed,
