@@ -10,6 +10,7 @@ export async function importedPluginPackage(
   marker: string,
   options: {
     mcpUrl?: string;
+    publicMcp?: boolean;
     secondMcpUrl?: string;
     skillName?: string | null;
     executable?: boolean;
@@ -63,7 +64,7 @@ export async function importedPluginPackage(
           probe: {
             type: "streamable-http",
             url: mcpUrl,
-            headers: { Authorization: "Bearer ${PROBE_BEARER}" },
+            ...(!options.publicMcp && { headers: { Authorization: "Bearer ${PROBE_BEARER}" } }),
           },
           ...(secondMcpUrl
             ? {

@@ -80,6 +80,9 @@ function releaseSettings(install: ManagedInstall) {
 
 export async function checkCodexImportedDelivery(createFixture: CreateFixture) {
   await checkCodexImportedMcp(createFixture, []);
+  await checkCodexImportedMcp(createFixture, [], "public");
+  await checkCodexImportedMcp(createFixture, [], "missing-credentials");
+  await checkCodexImportedMcp(createFixture, [], "missing-archive");
   await checkCodexImportedMcp(createFixture, [inventorySkill("inventory-count", "available")]);
 }
 
@@ -523,6 +526,7 @@ function readLocalMarketplace(runtime: Record<string, unknown>, archive: string)
 async function checkCodexImportedMcp(
   createFixture: CreateFixture,
   skills: readonly ImportedPluginSkill[],
+  mode: "managed" | "public" | "missing-credentials" | "missing-archive" = "managed",
 ) {
   const server = { name: "inventory", url: "https://inventory.example.test/api/mcp" };
   const content = {
@@ -539,10 +543,21 @@ async function checkCodexImportedMcp(
   const id = install.importedPluginId;
   const toolNames = ["inventory_read"];
   let harness: HarnessWorkloadRequirements | undefined;
-  const sandbox = managedSandbox((requirements) => {
-    harness = requirements;
+  const sandbox: SandboxDriver = {
+    ...managedSandbox((requirements) => {
+      harness = requirements;
+    }),
+    ...(mode !== "missing-archive" && {
+      codexPluginDelivery: {
+        inlineArchive: true,
+        ...(mode === "managed" && { managedMcpBinaries: OPEN_SHELL_CODEX_BINARIES }),
+      },
+    }),
+  };
+  const staged = stagedManagedRelease(sandbox, {
+    ...(mode !== "public" && { install, toolNames }),
+    harnessId: "codex",
   });
-  const staged = stagedManagedRelease(sandbox, { install, toolNames, harnessId: "codex" });
   const fixture = createFixture({
     sandboxDriver: sandbox,
     context: { ...staged.context, loadImportedPluginReleases: async () => ({ [id]: release }) },
@@ -559,7 +574,12 @@ async function checkCodexImportedMcp(
             enabled: true,
             driverPolicy: {
               releaseSha256: digest,
-              servers: { inventory: { sourceId: pluginSourceId, toolNames } },
+              servers: {
+                inventory:
+                  mode === "public"
+                    ? { public: true, toolNames }
+                    : { sourceId: pluginSourceId, toolNames },
+              },
             },
           },
         },
@@ -567,6 +587,16 @@ async function checkCodexImportedMcp(
       },
     },
   });
+  if (mode === "missing-archive" || mode === "missing-credentials") {
+    await assert.rejects(
+      () => fixture.prepare(),
+      mode === "missing-archive"
+        ? /cannot deliver local Codex plugins/u
+        : /Managed Codex MCP requires/u,
+    );
+    assert.equal(harness, undefined);
+    return;
+  }
   await fixture.prepare();
   fixture.markReady(fixture.gatewayName);
   await fixture.prepare();
@@ -582,11 +612,12 @@ async function checkCodexImportedMcp(
   const files = readLocalMarketplace(runtime, runtime.nativePluginArchive);
   const mcp = files[".mcp.json"];
   assert.ok(typeof mcp === "string");
+  if (mode === "public") assert.ok(!mcp.includes("bearer_token_env_var"));
   assert.partialDeepStrictEqual(JSON.parse(mcp), {
     mcpServers: {
       inventory: {
         url: server.url,
-        bearer_token_env_var: install.credentialEnvironment,
+        ...(mode !== "public" && { bearer_token_env_var: install.credentialEnvironment }),
         enabled_tools: toolNames,
       },
     },

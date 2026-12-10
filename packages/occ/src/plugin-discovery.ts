@@ -654,7 +654,23 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         ? await state.pluginReleases.list(namespaceId)
         : []);
     const slots = driver.credentials.choices(sources, templates, releases);
-    return imports ? slots.filter(({ pluginId }) => importedPluginDigest(pluginId)) : slots;
+    if (!imports) {
+      return slots;
+    }
+    // Only dedicated Codex uses these import-only slots. A missing placeholder
+    // permits an explicit anonymous selection but says nothing about server support.
+    const byDigest = new Map(imports.map((release) => [release.digest, release]));
+    return slots.flatMap((slot) => {
+      const digest = importedPluginDigest(slot.pluginId);
+      const server =
+        digest &&
+        byDigest
+          .get(digest)
+          ?.mcpServers.find(({ name, url }) => name === slot.id && url === slot.serverUrl);
+      return server
+        ? [server.bearerEnv === undefined ? { ...slot, publicAccess: true as const } : slot]
+        : [];
+    });
   }
 
   async function savedCredentialSlots(

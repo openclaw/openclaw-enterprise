@@ -1,0 +1,31 @@
+---
+status: Proposed
+implementation_status: Not implemented
+author: stevenlee-oai
+---
+
+# Deploy imported plugins to dedicated Codex Agents
+
+## Decision
+
+Extend [Namespace plugin imports](20261105-dedicated-openclaw-plugin-import.md) to dedicated Codex Agents using the OpenClaw Control Plane (OCC) Plugin Driver, `occ-plugin`. An Agent owner can select skills, remote Model Context Protocol (MCP) servers or both from a published release. A model API key authorizes inference only. The hosted `codex-plugin` Driver keeps its current configuration.
+
+## Select access per server
+
+OCC checks access to the pinned release in the Agent's Namespace. When the release declares no bearer placeholder, the Driver can mark the server's slot with `publicAccess: true`. This tells the Console which choices to offer. Only the server can determine whether it accepts anonymous calls.
+
+- Omit the server to leave it disconnected.
+- Set `public: true` and list the allowed tool names to connect without credentials. The owner supplies the names directly. OCC need not contact the server to discover them.
+- Select a matching Credential Source and allowed tools for managed access. Failure to resolve a Source or deliver credentials must stop deployment. Never retry anonymously.
+
+Reject ambiguous selections, empty tool lists and unsupported per-tool approval overrides. Recheck the pinned server declaration during deployment. A failed public request must never trigger use of an account. The Agent's existing network policy still governs access.
+
+## Deliver a revision
+
+The Kubernetes Compute Driver stages the reviewed skill files and selected servers together as native Codex plugins. Keep the package representation separate from its delivery mechanism so a later artifact store can replace ConfigMap delivery. A Sandbox Driver that provisions the Harness must advertise that it can deliver the package.
+
+For managed servers the Sandbox and Proxy Drivers must support credential delivery. The Sandbox Driver declares the Codex executables that its policy can authorize. OpenShell supplies the first implementation. Keep credentials out of plugin files and restrict injection to approved destinations. Reject public destinations that could receive managed credentials. A standalone Kubernetes Harness can use public servers and skills without a credential provider.
+
+## Verification
+
+Exercise validation, persistence and revision replay. Start Codex with an API key and a mixed release. Check that skill companion files are readable, only selected tools appear, and the public endpoint receives no authorization header. Verify that missing delivery capabilities block managed access and that the hosted Driver remains unchanged.

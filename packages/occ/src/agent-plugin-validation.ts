@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { asRecord } from "@openclaw-enterprise/utils";
 import {
   normalizePluginApprovers,
   normalizePluginDesiredState,
@@ -83,7 +84,7 @@ export function pluginCatalogHarnessId(
   }
   if (!isImportedPluginSelectionSet(plugins)) {
     throw new ConfigurationHarnessError(
-      "Remove native plugins and per-tool approval overrides. Select at least one tool for each connected Codex MCP server.",
+      "Remove native plugins and per-tool approval overrides. For each Codex MCP server, select at least one tool and choose either a Source or explicit public access.",
     );
   }
   return "openclaw";
@@ -121,7 +122,7 @@ export function validatePluginSettings(
         if (
           selection.enabled &&
           !releases?.[pluginId]?.skills.length &&
-          !Object.keys(driver.credentials?.selectedBindings({ pluginId, selection }) ?? {}).length
+          !Object.keys(asRecord(selection.driverPolicy?.servers) ?? {}).length
         ) {
           throw new ConfigurationHarnessError(
             "Connect at least one server for an MCP-only Codex plugin.",

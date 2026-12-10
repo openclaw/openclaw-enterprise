@@ -75,11 +75,12 @@ Gateway can select a same-name workspace skill over the imported skill.
    **Configure plugins** and add the release. On dedicated Codex with an API
    key or only `occ-plugin` enabled, the picker shows Namespace releases.
    Clear all hosted selections, including disabled ones, before switching catalogs.
-   Skills work without a connected server. To connect a server, choose an
-   account and select **Load tools**. On Codex, enable at least one tool per
-   connected server. An MCP-only release needs at least one connected server.
-   Codex requires OpenShell for MCP and cannot apply per-tool approvals. See
-   [Source and tool selection](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
+   Skills work without a connected server. For managed access, choose an
+   account and select **Load tools**. For public access on Codex, choose
+   **Public (no credentials)** when offered and enter one exact tool name
+   per line. Codex requires at least one tool per connected server and cannot
+   apply per-tool approvals. An MCP-only release needs a connected server.
+   See [MCP access and tools](../../reference/namespace-plugin-releases.md#hosted-mcp-servers).
 4. Save the selections. With Agent `deploy`, select **Deploy new version**.
    On a fresh turn, verify the skill's expected result or a harmless tool call.
    For a mixed release, check both. On Codex, look for the skill under its
@@ -258,8 +259,8 @@ disabling it. It does not prove the plugin is still healthy or that an Agent
 has used it. A `PLUGIN_INSTALL_FAILED` warning means that selection was disabled
 for this startup even if the Agent deployed. A hosted Codex app can report
 `PLUGIN_AUTH_REQUIRED` when it needs a ChatGPT login. With a model API key,
-dedicated Codex can browse Namespace imports through `occ-plugin`. Each
-connected MCP server needs a separate account selection.
+dedicated Codex can browse Namespace imports through `occ-plugin`. Only
+managed MCP connections need an account.
 
 To verify that Diffs actually ran, use an Agent client that displays native
 tool results. An operator can [attach with the OpenClaw TUI](../deploy/production-tui.md)

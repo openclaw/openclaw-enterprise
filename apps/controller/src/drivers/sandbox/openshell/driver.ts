@@ -47,7 +47,10 @@ import {
   managedMcpInstalls,
   managedInstallsForReleases,
 } from "../../plugin/managed-catalog.ts";
-import { qualifyOpenShellCodexArtifactRules } from "./codex-artifacts.ts";
+import {
+  OPEN_SHELL_CODEX_BINARIES,
+  qualifyOpenShellCodexArtifactRules,
+} from "./codex-artifacts.ts";
 import { openShellLogDecisions } from "./log-decisions.ts";
 import {
   inspectedWorkspaceNodeRoute,
@@ -1929,6 +1932,10 @@ export abstract class OpenShellSandboxDriver implements SandboxDriver {
   // environment() sets HOME to this for every Sandbox it creates.
   readonly harnessHome: string = OPENSHELL_HOME;
   static readonly configurationContributions = configurationContributions;
+  readonly codexPluginDelivery = Object.freeze({
+    inlineArchive: true,
+    managedMcpBinaries: OPEN_SHELL_CODEX_BINARIES,
+  });
   readonly networkPolicy = Object.freeze({ wildcards: true, portRanges: true, live: true });
   protected readonly options: OpenShellSandboxDriverOptions;
   private readonly backend: Backend<OpenShellGateway>;
