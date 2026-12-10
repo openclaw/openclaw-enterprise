@@ -224,11 +224,10 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     "cluster.cidrs[0]": `${targets.cluster.host}/32`,
     "cluster.port": targets.cluster.port,
     "logging.collector.exporter.cidr": `${targets.exporter.host}/32`,
-    "backend.chatgpt.providerCidr": `${targets.provider.host}/32`,
     "gatewayRouting.envoyNamespace": envoyNamespace,
     "gatewayRouting.gatewayName": "access",
     "gatewayRouting.gatewayClassName": "fixture",
-    "gatewayRouting.apiKeySecretName": "fixture",
+    "gatewayRouting.private.apiKeySecretName": "fixture",
   };
   const chart = async (overrides = {}, release) =>
     parseProductionChart(
@@ -330,6 +329,55 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     apiEndpointSlice = updated;
   }
   return {
+    async setGatewayPurposes(purposes) {
+      // Keep both TCP listeners running throughout withdrawal. A failed connection
+      // must reflect the chart policy, independent of Envoy configuration changes.
+      if (!targets.preview) {
+        sources.envoy = { namespace: envoyNamespace };
+        targets.publicEnvoy = { ...targets.envoy, port: 10444 };
+        await kubectl(
+          "label",
+          "namespace",
+          destinations,
+          `openclaw-enterprise.io/gateway=${kubernetesHash(`${namespace}/access`)}`,
+        );
+        const host = await pod(
+          "preview",
+          destinations,
+          { "openclaw.dev/workload-role": "gateway" },
+          8080,
+        );
+        targets.gateway = { host, port: 8080 };
+        targets.preview = { host, port: 8081 };
+      }
+      const peer = "gatewayRouting.public.ingressPeers[0]";
+      const domains = Object.fromEntries(
+        purposes.flatMap((purpose, index) => [
+          [`gatewayRouting.public.domains[${index}].purpose`, purpose],
+          [
+            `gatewayRouting.public.domains[${index}].hostname`,
+            purpose === "sandbox" ? "*.preview.test" : "channels.preview.test",
+          ],
+        ]),
+      );
+      const rendered = await chart({
+        "gatewayRouting.enabled": true,
+        "gatewayRouting.public.listenerPort": 10444,
+        "gatewayRouting.public.tlsSecretName": "public-tls",
+        [`${peer}.namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name`]: namespace,
+        [`${peer}.podSelector.matchLabels.app`]: "operator",
+        ...domains,
+      });
+      const policy = rendered.find(
+        (object) =>
+          object.kind === "NetworkPolicy" &&
+          object.metadata.namespace === envoyNamespace &&
+          object.spec.podSelector.matchLabels["gateway.envoyproxy.io/owning-gateway-name"] ===
+            "access",
+      );
+      assert.ok(policy, "the existing Gateway must retain a chart-owned policy");
+      await apply([policy]);
+    },
     async installOpenShellManagement(tenantIndex) {
       if (!managementTenants) {
         const api = baseline.find(
@@ -361,26 +409,23 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
           management: { namespace: system, labels: management },
           managementinitialization: { namespace: system, labels: sources.initialization.labels },
           ordinary: { namespace, labels: { app: "ordinary-tenant" } },
+          tenantsupervisor: { namespace, labels: supervisor },
           foreignsupervisor: { namespace: envoyNamespace, labels: supervisor },
         };
         for (const component of ["api", "worker"]) {
           const labels = sources[component].labels;
           managementSources[`management${component}`] = { namespace: system, labels };
-          // cluster-installation.md supplies this source-side prerequisite; the renderer
-          // under test must supply ingress. It must not be masked by a fixture ingress grant.
-          resources.push(
-            policy(`management-${component}-egress`, system, {
-              podSelector: { matchLabels: labels },
-              policyTypes: ["Egress"],
-              egress: [
-                {
-                  to: [{ podSelector: { matchLabels: management } }],
-                  ports: [{ protocol: "TCP", port: 8080 }],
-                },
-              ],
-            }),
-          );
         }
+        const controlPlaneEgress = baseline.find(
+          (object) =>
+            object.kind === "NetworkPolicy" &&
+            object.metadata.name === "openclaw-enterprise-control-plane-egress",
+        );
+        assert.ok(controlPlaneEgress, "the chart must provide control-plane egress");
+        resources.push({
+          ...controlPlaneEgress,
+          metadata: { ...controlPlaneEgress.metadata, namespace: system },
+        });
         managementTenants = [];
         for (const [index, space] of [namespace, destinations].entries()) {
           const id = `ns_${randomUUID()}`;
@@ -391,8 +436,21 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
             "openclaw.dev/workload-role": "gateway",
           };
           await kubectl("label", "namespace", space, `openclaw.dev/namespace=${id}`);
-          managementTenants.push({ namespace: space, id, agent });
-          managementSources[`supervisor${index}`] = { namespace: space, labels: supervisor };
+          // Model the namespace name and labels created by stock OpenShell in managed mode.
+          // A Pod with identical labels in the OCC tenant namespace must not get this grant.
+          const workspace = `openshell-openshell-gateway-${space}`;
+          await kubectl("create", "namespace", workspace);
+          ownedNamespaces.push(workspace);
+          await kubectl(
+            "label",
+            "namespace",
+            workspace,
+            "openshell.ai/gateway-id=openshell-gateway",
+            `openshell.ai/sandbox-workspace=${space}`,
+            "openshell.ai/managed-by=openshell",
+          );
+          managementTenants.push({ namespace: space, id, agent, workspace });
+          managementSources[`supervisor${index}`] = { namespace: workspace, labels: supervisor };
           managementSources[`gateway${index}`] = { namespace: space, labels };
           resources.push(
             service(`gateway-${kubernetesHash(agent)}`, space, labels, 8080),
@@ -439,8 +497,8 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
         await apply(resources);
       }
       await runNetworkHelper("deployment_network", managementTenants[tenantIndex]);
-      // Let each selected caller send to the second listener. Leave the unconfigured
-      // tenant unrestricted until its production policies have been applied.
+      // Let each selected caller send to the second listener to isolate the ingress check.
+      // OpenShell owns supervisor egress, so permit the first listener in that fixture too.
       await apply(
         [
           "managementapi",
@@ -459,7 +517,9 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
                     podSelector: { matchLabels: sources.management.labels },
                   },
                 ],
-                ports: [{ protocol: "TCP", port: 8081 }],
+                ports: (name === `supervisor${tenantIndex}` ? [8080, 8081] : [8081]).map(
+                  (port) => ({ protocol: "TCP", port }),
+                ),
               },
             ],
           }),
@@ -584,6 +644,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
       // the acknowledged proxy slice as its complete discovery snapshot; every
       // other query and all writes still reach kubectl and the real API server.
       const directory = await temporaryDirectory(t, "oce-api-discovery-");
+      const toolPath = process.env.PATH ?? "";
       const binary = (await execute("sh", ["-c", "command -v kubectl"])).stdout.trim();
       assert.ok(binary.startsWith("/"), "kubectl must resolve to an absolute path");
       const query = kubectlArguments(selection, [
@@ -604,6 +665,8 @@ import os
 import subprocess
 import sys
 binary = ${JSON.stringify(binary)}
+# A command proxy must resolve its target without reentering this fixture.
+os.environ["PATH"] = ${JSON.stringify(toolPath)}
 arguments = sys.argv[1:]
 if arguments != ${JSON.stringify(query)}:
     os.execv(binary, [binary] + arguments)
@@ -624,7 +687,7 @@ print(json.dumps(payload))
 `,
         { mode: 0o700 },
       );
-      ownedApiDiscoveryPath = `${directory}:${process.env.PATH}`;
+      ownedApiDiscoveryPath = toolPath ? `${directory}:${toolPath}` : directory;
       await updateApiEndpointSlice((slice) => {
         for (const endpoint of slice.endpoints) {
           endpoint.conditions.ready = true;
@@ -751,8 +814,6 @@ print(json.dumps(payload))
           ? await chart({
               "backend.chatgpt.enabled": true,
               "gatewayRouting.enabled": true,
-              "api.modelDiscoveryCidrs[0]": `${targets.authentication.host}/32`,
-              "api.modelDiscoveryCidrs[1]": `${targets.catalog.host}/32`,
             })
           : baseline;
       const policies = documents.filter(

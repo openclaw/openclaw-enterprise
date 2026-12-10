@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import {
   ConfigurationValidationError,
   validateSandboxNetworkGrants,
-  type AgentRevision,
+  validateSandboxDeploymentNetworkGrants,
   type SandboxDriver,
   type SandboxNetworkGrant,
+  type SandboxNetworkPolicyScope,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -12,7 +13,7 @@ import { ResourceStateConflictError, SandboxNetworkPolicyConflictError } from ".
 
 type SandboxPolicyAdmissionDriver = Pick<
   SandboxDriver,
-  "id" | "implementation" | "admitNetworkPolicy" | "admitProtectedCodexArtifactPolicy"
+  "id" | "implementation" | "admitNetworkPolicy"
 >;
 
 const sandboxPolicyRefused = () =>
@@ -30,16 +31,12 @@ const sandboxPolicyRefused = () =>
 export function defaultDeploymentSandboxPolicy(
   sandbox: SandboxPolicyAdmissionDriver | undefined,
   version: number,
-  protectedExecution: boolean,
-  harness: Pick<AgentRevision["harness"], "id" | "mode">,
-  scope: { readonly repositoryCredentials: boolean },
+  scope: SandboxNetworkPolicyScope,
 ): SandboxPolicySnapshot | undefined {
-  if (protectedExecution) {
-    return harness.id === "codex" && harness.mode === "dedicated" && scope.repositoryCredentials
-      ? checkedProtectedCodexArtifactPolicy(sandbox, version)
-      : undefined;
-  }
   if (sandbox?.admitNetworkPolicy === undefined) {
+    if (scope.deploymentGrants?.length) {
+      throw sandboxPolicyRefused();
+    }
     return undefined;
   }
   return checkedSandboxPolicySnapshot(sandbox, [], version, undefined, scope);
@@ -50,15 +47,17 @@ export function checkedSandboxPolicySnapshot(
   additions: readonly SandboxNetworkGrant[],
   version: number,
   defaults?: SandboxPolicySnapshot["defaults"],
-  scope?: { readonly repositoryCredentials: boolean },
-  producer?: () => SandboxPolicySnapshot,
+  scope?: SandboxNetworkPolicyScope,
 ): SandboxPolicySnapshot {
   let returned: SandboxPolicySnapshot;
   try {
-    returned =
-      producer === undefined
-        ? driver.admitNetworkPolicy!(immutableCopy(additions), version, defaults, scope)
-        : producer();
+    validateSandboxDeploymentNetworkGrants(scope?.deploymentGrants ?? []);
+    returned = driver.admitNetworkPolicy!(
+      immutableCopy(additions),
+      version,
+      defaults,
+      scope && immutableCopy(scope),
+    );
   } catch (error) {
     // Preserve structured producer diagnostics; unknown exceptions (including null)
     // fail immediately, without retrying or inspecting their contents.
@@ -72,6 +71,7 @@ export function checkedSandboxPolicySnapshot(
     // OCC owns the exact ordered grants; the Driver still owns opaque defaults.
     const snapshot = immutableCopy(returned);
     validateSandboxNetworkGrants(snapshot?.additions);
+    validateSandboxDeploymentNetworkGrants(snapshot?.deploymentGrants ?? []);
     if (
       snapshot.driverId !== driver.id ||
       snapshot.implementation !== driver.implementation ||
@@ -79,7 +79,8 @@ export function checkedSandboxPolicySnapshot(
       snapshot.defaults === null ||
       typeof snapshot.defaults !== "object" ||
       Array.isArray(snapshot.defaults) ||
-      !isDeepStrictEqual(snapshot.additions, additions)
+      !isDeepStrictEqual(snapshot.additions, additions) ||
+      !isDeepStrictEqual(snapshot.deploymentGrants ?? [], scope?.deploymentGrants ?? [])
     ) {
       throw sandboxPolicyRefused();
     }
@@ -88,57 +89,4 @@ export function checkedSandboxPolicySnapshot(
     // Never include unknown Driver-returned values or exceptions in diagnostics.
     throw sandboxPolicyRefused();
   }
-}
-
-function checkedProtectedCodexArtifactPolicy(
-  driver: SandboxPolicyAdmissionDriver | undefined,
-  version: number,
-): SandboxPolicySnapshot {
-  const admit = (() => {
-    try {
-      return driver?.admitProtectedCodexArtifactPolicy;
-    } catch {
-      throw sandboxPolicyRefused();
-    }
-  })();
-  if (driver === undefined || typeof admit !== "function") {
-    throw new ResourceStateConflictError(
-      "Deploy requires a Sandbox Driver that supports protected Codex artifact admission. Ask your Installation administrator to check drivers.sandbox and the selected Driver version.",
-    );
-  }
-  return checkedSandboxPolicySnapshot(driver, [], version, undefined, undefined, () => {
-    const result = (() => {
-      try {
-        return immutableCopy(Reflect.apply(admit, driver, [version]));
-      } catch {
-        // Protected admission never publishes Driver diagnostics, even for typed errors.
-        throw sandboxPolicyRefused();
-      }
-    })();
-    const names = result?.declaredRuleNames;
-    if (
-      result?.purpose !== "protected-codex-artifacts" ||
-      !isDeepStrictEqual(Object.keys(result).sort(), [
-        "declaredRuleNames",
-        "purpose",
-        "snapshot",
-      ]) ||
-      !Array.isArray(names) ||
-      names.some((name) => typeof name !== "string" || name.length === 0) ||
-      new Set(names).size !== names.length ||
-      !isDeepStrictEqual(Object.keys(result.snapshot).sort(), [
-        "additions",
-        "defaults",
-        "driverId",
-        "implementation",
-        "version",
-      ]) ||
-      !isDeepStrictEqual([...names].sort(), Object.keys(result.snapshot.defaults).sort())
-    ) {
-      throw new ResourceStateConflictError(
-        "The Sandbox Driver did not acknowledge the exact artifact declaration.",
-      );
-    }
-    return result.snapshot;
-  });
 }

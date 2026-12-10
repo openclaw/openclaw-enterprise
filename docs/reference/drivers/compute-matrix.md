@@ -13,15 +13,17 @@ are in the [canonical matrix data](../../assets/compute-driver-matrix.json).
 
 ## Which Drivers can deploy an Agent?
 
-| Driver                              | Current Agent deployment                                                                                                                                                            |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Kubernetes](kubernetes-compute.md) | Embedded OpenClaw supports an OCC Secret-backed API key. Dedicated Codex supports an OCC Secret-backed API key or a managed ChatGPT service-account credential.                     |
-| [SSH](ssh-compute.md)               | Supports embedded OpenClaw with `harnessAuth.method: runtime`; an operator must supply the model credential on the Linux host. No OCC-managed model credentials or dedicated Codex. |
-| [Docker/Podman](docker-compute.md)  | Runs the local control plane, but rejects all current model-authentication bindings. A newly admitted Agent cannot be deployed through this Driver.                                 |
+| Driver                              | Current Agent deployment                                                                                                                                                                                      |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Kubernetes](kubernetes-compute.md) | Embedded OpenClaw needs a [ready static Source]. Direct model delivery requires [development mode](../agents/deployment.md#development-mode). See [Dedicated options](kubernetes-compute.md#execution-modes). |
+| [SSH](ssh-compute.md)               | Supports embedded OpenClaw with `harnessAuth.method: runtime`; an operator must supply the model credential on the Linux host. No OCC-managed model credentials or dedicated Codex.                           |
+| [Docker/Podman](docker-compute.md)  | Runs the local control plane, but rejects all current model-authentication bindings. A newly admitted Agent cannot be deployed through this Driver.                                                           |
+
+[ready static Source]: kubernetes-compute/gateway-credentials.md#embedded-openclaw
 
 For development, Kubernetes Compute can use the [OpenShell Sandbox Driver](openshell-sandbox.md)
-with dedicated Codex or native OpenClaw in dedicated mode. Embedded OpenClaw is
-unsupported. Set `servicePrincipalCredentials.mode` to `disabled`.
+with Codex or native OpenClaw. This Sandbox requires dedicated execution.
+Set `servicePrincipalCredentials.mode` to `disabled`.
 For model inference, check the [supported Credential Sources](../credential-sources.md#implementation-status).
 Production qualification remains open.
 

@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import {
+  type AgentDeploymentBody,
   AgentResponse,
   AgentRevisionListResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   ErrorResponse,
   JsonValue,
   NamespaceSchema,
@@ -30,9 +34,9 @@ import {
   type UpdateAgentBody,
   type ValidateAgentCreateBody,
 } from "../../packages/contracts/src/index.ts";
-import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -68,10 +72,12 @@ type DraftConfiguration = {
 type RequestBody =
   | ({ kind: "agent" } & DraftConfiguration)
   | DraftConfiguration
+  | Static<typeof AgentDeploymentBody>
   | CreateAgentBody
   | UpdateAgentBody
   | Static<typeof ValidateAgentCreateBody>
-  | { name: string; template: PresetDraftTemplate };
+  | { name: string; template: PresetDraftTemplate }
+  | { name: string; type: "static"; secret: string };
 
 interface HttpResponse {
   status: number;
@@ -121,6 +127,7 @@ async function channelFixture(
   const { context, request, readyAgent } = await fixture(options);
   assert.ok(typeof context === "object" && context !== null);
   assert.ok("controller" in context && context.controller instanceof OpenClawController);
+  assert.ok("platformState" in context && context.platformState instanceof InMemoryPlatformState);
   assert.ok("namespace" in context && Check(NamespaceSchema, context.namespace));
   assert.ok("collection" in context && typeof context.collection === "string");
   assert.ok("presets" in context && typeof context.presets === "string");
@@ -131,6 +138,7 @@ async function channelFixture(
 
   return {
     controller: context.controller,
+    platformState: context.platformState,
     namespace: context.namespace,
     collection: context.collection,
     presets: context.presets,
@@ -149,19 +157,26 @@ async function channelFixture(
   };
 }
 
-async function createEnvSecretBinding(
+async function createEnvSourceBinding(
   context: Pick<
     Awaited<ReturnType<typeof channelFixture>>,
-    "controller" | "namespace" | "principalId"
+    "controller" | "platformState" | "namespace" | "request"
   >,
   name: string,
 ): Promise<SecretBinding> {
-  const secret = await context.controller.createSecret(context.principalId, {
-    namespaceId: context.namespace.id,
-    name,
-    value: `synthetic-${name}`,
-  });
-  return { source: secret.ref, delivery: { type: "env" } };
+  await ensureStaticTokenService(context.controller, context.platformState);
+  const response = await context.request(
+    "POST",
+    `/namespaces/${context.namespace.id}/credential-sources`,
+    {
+      name,
+      type: "static",
+      secret: `synthetic-${name}`,
+    },
+  );
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  assert.ok(Check(CredentialSourceResponse, response.body));
+  return { source: response.body.data.ref, delivery: { type: "env" } };
 }
 
 async function writePastOcc(
@@ -180,7 +195,13 @@ async function deployableAgent(
     values,
     name,
     secretName,
-  }: { values: OpenClawConfigurationDocument; name: string; secretName: string },
+    executionMode,
+  }: {
+    values: OpenClawConfigurationDocument;
+    name: string;
+    secretName: string;
+    executionMode?: CreateAgentBody["executionMode"];
+  },
 ) {
   const created = await request("POST", collection, { kind: "agent", values });
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -190,6 +211,7 @@ async function deployableAgent(
   const agent = await request("POST", agentPath, {
     name,
     configurationId,
+    ...(executionMode === undefined ? {} : { executionMode }),
   } satisfies CreateAgentBody);
   assert.equal(agent.status, 201, JSON.stringify(agent.body));
   assert.ok(Check(schemaContext, AgentResponse, agent.body));
@@ -236,7 +258,6 @@ export function registerConfigurationChannelCredentialCases(
     message: string,
     options?: { label?: string; sentinel?: string },
   ) => {
-    assert.equal(response.status, 400, `${options?.label ?? ""}: ${JSON.stringify(response.body)}`);
     assert.ok(Check(ErrorResponse, response.body));
     fixtures.assertRefused({ status: response.status, body: response.body }, message, options);
   };
@@ -357,7 +378,7 @@ export function registerConfigurationChannelCredentialCases(
       assert.equal(read.status, 200, label);
       assert.ok(Check(schemaContext, ConfigurationResponse, read.body));
       assert.deepEqual(read.body.data.values, values, label);
-      const deployed = await context.request("POST", `${agentPath}/deploy`);
+      const deployed = await context.request("POST", `${agentPath}/deploy`, { development: true });
       assert.equal(deployed.status, 400, `${label}: ${JSON.stringify(deployed.body)}`);
       assert.ok(Check(ErrorResponse, deployed.body));
       assert.equal(deployed.body.error.message, message, label);
@@ -389,7 +410,7 @@ export function registerConfigurationChannelCredentialCases(
     assert.ok(Check(ErrorResponse, saved.body));
     assert.equal(saved.body.error.message, apiKeyRefusal);
     await storeAsOlderRelease(apiKey);
-    const deployed = await context.request("POST", `${agentPath}/deploy`);
+    const deployed = await context.request("POST", `${agentPath}/deploy`, { development: true });
     assert.equal(deployed.status, 400, JSON.stringify(deployed.body));
     assert.ok(Check(ErrorResponse, deployed.body));
     assert.equal(deployed.body.error.message, apiKeyRefusal);
@@ -415,7 +436,7 @@ export function registerConfigurationChannelCredentialCases(
     assert.equal(agentUpdate.status, 400, JSON.stringify(agentUpdate.body));
     assert.ok(Check(ErrorResponse, agentUpdate.body));
     assert.equal(agentUpdate.body.error.message, embeddedSlack);
-    const slackDeploy = await context.request("POST", `${agentPath}/deploy`);
+    const slackDeploy = await context.request("POST", `${agentPath}/deploy`, { development: true });
     assert.equal(slackDeploy.status, 400);
     assert.ok(Check(ErrorResponse, slackDeploy.body));
     assert.equal(slackDeploy.body.error.message, embeddedSlack);
@@ -433,8 +454,8 @@ export function registerConfigurationChannelCredentialCases(
     }
   });
 
-  test("Configuration create, update and Agent create's check refuse a channel credential reference without a Secret binding (finding 2319)", async () => {
-    // The bundled Kubernetes Compute delivers channel credentials only from Configuration Secret
+  test("Configuration create, update and Agent create's check refuse a channel credential reference without a Credential Source binding (finding 2319)", async () => {
+    // The bundled Kubernetes Compute delivers channel credentials only from Credential Source
     // bindings. Deployment refused an unbound reference; create and update carry values and
     // bindings in one request, so OCC refuses it where it is written, with the setting and the
     // missing name.
@@ -442,17 +463,18 @@ export function registerConfigurationChannelCredentialCases(
     const context = await fixture({
       configurationDriver,
       computeDriver: kubernetesRules("compute-channel-bindings"),
-      computeImplementation: "kubernetes-local",
+      computeImplementation: "occ/kubernetes",
     });
-    const valid = runtimeSelected;
-    const { created, configurationId, item } = await deployableAgent(context, {
+    const valid = createHarnessConfiguration("codex", "gpt-5");
+    const { created, configurationId, item, agentPath } = await deployableAgent(context, {
       values: valid,
       name: "Channel bindings consumer",
       secretName: "channel-bindings-key",
+      executionMode: "dedicated",
     });
     const bothBindings = {
-      SLACK_APP_TOKEN: await createEnvSecretBinding(context, "slack-app"),
-      SLACK_BOT_TOKEN: await createEnvSecretBinding(context, "slack-bot"),
+      SLACK_APP_TOKEN: await createEnvSourceBinding(context, "slack-app"),
+      SLACK_BOT_TOKEN: await createEnvSourceBinding(context, "slack-bot"),
     };
     const slackWith = (slack: OpenClawConfigurationDocument) => ({
       ...valid,
@@ -485,12 +507,78 @@ export function registerConfigurationChannelCredentialCases(
       botRefusal,
       { label: "create with one binding" },
     );
+    // Policy IDs stay literal even when the placeholder names an authorized Source.
+    const oldPolicy = slackWith({ dmPolicy: "allowlist", allowFrom: ["${SLACK_ALLOWED_USER}"] });
+    const oldPolicyBindings = { ...bothBindings, SLACK_ALLOWED_USER: bothBindings.SLACK_BOT_TOKEN };
+    const oldPolicyRefusal = setting(
+      "channels.slack.allowFrom[0]",
+      "must use a literal Slack user ID",
+    );
+    assertRefused(
+      await context.request("POST", context.collection, {
+        kind: "agent",
+        values: oldPolicy,
+        secretBindings: oldPolicyBindings,
+      }),
+      oldPolicyRefusal,
+      { label: "Source-backed Slack policy ID" },
+    );
+    // A partial Preset or Agent validation cannot accept an active policy rejected on save.
+    assertRefused(
+      await context.request("POST", `/namespaces/${context.namespace.id}/agents/validate`, {
+        name: "Old Slack policy",
+        executionMode: "dedicated",
+        configuration: { kind: "agent", values: oldPolicy },
+      }),
+      oldPolicyRefusal,
+      { label: "Agent validation without bindings" },
+    );
+    assertRefused(
+      await context.request("POST", `/namespaces/${context.namespace.id}/presets`, {
+        name: "Old Slack policy",
+        template: { configuration: { values: oldPolicy } },
+      }),
+      oldPolicyRefusal,
+      { label: "Preset with a stored policy reference" },
+    );
+    const literalPolicy = slackWith({
+      dmPolicy: "allowlist",
+      allowFrom: ["U0123456789"],
+      channels: { C0123456789: { users: ["U0123456789"] } },
+    });
     const saved = await context.request("POST", context.collection, {
       kind: "agent",
-      values: slack,
+      values: literalPolicy,
       secretBindings: bothBindings,
     });
     assert.equal(saved.status, 201, JSON.stringify(saved.body));
+    assert.ok(Check(schemaContext, ConfigurationResponse, saved.body));
+    assert.deepEqual(saved.body.data.values, literalPolicy);
+    assert.deepEqual(saved.body.data.secretBindings, bothBindings);
+
+    // A Source may supply a token, but cannot supply a named account's user policy or a channel key.
+    for (const { channels, path, requirement } of [
+      {
+        channels: {
+          C0123456789: { users: [{ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }] },
+        },
+        path: "channels.slack.accounts.work.channels.C0123456789.users[0]",
+        requirement: "must use a literal Slack user ID",
+      },
+      {
+        channels: { "${SLACK_BOT_TOKEN}": { users: ["U0123456789"] } },
+        path: "channels.slack.accounts.work.channels",
+        requirement: "must use literal Slack channel IDs",
+      },
+    ]) {
+      assertRefused(
+        await context.request("PATCH", item, {
+          values: slackWith({ accounts: { work: { channels } } }),
+          secretBindings: bothBindings,
+        }),
+        setting(path, requirement),
+      );
+    }
 
     // Update that adds the references and keeps the Configuration's bindings (none).
     assertRefused(await context.request("PATCH", item, { values: slack }), appRefusal, {
@@ -547,8 +635,10 @@ export function registerConfigurationChannelCredentialCases(
       unsubstitutedReferenceRefusal("channels.slack.botToken", "${constructor}"),
       { label: "lowercase name" },
     );
+    // An older draft can disable Slack even when its dormant policy contains a reference.
+    await writePastOcc(configurationDriver, configurationId, oldPolicy);
     const disabled = await context.request("PATCH", item, {
-      values: slackWith({ enabled: false }),
+      values: slackWith({ enabled: false, allowFrom: ["${SLACK_ALLOWED_USER}"] }),
       secretBindings: {},
     });
     assert.equal(disabled.status, 200, JSON.stringify(disabled.body));
@@ -577,7 +667,7 @@ export function registerConfigurationChannelCredentialCases(
     assert.deepEqual(repaired.body.data.secretBindings, bothBindings);
 
     // Agent create's check refuses the reference when the caller sends the bindings it will save,
-    // before any Secret or Configuration is saved; without them, that check is skipped.
+    // before any credential or Configuration is saved; without them, that check is skipped.
     const validate = (configuration: DraftConfiguration) =>
       context.request("POST", `/namespaces/${context.namespace.id}/agents/validate`, {
         configuration: { kind: "agent", ...configuration },
@@ -599,6 +689,25 @@ export function registerConfigurationChannelCredentialCases(
       assert.equal(checked.status, 204, JSON.stringify(checked.body));
       assert.equal(checked.body, undefined);
     }
+
+    // The legacy row is still readable, but it cannot admit a revision with a policy placeholder.
+    const beforeCutover = await context.request("PATCH", item, {
+      values: literalPolicy,
+      secretBindings: oldPolicyBindings,
+    });
+    assert.equal(beforeCutover.status, 200, JSON.stringify(beforeCutover.body));
+    await writePastOcc(configurationDriver, configurationId, oldPolicy);
+    assert.equal((await context.request("GET", item)).status, 200);
+    const channel = new SlackChannelDriver(async () => assert.fail("Unexpected Slack request"));
+    context.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
+    assertRefused(
+      await context.request("POST", `${agentPath}/deploy`, { development: true }),
+      oldPolicyRefusal,
+    );
+    const revisions = await context.request("GET", `${agentPath}/revisions`);
+    assert.equal(revisions.status, 200, JSON.stringify(revisions.body));
+    assert.ok(Check(schemaContext, AgentRevisionListResponse, revisions.body));
+    assert.deepEqual(revisions.body.data, []);
   });
 
   // The Slack Channel Driver reads a token only from an env SecretRef with the default provider or
@@ -617,8 +726,8 @@ export function registerConfigurationChannelCredentialCases(
       state.namespaces.transitionNamespaceStatus(context.namespace.id, "provisioning", "ready"),
     );
     const secretBindings = {
-      SLACK_APP_TOKEN: await createEnvSecretBinding(context, "slack-app"),
-      SLACK_BOT_TOKEN: await createEnvSecretBinding(context, "slack-bot"),
+      SLACK_APP_TOKEN: await createEnvSourceBinding(context, "slack-app"),
+      SLACK_BOT_TOKEN: await createEnvSourceBinding(context, "slack-bot"),
     };
     const appToken = { source: "env", provider: "default", id: "SLACK_APP_TOKEN" };
     const fileRef = { source: "file", provider: "default", id: "/run/slack/bot" };
@@ -747,8 +856,8 @@ export function registerConfigurationChannelCredentialCases(
         state.namespaces.transitionNamespaceStatus(context.namespace.id, "provisioning", "ready"),
       );
       const slackBindings = {
-        SLACK_APP_TOKEN: await createEnvSecretBinding(context, "slack-app"),
-        SLACK_BOT_TOKEN: await createEnvSecretBinding(context, "slack-bot"),
+        SLACK_APP_TOKEN: await createEnvSourceBinding(context, "slack-app"),
+        SLACK_BOT_TOKEN: await createEnvSourceBinding(context, "slack-bot"),
       };
       const values = {
         ...runtimeSelected,
@@ -778,7 +887,7 @@ export function registerConfigurationChannelCredentialCases(
       );
       const allBindings = {
         ...slackBindings,
-        SLACK_ALT_APP: await createEnvSecretBinding(context, "slack-alt-app"),
+        SLACK_ALT_APP: await createEnvSourceBinding(context, "slack-alt-app"),
       };
       const saved = await create(allBindings);
       assert.equal(saved.status, 201, JSON.stringify(saved.body));
@@ -871,11 +980,7 @@ export function registerConfigurationChannelCredentialCases(
 
       // Provisioning without bindings is checked against none: the first reference is refused
       // before the Configuration is created.
-      const harnessSecret = await context.controller.createSecret(context.principalId, {
-        namespaceId: context.namespace.id,
-        name: "channels-agent-key",
-        value: "synthetic-configuration-key",
-      });
+      const model = await createEnvSourceBinding(context, "channels-agent-key");
       await assert.rejects(
         context.controller.provisionAgent(context.principalId, {
           namespaceId: context.namespace.id,
@@ -890,7 +995,7 @@ export function registerConfigurationChannelCredentialCases(
               channels: values.channels,
             },
           },
-          harnessAuth: { method: "api_key", source: harnessSecret.ref },
+          harnessAuth: { method: "credential_source", sourceId: model.source.id },
         }),
         {
           name: "ConfigurationHarnessError",

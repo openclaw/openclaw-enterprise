@@ -2,7 +2,7 @@
 
 This page details the Agent detail page of the [platform console](../console.md):
 tabs and drafts, deployment details, diagnostics, authentication, versions, and the
-Slack channel editor with its Secret picker.
+Slack channel editor with its Credential Source selectors.
 
 Agent tabs change only their panel; Back/Forward restores the selected tab.
 Unsaved JSON, plugin policies, workspace text, authentication, Slack drawers,
@@ -20,8 +20,8 @@ Pending channel saves and Secret creation block dismissal.
 **Open draft** edits Configuration JSON and channels; **Plugins** and
 **Credentials** edit Agent selections and authentication. Plugin browsing
 requires exact Agent `read`/`update` and a catalog-capable Driver. The curated
-catalog needs no Secret. Hosted browsing reads bound `codex_pat` server-side and
-requires caller and Agent ServicePrincipal Secret `operate`.
+catalog needs no model credential. Hosted browsing uses the bound Credential
+Source on the server. The caller and the Agent need permission to use it.
 **Access and credential setup** expands the Driver guidance and help links;
 the compact reminder stays visible. Search and pagination remain reachable
 while the catalog list and plugin details scroll within the picker.
@@ -36,6 +36,9 @@ OpenClaw; OCC neither validates host credentials nor generates metadata for that
 binding, but API permissions and topology checks still apply. **Selected for service** shows `activeRevisionId`, a selected pointer, not serving health.
 **Viewing version** chooses the draft or a saved version without deploying it.
 **Load older versions** adds the next page and keeps the viewed version.
+If a version from a link appears with **Read denied**, the Console has identified
+the version but has not read its settings. Choose **Refresh** at the top of the
+page to check again after your access changes.
 **Deployment** contains the newest readable deployment activity, the viewed
 version's record, and diagnostics. These panels keep polling across tabs.
 Pending work, startup warnings, and incomplete cleanup also show an attention
@@ -47,6 +50,10 @@ expand it. Later routine polls preserve your expanded or folded choice through
 queued/running updates and transient read failures, including recovery. A final
 refusal reveals its error; an explicit refresh of a failed read also reveals the
 error, even if unchanged. Refreshing unchanged healthy evidence keeps your choice.
+If the version list reports that a completed deployment failed, the Console clears the earlier
+success and reads the record again. If the two still disagree, use **Refresh deployment**
+or **Refresh record** to check again.
+
 The viewed version retains its own result. A failed shared read clears that
 version's older result and shows the error outside the fold, with one visible
 alert for the same failure. An older in-flight success cannot restore that result.
@@ -66,25 +73,14 @@ is timestamped `succeeded`, `failed`, or `unknown`; recorded failures stay shown
 and unavailable requests show an error. Results do not change deployment
 history, repeat the startup model probe, or prove message delivery.
 
-**Save authentication source** stores the binding and confirms exact
-`secret:operate` access for the Agent principal on an API-key or Service Accounts
-Secret. Grant changes require Installation `administer`; issued ChatGPT accounts
-and operator-managed authentication skip the grant. A member's save sends no
-grant: the form stays editable and says that deploying checks the Agent's access
-and that an Installation administrator gives it. Opening Credentials as an administrator reads Namespace IAM and blocks
-deployment while that grant is missing. A refused or failed grant request offers **Retry credential access**
-without repeating the Agent update. Partial saves survive navigation. Grants do not prove runtime or
-provider readiness.
+**Save authentication source** stores the model binding. If Console offers
+**Retry credential access**, retry the grant without repeating the Agent update.
+Deployment checks the caller's and the Agent's access to each Source. See
+[Agent grants](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
 
-Configuration and Slack summaries show bound Secret names and IDs for the viewed
-draft or version. Names require exact same-Namespace Secret `read`; a denied
-read says a Secret is bound and its name is hidden, with the ID in the tooltip, and
-missing or failed reads show the ID with **Metadata unavailable**. For a caller
-who is not an Installation administrator, a Secret that the readable Secret list
-leaves out is not read: it shows as unavailable, because the caller cannot read
-it or it was deleted, with the ID in the tooltip. **No Secret
-bound** means no binding. Values are never read, and metadata does not prove
-credential validity.
+The draft and version summaries identify the model and Configuration bindings.
+They do not show credential values. A saved binding alone cannot confirm
+that the provider will accept a request.
 
 AgentRevision snapshots cannot be edited, rolled back, or redeployed.
 **Draft credentials** and **Draft repositories** link to the saved draft when the Console
@@ -120,27 +116,11 @@ Channel edits preserve group policies. Change DM access with
 **Direct-message policy** and **Allowed people in direct messages** in the same drawer; see
 [Slack policies](../configuration/secrets.md#native-channel-configuration).
 
-Model, Harness, and Slack credentials share one searchable Secret picker; the
-[Slack editor](../../guides/console/channels-and-credentials.md#slack-editor) lists
-its controls. On the Agent page and in Create Agent, it lists a readable Secret the caller may
-not `operate` disabled with the reason, because a save that binds it is refused. Escape restores the binding, and **Create new Secret...** stays
-available without matches, with **Name** defaulting to the Agent name and
-purpose. A name conflict keeps both inputs and overwrites no Secret. Namespace
-readiness errors require refresh.
+Slack credential selectors list readable, ready static Credential Sources in the selected Namespace. The simple editor selects app and bot tokens. Create Agent and the Configuration JSON editor derive binding selectors from unsaved native references. The Agent **Credentials** tab can replace bindings for saved references, including signing secrets, user tokens, relay authentication tokens, and named accounts. Saving stores the Source reference with the Configuration values and checks exact Source `operate`. The API can refuse Sources whose owner cannot deliver credentials to the Gateway. Recreate older Slack token Secrets as Credential Sources.
 
-Creation stores the Secret immediately, under existing
-[Secret IAM checks](../drivers/secret.md#iam); cancelling the surrounding editor
-does not delete it, and values are never read back. An uncertain creation blocks
-resubmission: the Secret may exist, so refresh and inspect metadata first.
+Deployment requires exact Source `operate` for the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-Selections stay staged until **Save configuration**; Cancel discards them.
-Saving patches Configuration, then grants Agent access through Namespace IAM;
-both require caller permission. A failed grant leaves Configuration saved and
-requires access recovery. A member's session sends no grant and reports that access
-was not verified until **Reload draft**. Neither creation nor saving deploys a Secret.
-
-Secret metadata links open new tabs, preserving edits. Save channel changes
-before editing credentials on the Credentials tab.
+Directory and approver discovery send the selected bot Source ID to the Channel directory lookup operation. That operation checks exact Source `operate` and permission on the Agent or Configuration target.
 
 The simple editor may reject native channel documents it cannot round-trip,
 including non-Socket Slack settings, non-standard credential references, mixed

@@ -9,18 +9,19 @@ import {
   createKubernetesComputeDriver,
   KubernetesComputeDriver,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import type { ImportedPluginMaterial } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-skills.ts";
 import type { PluginRuntimeSpec } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import type {
   AgentRevision,
   ComputeRevisionContext,
-  CredentialSource,
+  LegacyCredentialSource,
   HarnessWorkloadRequirements,
   LoggingLevel,
   PluginDeploymentWarning,
   RuntimeFailureEvidence,
 } from "../../packages/contracts/src/index.ts";
 import { admitRevisionHarness as admitHarnessFixture } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { items, kubernetesOptions, record } from "./plugin-compute-fixtures.ts";
+import { items, kubernetesOptions, type nativeModel, record } from "./plugin-compute-fixtures.ts";
 
 type Address = { name: string; plane: "control" | "execution" };
 type Ownership = Pick<AgentRevision, "namespaceId"> &
@@ -34,6 +35,12 @@ export type KubernetesObject<KindName extends Kind = Kind> = {
   spec?: Record<string, unknown>;
   status?: Record<string, unknown>;
   type?: string;
+};
+
+type RuntimeSnapshot = {
+  name: string;
+  runtime: PluginRuntimeSpec;
+  importedMaterial?: ImportedPluginMaterial;
 };
 
 type GatewayConfiguration = {
@@ -51,7 +58,7 @@ type GatewayConfiguration = {
 type PreparedAuth = {
   loginMode: HarnessWorkloadRequirements["loginMode"];
   environment: readonly V1EnvVar[];
-  credentialSource?: Readonly<CredentialSource>;
+  credentialSource?: Readonly<LegacyCredentialSource>;
 };
 type PluginStatus = {
   revisionId: string;
@@ -135,6 +142,11 @@ interface KubernetesFixtureMethods {
   networkPolicies(owner: Ownership, target: Address): KubernetesObject<"NetworkPolicy">[];
   workspaceNodeName(revision: AgentRevision): string;
   pluginRuntimeOwnership(revision: AgentRevision): Ownership;
+  pluginRuntimeSnapshot(revision: AgentRevision): RuntimeSnapshot | undefined;
+  withImportedPluginMaterial(
+    snapshot: RuntimeSnapshot | undefined,
+    context: Partial<ComputeRevisionContext>,
+  ): Promise<RuntimeSnapshot | undefined>;
   service(
     name: string,
     owner: Ownership,
@@ -173,7 +185,7 @@ interface KubernetesFixtureMethods {
     configuration?: GatewayConfiguration;
     embedded?: boolean;
     harnessAuth?: PreparedAuth;
-    pluginRuntime?: { name: string; runtime: PluginRuntimeSpec };
+    pluginRuntime?: RuntimeSnapshot;
     pluginWarnings?: readonly PluginDeploymentWarning[];
   }): KubernetesObject;
 }
@@ -212,12 +224,13 @@ export function renderedPod(deployment: KubernetesObject) {
     container: {
       env: items(container.env).map(record),
       ports: items(container.ports).map(record),
+      volumeMounts: items(container.volumeMounts).map(record),
       readinessProbe: container.readinessProbe,
     },
   };
 }
 
-export function dedicatedPluginDriver() {
+export function dedicatedPluginDriver(native?: typeof nativeModel) {
   const configured = kubernetesOptions();
   const { gatewayClients, ...network } = configured.network;
   return fixtureDriver(
@@ -233,6 +246,10 @@ export function dedicatedPluginDriver() {
         },
       },
       {
+        ...(native && {
+          sandboxDriver: native.sandboxDriver,
+          credentialDeliveryRegistration: native.credentialDeliveryRegistration,
+        }),
         nodeEnrollment: {
           async createSetup() {
             throw new Error("This fixture supplies an already enrolled node.");

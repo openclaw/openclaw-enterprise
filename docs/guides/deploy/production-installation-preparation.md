@@ -19,7 +19,7 @@ or build these images for your registry:
 | Controller | Root [`Dockerfile`](../../../Dockerfile), target `runtime`                                                     | API, worker, migration, and bootstrap       |
 | Runtime    | [`deploy/runtime/Dockerfile`](../../../deploy/runtime/Dockerfile), assembling pinned OpenClaw source and Codex | Gateways and Agents (one image serves both) |
 
-Build the runtime first. For native Git, skip to the [pinned controller](#build-a-controller-for-native-git).
+Build the runtime and controller. For Git access, see [native Git setup](#build-a-controller-for-native-git).
 Authenticate with `docker login <registry-host>` and approved credentials; for
 private ECR, follow [ECR authentication](eks-openshell-setup.md#authenticate-the-image-builder-to-ecr).
 
@@ -66,7 +66,7 @@ credentials only when required.
 
 ### Build a standard controller
 
-Skip this step for native Git. Otherwise, publish the standard controller:
+Publish the standard controller for all installations, including native Git:
 
 ```bash
 if unset CONTROLLER_IMAGE CONTROLLER_DIGEST &&
@@ -91,53 +91,11 @@ fi
 
 ### Build a controller for native Git
 
-The GHCR controller lacks native Git pins. Qualify the runtime with the lane's
-[prepared dependencies](../../testing/docker.md#check-published-images), overriding its
-runtime image. Publish the pinned controller only after smoke, preparation, suite
-and cleanup succeed:
-
-```bash
-RUNTIME_CHECK_STATUS=0
-[[ ${RUNTIME_DIGEST:-} =~ ^sha256:[a-f0-9]{64}$ ]] &&
-  docker run --rm --platform "$OCC_IMAGE_PLATFORM" "$RUNTIME_IMAGE" codex --version &&
-  node scripts/ci/prepare.ts --lane images-runtime-startup \
-    --state "$OCC_IMAGE_METADATA/runtime-check.json" --github-env "$OCC_IMAGE_METADATA/runtime-check.env" &&
-  (
-    set -a &&
-      . "$OCC_IMAGE_METADATA/runtime-check.env" &&
-      set +a &&
-      DOCKER_DEFAULT_PLATFORM="$OCC_IMAGE_PLATFORM" OCC_TEST_RUNTIME_IMAGE="$RUNTIME_IMAGE" \
-        OPENCLAW_ENTERPRISE_CI_STATE="$OCC_IMAGE_METADATA/runtime-check.json" \
-        node --test tests/integration/runtime-image-startup.test.ts \
-          tests/integration/runtime-image-gateway-workspace.test.ts
-  ) || RUNTIME_CHECK_STATUS=$?
-[[ -f "$OCC_IMAGE_METADATA/runtime-check.json" ]] &&
-  node scripts/ci/cleanup.ts --state "$OCC_IMAGE_METADATA/runtime-check.json" || RUNTIME_CHECK_STATUS=1
-CONTROLLER_PUSH_DIGEST_PATTERN=': digest: (sha256:[a-f0-9]{64}) size: [0-9]+'
-if unset CONTROLLER_IMAGE CONTROLLER_PUSH_OUTPUT &&
-  (( RUNTIME_CHECK_STATUS == 0 )) &&
-  [[ ${RUNTIME_DIGEST:-} =~ ^sha256:[a-f0-9]{64}$ ]] &&
-  [[ "$(git rev-parse HEAD)" == "$OCC_SOURCE_SHA" ]] &&
-  CONTROLLER_ATTEMPT_TAG="$OCC_SOURCE_SHA-$(node -e 'process.stdout.write(require("node:crypto").randomUUID())')" &&
-  node scripts/build-controller.ts docker --platform "$OCC_IMAGE_PLATFORM" --target runtime \
-    --build-arg NODE_BASE_IMAGE="$NODE_BASE_IMAGE" \
-    --build-arg OCC_BUILD_REVISION="$OCC_SOURCE_SHA" \
-    --label "org.opencontainers.image.revision=$OCC_SOURCE_SHA" \
-    --build-arg OCC_INSPECTED_WORKSPACE_GATEWAY_DIGEST="$RUNTIME_DIGEST" \
-    --build-arg OCC_INSPECTED_WORKSPACE_AGENT_DIGEST="$RUNTIME_DIGEST" \
-    --tag "$OCC_IMAGE_REPOSITORY/controller:$CONTROLLER_ATTEMPT_TAG" &&
-  CONTROLLER_PUSH_OUTPUT="$(docker push "$OCC_IMAGE_REPOSITORY/controller:$CONTROLLER_ATTEMPT_TAG")" &&
-  [[ "$CONTROLLER_PUSH_OUTPUT" =~ $CONTROLLER_PUSH_DIGEST_PATTERN ]]; then
-  export CONTROLLER_IMAGE="$OCC_IMAGE_REPOSITORY/controller@${BASH_REMATCH[1]}"
-else
-  unset RUNTIME_DIGEST RUNTIME_IMAGE CONTROLLER_IMAGE CONTROLLER_PUSH_OUTPUT
-  printf '%s\n' 'Runtime qualification or controller publication failed.' >&2
-  false
-fi
-```
-
-For distinct qualified images, pass each role's same-source manifest digest and
-configure Gateway and Agent with the matching immutable references.
+Use the controller from the same release as the runtime. Native Git does not
+require a controller built with approved runtime image digests. Select a
+Dedicated Codex or OpenClaw Agent, configure the paired OpenShell Sandbox and
+Credential Proxy, and grant repository access through the Agent API. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+and [manual Git verification](../../testing/manual-tests.md).
 
 ### Build through a package registry mirror
 
@@ -229,8 +187,9 @@ Kubernetes older than 1.35 is unsupported; the API and worker emit
 ### Recommended: generate profile configuration
 
 Choose `openclaw` or `codex` from the [profile options](installation-profiles.md#choose-a-profile).
-Generation requires Node.js satisfying `engines.node` in the selected release checkout's `package.json` on the operator host (and `pnpm install` with
-native admin). Without Node.js on the operator host, use the manual YAML examples.
+Use Node.js matching `engines.node` in the selected release's `package.json`.
+Run `pnpm install` in the checkout root before rendering, even with native admin
+disabled. Without Node.js on the operator host, use the manual YAML examples.
 
 Create `$OCC_INPUT_DIRECTORY/profile-input.json` from the schema in
 [Render installation profiles](installation-profiles.md#prepare-inputs). Set
@@ -268,8 +227,8 @@ restore exports.
 Without profiles, this branch refuses overwrites and selects curated discovery;
 Codex profiles use hosted discovery.
 
-Hosted discovery requires [paired networking](installation-profiles.md#hosted-discovery-egress);
-the startup Secret alone grants none.
+Hosted discovery needs API connectivity; OAuth renewal needs refresh-Worker
+connectivity. See [hosted discovery connectivity](installation-profiles.md#hosted-discovery-connectivity).
 
 ```bash
 (
@@ -303,14 +262,14 @@ Protect both configuration files:
 chmod 600 "$OCC_INPUT_DIRECTORY/values.yaml" "$OCC_INPUT_DIRECTORY/installation.yaml"
 ```
 
-For profiles, change `$OCC_PROFILE_INPUT` and rerender instead of editing
-`values.yaml` or `installation.yaml`. For manual installs, edit the copied YAML
-before the checks:
+Edit `$OCC_PROFILE_INPUT` and rerender, or edit the manual YAML copies:
 
 - `values.yaml`: set auth URL, admin email, database and cluster CIDRs,
-  control-plane node selector, database CA, DNS, API clients, and bootstrap
-  credential Secret name (`bootstrap.credentials.secretName`). The keys default
-  to `admin-password` and `admin-service-key`. Keep native admin enabled for the password profile, and gateway
+  control-plane node selector, database CA, DNS, API clients, and
+  `bootstrap.credentials.secretName`. Use an unused name for OCC generation.
+  For OCC existing mode or direct Helm, prepare the Secret with both keys.
+  See [Choose bootstrap credential preparation](production-installation.md#choose-bootstrap-credential-preparation).
+  Keys default to `admin-password` and `admin-service-key`. Keep native admin enabled for the password profile, and gateway
   routing enabled with the reviewed GatewayClass and Secret names. Helm refuses an
   `auth.baseUrl` that breaks the
   [`OCC_AUTH_BASE_URL` rules](../../reference/settings/production.md#required-production-controller-environment)
@@ -337,18 +296,13 @@ For Slack Agents, prepare the [managed channel egress fleet](channel-egress.md)
 and matching Helm and Installation settings before deployment. For Codex
 sandboxing, follow [Codex sandbox setup](codex-sandbox.md).
 
-`images.controller` must be an approved immutable image reference with a lowercase
-`sha256` digest.
+Pin `images.controller` to an approved image reference with a lowercase `sha256` digest. For older values, [prepare a copy for the fresh install](production-installation.md#prepare-retained-values-for-a-fresh-install).
 
-Before running this block, confirm that `OCC_INPUT_DIRECTORY` points to the
-intended protected directory containing your prepared `values.yaml`
-and `installation.yaml`. In a new shell, restore that
-[setup](#configure-the-installation) first.
+Check both YAML files in `OCC_INPUT_DIRECTORY`. In new shells,
+[restore the setup](#configure-the-installation).
 
-Run this block before provisioning the password profile. If it fails, correct the
-named check before continuing. After the directory check, each run invalidates
-the previous render. Image, credential Secret, database CA, and manifest-path exports are set
-only after every check succeeds:
+Render before provisioning the password profile. Fix any failed check. After checking the directory, the block invalidates the previous render.
+It exports settings only on success. Rendering cannot verify Secret existence or contents.
 
 ```bash
 {
@@ -372,7 +326,7 @@ only after every check succeeds:
       (.controlPlane.nodeSelector | length > 0) and
       (.api.clients | length > 0) and .gatewayRouting.enabled == true and
       .gatewayRouting.gatewayClassName != "" and
-      .gatewayRouting.apiKeySecretName != "" and (.agentNativeAdmin.enabled == true or
+      .gatewayRouting.private.apiKeySecretName != "" and (.agentNativeAdmin.enabled == true or
       .auth.google.enabled == true or
       .auth.oidc.enabled == true)' \
       "$OCC_INPUT_DIRECTORY/values.yaml" >/dev/null &&
@@ -427,9 +381,10 @@ and outside the checkout; its default is `$HOME/.local/state`.
 
 ### Optional: supply bootstrap credentials
 
-Automatic setup refuses a pre-existing bootstrap credential Secret. Skip this
-section for automatic setup. Reuse a deliberately provisioned Secret. Otherwise,
-generate once with Node.js from the matching checkout. Existing files stay intact.
+Skip this section for OCC generation. Existing mode and direct Helm require
+a precreated Secret with both keys. Generate inputs once with Node.js from
+the matching checkout or use deliberately provisioned inputs. The script
+refuses existing files.
 
 ```bash
 node --input-type=module <<'JS'
@@ -451,12 +406,13 @@ values. [Create the Secret after workspace setup](#prepare-workspace-access).
 Prepare these other Secret input files under `/secure/occ`, each holding one raw value
 without quotes or assignment.
 
-| File                  | Contents and source                                                                                                                                                                                                                       |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `occ-application-url` | PostgreSQL connection URL for the limited application role, used by bootstrap, the API, and the worker. Example shape: `postgresql://occ_app:<url-encoded-password>@<postgres-host>:5432/<database>`.                                     |
-| `occ-migration-url`   | URL for a separate schema-migration role on the same database. Example shape: `postgresql://occ_migrator:<url-encoded-password>@<postgres-host>:5432/<database>`. Obtain this credential separately; do not give it to the API or worker. |
-| `occ-database-ca.pem` | PostgreSQL root CA bundle for a database root missing from the base image trust store. Required only when `database.caSecretName` is set.                                                                                                 |
-| `occ-auth-secret`     | Random session-signing secret, separate from other credentials. Generate it once below and retain it across redeployments.                                                                                                                |
+| File                       | Contents and source                                                                                                                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `occ-application-url`      | PostgreSQL connection URL for the limited application role, used by bootstrap, the API, and the worker. Example shape: `postgresql://occ_app:<url-encoded-password>@<postgres-host>:5432/<database>`.                                        |
+| `occ-migration-url`        | URL for a separate schema-migration role on the same database. Example shape: `postgresql://occ_migrator:<url-encoded-password>@<postgres-host>:5432/<database>`. Obtain this credential separately; do not give it to the API or worker.    |
+| `occ-database-ca.pem`      | PostgreSQL root CA bundle for a database root missing from the base image trust store. Required only when `database.caSecretName` is set.                                                                                                    |
+| `occ-auth-secret`          | Random session-signing secret, separate from other credentials. Generate it once below and retain it across redeployments.                                                                                                                   |
+| `occ-audit-content-secret` | Optional dedicated secret for encrypting protected audit content (`controlPlaneAudit.contentEncryptionSecretName`). Recommended for production so rotating `occ-auth-secret` never invalidates retained content; omit only for simple demos. |
 
 In both database URLs, replace placeholders and preserve required TLS options. For managed PostgreSQL roots supplied through
 `database.caSecretName`, set `sslmode=verify-full` and `sslrootcert` to the
@@ -503,17 +459,13 @@ candidate chart and concurrent rollouts. Use the reviewed API and webhook CIDRs.
 Resolve failed or unknown checks before installing.
 
 Complete [Configure private routing](workspace-routing.md#configure-private-routing):
-create `occ-private-gateway-key` and match the Helm and Installation routing
-settings. Validate and render changed inputs. Configure each
-Agent's authentication during [Agent deployment](production-agents.md#configure-the-agent-runtime).
-
-With chart-managed routing and Kubernetes Compute, startup checks the Installation's
-`drivers.compute.configuration.gatewayRouting` settings. Its `gatewayName`,
-`gatewayNamespace`, `envoyNamespace`, and effective `hostname` must match the
-chart's private Gateway. A mismatch reports
-`CHART_LISTENER_MISMATCH`. Correct the profile input and rerender, or align the
-manual Installation and Helm values, before retrying. Leave `hostname` unset in
-both files to use the generated Service DNS name.
+create `occ-private-gateway-key` and set `gatewayRouting.private.apiKeySecretName`
+in Helm. Omit the entire `drivers.compute.configuration.gatewayRouting` block
+from the Installation. Match `network.gatewayPort` to Helm's
+`gatewayRouting.tenantGatewayPort`. Leave `gatewayRouting.private.hostname`
+unset for Service DNS in a single cluster. Two clusters require an explicit name.
+Validate and render changed inputs. Configure each Agent's authentication
+during [Agent deployment](production-agents.md#configure-the-agent-runtime).
 
 For direct Helm or `--bootstrap-credentials=existing`, create the Secret only if
 needed with validated keys.

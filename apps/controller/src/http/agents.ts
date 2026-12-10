@@ -1,3 +1,5 @@
+import { Check } from "typebox/value";
+
 import {
   WORKSPACE_DEFAULTS_ID,
   harnessAuthBindingFromSnapshot,
@@ -9,13 +11,13 @@ import {
   type AgentRuntimeCredentialsBody,
   type AgentStopQuery,
   type FirstDeploymentIntent,
+  type RepositoryNetworkGrant,
+  RepositoryOptionSchema,
 } from "@openclaw-enterprise/contracts";
 import {
-  accessBindingsRemovedWithAgent,
   AuditAppendUnavailableError,
   NamespaceNotReadyError,
   RepositoryOptionsUnavailableError,
-  restrictionsRemovedWithAgent,
   type AgentProvisioningProgress,
   type CreateAgentInput,
   type DeployAgentInput,
@@ -42,6 +44,17 @@ interface AgentHandlerOptions {
   readonly rejectDeployment: (request: FastifyRequest, context: RequestContext) => Promise<void>;
 }
 
+export function clientRepositoryAssignment(access: Agent["repositoryAccess"]) {
+  if (access === undefined) {
+    return {};
+  }
+  const { assignmentVersion, ...repositoryAccess } = access;
+  return {
+    repositoryAccess,
+    ...(assignmentVersion === undefined ? {} : { repositoryAssignmentVersion: assignmentVersion }),
+  };
+}
+
 function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
   if ("configurationReadError" in agent) {
     return { ...agent };
@@ -59,8 +72,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     networkProxy: agent.networkProxy,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
-    repositoryBindings: agent.repositoryBindings,
-    repositoryAccess: agent.repositoryAccess,
+    ...clientRepositoryAssignment(agent.repositoryAccess),
     harnessAuth: agent.harnessAuth,
     ...(agent.credentialSources === undefined || agent.credentialSources.length === 0
       ? {}
@@ -100,6 +112,12 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
   if ("configurationReadError" in revision) {
     return { ...revision };
   }
+  const directEnvironments = new Map<string, string>();
+  for (const binding of revision.credentialDeployment?.bindings ?? []) {
+    if (binding.consumer.kind === "credential_source") {
+      directEnvironments.set(binding.consumer.sourceId, binding.projection.environment);
+    }
+  }
   return {
     id: revision.id,
     namespaceId: revision.namespaceId,
@@ -109,13 +127,13 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     configurationKind: revision.configurationKind,
     configurationGeneration: revision.configurationGeneration,
     backendId: revision.backendId,
+    development: revision.development,
     gatewayManagedMode: revision.gatewayManagedMode,
     networkProxy: revision.networkProxy,
     configuration: revision.configuration,
     harness: revision.harness,
     compute: { id: revision.compute.id, implementation: revision.compute.implementation },
     sandboxDriverId: revision.sandboxDriverId,
-    secretDriverId: revision.secretDriverId,
     secretBindings: revision.secretBindings,
     plugins: revision.plugins,
     pluginApprovers: revision.pluginApprovers,
@@ -124,7 +142,14 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
       : {
           repositoryCredentials: {
             driver: revision.repositoryCredentials.driver,
-            deadlineWallMs: revision.repositoryCredentials.deadlineWallMs,
+            ...(revision.repositoryCredentials.authorization === "credential_source" && {
+              grants: revision.sandboxPolicy?.repositoryNetworkPolicy?.grants.map(
+                ({ repository, access }) => ({ repository, access }),
+              ),
+            }),
+            ...(revision.repositoryCredentials.deadlineWallMs === undefined
+              ? {}
+              : { deadlineWallMs: revision.repositoryCredentials.deadlineWallMs }),
             bindings: revision.repositoryCredentials.bindings.map(({ repositoryRef, profile }) => ({
               repositoryRef,
               profile,
@@ -134,7 +159,12 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     harnessAuth: harnessAuthBindingFromSnapshot(revision.harnessAuth),
     ...(revision.credentialSources === undefined
       ? {}
-      : { credentialSources: revision.credentialSources.map(({ sourceId }) => ({ sourceId })) }),
+      : {
+          credentialSources: revision.credentialSources.map(({ sourceId }) => {
+            const environment = directEnvironments.get(sourceId);
+            return environment === undefined ? { sourceId } : { sourceId, environment };
+          }),
+        }),
     createdAt: revision.createdAt,
   };
 }
@@ -152,6 +182,7 @@ async function listRepositoryOptions({
       context.actorId,
       namespaceId,
       context.operation.operationId === "listAgentRepositoryOptions" ? params.agentId : undefined,
+      request.query as { githubAppClientId?: string; githubInstallationId?: string },
     )
     .catch((error: unknown) => {
       if (error instanceof RepositoryOptionsUnavailableError) {
@@ -160,13 +191,24 @@ async function listRepositoryOptions({
       throw error;
     });
   reply.send({
-    data: result.options.map(({ repositoryRef, displayName, allowedProfiles, description }) => ({
-      repositoryRef,
-      displayName,
-      allowedProfiles,
-      ...(description === undefined ? {} : { description }),
-    })),
-    meta: { requestId: request.id, ...(result.notConfigured ? { notConfigured: true } : {}) },
+    data: result.options.map(
+      ({ repositoryRef, displayName, allowedProfiles, description, ...catalog }) => ({
+        ...(catalog.githubSelection && { githubSelection: catalog.githubSelection }),
+        ...("githubAccess" in catalog &&
+        Check(RepositoryOptionSchema.properties.githubAccess, catalog.githubAccess)
+          ? { githubAccess: catalog.githubAccess }
+          : {}),
+        repositoryRef,
+        displayName,
+        allowedProfiles,
+        ...(description === undefined ? {} : { description }),
+      }),
+    ),
+    meta: {
+      requestId: request.id,
+      ...(result.notConfigured ? { notConfigured: true } : {}),
+      ...(result.githubInstallations && { githubInstallations: result.githubInstallations }),
+    },
   });
 }
 
@@ -304,13 +346,12 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       reply.status(202).send({ data: result, meta: { requestId: request.id } });
     },
     async createAgent({ controller, context, request, reply, body, namespaceId, mutationEvent }) {
-      const { nativeAdmin, expectedConfigurationGeneration, ...input } = body as Omit<
-        CreateAgentInput,
-        "namespaceId"
-      > & {
-        nativeAdmin?: boolean;
-        expectedConfigurationGeneration?: number;
-      };
+      const { nativeAdmin, expectedConfigurationGeneration, repositoryNetworkPolicy, ...input } =
+        body as Omit<CreateAgentInput, "namespaceId"> & {
+          repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[];
+          nativeAdmin?: boolean;
+          expectedConfigurationGeneration?: number;
+        };
       if (nativeAdmin === true && expectedConfigurationGeneration === undefined) {
         throw failure(
           400,
@@ -319,34 +360,72 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         );
       }
       validateWorkspaceSetup(input);
-      const agent = await controller.transact(async (unit) => {
-        const created = await controller.createAgent(
-          context.actorId,
-          { ...input, namespaceId },
-          options.resolveHarness,
-          nativeAdmin === true
-            ? {
-                expectedGeneration: expectedConfigurationGeneration!,
-                prepare: prepareBrowserAccess,
-              }
-            : undefined,
-        );
-        await unit.audit.append(
-          mutationEvent(
-            { kind: "agent", id: created.id, namespaceId },
-            nativeAdmin === true
-              ? {
-                  browserAccess: true,
-                  preparedConfiguration: {
-                    id: input.configurationId,
-                    previousGeneration: expectedConfigurationGeneration,
-                  },
-                }
-              : undefined,
-          ),
-        );
-        return clientAgent(created);
-      });
+      const create = await controller.prepareCreateAgent(
+        context.actorId,
+        { ...input, namespaceId },
+        options.resolveHarness,
+        nativeAdmin === true
+          ? { expectedGeneration: expectedConfigurationGeneration!, prepare: prepareBrowserAccess }
+          : undefined,
+      );
+      const agent = await controller.transact(
+        async (unit) => {
+          const created = await create();
+          await unit.audit.append(
+            mutationEvent(
+              { kind: "agent", id: created.id, namespaceId },
+              nativeAdmin === true
+                ? {
+                    browserAccess: true,
+                    preparedConfiguration: {
+                      id: input.configurationId,
+                      previousGeneration: expectedConfigurationGeneration,
+                    },
+                  }
+                : undefined,
+            ),
+          );
+          if (repositoryNetworkPolicy === undefined) {
+            return clientAgent(created);
+          }
+          // Use the same editing, admission and policy-read authority as an existing Agent.
+          // No draft becomes deployable before its restrictions and audit commit.
+          const target = [context.actorId, namespaceId, created.id, "networking"] as const;
+          await controller.TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing(
+            ...target,
+            true,
+          );
+          const { policy } = await controller.getAgentSandboxPolicy(
+            ...target,
+            options.resolveHarness,
+          );
+          const saved = await controller.updateAgentSandboxPolicy(
+            ...target,
+            policy.version,
+            policy.additions,
+            repositoryNetworkPolicy,
+            options.resolveHarness,
+          );
+          await unit.audit.append(
+            mutationEvent(
+              { kind: "sandbox_policy", id: saved.id, namespaceId },
+              {
+                agentId: created.id,
+                policyVersion: saved.version,
+                repositoryGrantCount: repositoryNetworkPolicy.length,
+              },
+            ),
+          );
+          // Restore the default editing gate. This request authorizes only the initial save.
+          return clientAgent(
+            await controller.TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing(
+              ...target,
+              false,
+            ),
+          );
+        },
+        { readCommitted: repositoryNetworkPolicy !== undefined },
+      );
       reply.status(201).send({ data: agent, meta: { requestId: request.id } });
     },
     // Writes nothing and records no mutation: a refusal names the same rule createAgent would.
@@ -448,16 +527,13 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         update.repositoryStandingApproval === undefined
           ? controller.transact.bind(controller)
           : transactIAM;
+      const save = await controller.prepareUpdateAgent(
+        context.actorId,
+        { ...update, namespaceId, agentId },
+        options.resolveHarness,
+      );
       const agent = await transact(async (unit) => {
-        const updated = await controller.updateAgent(
-          context.actorId,
-          {
-            ...update,
-            namespaceId,
-            agentId,
-          },
-          options.resolveHarness,
-        );
+        const updated = await save();
         await unit.audit.append(mutationEvent({ kind: "agent", id: updated.id, namespaceId }));
         return clientAgent(updated);
       });
@@ -467,25 +543,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       const agentId = params.agentId!;
       const agent = await controller.transact(async (unit) => {
         const deleting = await controller.deleteAgent(context.actorId, namespaceId, agentId);
-        // The deleting Agent refuses new bindings on itself, its AgentRevisions, and its
-        // ServicePrincipal, so these are exactly the AccessBindings that completing the
-        // deletion removes (unless deleted explicitly first).
-        const pending = await accessBindingsRemovedWithAgent(unit, deleting);
-        // The finalizer also deletes the Restrictions on the Agent and its AgentRevisions.
-        const restrictions = await restrictionsRemovedWithAgent(unit, deleting);
-        await unit.audit.append(
-          mutationEvent(
-            { kind: "agent", id: deleting.id, namespaceId },
-            pending.length === 0 && restrictions.length === 0
-              ? undefined
-              : {
-                  ...(pending.length === 0 ? {} : { accessBindingsRemovedOnCompletion: pending }),
-                  ...(restrictions.length === 0
-                    ? {}
-                    : { restrictionsRemovedOnCompletion: restrictions }),
-                },
-          ),
-        );
+        await unit.audit.append(mutationEvent({ kind: "agent", id: deleting.id, namespaceId }));
         return clientAgent(deleting);
       });
       reply.status(202).send({ data: agent, meta: { requestId: request.id } });
@@ -549,14 +607,16 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       mutationEvent,
     }) {
       try {
+        const intent = request.body as FirstDeploymentIntent;
         const receipt = await controller.deployAgentFirst(
           context.actorId,
           {
             namespaceId,
             agentId: params.agentId!,
-            harnessOverrides: (request.body as FirstDeploymentIntent).harnessOverrides,
+            development: intent.development,
+            harnessOverrides: intent.harnessOverrides,
           },
-          request.body as FirstDeploymentIntent,
+          intent,
           options.resolveHarness,
           (admitted) =>
             mutationEvent(
@@ -582,7 +642,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       namespaceId,
     }) {
       let harnessOverrides: DeployAgentInput["harnessOverrides"];
-      const query = request.query as { harnessOverrides?: string };
+      const query = request.query as { development?: "true" | "false"; harnessOverrides?: string };
       if (query.harnessOverrides !== undefined) {
         try {
           harnessOverrides = JSON.parse(query.harnessOverrides);
@@ -593,7 +653,12 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       reply.header("cache-control", "no-store");
       const receipt = await controller.recoverAgentFirstDeployment(
         context.actorId,
-        { namespaceId, agentId: params.agentId!, harnessOverrides },
+        {
+          namespaceId,
+          agentId: params.agentId!,
+          development: query.development === "true",
+          harnessOverrides,
+        },
         {
           key: params.key!,
           expectedConfigurationId: params.expectedConfigurationId!,
@@ -605,12 +670,15 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
     async deployAgent({ controller, context, request, reply, params, namespaceId, mutationEvent }) {
       const agentId = params.agentId!;
       try {
+        const body = request.body as DeployAgentInput | undefined;
         const admitted = await controller.deployAgentWithAuthorization(
           context.actorId,
           {
             namespaceId,
             agentId,
-            harnessOverrides: (request.body as DeployAgentInput | undefined)?.harnessOverrides,
+            development: body?.development,
+            harnessOverrides: body?.harnessOverrides,
+            expectedRepositoryPolicyVersion: body?.expectedRepositoryPolicyVersion,
           },
           options.resolveHarness,
           (admitted) =>
@@ -665,6 +733,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           namespaceId: summary.namespaceId,
           agentId: summary.agentId,
           revision: summary.revision,
+          development: summary.development,
           backendId: summary.backendId,
           configurationId: summary.configurationId,
           configurationGeneration: summary.configurationGeneration,

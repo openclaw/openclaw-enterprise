@@ -1,5 +1,35 @@
 # Review policy denials and change one Agent's network access
 
+## Repository access
+
+For native OpenShell Git, open the Agent draft's **Repositories** settings.
+Select its GitHub App Client, repositories, and **Read-only Git** or
+**Read/write Git** for each. Save the draft, then stop any active managed
+revision before deploying. OCC derives the Git rules from those choices.
+Clear the selections to withdraw managed Git access. Network policy may
+still allow public Git reads.
+
+If the Agent has a separately saved repository policy, open **Manage rules**
+under **Policy denials**.
+
+1. If the saved grant list is empty, skip to step 2. Otherwise, withdrawing
+   the grants also clears ordinary network rules. Review those rules and
+   confirm you have permission to remove them. If prompted, remove and save
+   them first. Choose **Withdraw saved repository grants** and confirm with
+   **Save empty policy**.
+2. Stop the Agent if it is running. Wait for any Stop to succeed, then clear
+   the Agent's saved Git access in **Repositories**.
+3. In the draft, return to **Policy denials** and open **Manage rules**.
+   Choose **Reset legacy repository policy** and confirm with **Reset policy**.
+   Reset preserves the ordinary rules saved at that point.
+
+Before
+adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
+If an earlier revision had unscoped Git access, configure native Git on a new Agent.
+[GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+
+## Network denials
+
 Open an Agent in the OCE console, select its running version, and choose
 **Policy denials**. You need the Agent's existing Sandbox log permissions to see
 observed denials. A version that runs without a Sandbox records none, and the tab
@@ -73,16 +103,18 @@ access, re-enable editing if needed, remove the addition, and apply or deploy it
 
 If a read fails, retry that read. Manual policy editing remains available when
 logs or recommendations are unavailable. If saving reports a stale version,
-refresh and review the current additions. When the running or next version uses
-protected execution (the Credential Proxy), saving additions and deploying with them
-are refused with `SANDBOX_POLICY_PROTECTED_EXECUTION`, as is live application to a
-protected version; the editor says so and offers only removal of saved rules. With OpenShell Git, an Agent
-with a repository binding cannot add a grant for `github.com` or any name under it
-(any port or matching wildcard), or for an IP address, which may lead to GitHub:
-GitHub goes only through the Git route, so save, binding, deploy and apply refuse
-it and name the grant. After a timeout or unconfirmed
-application, refresh and inspect the recorded state before another explicit
-request; do not assume the provider rejected the change.
+refresh and review the current additions. After a timeout or unconfirmed
+application, refresh and inspect the recorded state before submitting another
+request.
+
+Live application is unavailable while the active revision uses the Credential
+Proxy. Clearing additions updates the saved policy. To remove the running
+revision's access, stop the Agent and wait for Stop to complete. You can then
+edit the saved rules and deploy a new version.
+
+Deployment checks the rules against the Installation ceiling and the Sandbox
+Driver's policy. For native Git, the Credential Proxy also rejects any rule
+that overlaps an admitted Repository credential route.
 
 ## CLI
 
@@ -130,13 +162,17 @@ version and revision ID together without `--file`.
 occ agent policy apply AGENT_ID --revision REVISION_ID --expected-version VERSION
 ```
 
-OCC returns HTTP 202 when it queues the application. The CLI prints the policy
-record with `application.state` set to `pending`. Keep the application ID,
-revision ID and policy version from that response. Run
-`occ agent policy get AGENT_ID` and match all three fields in
-`policy.application`. Wait for that application’s state to become `applied`.
-If you lose the response or see a different application, reconcile the original
-request before submitting another change.
+OCC returns HTTP 202 when it queues the application. From the CLI’s `apply`
+output, record `application.id`, `application.revisionId` and
+`application.policyVersion`. Run `occ agent policy get AGENT_ID` and match
+those three fields in `policy.application`.
+
+Poll only while the matching application is `pending`. Stop at `applied` or
+`failed`. After a failure, check `policy.application.reason` against the
+[reason codes](../../reference/sandbox-policies.md#desired-and-applied-versions).
+The provider may have applied the policy. If the outcome is unconfirmed, the
+response was lost, or the application is missing or no longer matches,
+reconcile the original request before submitting another change.
 
 An authorized administrator can enable editing with
 `occ agent policy editing AGENT_ID --enabled=true`. Policy commands print
@@ -144,3 +180,15 @@ JSON by default. Use `-o yaml` for YAML. Policy reads show saved Agent rules
 and admitted or Driver defaults. Generated model and Git rules can still apply
 when the arrays are empty. See [Local Setup policy files](../deploy/local-sandbox-network-policy.md)
 for defaults and operator ceiling inputs.
+
+## Set GitHub access before the first deployment
+
+In **Create Agent → Repository access**, choose the registered GitHub App
+Client and the repositories the dedicated Codex Agent needs. Use **Read-only
+Git** for clone and fetch. Choose **Read/write Git** when the Agent needs push
+access. These grants cover Git transport.
+
+Choose **Save Agent draft**. Confirm the saved access before deploying. If the
+Console cannot confirm it, select **Recheck saved GitHub access** and review
+the draft again. Deployment rechecks current approval and refuses a stale
+policy version. [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)

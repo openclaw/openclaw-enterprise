@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -17,6 +18,9 @@ import (
 func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver string) ([]any, error) {
 	if r.opts.SandboxNetworkPolicyFile == "" {
 		return nil, nil
+	}
+	if r.opts.Repository == "" {
+		return nil, fmt.Errorf("--sandbox-network-policy-file requires an OpenClaw Enterprise source checkout")
 	}
 	if sandboxDriver != "openshell" {
 		return nil, fmt.Errorf("--sandbox-network-policy-file requires the OpenShell Sandbox Driver")
@@ -43,7 +47,7 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 		return nil, fmt.Errorf("Sandbox network policy file requires one document with a nonempty networkPolicies list")
 	}
 	state := &developmentState{SandboxNetworkPolicies: document.NetworkPolicies}
-	configuration := openShellInstallationConfiguration(state, nil, nil)["configuration"]
+	configuration := openShellInstallationConfiguration(state, nil)["configuration"]
 	input, err := json.Marshal(configuration)
 	if err != nil {
 		return nil, fmt.Errorf("invalid Sandbox network policy values: %w", err)
@@ -61,6 +65,9 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 func (r *runner) loadSandboxNetworkPolicyCeiling(ctx context.Context, sandboxDriver string) ([]any, error) {
 	if r.opts.SandboxNetworkPolicyCeilingFile == "" {
 		return nil, nil
+	}
+	if r.opts.Repository == "" {
+		return nil, fmt.Errorf("--sandbox-network-policy-ceiling-file requires an OpenClaw Enterprise source checkout")
 	}
 	if sandboxDriver == "none" {
 		return nil, fmt.Errorf("--sandbox-network-policy-ceiling-file requires a Sandbox Driver")
@@ -96,4 +103,32 @@ func (r *runner) loadSandboxNetworkPolicyCeiling(ctx context.Context, sandboxDri
 		return nil, fmt.Errorf("Sandbox delegation ceiling validation failed: %s: %w", bytes.TrimSpace(output), err)
 	}
 	return document.Grants, nil
+}
+
+// Normal Codex OAuth admission needs one approved executable for this cluster.
+func (r *runner) setDefaultOpenShellModelCeiling(ctx context.Context, state *developmentState) error {
+	if state.SandboxDriver != "openshell" || len(state.SandboxNetworkPolicyCeiling) != 0 {
+		return nil
+	}
+	nodes, err := r.output(ctx, "kubectl", "get", "nodes", "-o", "json")
+	if err != nil {
+		return err
+	}
+	_, selected, err := agentSandboxControllerForNodes(nodes)
+	if err != nil {
+		return err
+	}
+	binary := openShellCodexBinaries()[0]
+	if selected.platform == "linux/arm64" {
+		binary = openShellCodexBinaries()[1]
+	}
+	for _, host := range []string{"api.openai.com", "auth.openai.com", "chatgpt.com"} {
+		state.SandboxNetworkPolicyCeiling = append(state.SandboxNetworkPolicyCeiling, map[string]any{
+			"id":     "first-agent-codex-" + strings.ReplaceAll(host, ".", "-"),
+			"binary": binary,
+			"host":   host,
+			"ports":  []map[string]int{{"from": 443, "to": 443}},
+		})
+	}
+	return nil
 }
