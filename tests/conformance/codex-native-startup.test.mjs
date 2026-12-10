@@ -56,6 +56,16 @@ test("staged Codex account launch fits the native command limit with a workspace
   );
   assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
 });
+
+test("staged supervisor keeps its direct and Codex placeholder scripts byte for byte", () => {
+  // A stored Sandbox command embeds this script, so a refactor must not change its bytes.
+  const digest = (mode) =>
+    createHash("sha256")
+      .update(stagedHarnessSupervisor(["/bin/true"], ["acme/repo"], mode, true))
+      .digest("hex");
+  assert.equal(digest(true), "76e06ea9b5799640ed83faa0fe80281ca8df0fa00fb7b161879dbc873cf591b4");
+  assert.equal(digest("codex"), "46bc82366bfbae307cb0ae0069fe48e19f71a697b99442906bc4aea84336a4b9");
+});
 import { pluginRuntimeEnvironment } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import {
   checkCodexStartup,
