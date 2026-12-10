@@ -196,35 +196,30 @@ test(
         const serviceKey = JSON.parse(
           await readFile(join(stateDirectory, "initial-admin-service-key.json"), "utf8"),
         ).data.key;
-        const request = async (path, options = {}) => {
+        const request = async (path, options = {}, expected = 200) => {
           signal.throwIfAborted();
           // Native HTTPS uses the verified Console publication without following redirects.
           const response = await browserRequest(path, {
             ...options,
             headers: { "x-api-key": serviceKey, "content-type": "application/json" },
           });
-          assert.equal(response.statusCode, 200);
+          assert.equal(response.statusCode, expected, `Unexpected status for ${path}`);
           return JSON.parse(response.body);
         };
+        const post = (path, body, expected) =>
+          request(path, { method: "POST", body: JSON.stringify(body) }, expected);
         const presets = await request(`/namespaces/${namespace.id}/presets`);
         assert.deepEqual(presets.data.map(({ name }) => name).sort(), [
           "Standard Codex",
           "Standard OpenClaw",
           "default-codex",
         ]);
-        for (const [harnessId, pluginId] of [
-          ["codex", "codex-plugin:linear@openai-curated-remote"],
-          ["openclaw", "occ-plugin:slack@1.0.1"],
-        ]) {
-          const catalog = await request(`/namespaces/${namespace.id}/agents/plugins`, {
-            method: "POST",
-            body: JSON.stringify({ harnessId }),
-          });
-          assert.ok(
-            catalog.data.plugins.some(({ id }) => id === pluginId),
-            `Expected ${pluginId} in the ${harnessId} catalog`,
-          );
-        }
+        const plugins = `/namespaces/${namespace.id}/agents/plugins`;
+        const local = await post(plugins, { harnessId: "openclaw" }, 200);
+        assert.ok(local.data.plugins.some(({ id }) => id === "occ-plugin:slack@1.0.1"));
+        // The admin API key authorizes the request. Hosted discovery still needs a Codex account.
+        const hosted = await post(plugins, { harnessId: "codex" }, 400);
+        assert.equal(hosted.error.code, "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED");
         // Provision the shipped dedicated Codex Preset through the same API used by
         // the console. Its native startup turn must complete against the deterministic
         // Responses fixture using a synthetic Source; this is not live model inference.
@@ -240,16 +235,6 @@ test(
           model: "gpt-6-astra",
         });
         rendered.configuration.values.gateway.controlUi.enabled = false;
-        const post = async (path, body, expected) => {
-          signal.throwIfAborted();
-          const response = await browserRequest(path, {
-            method: "POST",
-            headers: { "x-api-key": serviceKey, "content-type": "application/json" },
-            body: JSON.stringify(body),
-          });
-          assert.equal(response.statusCode, expected, `Unexpected status for ${path}`);
-          return JSON.parse(response.body);
-        };
         const source = await post(
           `/namespaces/${namespace.id}/credential-sources`,
           {
