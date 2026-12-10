@@ -37,6 +37,7 @@ test("staged Codex account launch fits the native command limit with a workspace
     providerOwned: true,
     protected: false,
     openShellProgram: "account",
+    seedWorkspace: true,
     withNode: true,
     workspaceSetup: false,
   });
@@ -911,6 +912,7 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
   for (const [label, implementation, legacy, forwards] of [
     ["existing non-OpenShell Sandbox", "fixture-provider", true, false],
     ["new non-OpenShell Sandbox", "fixture-provider", false, true],
+    ["existing OpenShell Sandbox", "openshell", true, false],
     ["new OpenShell Sandbox", "openshell", false, false],
   ]) {
     await t.test(label, async (t) => {
@@ -918,8 +920,10 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
       // The fixture's original revision was admitted for OpenShell. Its pre-marker
       // provider snapshot is the same one non-OpenShell revisions used before this change.
       const prior = fixture.revision.compute.admission;
-      assert.ok(prior?.endsWith("openshell-codex-launch:v1:"));
-      const legacyAdmission = prior.slice(0, -"openshell-codex-launch:v1:".length);
+      assert.ok(prior?.endsWith("openshell-codex-launch:v2:"));
+      const legacyAdmission =
+        prior.slice(0, -"openshell-codex-launch:v2:".length) +
+        (implementation === "openshell" ? "openshell-codex-launch:v1:" : "");
       Object.assign(fixture.sandbox, { implementation });
       const revision = {
         ...fixture.revision,
@@ -943,8 +947,8 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
         );
       }
       const { supervisor, codex } = inspectOpenShellCodexCommand(t, command, {
-        compact: false,
-        current: false,
+        compact: !legacy && implementation === "openshell",
+        current: !legacy && implementation === "openshell",
       });
       const runtime = createCodexStartup(t, {
         environment,
@@ -2080,6 +2084,7 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
         providerOwned: true,
         protected: false,
         openShellProgram: "account",
+        seedWorkspace: true,
         withNode: true,
         workspaceSetup: false,
       });
@@ -2088,6 +2093,7 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
         providerOwned: true,
         protected: false,
         openShellProgram: "account",
+        seedWorkspace: true,
         withNode: true,
         workspaceSetup: false,
         directCredentialShellEnv: true,
