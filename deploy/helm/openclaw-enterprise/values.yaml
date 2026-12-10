@@ -403,3 +403,10 @@ worker:
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.
 preprovisionedNamespace: {}
+
+# Mount login credentials for the vault-kv-v2 Secret Driver only in API and Worker containers.
+# Set installation.provisionSecretStore to false when using Vault.
+vaultPrivateStore:
+  enabled: false
+  audience: vault
+  caConfigMapName: ""

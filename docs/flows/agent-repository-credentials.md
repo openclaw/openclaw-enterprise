@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63"
+updated: "2026-12-09"
+last_updated_session: "authoring-run/9f84640b-92f5-4389-a242-7f858a86deff"
 ---
 
 # Agent repository credential flow
@@ -121,19 +121,18 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. For an existing versioned
-GitHub assignment, the Console offers **Reload draft** if its preflight finds a
-change. Otherwise it sends the saved assignment version with a repository Save
-or Clear. An unassigned Agent has no saved version to submit.
+New [selections](../reference/console/repository-access.md) default to Write when allowed, otherwise Read.
+The Console and OCC require matching token permissions.
+If preflight finds a changed assignment, the Console offers **Reload draft**.
+Otherwise Save and Clear send the saved version. Unassigned Agents have none.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
-server's assignment version before discovery. At save,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
-authority. Under the Agent lock,
-`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks
-assignment authority and the prepared and any submitted versions before checking
-whether the edit only removes repositories. A mismatch returns
-`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
-offers **Reload draft** on first refusal, even for identical concurrent removals.
+server's assignment version before discovery.
+At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority.
+Under the Agent lock, `packages/occ/src/repository-policy.ts:validateRepositoryClientSelection`
+checks assignment authority, the prepared version and any submitted version
+before applying the removal-only exception. A mismatch returns
+`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
+The Console offers **Reload draft** even for identical concurrent removals.
 Deployment rechecks selected IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -400,6 +399,7 @@ and Pod generation without printing credentials.
 
 ## Changelog
 
+- 2026-12-09 16:27: Clarify defaults for new selections. (authoring-run/9f84640b-92f5-4389-a242-7f858a86deff - e42003db0ea4d269b72e21c0a65f751cbc4ab07b)
 - 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)
 
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)

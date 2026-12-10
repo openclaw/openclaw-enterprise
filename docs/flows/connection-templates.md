@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960"
+last_updated_session: "authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0"
 ---
 
 # How OCC saves a connection template
@@ -175,18 +175,18 @@ OCC records requested and granted scopes separately. If the issuer omits `scope`
 `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance` and `apps/controller/src/backends/token-service/oauth-connection.ts:renew`
 
 With [OpenShell custody](../reference/credential-sources/openshell.md#oauth-accounts),
-the Gateway renews each Provider directly. It uses the saved token URL, Client
-and, for MCP, resource. Use a trusted endpoint that responds without redirects
-and preserves the account and scopes. The Gateway resolves the host independently.
-If the Gateway reports `reauthorize`, OCC stops deployment and asks the user
-to reconnect.
+the Gateway resolves the host and renews Providers using the saved token URL,
+Client and MCP resource when applicable. Use a trusted endpoint that preserves
+the account and scopes without redirects. On `reauthorize`, OCC stops deployment
+and requests reconnection.
 
-With OCC custody, the API checks for due Sources every five seconds and can
-renew during authorized reads. The Worker uses a current token or retries
-deployment after renewal. For Template grants, OCC checks that the original
-Client still allows the token URL pinned at consent. Later Template edits or
-metadata changes cannot redirect renewal. OCC requires HTTPS, pins addresses
-and rejects redirects. MCP requires every resolved address to be public.
+With OCC custody, the API checks for due Sources every five seconds and can renew on authorized
+reads. The Worker uses a current token or retries deployment after renewal.
+For Template grants, the original Client must still allow the token URL pinned at consent.
+Template and metadata edits cannot redirect renewal. OCC pins HTTPS addresses
+and rejects redirects. All MCP addresses must be public.
+Renewal has its own five-minute deadline so Vault can save a rotated grant
+even if the caller disconnects.
 
 TokenService saves the next renewal and any narrower scopes. Maintenance can
 retry a current access token without another exchange.
@@ -240,6 +240,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-08 17:45: Explain renewal through the Vault Driver. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)
+
 - 2026-12-08 07:21: Distinguish retry after a missed Box copy from shared Provider delivery. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
@@ -273,6 +275,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 - 2026-12-02 09:50: Trace private Client receipts, Worker retries and Namespace teardown. (authoring-run/a6dbdebd-0031-42ac-9f47-54dc40162d1d - 81550dd77eb887931d09ffeef4ba81d0965b437c)
 
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
+- 2026-12-01 20:11: Preserve the independent OAuth renewal lifetime through private Vault custody. (authoring-run/23d3a0b4-8420-4888-81da-1f9856a75266 - 1a2fb2002e499d676499fc70734660b225f93896)
 
 - 2026-11-26 07:39: Trace cleanup evidence in the Credential Client module. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c539b52fcf87521d5d18b5bf7ae513c330a1d07c)
 

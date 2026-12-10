@@ -17,6 +17,7 @@ export const fullIntegrationLanes = Object.freeze([
   "skipper-prepared-git-installed",
   "logging-collector",
   "k3d-otel",
+  "keycloak-oidc-k3d",
   "all",
 ] as const);
 

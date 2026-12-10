@@ -8,7 +8,11 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 ## Changelog
 
+- 2026-12-07 10:46: Explain Git defaults and conflicts. (authoring-run/e3b358e2-f318-4587-a90f-7332928da4c9 - a8e6cf3eb5ea2a8f2768bdfeadf567059e1b54ea)
+
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
+
+- 2026-12-06 02:35: Document initial Git access and retained Read choices. (authoring-run/bb14e3cf-c6a3-46a3-8163-be76c59f1d08 - e4784800653d86cc1ae6fb2956154beac084d49f)
 
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 

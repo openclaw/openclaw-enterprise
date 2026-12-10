@@ -5499,6 +5499,27 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
         /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
       );
     }
+    if (modelEndpoint !== undefined) {
+      // Before the projection set nativeCodexRouting, Compute rendered custom-endpoint
+      // Codex revisions without it (openclaw/openclaw#216474). Re-preparing a revision
+      // prepared then must keep that document instead of failing, alone and beside the
+      // earlier lan-bind rendering.
+      for (const base of bind === "lan" ? [rendered] : [rendered, earlier]) {
+        const beforeRouting = structuredClone(base);
+        delete beforeRouting.models.providers.codex.nativeCodexRouting;
+        const keptRouting = {
+          ...structuredClone(current),
+          data: { ...current.data, "openclaw.json": JSON.stringify(beforeRouting) },
+        };
+        objects.set(documentKey, structuredClone(keptRouting));
+        assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+        assert.deepEqual(
+          objects.get(documentKey).data,
+          keptRouting.data,
+          "the pre-nativeCodexRouting document stays",
+        );
+      }
+    }
     // Any other difference, such as a loopback bind, is still refused.
     const tampered = structuredClone(rendered);
     tampered.gateway.bind = "loopback";
