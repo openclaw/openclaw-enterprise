@@ -675,6 +675,7 @@ runs:
           setup-node=${{ steps.setup-node.conclusion }}
           validate-selection=${{ steps.validate-selection.conclusion }}
           image-mode=${{ steps.image-mode.conclusion }}
+          certificate-source-resources=${{ steps.certificate-source-resources.conclusion }}
           pnpm-store=${{ steps.pnpm-store.conclusion }}
           test-docker=${{ steps.test-docker.conclusion }}
           builder=${{ steps.builder.conclusion }}
