@@ -1,9 +1,9 @@
 # Connect Microsoft Graph
 
-To connect Microsoft Graph to an OpenClaw Enterprise (OCE) Agent, choose
-the account type and the tasks the Agent needs to perform. For example, a
-personal account and a work account can both use `Mail.Read` to summarize
-inbox messages. They can use different sign-in URLs for the same scope.
+Start with [Inbox summaries](#inbox-summaries) to let an OpenClaw Enterprise
+(OCE) Agent read Outlook inbox messages while blocking access to Sent Items.
+For other tasks, [choose a Connection Template example](#choose-the-access-for-this-account)
+and copy its scopes and destination rows into the Console.
 
 Use a dedicated OpenClaw Agent on Kubernetes with OpenShell. The Installation
 network ceiling must allow all Sandbox processes (`/**`) to reach
@@ -32,59 +32,22 @@ redirect URI after OCE generates it.
 
 ## Choose the access for this account
 
-In the Entra app, choose **API permissions → Add a permission**.
-Choose **Microsoft Graph → Delegated permissions**. Select the permissions
-for the Agent's tasks and choose **Add permissions**. If your organization
-requires administrator approval, obtain it before connecting.
+Choose one example below. In the Entra app, open **API permissions → Add a
+permission → Microsoft Graph → Delegated permissions**. Select the permissions
+for your example and choose **Add permissions**. Obtain administrator approval
+if your organization requires it.
 
-Use the short name in Entra (for example, `Contacts.Read`) and the full scope
-URL in OCE. For a `common` Template, choose permissions that work with both
-account types. The Teams example requires a work or school account.
+| Connection Template | Delegated permissions in Entra |
+| --- | --- |
+| [Inbox summaries](#inbox-summaries) | `Mail.Read` |
+| [Inbox subjects and senders](#inbox-subjects-and-senders) | `Mail.ReadBasic` |
+| [Inbox summaries and calendar overview](#inbox-summaries-and-calendar-overview) | `Mail.Read`, `Calendars.ReadBasic` |
+| [Joined teams](#joined-teams) (work or school only) | `Team.ReadBasic.All` |
+| [Inbox summaries and event creation](#inbox-summaries-and-event-creation) | `Mail.Read`, `Calendars.ReadWrite` |
+| [Send mail only](#send-mail-only) | `Mail.Send` |
 
-For the following read tasks, select **GET** on each destination.
-
-| Task | Requested scope | GET path in API destinations |
-| --- | --- | --- |
-| [List inbox subjects and senders](https://learn.microsoft.com/en-us/graph/api/user-list-messages?view=graph-rest-1.0) | `https://graph.microsoft.com/Mail.ReadBasic` | `/v1.0/me/mailFolders/inbox/messages` |
-| Read and summarize individual inbox messages | `https://graph.microsoft.com/Mail.Read` | `/v1.0/me/mailFolders/inbox/messages/**` |
-| [List basic calendar events](https://learn.microsoft.com/en-us/graph/api/user-list-events?view=graph-rest-1.0) | `https://graph.microsoft.com/Calendars.ReadBasic` | `/v1.0/me/events` |
-| Read calendar events with their descriptions | `https://graph.microsoft.com/Calendars.Read` | `/v1.0/me/events/**` |
-| [List Outlook contacts](https://learn.microsoft.com/en-us/graph/api/user-list-contacts?view=graph-rest-1.0) | `https://graph.microsoft.com/Contacts.Read` | `/v1.0/me/contacts` |
-| [List files and folders in the OneDrive root](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0) | `https://graph.microsoft.com/Files.Read` | `/v1.0/me/drive/root/children` |
-| [List joined teams (work or school only)](https://learn.microsoft.com/en-us/graph/api/user-list-joinedteams?view=graph-rest-1.0) | `https://graph.microsoft.com/Team.ReadBasic.All` | `/v1.0/me/joinedTeams` |
-
-OCE sends the credential only on approved routes. Microsoft checks the granted
-permissions and the signed-in user's access. An exact path allows all query
-parameters. For example, the inbox collection
-can return message bodies with `Mail.Read`. Use
-[`Mail.ReadBasic`](https://learn.microsoft.com/en-us/graph/permissions-reference#mailreadbasic)
-to exclude bodies, previews and attachments. The `/**` suffix includes the
-base path and descendants, including individual messages and attachments
-for the inbox example.
-
-### Allow specific changes
-
-The plugin declares `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD` for
-`graph.microsoft.com:443`. **Leaving every method unchecked on a destination
-allows all six methods on that path**, subject to Microsoft permissions.
-Select the methods for each task. For example, a single Template can allow
-inbox reads and event creation without allowing mail delivery.
-
-| Task | Requested scope | Method | Path |
-| --- | --- | --- | --- |
-| [Create a calendar event](https://learn.microsoft.com/en-us/graph/api/user-post-events?view=graph-rest-1.0) | `https://graph.microsoft.com/Calendars.ReadWrite` | `POST` | `/v1.0/me/events` |
-| [Send mail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) | `https://graph.microsoft.com/Mail.Send` | `POST` | `/v1.0/me/sendMail` |
-
-To allow both listing and creating events, select **GET** and **POST** on
-the same `/v1.0/me/events` row and request `Calendars.ReadWrite`.
-
-Use narrow paths. `/v1.0/**` covers the stable API and `/**` includes
-[preview APIs](https://learn.microsoft.com/en-us/graph/use-the-api).
-Both include [Graph batches](https://learn.microsoft.com/en-us/graph/json-batching)
-if POST is allowed. OCE checks the outer request to `/$batch` under the API
-version. It cannot restrict individual operations inside the batch.
-Prefer read permissions for read tasks. With broader permissions, even a GET
-can [grant lasting access to a shared file](https://learn.microsoft.com/en-us/graph/api/shares-get?view=graph-rest-1.0#prefer-header-values).
+For a `common` Template, choose permissions that work with both account types.
+You can also [adapt a Template for other reads](#other-read-examples).
 
 ## Create the Connection Template
 
@@ -124,40 +87,157 @@ Mixing authorities or adding a trailing slash prevents a match.
 
 ### Set the scopes and destinations
 
-1. Under **Scope selection**, choose **Use fixed scopes**. Enter the scopes
-   separated by spaces in **Requested scopes**. OCE requests every entry for
-   each new connection. Include
-   [`offline_access`](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope)
-   so Microsoft can issue a refresh token.
+Use the scope list and destination rows from the same example.
+In **Requested scopes**, specify the permissions OCE asks Microsoft to grant
+at sign-in. In **API destinations**, specify which requests can use the
+credential. For example, Microsoft can grant `Mail.Read` for the mailbox
+while OCE allows only the inbox path.
 
-   **Inbox summaries for a personal or work account**
+1. Under **Scope selection**, choose **Use fixed scopes**. Paste the example's
+   full line into **Requested scopes**. OCE requests every scope on that line
+   for each new connection. [`offline_access`](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope)
+   lets Microsoft issue a refresh token.
+2. Under **API destinations**, fill in the first row. Replace the default
+   `/**` in **Path**. Keep the host and port in their own fields.
+   Under **HTTP methods**, check only the methods listed for that row.
+   **Leaving all boxes unchecked allows all six methods on that path**,
+   including writes.
+3. Choose **Add destination** for each additional row. To allow two methods
+   on the same path, select both boxes in one row. Remove any unused rows.
+   Adding an inbox row leaves an existing `/**` row in effect.
+4. Leave **Use shared callback URL** off. Choose **Create template**, then
+   [register the client](#register-the-client-and-connect).
 
-   ```text
-   https://graph.microsoft.com/Mail.Read offline_access
-   ```
+With **Choose when connecting**, the account owner enters the scopes in
+**Additional scopes** at sign-in. A blank field uses provider defaults.
+The same destination rules apply.
 
-   **Inbox summaries and basic calendar events for either account type**
+### Inbox summaries
 
-   ```text
-   https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/Calendars.ReadBasic offline_access
-   ```
+The Agent can list the newest inbox messages and read one by ID to
+summarize it. OCE blocks requests to list Sent Items or calendar events.
 
-   **Joined teams for a work or school account**
+**Requested scopes**
 
-   ```text
-   https://graph.microsoft.com/Team.ReadBasic.All offline_access
-   ```
+```text
+https://graph.microsoft.com/Mail.Read offline_access
+```
 
-2. Under **API destinations**, add one row per path. Enter host
-   `graph.microsoft.com` and port `443`. Select the methods for that path.
-   For the read examples above, select only **GET** on each row. For mail
-   and calendar, add both `/v1.0/me/mailFolders/inbox/messages/**` and
-   `/v1.0/me/events`. For Teams, add `/v1.0/me/joinedTeams` instead.
-3. Leave **Use shared callback URL** off and choose **Create template**.
+| Host | Port | Path | HTTP methods |
+| --- | --- | --- | --- |
+| `graph.microsoft.com` | `443` | `/v1.0/me/mailFolders/inbox/messages/**` | GET |
 
-With **Choose when connecting**, the account owner enters the scopes
-in **Additional scopes** for each new connection. A blank field uses
-provider defaults. The Template's destinations still apply.
+The `/**` suffix covers the inbox message collection and everything under
+it, including individual messages and attachments.
+
+### Inbox subjects and senders
+
+The Agent can [list messages](https://learn.microsoft.com/en-us/graph/api/user-list-messages?view=graph-rest-1.0).
+The exact path blocks reads by ID. [`Mail.ReadBasic`](https://learn.microsoft.com/en-us/graph/permissions-reference#mailreadbasic)
+excludes bodies, previews and attachments, so the Agent cannot summarize the
+message text.
+
+**Requested scopes**
+
+```text
+https://graph.microsoft.com/Mail.ReadBasic offline_access
+```
+
+| Host | Port | Path | HTTP methods |
+| --- | --- | --- | --- |
+| `graph.microsoft.com` | `443` | `/v1.0/me/mailFolders/inbox/messages` | GET |
+
+Use both restrictions. An exact path allows any query parameters. With
+`Mail.Read`, the same collection can return message bodies via `$select=body`.
+
+### Inbox summaries and calendar overview
+
+The Agent can summarize inbox messages and [list event subjects and times](https://learn.microsoft.com/en-us/graph/api/user-list-events?view=graph-rest-1.0).
+[`Calendars.ReadBasic`](https://learn.microsoft.com/en-us/graph/permissions-reference#calendarsreadbasic) excludes event descriptions. OCE blocks event creation.
+
+**Requested scopes**
+
+```text
+https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/Calendars.ReadBasic offline_access
+```
+
+| Host | Port | Path | HTTP methods |
+| --- | --- | --- | --- |
+| `graph.microsoft.com` | `443` | `/v1.0/me/mailFolders/inbox/messages/**` | GET |
+| `graph.microsoft.com` | `443` | `/v1.0/me/events` | GET |
+
+### Joined teams
+
+Use a work or school account. The Agent can [list teams the user has joined](https://learn.microsoft.com/en-us/graph/api/user-list-joinedteams?view=graph-rest-1.0).
+OCE blocks calls to read channel messages or mail.
+
+**Requested scopes**
+
+```text
+https://graph.microsoft.com/Team.ReadBasic.All offline_access
+```
+
+| Host | Port | Path | HTTP methods |
+| --- | --- | --- | --- |
+| `graph.microsoft.com` | `443` | `/v1.0/me/joinedTeams` | GET |
+
+### Allow specific changes
+
+The plugin declares `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD` on
+`graph.microsoft.com:443`. Allow writes on the exact path the task needs.
+Microsoft checks the granted permissions and the signed-in user's access.
+
+Avoid allowing POST on `/v1.0/**` or `/**`. Both include `/v1.0/$batch`.
+OCE checks the outer [batch request](https://learn.microsoft.com/en-us/graph/json-batching)
+and cannot restrict the operations inside it. `/v1.0/**` covers the stable API.
+`/**` also includes [preview APIs](https://learn.microsoft.com/en-us/graph/use-the-api).
+
+#### Inbox summaries and event creation
+
+The Agent can summarize inbox messages, list events and [create events](https://learn.microsoft.com/en-us/graph/api/user-post-events?view=graph-rest-1.0).
+OCE blocks event edits, deletions and calls to `/v1.0/me/sendMail`.
+**Microsoft sends meeting invitations if the Agent includes attendees.**
+
+**Requested scopes**
+
+```text
+https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/Calendars.ReadWrite offline_access
+```
+
+| Host | Port | Path | HTTP methods |
+| --- | --- | --- | --- |
+| `graph.microsoft.com` | `443` | `/v1.0/me/mailFolders/inbox/messages/**` | GET |
+| `graph.microsoft.com` | `443` | `/v1.0/me/events` | GET and POST |
+
+#### Send mail only
+
+The Agent can [send mail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0)
+as the signed-in user. OCE blocks requests to list or read messages.
+
+**Requested scopes**
+
+```text
+https://graph.microsoft.com/Mail.Send offline_access
+```
+
+| Host | Port | Path | HTTP methods |
+| --- | --- | --- | --- |
+| `graph.microsoft.com` | `443` | `/v1.0/me/sendMail` | POST |
+
+### Other read examples
+
+For each task, select the permission in Entra, add the full scope URL to
+**Requested scopes** and add a GET row for `graph.microsoft.com` on port `443`.
+Keep `offline_access` in the scope list.
+
+| Task | Entra permission | Requested scope | Path |
+| --- | --- | --- | --- |
+| Read calendar events by ID with descriptions | `Calendars.Read` | `https://graph.microsoft.com/Calendars.Read` | `/v1.0/me/events/**` |
+| [List Outlook contacts](https://learn.microsoft.com/en-us/graph/api/user-list-contacts?view=graph-rest-1.0) | `Contacts.Read` | `https://graph.microsoft.com/Contacts.Read` | `/v1.0/me/contacts` |
+| [List files and folders in the OneDrive root](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0) | `Files.Read` | `https://graph.microsoft.com/Files.Read` | `/v1.0/me/drive/root/children` |
+
+Prefer read permissions for read tasks. With broader permissions, even a GET
+can [grant lasting access to a shared file](https://learn.microsoft.com/en-us/graph/api/shares-get?view=graph-rest-1.0#prefer-header-values).
 
 ## Register the client and connect
 
@@ -184,9 +264,13 @@ before registration.
 
 ## Verify access
 
-Ask the Agent to perform a task you enabled. For example, ask it to list
-the five newest inbox messages and summarize the newest one, or to list
-calendar event subjects and start times.
+For **Inbox summaries**, ask the Agent to list the five newest inbox
+messages and summarize the newest one. Then ask it to list Sent Items.
+OpenShell should allow both inbox reads and deny the Sent Items request.
+
+For **Inbox summaries and calendar overview**, ask for event subjects and
+start times. If you enabled event creation, use a test account and omit
+attendees to avoid sending invitations.
 
 If the Template is missing from the picker, check its availability and all
 three URLs. If the Client is missing, check its availability, issuer and
