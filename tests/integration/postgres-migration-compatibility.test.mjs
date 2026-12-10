@@ -7854,8 +7854,7 @@ test(
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (
           history === "preGitHubActionsRepositoryReads" ||
-          history === "preGitHubChecksAndStatusesReads" ||
-          history === "preGitHubWriteSubtrees"
+          history === "preGitHubChecksAndStatusesReads"
         ) {
           // Fail the final authority guard replacement after the request validator changed.
           rollbackEvent = "ddl_command_end";
@@ -7878,7 +7877,8 @@ test(
           rollbackEvent = "ddl_command_end";
         } else if (
           history === "preStrandsBoxGitHubRepositoryReads" ||
-          history === "prePullRequestCreationAnyExecutable"
+          history === "prePullRequestCreationAnyExecutable" ||
+          history === "preGitHubWriteSubtrees"
         ) {
           // Abort after replacing the validator so rollback must restore its definition.
           rollbackEvent = "ddl_command_end";
