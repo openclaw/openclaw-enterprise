@@ -1291,9 +1291,10 @@ test(
   async (t) => {
     const serverUrl = "https://mcp.example.test/mcp";
     const resource = "https://mcp.example.test";
-    const second = "https://second.example.test";
+    const second = "https://second.example.test/tenant";
     const metadataUrl = resource + "/metadata";
     const endpoints = {
+      issuer: issuer + "/",
       authorization_endpoint: issuer + "/authorize",
       token_endpoint: issuer + "/token?tenant=acme",
     };
@@ -1321,7 +1322,6 @@ test(
         }
         assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
         return Response.json({
-          issuer,
           ...advertised,
           response_types_supported: ["code"],
           scopes_supported: ["messages.read", "messages.write"],
@@ -1341,11 +1341,22 @@ test(
     assert.equal(preview.statusCode, 200, preview.body);
     assert.deepEqual(preview.json().data.issuers, [issuer, second]);
     assert.deepEqual(fetched, [serverUrl, metadataUrl]);
-    const choice = await inject("POST", "/connection-templates/discover", {
-      serverUrl,
-      issuer: "https://wrong.example.test",
-    });
-    assert.equal(choice.statusCode, 400, choice.body);
+    // A tenant path or an extra slash must not select a different issuer.
+    for (const invalid of ["https://wrong.example.test", second + "/", issuer + "//"]) {
+      const before = fetched.length;
+      const choice = await inject("POST", "/connection-templates/discover", {
+        serverUrl,
+        issuer: invalid,
+      });
+      assert.equal(choice.statusCode, 400, choice.body);
+      assert.deepEqual(fetched.slice(before), [serverUrl, metadataUrl]);
+    }
+
+    // A provider can keep the root slash even when its resource omitted it.
+    const selected = await inject("POST", "/connection-templates/discover", { serverUrl, issuer });
+    assert.equal(selected.statusCode, 200, selected.body);
+    assert.equal(selected.json().data.issuer, endpoints.issuer);
+    assert.deepEqual(selected.json().data.issuers, [endpoints.issuer, second]);
 
     // Reject unusable endpoints during discovery without echoing provider input.
     for (const [override, path] of [
@@ -1361,7 +1372,12 @@ test(
     }
     advertised = endpoints;
 
-    const config = { mode: "mcp_discovery", displayName: "Team messaging", serverUrl, issuer };
+    const config = {
+      mode: "mcp_discovery",
+      displayName: "Team messaging",
+      serverUrl,
+      issuer: selected.json().data.issuer,
+    };
     assert.equal(
       (await inject("POST", "/connection-templates", { ...config, scopes: ["unadvertised"] }))
         .statusCode,
@@ -1395,6 +1411,7 @@ test(
     assert.deepEqual(unrestricted.json().data.current.observed.requestedScopes, ["messages.read"]);
     const { current } = result.json().data;
     assert.equal(current.configured, true);
+    assert.equal(current.issuer, endpoints.issuer);
     assert.equal(current.useSharedCallback, false);
     assert.deepEqual(current.scopes, ["messages.read"]);
     assert.deepEqual(current.observed.resourceScopes, ["messages.read", "messages.write"]);

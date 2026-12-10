@@ -41,6 +41,7 @@ export function revalidateOAuthTokenEndpoint(
       const metadata = await discoverMcpIssuer(input.issuer, transport);
       const methods = metadata.tokenEndpointAuthMethods ?? ["client_secret_basic"];
       if (
+        metadata.issuer !== input.issuer ||
         metadata.authorizationUrl !== input.authorizationUrl ||
         metadata.tokenUrl !== input.tokenUrl ||
         !methods.includes(input.tokenEndpointAuthMethod) ||
