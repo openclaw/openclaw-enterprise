@@ -645,6 +645,30 @@ test("first-Agent continues Kubernetes Local Setup with a recorded browser domai
   await assert.rejects(readFile(engineLog), { code: "ENOENT" });
 });
 
+test("first-Agent refuses invalid recorded browser domains in Kubernetes Local Setup state", async (t) => {
+  const { directory, engineLog, env, requests } = await k3dFixture(t);
+  const state = await developmentState(directory);
+  const invalidCases = [
+    ["null browser domain", { ...state, browserDomain: null }],
+    ["empty browser domain", { ...state, browserDomain: "" }],
+    ["decimal suffix", withBrowserDomain(state, "dev.123")],
+    ["hex suffix", withBrowserDomain(state, "dev.0x10")],
+    ["bare hex suffix", withBrowserDomain(state, "dev.0x")],
+    ["overlong domain", withBrowserDomain(state, `${"a.".repeat(75)}me`)],
+    ["Keycloak sign-in", { ...withBrowserDomain(state, "oce.localtest.me"), signIn: "keycloak" }],
+  ] as const;
+  for (const [label, candidate] of invalidCases) {
+    await writeFile(join(directory, "state.json"), JSON.stringify(candidate), { mode: 0o600 });
+    assert.match(
+      await runFirstAgentAsync(env),
+      /recorded Local Setup browser domain is invalid/,
+      label,
+    );
+  }
+  assert.deepEqual(requests, []);
+  await assert.rejects(readFile(engineLog), { code: "ENOENT" });
+});
+
 test("first-Agent refuses missing or mismatched confirmed Installation state", async (t) => {
   for (const scenario of ["missing", "mismatched"]) {
     const requests: string[] = [];

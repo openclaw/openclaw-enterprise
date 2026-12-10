@@ -3,11 +3,18 @@ package occdev
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
 
 	"github.com/openclaw/openclaw-enterprise/internal/devtls"
 )
+
+const maxDevelopmentBrowserDomainLength = 150
+
+// lookupBrowserDomainIP resolves browser domain names during preflight; tests
+// may replace it to avoid host DNS dependencies.
+var lookupBrowserDomainIP = net.DefaultResolver.LookupNetIP
 
 // Each owned cluster has a separate cookie scope and native Agent host suffix.
 // An empty domain selects devtls.DefaultBrowserDomain.
@@ -21,6 +28,14 @@ var developmentBrowserDomainPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{
 // IPv4, and the chart refuses such an auth.baseUrl.
 var developmentBrowserNumericLabel = regexp.MustCompile(`(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)$`)
 
+// validDevelopmentBrowserDomain reports whether domain satisfies the launcher's
+// DNS syntax, length, and non-numeric-suffix bounds.
+func validDevelopmentBrowserDomain(domain string) bool {
+	return len(domain) <= maxDevelopmentBrowserDomainLength &&
+		developmentBrowserDomainPattern.MatchString(domain) &&
+		!developmentBrowserNumericLabel.MatchString(domain)
+}
+
 // developmentBrowserDomain reads OCC_DEVELOPMENT_BROWSER_DOMAIN, which replaces
 // oce.localhost in the Console, Agent and cookie host names. OAuth providers
 // such as Google refuse redirect URIs below .localhost. Only the Kubernetes
@@ -31,9 +46,11 @@ func developmentBrowserDomain(env map[string]string) (string, error) {
 	if domain == "" {
 		return "", nil
 	}
-	// Agent hosts add up to 103 characters to the domain; DNS names stop at 253.
-	if !developmentBrowserDomainPattern.MatchString(domain) || len(domain) > 150 {
-		return "", fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN must be a lowercase DNS domain of at most 150 characters, such as oce.localtest.me")
+	// Agent hosts add up to 79 characters to the domain
+	// (agent-<32 hex>.agents.<32-char cluster>.), keeping full hostnames
+	// within 253 characters and the Agent domain within 214.
+	if !developmentBrowserDomainPattern.MatchString(domain) || len(domain) > maxDevelopmentBrowserDomainLength {
+		return "", fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN must be a lowercase DNS domain of at most %d characters, such as oce.localtest.me", maxDevelopmentBrowserDomainLength)
 	}
 	if developmentBrowserNumericLabel.MatchString(domain) {
 		return "", fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN must not end in a numeric label: browsers read such a host as an IPv4 address")

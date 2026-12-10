@@ -289,24 +289,26 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
       "The OpenShell first-Agent workflow requires --harness codex so its authenticated app server runs in dedicated mode.",
     );
   }
+  // Local Setup records OCC_DEVELOPMENT_BROWSER_DOMAIN only when it replaces
+  // oce.localhost, and only for the Kubernetes-only profile without Keycloak.
+  const browserDomain = state.browserDomain === undefined ? "oce.localhost" : state.browserDomain;
+  if (
+    (state.browserDomain !== undefined &&
+      (state.deploymentMode !== "k3d" || state.signIn !== undefined)) ||
+    typeof browserDomain !== "string" ||
+    browserDomain.length > 150 ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+      browserDomain,
+    ) ||
+    /(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)$/.test(browserDomain)
+  ) {
+    throw new Error("The recorded Local Setup browser domain is invalid.");
+  }
   let browserOrigin: URL;
   try {
     browserOrigin = new URL(String(state.browserOrigin));
   } catch {
     throw new Error("The recorded Local Setup browser origin is invalid.");
-  }
-  // Local Setup records OCC_DEVELOPMENT_BROWSER_DOMAIN only when it replaces
-  // oce.localhost, and only for the Kubernetes-only profile without Keycloak.
-  const browserDomain = state.browserDomain ?? "oce.localhost";
-  if (
-    (state.browserDomain !== undefined &&
-      (state.deploymentMode !== "k3d" || state.signIn !== undefined)) ||
-    typeof browserDomain !== "string" ||
-    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
-      browserDomain,
-    )
-  ) {
-    throw new Error("The recorded Local Setup browser domain is invalid.");
   }
   const cookieDomain = `${state.cluster}.${browserDomain}`;
   const expectedBrowserHost = `console.${cookieDomain}`;

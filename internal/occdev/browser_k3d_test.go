@@ -194,20 +194,143 @@ func TestDevelopmentBrowserDomainRequiresKubernetesOnlyProfile(t *testing.T) {
 	if domain, err := developmentBrowserDomain(with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me"})); err != nil || domain != "oce.localtest.me" {
 		t.Fatalf("selected domain: %q, %v", domain, err)
 	}
+	maxDomain := strings.Repeat("a.", 74) + "me"
+	if len(maxDomain) != maxDevelopmentBrowserDomainLength {
+		t.Fatalf("test boundary domain length = %d, want %d", len(maxDomain), maxDevelopmentBrowserDomainLength)
+	}
+	if domain, err := developmentBrowserDomain(with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": maxDomain})); err != nil || domain != maxDomain {
+		t.Fatalf("150-char domain: %q, %v", domain, err)
+	}
 	for name, env := range map[string]map[string]string{
-		"single label":     with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "localhost"}),
-		"uppercase":        with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "OCE.localtest.me"}),
-		"trailing dot":     with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me."}),
-		"too long":         with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": strings.Repeat("a.", 75) + "me"}),
-		"decimal suffix":   with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.123"}),
-		"hex suffix":       with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.0x10"}),
-		"Compose control":  with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}),
-		"Docker Compute":   {"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_COMPUTE_DRIVER": "docker"},
-		"Keycloak sign-in": with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_SANDBOX_DRIVER": "none", "OCC_DEVELOPMENT_SIGN_IN": "keycloak"}),
+		"single label":      with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "localhost"}),
+		"uppercase":         with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "OCE.localtest.me"}),
+		"trailing dot":      with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me."}),
+		"leading hyphen":    with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "-bad.localtest.me"}),
+		"whitespace":        with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me "}),
+		"control character": with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me\n"}),
+		"too long":          with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": strings.Repeat("a.", 75) + "me"}),
+		"decimal suffix":    with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.123"}),
+		"zero suffix":       with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.0"}),
+		"hex suffix":        with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.0x10"}),
+		"bare hex suffix":   with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "dev.0x"}),
+		"Compose control":   with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}),
+		"Docker Compute":    {"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_COMPUTE_DRIVER": "docker"},
+		"Keycloak sign-in":  with(map[string]string{"OCC_DEVELOPMENT_BROWSER_DOMAIN": "oce.localtest.me", "OCC_DEVELOPMENT_SANDBOX_DRIVER": "none", "OCC_DEVELOPMENT_SIGN_IN": "keycloak"}),
 	} {
 		if _, err := developmentBrowserDomain(env); err == nil {
 			t.Errorf("%s: OCC_DEVELOPMENT_BROWSER_DOMAIN was accepted", name)
 		}
+	}
+}
+
+func TestCheckDevelopmentProfileValidatesBrowserDomain(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		compute      string
+		controlPlane string
+		signIn       string
+		domain       string
+		wantSubstr   string
+	}{
+		{"kubernetes-only valid", "kubernetes", "kubernetes", "", "oce.localtest.me", ""},
+		{"docker compute refused", "docker", "", "", "oce.localtest.me", "OCC_DEVELOPMENT_BROWSER_DOMAIN"},
+		{"compose control plane refused", "kubernetes", "compose", "", "oce.localtest.me", "OCC_DEVELOPMENT_BROWSER_DOMAIN"},
+		{"keycloak sign-in refused", "kubernetes", "kubernetes", "keycloak", "oce.localtest.me", "OCC_DEVELOPMENT_BROWSER_DOMAIN"},
+		{"numeric suffix refused", "kubernetes", "kubernetes", "", "dev.123", "numeric label"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{
+				"OCC_DEVELOPMENT_PROTECTED_EGRESS",
+				"OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP",
+				"OCC_DEVELOPMENT_DATABASE_NAME",
+				"OCC_DEVELOPMENT_CHANNEL_EGRESS",
+				"OCC_DEVELOPMENT_SANDBOX_DRIVER",
+			} {
+				t.Setenv(key, "")
+				os.Unsetenv(key)
+			}
+			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", tc.compute)
+			t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", tc.controlPlane)
+			t.Setenv("OCC_DEVELOPMENT_SIGN_IN", tc.signIn)
+			t.Setenv("OCC_DEVELOPMENT_BROWSER_DOMAIN", tc.domain)
+			err := CheckDevelopmentProfile()
+			if tc.wantSubstr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("CheckDevelopmentProfile() = %v, want substring %q", err, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+func TestReadStateValidatesBrowserDomain(t *testing.T) {
+	writeFixture := func(t *testing.T, mutate func(*developmentState)) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := exclusiveWrite(filepath.Join(dir, ".openclaw-development"), []byte(stateMarker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state := &developmentState{
+			Version:           3,
+			ComputeDriver:     "kubernetes",
+			SandboxDriver:     "none",
+			DeploymentMode:    "k3d",
+			PlatformNamespace: "oce-system",
+			APIPort:           3000,
+			BrowserPort:       8443,
+			BrowserDomain:     "oce.localtest.me",
+			ContainerEngine:   "docker",
+			Cluster:           "occ-dev-example",
+			DockerHost:        "unix:///var/run/docker.sock",
+			KeyPath:           filepath.Join(dir, "initial-admin-service-key.json"),
+			KeyOwned:          true,
+			directory:         dir,
+		}
+		mutate(state)
+		if err := rewriteState(state); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	validDir := writeFixture(t, func(*developmentState) {})
+	got, err := readState(validDir)
+	if err != nil {
+		t.Fatalf("readState(valid): %v", err)
+	}
+	if got.BrowserDomain != "oce.localtest.me" {
+		t.Fatalf("BrowserDomain = %q, want oce.localtest.me", got.BrowserDomain)
+	}
+
+	for name, mutate := range map[string]func(*developmentState){
+		"too long":       func(s *developmentState) { s.BrowserDomain = strings.Repeat("a.", 75) + "me" },
+		"decimal suffix": func(s *developmentState) { s.BrowserDomain = "dev.123" },
+		"hex suffix":     func(s *developmentState) { s.BrowserDomain = "dev.0x10" },
+		"bare hex":       func(s *developmentState) { s.BrowserDomain = "dev.0x" },
+		"uppercase":      func(s *developmentState) { s.BrowserDomain = "Oce.Localtest.me" },
+		"keycloak":       func(s *developmentState) { s.SignIn = developmentSignInKeycloak },
+		"compose mode": func(s *developmentState) {
+			s.DeploymentMode = ""
+			s.Repository = t.TempDir()
+			s.ComposeProject = "recorded"
+			if err := exclusiveWrite(filepath.Join(s.directory, "compose.yaml"), []byte("services: {}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeFixture(t, mutate)
+			if _, err := readState(dir); err == nil {
+				t.Fatalf("readState accepted invalid browserDomain (%s)", name)
+			}
+		})
 	}
 }
 

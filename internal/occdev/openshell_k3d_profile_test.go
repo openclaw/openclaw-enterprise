@@ -1079,20 +1079,24 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 		name          string
 		sandboxDriver string
 		signIn        string
+		browserDomain string
 		browserPort   int
 		routing       bool
 		origin        string
+		agentDomain   string
 	}{
-		{"HTTPS with OpenShell", "openshell", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
-		{"HTTPS without Sandbox", "none", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
-		{"HTTPS without Sandbox and Keycloak", "none", "keycloak", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444"},
-		{"HTTPS without native routing", "none", "", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
+		{"HTTPS with OpenShell", "openshell", "", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444", "agents.occ-dev-owned.oce.localhost"},
+		{"HTTPS without Sandbox", "none", "", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444", "agents.occ-dev-owned.oce.localhost"},
+		{"HTTPS with custom browser domain", "none", "", "oce.localtest.me", 8444, true, "https://console.occ-dev-owned.oce.localtest.me:8444", "agents.occ-dev-owned.oce.localtest.me"},
+		{"HTTPS without Sandbox and Keycloak", "none", "keycloak", "", 8444, true, "https://console.occ-dev-owned.oce.localhost:8444", "agents.occ-dev-owned.oce.localhost"},
+		{"HTTPS without native routing", "none", "", "", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444", "agents.occ-dev-owned.oce.localhost"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "")
 			state := kubernetesOnlyOpenShellState(t)
 			state.SandboxDriver = test.sandboxDriver
 			state.SignIn = test.signIn
+			state.BrowserDomain = test.browserDomain
 			state.APIPort = 3100
 			state.BrowserPort = test.browserPort
 			if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\ndrivers:\n  compute:\n    id: compute-kubernetes\n    configuration:\n      runtime: {}\n"), 0o600); err != nil {
@@ -1186,13 +1190,34 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				t.Fatalf("unexpected gateway routing: %#v", values["gatewayRouting"])
 			}
 			if !reflect.DeepEqual(values["agentNativeAdmin"], jsonValue(t, map[string]any{
-				"enabled": test.routing, "domain": "agents.occ-dev-owned.oce.localhost",
+				"enabled": test.routing, "domain": test.agentDomain,
 			})) {
 				t.Fatalf("HTTPS Console must retain native administration: %#v", values["agentNativeAdmin"])
 			}
 			browserTLS := readJSONFile(t, filepath.Join(state.directory, "browser-tls.json"))
 			if browserTLS["metadata"].(map[string]any)["name"] != "occ-development-browser-tls" {
 				t.Fatal("HTTPS Console must retain its TLS Secret")
+			}
+			browserCAPEM, err := os.ReadFile(filepath.Join(state.directory, "browser-ca.crt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			browserCA := parseDevelopmentCertificate(t, browserCAPEM)
+			wantConsoleHost, _, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
+			if !slices.Equal(browserCA.PermittedDNSDomains, []string{wantConsoleHost, test.agentDomain}) {
+				t.Fatalf("browser CA name constraints = %v, want [%s %s]", browserCA.PermittedDNSDomains, wantConsoleHost, test.agentDomain)
+			}
+			browserLeafPEM, err := os.ReadFile(filepath.Join(state.directory, "browser-tls.crt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			browserRoots := x509.NewCertPool()
+			browserRoots.AddCert(browserCA)
+			browserLeaf := parseDevelopmentCertificate(t, browserLeafPEM)
+			for _, host := range []string{wantConsoleHost, "agent-proof." + test.agentDomain} {
+				if _, err := browserLeaf.Verify(x509.VerifyOptions{Roots: browserRoots, DNSName: host}); err != nil {
+					t.Fatalf("browser leaf did not verify for %q: %v", host, err)
+				}
 			}
 			if helmErr != nil {
 				t.Log("helm is not installed; skipping chart rendering of the generated values")
@@ -1220,15 +1245,25 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 					continue
 				}
 				pod := resource["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+				var gotBaseURL, gotAgentDomain string
 				for _, container := range pod["containers"].([]any) {
 					for _, entry := range container.(map[string]any)["env"].([]any) {
 						environment := entry.(map[string]any)
-						if environment["name"] == "OCC_AUTH_BASE_URL" && environment["value"] == test.origin {
-							return
+						switch environment["name"] {
+						case "OCC_AUTH_BASE_URL":
+							gotBaseURL, _ = environment["value"].(string)
+						case "OCC_AGENT_NATIVE_ADMIN_DOMAIN":
+							gotAgentDomain, _ = environment["value"].(string)
 						}
 					}
 				}
-				t.Fatalf("rendered API must receive Console origin %s", test.origin)
+				if gotBaseURL != test.origin {
+					t.Fatalf("rendered API OCC_AUTH_BASE_URL = %q, want %q", gotBaseURL, test.origin)
+				}
+				if test.routing && gotAgentDomain != test.agentDomain {
+					t.Fatalf("rendered API OCC_AGENT_NATIVE_ADMIN_DOMAIN = %q, want %q", gotAgentDomain, test.agentDomain)
+				}
+				return
 			}
 		})
 	}
@@ -1423,7 +1458,7 @@ func TestDevelopmentChannelEgressOptInAndValidation(t *testing.T) {
 		{"opt-in on kubernetes-only", "kubernetes", "kubernetes", "1", ""},
 	} {
 		t.Run("CheckDevelopmentProfile/"+tc.name, func(t *testing.T) {
-			for _, key := range []string{"OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_DATABASE_NAME"} {
+			for _, key := range []string{"OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_DATABASE_NAME", "OCC_DEVELOPMENT_BROWSER_DOMAIN"} {
 				t.Setenv(key, "")
 				os.Unsetenv(key)
 			}

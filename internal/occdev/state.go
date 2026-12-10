@@ -418,7 +418,7 @@ func readState(directory string) (*developmentState, error) {
 	default:
 		return nil, fmt.Errorf("unsupported development state")
 	}
-	if state.BrowserDomain != "" && (state.DeploymentMode != "k3d" || state.SignIn != "" || !developmentBrowserDomainPattern.MatchString(state.BrowserDomain)) {
+	if state.BrowserDomain != "" && (state.DeploymentMode != "k3d" || state.SignIn != "" || !validDevelopmentBrowserDomain(state.BrowserDomain)) {
 		return nil, fmt.Errorf("unsupported development state")
 	}
 	switch state.SignIn {

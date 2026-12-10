@@ -30,7 +30,11 @@ func CheckDevelopmentProfile() error {
 	if err := profile.checkDatabaseNameCompute(selected); err != nil {
 		return err
 	}
-	return r.checkChannelEgressProfile(profile)
+	if err := r.checkChannelEgressProfile(profile); err != nil {
+		return err
+	}
+	_, err := developmentBrowserDomain(r.env)
+	return err
 }
 
 func (r *runner) protectedEgressSelection() error {

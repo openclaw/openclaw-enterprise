@@ -167,7 +167,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if state.BrowserDomain, err = developmentBrowserDomain(r.env); err != nil {
 		return err
 	}
-	if err := checkDevelopmentBrowserDomain(ctx, net.DefaultResolver.LookupNetIP, state.Cluster, state.BrowserDomain); err != nil {
+	if err := checkDevelopmentBrowserDomain(ctx, lookupBrowserDomainIP, state.Cluster, state.BrowserDomain); err != nil {
 		return err
 	}
 	{
@@ -525,8 +525,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		}
 	}
 	if state.BrowserPort != 0 {
-		consoleHost, _, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
-		fmt.Fprintf(r.opts.Out, "Browser console: %s/console/\nBrowser CA certificate: %s\n", developmentBrowserOrigin(consoleHost, state.BrowserPort), filepath.Join(directory, "browser-ca.crt"))
+		fmt.Fprintf(r.opts.Out, "Browser console: %s/console/\nBrowser CA certificate: %s\n", state.BrowserOrigin, filepath.Join(directory, "browser-ca.crt"))
 		fmt.Fprintln(r.opts.Out, "Browser CA trust: required before sign-in. See docs/guides/operate/troubleshooting.md#the-local-console-reports-a-certificate-error.")
 	} else {
 		fmt.Fprintf(r.opts.Out, "Console: %s/console/\n", apiURL)

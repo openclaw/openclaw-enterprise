@@ -18,6 +18,42 @@ import (
 	"time"
 )
 
+func TestBrowserHostsDefaultAndCustomDomain(t *testing.T) {
+	console, agentDomain, cookieDomain := BrowserHosts("occ-dev-example", "")
+	if console != "console.occ-dev-example."+DefaultBrowserDomain ||
+		agentDomain != "agents.occ-dev-example."+DefaultBrowserDomain ||
+		cookieDomain != "occ-dev-example."+DefaultBrowserDomain {
+		t.Fatalf("default BrowserHosts = (%q, %q, %q)", console, agentDomain, cookieDomain)
+	}
+
+	console, agentDomain, cookieDomain = BrowserHosts("occ-dev-example", "oce.localtest.me")
+	if console != "console.occ-dev-example.oce.localtest.me" ||
+		agentDomain != "agents.occ-dev-example.oce.localtest.me" ||
+		cookieDomain != "occ-dev-example.oce.localtest.me" {
+		t.Fatalf("custom BrowserHosts = (%q, %q, %q)", console, agentDomain, cookieDomain)
+	}
+
+	files, _, err := Generate("browser", "OCC development browser CA", []string{console, "*." + agentDomain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := parseCert(t, files["browser-ca.crt"])
+	if !ca.PermittedDNSDomainsCritical || !slices.Equal(ca.PermittedDNSDomains, []string{console, agentDomain}) {
+		t.Fatalf("CA name constraints = %v (critical=%v)", ca.PermittedDNSDomains, ca.PermittedDNSDomainsCritical)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	leaf := parseCert(t, files["browser-tls.crt"])
+	for _, host := range []string{console, "agent-proof." + agentDomain} {
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: host}); err != nil {
+			t.Fatalf("leaf failed to verify for %q: %v", host, err)
+		}
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "console.occ-dev-example." + DefaultBrowserDomain}); err == nil {
+		t.Fatal("custom-domain leaf unexpectedly verified for default domain")
+	}
+}
+
 func parseCert(t *testing.T, pemBytes []byte) *x509.Certificate {
 	t.Helper()
 	block, rest := pem.Decode(pemBytes)
