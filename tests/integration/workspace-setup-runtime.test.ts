@@ -304,6 +304,14 @@ test(
     writeFileSync(join(f.workspace, "USER.md"), "independent user change");
     failed(f.run({ ...identity, completed: false, files }));
     assert.equal(readFileSync(join(f.workspace, "USER.md"), "utf8"), "independent user change");
+
+    // A damaged byte and a literal replacement character decode to the same text.
+    const profile = join(f.workspace, "USER.md");
+    const damaged = Buffer.from([0xff]);
+    writeFileSync(profile, damaged);
+    failed(f.run({ ...identity, completed: false, files: { "USER.md": "\uFFFD" } }));
+    assert.deepEqual(readFileSync(profile), damaged);
+    assert.equal(existsSync(join(f.workspace, ".oce-workspace-setup.json")), false);
   },
 );
 
