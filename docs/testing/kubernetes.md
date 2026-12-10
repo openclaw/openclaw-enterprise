@@ -309,8 +309,8 @@ TLS and SHA-256 checks stay enabled.
 ### Private certificate profile
 
 Run the [private-gateway-certificate scenario](../flows/private-gateway-certificate.md#debugging-and-verification)
-for issuance, renewal, and recovery in cert-manager mode. Ordinary development
-retains `existingSecret`.
+for same-Secret renewal and restoration. Generated-CA migration remains
+unqualified; Secret-loss proof is distinct. Development retains `existingSecret`.
 
 ### Native workspace identity
 

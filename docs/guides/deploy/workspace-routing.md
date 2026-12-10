@@ -359,10 +359,12 @@ the operator or local launcher supplies `tlsSecretName` (`tls.crt`, `tls.key`)
 and optional `caSecretName`/`caSecretKey`, and owns provisioning, trust
 distribution, and renewal. Leaf renewal under the trusted CA needs no restart.
 
-**CA rollover.** Back up the signing Secret. A separate trust bundle requires an
-[explicit issuer](../../reference/gateway-routing.md#tls-and-certificate-lifecycle).
-It replaces the listener issuer and removes the chart’s generated issuers
-and root Certificate. Stage trust first or plan downtime.
+**CA rollover.** The following overlap procedure applies to an installation
+already using an [external issuer](../../reference/gateway-routing.md#tls-and-certificate-lifecycle).
+Back up the signing and recovery resources. A separate trust bundle requires
+nonempty `issuerRef.name`; selecting it from the chart-generated-CA mode removes
+the chart's generated issuers and root Certificate. That migration needs its own
+qualification and is not covered by the private certificate scenario.
 
 1. Serve the old chain through an independent issuer. Select both roots with
    `gatewayRouting.private.caSecretName` and `gatewayRouting.private.caSecretKey`.

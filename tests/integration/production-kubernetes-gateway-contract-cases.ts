@@ -472,6 +472,15 @@ export function registerExternalGatewayTrustCase({
     "private Envoy Gateway routing preserves explicit hostnames and external CA trust",
     tooling,
     async () => {
+      await assert.rejects(
+        render({
+          ...gatewayRoutingValues,
+          "gatewayRouting.private.issuerRef.name": "",
+          "gatewayRouting.private.caSecretName": "occ-private-ca",
+          "gatewayRouting.private.caSecretKey": "ca.crt",
+        }),
+        /caSecretName and gatewayRouting\.private\.caSecretKey require an external issuerRef\.name/,
+      );
       const configured = await resources(
         (
           await render({

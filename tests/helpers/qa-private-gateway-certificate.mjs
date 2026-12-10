@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureQaCertificateWorkspace } from "./qa-certificate-workspace.ts";
 import { registerQaSecret } from "./qa-secrets.ts";
+import { renewQaCertificateInPlace } from "./qa-certificate-renewal.mjs";
 import {
   createCertificateReferenceOwner,
   withCertificateRecovery,
@@ -192,6 +193,7 @@ export async function verifyPrivateGatewayCertificate(f, agent) {
   const assertWorkspaceUnchanged = await captureQaCertificateWorkspace(f, agent);
   let current = originalLeaf;
   let renewed;
+  let renewal;
   let qualificationCa;
   let recovered = false;
   let ownsQualification = false;
@@ -351,12 +353,30 @@ export async function verifyPrivateGatewayCertificate(f, agent) {
     await reference.select(selectedGateway, leafName);
     current = await waitForLeaf(leafName, current, true, qualificationCa);
     await assertWorkspaceUnchanged();
-    await f.kubectl("-n", namespace, "delete", "secret", leafName);
+    renewal = await renewQaCertificateInPlace({
+      name: leafName,
+      readCertificate: () => f.resource("certificate", leafName, namespace),
+      readSecretUid: () =>
+        f.kubectl("-n", namespace, "get", "secret", leafName, "-o", "jsonpath={.metadata.uid}"),
+      patchStatus: (patch) =>
+        f.kubectl(
+          "-n",
+          namespace,
+          "patch",
+          "certificate",
+          leafName,
+          "--subresource=status",
+          "--type=json",
+          "-p",
+          JSON.stringify(patch),
+        ),
+      readLeaf: () => publicCertificate(leafName),
+      servedCertificate,
+      waitFor: (description, check) => f.waitFor(description, check),
+      verifyNativeAccess: assertWorkspaceUnchanged,
+    });
     renewed = await waitForLeaf(leafName, current, true, qualificationCa);
-    assert.notEqual(
-      renewed.publicKey.export({ type: "spki", format: "der" }).toString("hex"),
-      current.publicKey.export({ type: "spki", format: "der" }).toString("hex"),
-    );
+    assert.equal(renewed.fingerprint256, renewal.leaf.fingerprint256);
     current = renewed;
     await assertWorkspaceUnchanged();
   }, recover);
@@ -369,6 +389,11 @@ export async function verifyPrivateGatewayCertificate(f, agent) {
     agentId: agent.id,
     originalSerial: originalLeaf.serialNumber,
     renewedSerial: renewed?.serialNumber,
+    renewalSecretUid: renewal?.secretUid,
+    renewalOriginalRevision: renewal?.originalRevision,
+    renewalRevision: renewal?.revision,
+    renewalOriginalSerial: renewal?.originalSerial,
+    renewalPreservedSecret: true,
     qualificationIssuerFingerprint: qualificationCa?.fingerprint256,
     unchangedTrustAnchor: ca.fingerprint256,
     CAUnchanged: true,

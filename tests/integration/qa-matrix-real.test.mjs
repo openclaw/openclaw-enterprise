@@ -12,6 +12,7 @@ import { gatewayStartupDigestCommand } from "../helpers/gateway-startup-digest.t
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { certificateWorkspaceDefaults } from "../helpers/qa-certificate-workspace.ts";
 import { verifyPrivateGatewayCertificate } from "../helpers/qa-private-gateway-certificate.mjs";
+import { runSelectedQaAgentScenarios } from "../helpers/qa-scenario-scheduling.mjs";
 import { grantQaSource } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
@@ -1044,17 +1045,13 @@ test(
                     ],
                   );
                 }
-                await cellContext.test(
-                  "independent agent scenarios",
-                  { concurrency },
-                  async (workers) => {
-                    await Promise.all(
-                      scenarios
-                        .filter(([name]) => selectedCell.scenarios.includes(name))
-                        .map(([name, work]) => runScenario(workers, name, work)),
-                    );
-                  },
-                );
+                await runSelectedQaAgentScenarios({
+                  selected: selectedCell.scenarios,
+                  scenarios,
+                  independent: (work) =>
+                    cellContext.test("independent agent scenarios", { concurrency }, work),
+                  run: (parent, name, work) => runScenario(parent ?? cellContext, name, work),
+                });
                 // Slack changes installation-wide proxy configuration and shares
                 // Socket Mode credentials across installations. Join all workers
                 // before setup, and disable its consumer before the next cell.

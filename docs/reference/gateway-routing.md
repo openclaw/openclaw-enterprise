@@ -175,19 +175,22 @@ via `NODE_EXTRA_CA_CERTS`, waiting for the Secret before starting. The CA
 signing key is never mounted into OCC. Standard CA and hostname verification
 remain enabled without leaf pinning.
 
-For an external issuer, set `issuerRef.name`, `kind`, and `group`. For
-`tlsMode: existingSecret`, Helm omits Issuers and Certificates; supply
+For an external issuer, set `issuerRef.name`, `kind`, and `group`.
+With `tlsMode: existingSecret`, Helm omits Issuers and Certificates; supply
 `tlsSecretName` (`tls.crt`, `tls.key`) with empty `issuerRef.name` — the
 operator or local launcher owns provisioning, trust distribution, and rotation.
 In either mode, set `caSecretName` and `caSecretKey` together for extra public
 CA trust (otherwise Node uses default trust). Keep CA, listener, service-key,
 and credential Secrets distinct.
 
+Overlap procedures require an already-selected external issuer. Generated-CA
+migration is unqualified; the chart rejects a separate bundle without
+`issuerRef.name`.
+
 OCC rereads the service-key file per operation, allowing projected Secret
 updates without API restart once Envoy observes them (not atomic across both).
-Node loads extra CA trust at startup, so CA changes require restarting
-API/worker Pods and replacing Harness workloads, which snapshot the CA at
-launch. Listener renewal under an existing CA needs no trust change.
+CA changes require restarting API/worker Pods and replacing Harness workloads,
+which snapshot trust at launch. Same-CA listener renewal needs no trust change.
 
 ## Routing configuration
 

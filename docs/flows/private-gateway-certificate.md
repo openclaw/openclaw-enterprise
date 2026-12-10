@@ -80,8 +80,9 @@ operator decision.
 
 ## Configuration and recovery
 
-After qualifying the issuer and every Gateway client, add the optional leaf
-profile to the existing Helm values:
+This procedure starts with an installation already using an external issuer
+(`issuerRef.name` is nonempty). After qualifying the new issuer and every
+Gateway client, add the optional leaf profile to the existing Helm values:
 
 ```yaml
 gatewayRouting:
@@ -95,7 +96,12 @@ gatewayRouting:
     certificateProfile: ecdsa-p384-sha384-v1
 ```
 
-The CA Secret contains the public bundle, not the signing key. First distribute
+The CA Secret contains the public bundle, not the signing key. Migration from
+the chart-generated CA is not qualified by this scenario: selecting an external
+issuer removes the chart-managed issuer and root Certificate resources, and
+the chart refuses a separate CA bundle while `issuerRef.name` is empty. Qualify
+that migration and preserve its signing and recovery resources separately.
+For an already-external-issuer installation, first distribute
 a bundle that trusts both old and new issuers, restart OCC API and worker, and
 replace Harness nodes that received the old CA snapshot. Verify existing native
 workspace access before changing issuance. Keep the existing hostname, leaf
@@ -145,7 +151,12 @@ only the owned Gateway's private certificate reference, with UID, resource-versi
 and complete-listener preconditions. Both issuance paths share the existing
 trust anchor; the original CA, OCC trust and Harness snapshots stay unchanged.
 The scenario checks the SHA-384 leaf served by Envoy with normal TLS verification,
-reads a native workspace file through OCC and renews with a different key.
+reads a native workspace file through OCC and requests manual renewal through
+the pinned cert-manager Certificate status API. It keeps the disposable leaf
+Secret present and requires the same Secret UID, a higher Certificate revision,
+a changed serial and public key, the new leaf served by Envoy, and fresh native
+workspace access. The certificate scenario runs after all independent Agent
+scenarios and their cleanup have joined, before later installation-wide work.
 Cleanup restores that exact Gateway reference and verifies the original served
 certificate, unchanged Certificate spec, TLS Secret UID/data/ownership, launcher
 values and native access. The original cert-manager Certificate and Secret are
@@ -155,7 +166,9 @@ and preserves both the scenario failure and recovery failure; fixture cleanup do
 not repeat a failed mutation. Run it through the
 [QA matrix](../testing/ci.md#qa-matrix) with the installation and model prerequisites.
 It establishes compatibility for the exact images and supplier versions in that
-run; it does not designate a supported release or qualify a production CA.
+run; it does not designate a supported release or qualify a production CA or a
+migration from the chart-generated CA. Historical runs that delete the leaf
+Secret establish Secret-loss reissuance, not in-place renewal.
 
 For a separately admitted secretless issuer proof, the native workspace test
 accepts `OCC_TEST_WORKSPACE_TLS_DIRECTORY` containing disposable `cert.pem`,

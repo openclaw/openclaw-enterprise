@@ -1,4 +1,5 @@
 import { registerQaCertificateRecoveryCases } from "./qa-certificate-recovery-cases.mjs";
+import { registerQaCertificateRenewalCases } from "./qa-certificate-renewal-cases.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -666,3 +667,4 @@ test("QA model failure evidence preserves the failure and its admitted revision"
 });
 
 registerQaCertificateRecoveryCases();
+registerQaCertificateRenewalCases();
