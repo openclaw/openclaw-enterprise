@@ -1123,22 +1123,30 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
 /**
  * @param {{ migrationUrl: string }} db
  * @param {"development" | "production"} [mode]
- * @param {"--check" | "--expect-empty"} [flag]
+ * @param {"--check" | "--expect-empty" | "--require-current"} [flag]
  * @param {RegExp} [refusal]
  * @param {(error: unknown) => void} [assertFailure]
  * @returns {Promise<
  *   { ok: true, history: Awaited<ReturnType<typeof migrateWithHistory>> } |
- *   { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" | "MIGRATION_HISTORY_NOT_EMPTY" | "MIGRATION_FAILED" }
+ *   {
+ *     ok: false,
+ *     code:
+ *       | "MIGRATION_HISTORY_UNSUPPORTED"
+ *       | "MIGRATION_HISTORY_NOT_EMPTY"
+ *       | "MIGRATION_HISTORY_PENDING"
+ *       | "MIGRATION_FAILED",
+ *   }
  * >}
  */
 async function runHistoryMigration(db, mode = "development", flag, refusal, assertFailure) {
   assert.ok(["development", "production"].includes(mode));
-  assert.ok([undefined, "--check", "--expect-empty"].includes(flag));
+  assert.ok([undefined, "--check", "--expect-empty", "--require-current"].includes(flag));
   const pool = await createPostgresPool(db.migrationUrl, { max: 1 });
   try {
     const history = await migrateWithHistory(pool, {
-      checkOnly: flag === "--check",
+      checkOnly: flag === "--check" || flag === "--require-current",
       expectEmpty: flag === "--expect-empty",
+      requireCurrent: flag === "--require-current",
     });
     return { ok: true, history };
   } catch (error) {
@@ -1154,6 +1162,12 @@ async function runHistoryMigration(db, mode = "development", flag, refusal, asse
         error.message.includes("use --check to inspect migration history without applying changes"),
       );
       return { ok: false, code: "MIGRATION_HISTORY_NOT_EMPTY" };
+    }
+    if (error?.code === "MIGRATION_HISTORY_PENDING") {
+      if (refusal !== undefined) {
+        assert.match(error.message, refusal);
+      }
+      return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
     }
     // The command reports any other failure as MIGRATION_FAILED. Here only a PostgreSQL
     // error (SQLSTATE, possibly wrapped by Drizzle) counts, so a test bug cannot pass as one.
@@ -1862,6 +1876,7 @@ test(
     const manifest = JSON.parse(
       await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
     );
+    const latestPrefix = manifest.entries.length - 1;
     const subtests = [];
     for (const [prefix, history] of await coveringNewestPrefix("pending SandboxPolicy", 76, [
       [76, "preControlPlaneAudit"],
@@ -2006,16 +2021,22 @@ test(
         assert.equal(receipts.length, prefix);
         assert.equal(before.policy[0].document.application.state, "pending");
         assert.equal(before.work[0].state, "queued");
-        assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+        // Keep the production CLI process contract on the 0076/0077 boundaries and newest
+        // predecessor; interior prefixes run the same migrateWithHistory calls in-process.
+        const runMigration =
+          prefix === 76 || prefix === 77 || prefix === latestPrefix
+            ? runHistoryCommand
+            : runHistoryMigration;
+        assert.deepEqual(await runMigration(db, "production", "--check"), {
           ok: true,
           history,
         });
-        assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+        assert.deepEqual(await runMigration(db, "production", "--require-current"), {
           ok: false,
           code: "MIGRATION_HISTORY_PENDING",
         });
         assert.deepEqual(await custody(), before);
-        assert.deepEqual(await runHistoryCommand(db, "production"), {
+        assert.deepEqual(await runMigration(db, "production"), {
           ok: true,
           history,
         });
@@ -2045,7 +2066,7 @@ test(
           { code: "23514" },
         );
         assert.deepEqual(await custody(), upgradedCustody);
-        assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+        assert.deepEqual(await runMigration(db, "production", "--require-current"), {
           ok: true,
           history: "completed",
         });
@@ -2058,7 +2079,7 @@ test(
         const unknownBefore = await historySnapshot(unknown);
         for (const flag of ["--check", undefined]) {
           assert.deepEqual(
-            await runHistoryCommand(
+            await runMigration(
               unknown,
               "production",
               flag,
@@ -6942,61 +6963,21 @@ test(
       assert.deepEqual(await logicalRestoreSnapshot(upgraded), current);
     }
 
-    // The production command must recognize archives from each predecessor.
+    // Verify the production CLI command recognizes restored predecessor archives at the
+    // first 0088 boundary and the newest predecessor; the full [51, 63..N-1] prefix sweep
+    // runs once in "Restored published prefixes upgrade to a reviewed completed catalog".
+    const manifest = JSON.parse(
+      await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
+    );
+    const latestPredecessor = manifest.entries.length - 1;
+    /** @type {[number, string | undefined][]} */
+    const cliPredecessors = [[88, "preStaticConnectionTemplates"]];
+    if (latestPredecessor > 88) {
+      cliPredecessors.push([latestPredecessor, undefined]);
+    }
     const predecessorSubtests = [];
-    for (const [prefix, history] of [
-      [88, "preStaticConnectionTemplates"],
-      [89, "preNativeGitDelivery"],
-      [90, "preAgentNetworkProxy"],
-      [91, "preAgentNetworkProxyAdmission"],
-      [92, "preAgentRepositoryApiLimits"],
-      [93, "preTokenServiceSourceBackendRef"],
-      [94, "preTokenServiceCredentialSources"],
-      [95, "preNamespaceGitHubAppClients"],
-      [96, "preOAuthEndpointAuthority"],
-      [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preGatewayStartupCredentials"],
-      [99, "preNativeGitHubPullRequestPublication"],
-      [100, "preAgentDeploymentSubjects"],
-      [101, "preNamespacePluginReleases"],
-      [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preNamespaceParticipantsRan"],
-      [104, "preNarrowGitHubTokenScopes"],
-      [105, "preCredentialClientReceipts"],
-      [106, "preOAuthClientTokenUrls"],
-      [107, "preCredentialRequestHeaders"],
-      [108, "preOAuthSourcePublication"],
-      [109, "preRuntimeAudit"],
-      [110, "preDirectTemplateCredentialSources"],
-      [111, "preSandboxAudit"],
-      [112, "preGitHubSourceLifecycle"],
-      [113, "preGitHubDiscovery"],
-      [114, "preLegacyProxySourceRetirement"],
-      [115, "preGitHubIssueCreation"],
-      [116, "preGitHubRepositoryReads"],
-      [117, "preUpstreamProxyCredentialSources"],
-      [118, "preServiceAccountSource"],
-      [119, "preEmbeddedModelCredentialSources"],
-      [120, "preConfigurationCredentialSources"],
-      [121, "preGitHubAssignmentVersion"],
-      [122, "preStrandsBoxGitHubRepositoryReads"],
-      [123, "preSandboxPolicyCapacity"],
-      [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preNamespaceCleanupOwner"],
-      [126, "preAgentRevisionDevelopment"],
-      [127, "preHarnessCredentialSources"],
-      [128, "preNamespaceSecretRetirement"],
-      [129, "preAuditMilestone4"],
-      [130, "preSandboxWildcardGrants"],
-      [131, "preGitHubActionsRepositoryReads"],
-      [132, "preScimDirectory"],
-      [133, "preScimGroupOwnership"],
-      [134, "prePullRequestCreationAnyExecutable"],
-      [135, "preGitHubChecksAndStatusesReads"],
-      [136, "preGitHubWriteSubtrees"],
-      [137, "preOptionalGoogleTemplate"],
-    ]) {
-      const subtest = context.test(history, async (child) => {
+    for (const [prefix, expectedHistory] of cliPredecessors) {
+      const subtest = context.test(expectedHistory ?? `predecessor ${prefix}`, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
           prefix,
         });
@@ -7005,7 +6986,17 @@ test(
           fixture,
           await dumpHistoryArchive(fixture, predecessor),
         );
-        assert.deepEqual(await runHistoryCommand(upgrade, "production"), { ok: true, history });
+        const result = await runHistoryCommand(upgrade, "production");
+        if (expectedHistory !== undefined) {
+          assert.deepEqual(result, { ok: true, history: expectedHistory });
+        } else {
+          assert.equal(result.ok, true);
+          assert.notEqual(result.history, "completed");
+          assert.ok(
+            Object.hasOwn(manifest.catalogs, result.history),
+            `Unexpected predecessor history name: ${result.history}`,
+          );
+        }
         child.diagnostic(
           `Upgraded restored prefix ${prefix}: ${catalogDigest(await migrationCatalog(upgrade.migrator))}`,
         );
