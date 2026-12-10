@@ -31,6 +31,7 @@ const revision = (refs: readonly string[], deadline: number): AgentRevision => (
   id: "rev-material-expiry",
   namespaceId: "namespace-material-expiry",
   agentId: "agent-material-expiry",
+  development: true,
   revision: 1,
   backendId: null,
   configurationId: "configuration-material",

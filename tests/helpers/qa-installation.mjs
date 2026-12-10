@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { prepareNativeAdminConfiguration } from "../../apps/controller/src/gateway/native-admin.ts";
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
 import { availablePort } from "./available-port.ts";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { selectComposeSubnet } from "./compose-network.ts";
 import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
@@ -20,7 +21,6 @@ import {
   protectedText,
   protectedModelApiKey,
   registerQaSecret,
-  grantQaCredential,
   redactedQaTail,
 } from "./qa-secrets.ts";
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
@@ -716,7 +716,7 @@ export async function prepareQaPluginCatalogs(f) {
   );
   assert.deepEqual(catalogs, { openclaw: "occ-plugin", codex: "codex-plugin" });
   for (const [harnessId, q, expectedId] of [
-    ["openclaw", "Google Workspace", "occ-plugin:google@1.0.0"],
+    ["openclaw", "Google Workspace", "occ-plugin:google@1.1.0"],
     ["codex", "Linear", "codex-plugin:linear@openai-curated-remote"],
   ]) {
     const { plugins } = await f.api("POST", `/namespaces/${f.namespace.id}/agents/plugins`, {
@@ -780,9 +780,17 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
   const rendered = renderPresetTemplate(preset.template, {
     name: `qa-${f.suffix}-${presetName}${nameSuffix}`,
     model,
-    modelSecret: "provided-through-credential-api",
   });
   const values = rendered.configuration.values;
+  // Standard OpenClaw defaults to embedded execution. OpenShell requires a
+  // dedicated worker and a complete model catalog for that worker.
+  if (!codex && f.sandbox === "openshell") {
+    rendered.agent.executionMode = "dedicated";
+    values.models.providers.openai.models = createHarnessConfiguration(
+      "openclaw",
+      model,
+    ).models.providers.openai.models;
+  }
   const pluginDriverId = codex ? "codex-plugin" : "occ-plugin";
   assert.ok(
     f.configuration.drivers.plugin?.some(({ id }) => id === pluginDriverId),
@@ -810,17 +818,13 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
   };
   values.agents.defaults.skipBootstrap = true;
   const name = `${rendered.agent.name}-model`;
-  const modelCredential = codex
-    ? await f.api("POST", `/namespaces/${f.namespace.id}/secrets`, { name, value: credential })
-    : await f.api("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
-        name,
-        type: "static",
-        config: { provider_preset: "openai" },
-        secret: credential,
-      });
-  const auth = codex
-    ? { method: codexAccountLogin ? "codex_pat" : "api_key", source: modelCredential.ref }
-    : { method: "credential_source", sourceId: modelCredential.id };
+  const modelCredential = await f.api("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
+    name,
+    type: "static",
+    config: { provider_preset: codexAccountLogin ? "codex-pat" : "openai" },
+    secret: credential,
+  });
+  const auth = { method: "credential_source", sourceId: modelCredential.id };
   const configuration = await f.api("POST", `/namespaces/${f.namespace.id}/configurations`, {
     ...rendered.configuration,
     kind: "agent",
@@ -836,7 +840,7 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       ...rendered.agent,
       configurationId: configuration.id,
       harnessAuth: auth,
-      ...(codex ? {} : { credentialSources: [{ sourceId: modelCredential.id }] }),
+      credentialSources: [{ sourceId: modelCredential.id }],
     });
     assert.ok(
       typeof agent?.id === "string" &&
@@ -874,9 +878,6 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       `/namespaces/${f.namespace.id}/configurations/${configuration.id}`,
       { values: nativeValues },
     );
-  }
-  if (codex) {
-    await grantQaCredential(f, agent, modelCredential.ref, name);
   }
   await f.api("POST", `/namespaces/${f.namespace.id}/agents/${agent.id}/runtime-credentials`, {});
   await f.deployAndWait(agent);

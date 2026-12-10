@@ -45,28 +45,37 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_GOOGLE_CLIENT_ID` — Optional Google OAuth web client ID; selects the provider instance. Requires the client secret and the recovery user ID; see [Google sign-in](../../guides/deploy/google-sign-in.md).
 - `OCC_AUTH_GOOGLE_CLIENT_SECRET` — Protected server-side client secret for the configured Google OAuth client.
 - `OCC_AUTH_GOOGLE_ALLOWED_DOMAINS` — Optional comma-separated Google Workspace hosted domains; when set, sign-in requires a matching `hd` claim and a verified email.
-- `OCC_AUTH_OIDC_ISSUER`, `OCC_AUTH_OIDC_AUTHORIZATION_URL`, `OCC_AUTH_OIDC_TOKEN_URL`, `OCC_AUTH_OIDC_JWKS_URL` — Optional generic OIDC issuer and its URLs, copied from the discovery document: each uses `https:` on port 443 with a DNS host and no query or fragment. The hosts can differ. Set all of them with the client ID, client secret and recovery user ID, or none; see [OIDC sign-in](../../guides/deploy/oidc-sign-in.md) and, for Keycloak, [Keycloak sign-in](../../guides/deploy/oidc-keycloak.md).
-- `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET` — The OIDC client; with the issuer, they select the provider instance.
+- `OCC_AUTH_OIDC_ISSUER`, `OCC_AUTH_OIDC_AUTHORIZATION_URL`, `OCC_AUTH_OIDC_TOKEN_URL`, `OCC_AUTH_OIDC_JWKS_URL` — Flat OIDC issuer and HTTPS/443 DNS endpoints (set all with client credentials and recovery user ID, or none); see [OIDC sign-in](../../guides/deploy/oidc-sign-in.md) and [Keycloak](../../guides/deploy/oidc-keycloak.md).
+- `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET` — Flat OIDC client credentials.
 - `OCC_AUTH_OIDC_TOKEN_AUTH` — `client_secret_post` (default) or `client_secret_basic`.
 - `OCC_AUTH_OIDC_DISPLAY_NAME` — Optional Console button label, 1–40 printable characters; default `single sign-on`.
+- `OCC_AUTH_OIDC_SCOPES` — Optional space-delimited OAuth scopes including `openid` (plus `profile` for Entra `oid`). See [OIDC settings](../settings/oidc.md).
+- `OCC_SCIM_SOURCE` — Named directory source (`auth.scim.enabled` in Helm); see [SCIM setup](../../guides/deploy/scim-users.md).
+- `OCC_SCIM_ANCHOR` — Signed identity claim, `sub` (default) or Entra `oid`.
+- `OCC_SCIM_BASE_URL` — Optional [SCIM endpoint](../../guides/deploy/scim-users.md) for status/response links; default `/scim/v2` on the Console origin.
+- `OCC_AUTH_OIDC_PROVIDERS` — Comma-separated list of 1–8 [named OIDC providers](../settings/oidc.md#multiple-oidc-providers); mutually exclusive with flat `OCC_AUTH_OIDC_*` vars.
+- `OCC_AUTH_OIDC_<KEY>_*` — Per-provider settings (`_` for `-`): `ISSUER`, `AUTHORIZATION_URL`, `TOKEN_URL`, `JWKS_URL`, `CLIENT_ID`, `CLIENT_SECRET`, and optional `TOKEN_AUTH`, `SCOPES`, `DISPLAY_NAME`, `ENROLLMENT`, `LEGACY_CALLBACK`.
 - `OCC_AUTH_TRUSTED_PROXY_CIDRS` — Production-only, off by default: comma-separated ingress or load balancer CIDRs. IPv4-mapped IPv6 counts as IPv4 (prefix 1–32); entries covering every IPv4 or every IPv6 address are refused. Trusted peers may report client addresses for sign-in limits; see [trusted proxies](../settings/production.md#external-sign-in-and-trusted-proxies).
 - `OCC_AUTH_TRUSTED_PROXY_PRESET` — `ingress-nginx` (default) or `aws` (Application Load Balancer), both reading `X-Forwarded-For`, or `generic`. A Network Load Balancer that preserves client addresses needs no trusted proxy.
 - `OCC_AUTH_CLIENT_IP_HEADER` — Lowercase header carrying the client address, such as `x-real-ip`; required by `generic` only.
 - `OCC_AGENT_NATIVE_ADMIN_ENABLED` — Enables the Agent native admin pilot; default: `false`.
 - `OCC_AGENT_RUNTIME_LOGS_ENABLED` — `false` makes the Agent runtime status and log routes answer `501`; default: `true`. Set by the chart's `agentRuntimeLogs.enabled`.
-- `OCC_CONTROL_PLANE_AUDIT_ENABLED` — Enables durable Control Plane request and worker audit and authorized Agent audit reads. Defaults to `true` in development and `false` in production. Set both processes together with `controlPlaneAudit.enabled` in Helm. See the [audit guide](../../guides/topics/audit-log.md).
+- `OCC_CONTROL_PLANE_AUDIT_ENABLED` — Enables Control Plane request and worker audit and authorized Agent audit reads. Defaults to `true` in development and `false` in production. Set both processes together with `controlPlaneAudit.enabled` in Helm. See the [audit guide](../../guides/topics/audit-log.md).
+- `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT` — Require a committed record for each authorized Agent audit page or content read. API only. Defaults to `false`. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` — `shared-cookie` (default) or guarded OIDC `host-only-exchange`; see [native access](../agent-native-admin.md#host-only-session-exchange).
 - `OCC_AGENT_NATIVE_ADMIN_DOMAIN` — Agent hostname suffix; required for shared browser sessions even when native access is disabled.
 - `OCC_GATEWAY_API_KEY_PATH` — API/worker absolute path to the private gateway service-key file for operator RPCs and dedicated node enrollment.
-- `OCC_INSTALLATION_SECRET_NAMESPACE` — Kubernetes namespace for private TokenService Source and credential Client material on the selected Secret Driver. Helm provisions it and sets the name for the API and worker. For standalone Kubernetes, provision a dedicated namespace (default `oce-installation-secrets`) and grant the controller access to its Secrets.
+- `OCC_CHART_SECRET_STORE` — Helm sets this to `false` when it skips the [private Kubernetes store](../drivers/kubernetes-secret.md#tokenservice-private-custody). OCC rejects a selected Secret Driver in that case.
+- `OCC_INSTALLATION_SECRET_NAMESPACE` — Private namespace for the Kubernetes Secret Driver. Helm sets the name for the API and Worker when it provisions the store. Outside Helm, provision a dedicated namespace (default `oce-installation-secrets`) and grant the controller access to its Secrets.
 - `OCC_PREPROVISIONED_NAMESPACE` — API/worker JSON `{"namespaceId", "uid"}` binding one operator-created tenant namespace; set by Helm `preprovisionedNamespace`. See [preprovisioned namespace](../drivers/kubernetes-compute/preprovisioned-namespace.md).
 - `NODE_EXTRA_CA_CERTS` — Additional process-wide Node.js PEM trust, read at startup. The chart combines API roots ([OIDC CA settings](../settings/oidc.md)); Compute combines public [Sandbox endpoint](../drivers/sandbox.md#interface) and execution-cluster roots for the dedicated Gateway.
 - `OCC_GATEWAY_CA_PATH` — API-only path to the Gateway-only CA bundle that dedicated Harness nodes trust; empty means none. Unset, node enrollment uses `NODE_EXTRA_CA_CERTS`. Helm sets it with OIDC CA values.
 - `OCC_CA_SOURCES`, `OCC_DATABASE_CA_SOURCE` — Chart-set labels (value, Secret and key) that the OIDC CA startup checks print in their errors instead of mount paths. Helm sets them with OIDC CA values; not operator inputs.
-- `OCC_CHART_OPENSHELL_AUDIT` — Chart-set flag (`true`) on the API, worker, and initialization Job (`jobs.yaml`) when audit and Gateway routing are enabled and `controlPlaneAudit.openShellExporterSecret` is set. Enables the private OTLP receiver, startup check, and OpenShell Sandbox enrollment in `legacy` mode; not an operator input. See [OpenShell network decisions](../../guides/topics/openshell-audit.md).
+- `OCC_CHART_OPENSHELL_AUDIT` — Retired chart flag. Helm rejects `controlPlaneAudit.openShellExporterSecret`; bundled OpenShell startup still refuses the flag if it is present. Not an operator input. See [OpenShell network decisions](../../guides/topics/openshell-audit.md).
 - `OCC_CHART_RUNTIME_AUDIT` — Chart-set service identity and ports for the private runtime audit listener when audit and Gateway routing are enabled; not an operator input. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_CHART_GATEWAY_ROUTING` — Helm supplies the routing mode and listener settings to the check Job, API and worker. Omit routing from the Installation. See [production settings](../settings/production.md).
 - `OCC_CHART_OPENSHELL_OPERATOR_DIR` — Helm sets the shared [OpenShell operator certificate directory](../backends.md#openshell-gateway) for startup checks. It is empty when `backend.openshell.operatorSecretName` is unset.
+- `OCC_CHART_OPENSHELL_OPERATOR_MOUNTED` — Helm sets this to `false` in the API when `backend.openshell.operatorWorkerOnly` is true. The API still validates the Worker’s paths and cannot use operator credentials.
 - `OCC_CHART_STRANDS_BOX_WORKER_READINESS` — Helm sets `enabled` when both `strandsBox.workerReadiness` and `gatewayRouting.enabled` are true. Otherwise it sets `disabled` and startup refuses the bundled [Strands Box Driver](../drivers/strands-box.md).
 
 ## PostgreSQL and migrations
@@ -75,7 +84,7 @@ See [PostgreSQL settings](../settings/operations.md#postgresql-connection-authen
 for authentication modes and TLS requirements.
 
 - `OCC_DATABASE_URL` — Application-role URL for the API, worker, and bootstrap.
-- `OCC_MIGRATION_DATABASE_URL` — Separate migrator-role URL for migrations and `pnpm auth:maintain`; never use it for the API or worker.
+- `OCC_MIGRATION_DATABASE_URL` — Separate migrator-role URL for migrations, the SCIM operator utility, and `pnpm auth:maintain`; never use it for the API or worker.
 - `OCC_DATABASE_POOL_MAX` — API pool size; client default: `10`.
 - `OCC_DATABASE_AUTH` — `password` (default) or `azure-workload-identity`.
 - `AZURE_TENANT_ID` — Workload identity tenant; required in Azure mode.
@@ -120,15 +129,17 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_COMPUTE_DRIVER` — `kubernetes` (default) or `docker`; the Docker preview cannot deploy Agents.
 - `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` — `workspace-write` (default) or explicit `danger-full-access`; controls [workspace-write startup verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification), without changing Agent presets.
 - `OCC_DEVELOPMENT_SANDBOX_DRIVER` — `none` (default) or `openshell`; OpenShell requires Kubernetes Compute.
-- `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver (`kubernetes` on Kubernetes Compute, `compose` on Docker Compute). Kubernetes control plane requires Kubernetes Compute. Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.
+- `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver. Kubernetes control plane requires Kubernetes Compute; Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.
 - `OCC_DEVELOPMENT_CHANNEL_EGRESS` — Optional `0` (default) or `1` for Kubernetes-only `occ dev up`; enables managed channel egress proxy when set to `1`.
-- `OCC_DEVELOPMENT_PROTECTED_EGRESS` — Unset, empty or `0` preserves ordinary startup; `1` is retired and rejected before effects, including with Kubernetes/OpenShell. Other values are invalid. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile). Gateway authentication remains enabled independently.
+- `OCC_DEVELOPMENT_CHART_REF` — Optional canonical `oci://<host>/<path>` or absolute local Helm chart override for Kubernetes-only `occ dev up`.
+- `OCC_DEVELOPMENT_CHART_VERSION` — Optional `X.Y.Z` semver version for an `oci://` chart in Kubernetes-only `occ dev up` (disallowed with local/checkout charts).
+- `OCC_DEVELOPMENT_PROTECTED_EGRESS` — Unset, empty, or `0` preserves ordinary startup; `1` is retired and rejected before effects. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile); gateway auth remains independent.
 - `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` — Retired; any presence, including an empty value, is rejected. Remove it from the environment; see [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_DATABASE_NAME` — Optional disposable `openclaw_k8s_` database for the Kubernetes control plane; see [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_CONTAINER_ENGINE` — `auto` (default), `docker`, or `podman`; Kubernetes-only mode uses it for k3d and image operations, while Compose mode also requires its Compose provider.
 - `OPENCLAW_DEV_PORT` — Published API port on host loopback; default: `3000`.
 - `OCC_DEVELOPMENT_BROWSER_PORT` — Published HTTPS browser port on host loopback; default: `8443`.
-- `OCC_DEVELOPMENT_SIGN_IN` — Unset or `keycloak`; Kubernetes-only profile without OpenShell runs a development Keycloak on host `127.0.0.1:443` and signs the administrator in through it as `alice`, with recovery-only passwords. See [Sign in through Keycloak](../../guides/deploy/local-kubernetes-development.md#sign-in-through-keycloak).
+- `OCC_DEVELOPMENT_SIGN_IN` — Unset or `keycloak`; the Kubernetes-only profile without OpenShell runs a development Keycloak on `127.0.0.1:443` and signs the administrator in as `alice` with recovery-only passwords. See [Sign in through Keycloak](../../guides/deploy/local-kubernetes-development.md#sign-in-through-keycloak).
 - `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR` — Compose bridge allowed to reach the development API.
 - `OCC_DEVELOPMENT_TRUSTED_FORWARDER_CIDR` — Single private forwarding IP; supplied automatically for rootful macOS Podman.
 - `OCC_DEVELOPMENT_CONFIGURATION_ROOT` — Absolute path to the development filesystem Configuration Driver's root.
@@ -140,25 +151,31 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_CONTROLLER_IMAGE` — Existing local or loopback-registry OCE controller digest matching the runtime and checkout commit for the Kubernetes-only profile.
 - `OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY` — Private local repository registry, App key, and approved upstream IPv4 `/32` endpoint inputs.
 - `OCC_DEVELOPMENT_REPOSITORY_IMAGE` — Optional matching immutable repository service image for the Kubernetes-only profile.
-- `OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER` — Disposable loopback-only registry for digest-pinned selected images. Kubernetes-only supports its image pair and optional service images; Compose supports only the runtime, with a matching checkout label. Labels and platform are verified against the registry digests.
+- `OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER` — Disposable loopback registry for digest-pinned images (Kubernetes-only image pair/services; Compose runtime only). Labels and platform are verified against digests.
 - `OCC_DEVELOPMENT_POSTGRES_IMAGE` — Existing local PostgreSQL image for the Kubernetes-only profile; defaults to the pinned PostgreSQL 18.6 image.
 - `OCC_DEVELOPMENT_NODE_BASE_IMAGE` — Immutable Node 24 base used when building the Kubernetes-only OCE controller image.
-- `OCC_DEVELOPMENT_STATE_DIRECTORY` — Private Kubernetes profile state. When unset, the launching process's temporary directory plus `openclaw-development` (`TMPDIR` if that process set it, otherwise `/tmp` on Linux). Use the same value for cleanup.
+- `OCC_DEVELOPMENT_STATE_DIRECTORY` — Private Kubernetes state; defaults to `<temp>/openclaw-development` in a checkout or `${XDG_STATE_HOME}/openclaw-enterprise/dev` (`$HOME/.local/state/openclaw-enterprise/dev`) standalone. Reuse for cleanup.
 - `OCC_DEVELOPMENT_COMPOSE_PROJECT` — Compose control-plane project's name; default: `openclaw-enterprise-development-kubernetes`. Kubernetes-only mode does not use Compose.
 - `OCC_DEVELOPMENT_KUBERNETES_NAMESPACE` — Kubernetes namespace that runs the control plane in the Kubernetes-only profile; default: `oce-system`.
 - `OCC_DEVELOPMENT_KUBERNETES_CLUSTER` — Disposable k3d cluster; default: a generated name beginning with `occ-dev-`.
-- `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` — Kubernetes profile Compose startup, cluster, and service readiness timeout (excludes image builds); default: `600` seconds per wait in Kubernetes-only mode, `300` in Compose mode.
-- `OCC_DEVELOPMENT_KEEP_ON_FAILURE` — Unset by default; any nonempty value keeps a failed `occ dev up` stack, state directory, and copied service key for inspection. Compose preparation failures before resource startup remove incomplete state; see [development settings](../settings/development.md).
+- `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` — Startup, cluster, and service readiness timeout (excludes image builds); default: `600` seconds per wait in Kubernetes-only mode, `300` in Compose.
+- `OCC_DEVELOPMENT_KEEP_ON_FAILURE` — Nonempty keeps a failed `occ dev up` stack, state directory, and copied service key for inspection; pre-startup Compose failures still clean up. See [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_KUBERNETES_API_PORT` — Local Kubernetes API port; default: `6443`.
 - `OCC_DEVELOPMENT_K3D_DNS_RESOLVER` — Optional IPv4 resolver for either local k3d profile, or `k3d` for k3d's default; Linux Docker defaults to the host's upstream resolver.
 - `OCC_DEVELOPMENT_K3S_IMAGE` — K3s node image or channel for Compose control plane without OpenShell; default: `+v1.35`. Kubernetes-only and OpenShell profiles use their pinned image.
 - `OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT` — Disposable cluster disk-pressure threshold; default: `5`.
 - `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_IMAGE`, `OCC_DEVELOPMENT_OPENSHELL_SANDBOX_IMAGE`, `OCC_DEVELOPMENT_OPENSHELL_SUPERVISOR_IMAGE` — Complete set of local SHA-256 image references for an explicit [OpenShell candidate](../../guides/deploy/local-openshell-images.md); requires the source revision selector.
 - `OCC_DEVELOPMENT_OPENSHELL_SOURCE_REVISION` — Full OpenShell commit that all three candidate image revision labels must match; consistency evidence, not build provenance.
-- `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` — Optional absolute OpenShell Gateway chart directory or archive; set it together with the workspace chart override.
-- `OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART` — Optional absolute OpenShell workspace chart directory or archive; set it together with the Gateway chart override.
-- `OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST` — Optional absolute Agent Sandbox manifest; otherwise the helper downloads its checksum-verified pinned manifest.
+- `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` — Optional OpenShell Gateway chart directory or archive.
+- `OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST` — Optional Agent Sandbox manifest path; otherwise the pinned manifest is downloaded and verified.
+- `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ENDPOINT` — External OpenShell gateway `https` origin replacing the in-cluster gateway; requires the three OIDC variables below.
+- `OCC_DEVELOPMENT_OPENSHELL_OIDC_TOKEN_URL` — External-gateway OIDC client-credentials token endpoint (`https` or numeric loopback `http`).
+- `OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_ID` — OIDC client ID for the external gateway.
+- `OCC_DEVELOPMENT_OPENSHELL_OIDC_CLIENT_SECRET_FILE` — Absolute path to a nonempty external-gateway OIDC client secret file; copied into private state.
+- `OCC_DEVELOPMENT_OPENSHELL_CA_FILE` — Optional PEM CA bundle for external gateway/issuer TLS; unset uses system trust.
+- `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_ID` — External gateway Kubernetes driver ID (DNS-1123 label, `<= 33` chars) for supervisor policies; defaults to bundled gateway ID.
 - `PODMAN_COMPOSE_PROVIDER` — Select `podman-compose` or `docker-compose` for Compose with Kubernetes Compute on Podman. Without a selection, the launcher looks for `docker-compose` first.
+
 - `OCC_CONTAINER_ENGINE_SOCKET` — Podman API socket; the development helper supplies it automatically.
 - `DOCKER_HOST`, `DOCKER_CONTEXT` — Set only one. With both set, Docker probes the context but the Kubernetes launcher uses `DOCKER_HOST`. It requires a local `unix:///` socket and records the endpoint.
 - `CONTAINER_CONNECTION`, `CONTAINER_HOST` — Podman's connection selection; preserved during Docker-profile cleanup when Podman is the engine.

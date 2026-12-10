@@ -4,7 +4,6 @@ import test, { type TestContext } from "node:test";
 import {
   admitRepositoryNetworkPolicy,
   assertExecutionAdmission,
-  isSecretHarnessAuth,
   type Agent,
   type AgentRevision,
   type ComputeDriver,
@@ -12,14 +11,12 @@ import {
   type SandboxPolicySnapshot,
 } from "../../packages/contracts/src/index.ts";
 import { PostgresWorkQueue, type OpenClawController } from "../../packages/occ/src/index.ts";
-import { asRecord } from "../../packages/utils/src/index.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import type {
   RevisionFixture,
   WorkIdentity,
 } from "../helpers/postgres-worker-refused-candidate.ts";
 import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.mjs";
-import type { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 interface DispatchFixture {
@@ -34,6 +31,7 @@ interface DispatchFixture {
   installation: RevisionFixture["installation"];
   namespace: RevisionFixture["namespace"];
   observerPool: RevisionFixture["observerPool"];
+  waitForAudit: RevisionFixture["waitForAudit"];
   productionHarness: RevisionFixture["productionHarness"];
   requestStop: RevisionFixture["requestStop"];
   start: RevisionFixture["start"];
@@ -43,7 +41,6 @@ interface DispatchFixture {
     owner: Pick<Agent, "id">,
     candidate: Pick<AgentRevision, "id">,
   ): ReturnType<OpenClawController["getDeploymentStatus"]>;
-  secretDriver: Pick<ReturnType<typeof createTestSecretDriver>, "setResolveOverride">;
   work: RevisionFixture["work"];
 }
 
@@ -52,23 +49,13 @@ interface DispatchFixtures {
   setup(
     context: Pick<TestContext, "after">,
     options: {
-      secretAuthMethod?: "api_key" | "codex_pat";
       leaseDurationMs?: number;
       repoDriver?: ReturnType<typeof repositoryBoundary>["driver"];
     },
   ): Promise<DispatchFixture>;
 }
 
-type DispatchContext = Parameters<ComputeDriver["prepareRevision"]>[1];
 type ComputeEffect = "bind" | "prepare";
-
-function harnessSecretId(owner: Readonly<Agent>): string {
-  assert.ok(
-    isSecretHarnessAuth(owner.harnessAuth),
-    `Agent ${owner.id} has a Harness Secret binding`,
-  );
-  return owner.harnessAuth.source.id;
-}
 
 function observeComputeEffects(compute: ComputeDriver, effects: ComputeEffect[]): ComputeDriver {
   return {
@@ -385,6 +372,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         [previous.id, `agent_revision:${previous.id}:repository_cleanup:retire:%`],
       );
       assert.equal(cleanup.rowCount, 1);
+      await fixture.waitForAudit();
       const supersession = await fixture.observerPool.query(
         `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
          WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
@@ -632,11 +620,6 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           ],
         );
         const prepared: string[] = [];
-        let backendSecretReads = 0;
-        fixture.secretDriver.setResolveOverride(() => {
-          backendSecretReads++;
-          throw new Error("Worker cannot read backend Secrets.");
-        });
         await fixture.start({
           ...fixture.compute,
           async prepareRevision(revision, context) {
@@ -662,10 +645,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           },
         );
         assert.deepEqual(prepared, [ordinary.id]);
-        assert.equal(backendSecretReads, 0);
         assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
 
         // Audit the denied authorization itself, not merely the enclosing deploy action.
+        await fixture.waitForAudit();
         const denied = await fixture.observerPool.query<{ authorization: unknown }>(
           `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
            FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
@@ -733,155 +716,6 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         code: "HARNESS_DESCRIPTOR_MISMATCH",
         message:
           "This revision's Harness or Harness version is no longer approved, for example after a controller upgrade. Deploy again to admit a revision with the approved version.",
-      });
-    },
-  );
-
-  for (const secretAuthMethod of ["api_key", "codex_pat"] as const) {
-    test(
-      `${secretAuthMethod} revision dispatch rechecks Configuration and exact harness Secret grants without backend Secret reads`,
-      requiresPostgres,
-      async (context) => {
-        const fixture = await setup(context, { secretAuthMethod });
-        const executionMode = secretAuthMethod === "codex_pat" ? "dedicated" : "embedded";
-        const [allowed, configurationDenied, actorSecretDenied, agentSecretUngranted] =
-          await Promise.all([
-            fixture.agent("allowed", { executionMode }),
-            fixture.agent("configuration-denied", { executionMode }),
-            fixture.agent("actor-secret-denied", { executionMode }),
-            fixture.agent("agent-secret-ungranted", { executionMode, grantHarnessSecret: false }),
-          ]);
-        const [
-          allowedRevision,
-          configurationDeniedRevision,
-          actorSecretDeniedRevision,
-          agentSecretUngrantedRevision,
-        ] = await Promise.all([
-          fixture.revision(allowed, 1),
-          fixture.revision(configurationDenied, 1),
-          fixture.revision(actorSecretDenied, 1),
-          fixture.revision(agentSecretUngranted, 1),
-        ]);
-        const actorDeniedSecret = harnessSecretId(actorSecretDenied);
-        const ungrantedSecret = harnessSecretId(agentSecretUngranted);
-        // Revoke actor permissions after admission and independently exercise an
-        // Agent lacking its own grant; actor authority never authorizes that Agent.
-        await fixture.observerPool.query(
-          `INSERT INTO occ.iam_restrictions
-           (id, namespace_id, action, resource_kind, resource_id, effect)
-         VALUES ($1, $2, 'read', 'configuration', $3, 'deny'),
-                ($4, $2, 'operate', 'secret', $5, 'deny')`,
-          [
-            `restriction-${randomUUID()}`,
-            fixture.namespace.id,
-            configurationDenied.configurationId,
-            `restriction-${randomUUID()}`,
-            actorDeniedSecret,
-          ],
-        );
-        const prepared: { id: AgentRevision["id"]; operationContext: DispatchContext }[] = [];
-        // Production workers have no Secret API permission. Dispatch must project
-        // authoritative OCC metadata without asking the backend owner to read values.
-        fixture.secretDriver.setResolveOverride(() => {
-          throw new Error("Worker cannot read backend Secrets.");
-        });
-        await fixture.start({
-          ...fixture.compute,
-          async prepareRevision(revision, operationContext) {
-            prepared.push({ id: revision.id, operationContext });
-            return fixture.compute.prepareRevision(revision);
-          },
-        });
-        await Promise.all([
-          fixture.work(allowedRevision, "succeeded"),
-          fixture.work(configurationDeniedRevision, "failed_permanent"),
-          fixture.work(actorSecretDeniedRevision, "failed_permanent"),
-          fixture.work(agentSecretUngrantedRevision, "failed_permanent"),
-        ]);
-        const { harnessAuth } = allowedRevision;
-        assert.ok(isSecretHarnessAuth(harnessAuth), "the admitted Harness uses a Secret");
-        const source = await fixture.state.read((view) =>
-          view.secrets.findSecret(fixture.namespace.id, harnessAuth.source.id),
-        );
-        assert.ok(source, "the admitted Secret is still stored");
-        assert.deepEqual(
-          prepared,
-          [
-            {
-              id: allowedRevision.id,
-              operationContext: {
-                harnessAuth: { ...harnessAuth, backendRef: source.backendRef },
-              },
-            },
-          ],
-          "only the independently authorized binding reaches Compute, outside gateway environment projections",
-        );
-        const denied = await fixture.observerPool.query<{ authorization: unknown }>(
-          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
-          [fixture.namespace.id],
-        );
-        const deniedResources = denied.rows
-          .map(({ authorization }) => {
-            const decision = asRecord(authorization);
-            const resource = asRecord(decision?.resource);
-            assert.ok(typeof decision?.principalId === "string", "denial has a principal");
-            assert.ok(
-              typeof resource?.kind === "string" && typeof resource.id === "string",
-              "denial has an exact resource",
-            );
-            return `${decision.principalId}:${resource.kind}:${resource.id}`;
-          })
-          .sort();
-        assert.deepEqual(
-          deniedResources,
-          [
-            `${fixture.actor.id}:configuration:${configurationDenied.configurationId}`,
-            `${fixture.actor.id}:secret:${actorDeniedSecret}`,
-            `${agentSecretUngranted.servicePrincipalId}:secret:${ungrantedSecret}`,
-          ].sort(),
-        );
-      },
-    );
-  }
-
-  revisionTest(
-    "revision dispatch refuses a different selected Secret Driver before binding or activating the Agent",
-    async (fixture) => {
-      const { owner, candidate } = await fixture.admitInitialRevision("changed-secret-owner");
-      // Installation composition changed after admission. The revision remains
-      // pinned to its admitted Secret Driver and cannot use the replacement.
-      const effects: ComputeEffect[] = [];
-      await fixture.start(observeComputeEffects(fixture.compute, effects), {
-        transformDrivers: (drivers) => ({
-          ...drivers,
-          installation: {
-            ...drivers.installation,
-            drivers: {
-              ...drivers.installation.drivers,
-              secret: { ...drivers.installation.drivers.secret, id: "secret-replacement" },
-            },
-          },
-          secretDriver: { ...drivers.secretDriver, id: "secret-replacement" },
-        }),
-      });
-      await fixture.work(candidate, "failed_permanent");
-      assert.deepEqual(effects, []);
-      const current = await fixture.currentAgent(owner);
-      assert.ok(current, "the Agent is still stored");
-      assert.equal(current.activeRevisionId, undefined);
-      const work = await fixture.observerPool.query<{ reason_code: string | null }>(
-        "SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'",
-        [candidate.id],
-      );
-      const [failure] = work.rows;
-      assert.ok(failure, "the failed reconciliation is audited");
-      assert.equal(failure.reason_code, "SECRET_DRIVER_MISMATCH");
-      // The deployment status provides recovery guidance without exposing Driver IDs (finding 828).
-      assert.deepEqual((await fixture.deploymentStatus(owner, candidate)).error, {
-        code: "SECRET_DRIVER_MISMATCH",
-        message:
-          "The Installation no longer selects the Secret Driver this revision was admitted with. Bind Secrets created through the selected Secret Driver, or remove the old Secret bindings, then deploy again.",
       });
     },
   );

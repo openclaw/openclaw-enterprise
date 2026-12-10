@@ -375,7 +375,10 @@ export function createRuntimeLogComputeDriver(options: RuntimeLogComputeOptions 
  * `state.harnessError`) answers the Harness observation, such as a Sandbox a node restart left
  * stopped. OCC's handling of both is the production code path.
  */
-export function createProviderSandboxDriver({ id = "console-sandbox" }: { id?: string } = {}) {
+export function createProviderSandboxDriver({
+  id = "console-sandbox",
+  profile = "gateway",
+}: { id?: string; profile?: "gateway" | "startup" } = {}) {
   const state: {
     lines: SandboxLogLine[];
     error: Error | undefined;
@@ -392,8 +395,16 @@ export function createProviderSandboxDriver({ id = "console-sandbox" }: { id?: s
   const driver = {
     id,
     capability: "sandbox",
-    implementation: "openshell",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    implementation: profile === "startup" ? "in-memory-startup-sandbox-test" : "openshell",
+    supportsHarnessExecutionMode:
+      profile === "startup"
+        ? Object.freeze({
+            openclaw: Object.freeze({
+              embedded: Object.freeze({ supported: false }),
+              dedicated: Object.freeze({ supported: false }),
+            }),
+          })
+        : DEDICATED_OPENCLAW_SUPPORT,
     facets: ["networking", "filesystem", "process"],
     async provisionHarness(context) {
       return {
@@ -552,11 +563,6 @@ export async function createRuntimeLogFixture(options: RuntimeLogFixtureOptions 
     const namespace = shared ?? (await createReadyNamespace(label));
     // Secret and Agent names are unique within a Namespace, so a sibling's carry its label.
     const suffix = shared === undefined ? "" : ` ${label}`;
-    const secret = await request("POST", `/namespaces/${namespace.id}/secrets`, {
-      body: { name: `Model API key${suffix}`, value: `model-key-${randomUUID()}` },
-    });
-    assert.equal(secret.status, 201, secret.text);
-    const secretData = resourceData(secret.data);
     const configuration = await request("POST", `/namespaces/${namespace.id}/configurations`, {
       // Dedicated revisions under a Sandbox Driver run the Codex Harness.
       body: {
@@ -575,7 +581,7 @@ export async function createRuntimeLogFixture(options: RuntimeLogFixtureOptions 
         configurationId: configurationData.id,
         // A selected Sandbox Driver provisions dedicated Harnesses only.
         executionMode: options.sandboxDriver === undefined ? "embedded" : "dedicated",
-        harnessAuth: { method: "api_key", source: secretData.ref },
+        harnessAuth: { method: "runtime" },
       },
     });
     assert.equal(agent.status, 201, agent.text);
@@ -586,15 +592,10 @@ export async function createRuntimeLogFixture(options: RuntimeLogFixtureOptions 
       namespaceId: namespace.id,
       agentId: agentData.id,
     });
-    grantRole(policy, `service-agent-${agentData.id}`, {
-      id: `auth-${agentData.id}`,
-      namespaceId: namespace.id,
-      permissions: { secret: ["operate"] },
-      resource: { kind: "secret", id: secretData.id },
-    });
     const deployed = await request(
       "POST",
       `/namespaces/${namespace.id}/agents/${agentData.id}/deploy`,
+      { body: { development: true } },
     );
     assert.equal(deployed.status, 202, deployed.text);
     const deployedData = resourceData(deployed.data);
