@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
+import {
+  createRunnerFixture,
+  laneArgs,
+  writeSingleFileRunnerLane,
+} from "../helpers/ci-runner-fixture.ts";
 import { getJob, getSteps, parseActionSteps, parseWorkflow } from "./ci-prepare-inputs.ts";
 
-const matrixJobs = ["local-installation", "qa", "openshell"] as const;
+const matrixJobs = ["local-installation", "qa", "openshell", "openshell-shared"] as const;
 type EventName = "pull_request" | "push" | "schedule" | "workflow_dispatch";
 
 // Only the Actions expression syntax and functions used by this workflow.
@@ -24,6 +30,7 @@ function evaluate(expression: unknown, context: object): unknown {
       contains: (list: string[], value: string) =>
         list.some((entry) => entry.toLowerCase() === value.toLowerCase()),
       always: () => true,
+      cancelled: () => false,
       format: (text: string, value: string) => text.replace("{0}", value),
       fromJSON: JSON.parse,
       ...context,
@@ -106,8 +113,9 @@ async function createPrMerge(repo: string, root: string) {
   await copyManifest("gateway-routing");
   await copyManifest("qa-matrix");
   await copyManifest("dev-up-podman");
-  const planner = "scripts/ci/qa-advisory.mjs";
-  await copyFile(join(repo, planner), join(source, planner));
+  for (const planner of ["scripts/ci/qa-advisory.mjs", "scripts/ci/qa-runtime-image.mjs"]) {
+    await copyFile(join(repo, planner), join(source, planner));
+  }
   git(source, "add", ".");
   git(source, "commit", "-m", "base");
   git(source, "checkout", "-b", "feature");
@@ -148,6 +156,68 @@ async function createPrMerge(repo: string, root: string) {
 }
 
 export function registerAdvisoryCases(repo: string) {
+  test("adjacent Advisory jobs cannot run or remove each other's prepared state", async (t) => {
+    const directory = await fixture(t);
+    const lane = "qa-matrix";
+    function job(owner: string) {
+      const temp = join(directory, owner);
+      const state = join(temp, "state", `${lane}.json`);
+      const results = join(temp, "results", `${lane}.json`);
+      // Prepare genuine journals, but use no hosted engine, model or GitHub credentials.
+      const cli = (command: string, args: string[], caller = owner) =>
+        promisify(execFile)(process.execPath, [`scripts/ci/${command}.ts`, ...args], {
+          cwd: repo,
+          env: {
+            PATH: process.env.PATH,
+            RUNNER_TEMP: temp,
+            OCC_CI_ADVISORY_OWNER: caller,
+            OCC_TEST_QA_SCENARIOS: "absent",
+          },
+        });
+      return { owner, state, results, cli };
+    }
+
+    const first = job("101-1-qa-0");
+    const next = job("102-1-qa-0");
+    await Promise.all(
+      [first, next].map(({ cli, state }) => cli("prepare", ["--lane", lane, "--state", state])),
+    );
+    const args = ["--state", next.state, "--results", next.results];
+    await assert.rejects(first.cli("cleanup", args), /Advisory state path mismatch/);
+    const run = ["run", lane, ...args];
+    // A retry can encounter the previous job's journal even at the correct local path.
+    await assert.rejects(next.cli("run-tests", run, "102-2-qa-0"), /CI cleanup owner mismatch/);
+    // An invalid selection leaves a genuine failed result without starting infrastructure.
+    await assert.rejects(next.cli("run-tests", run), { code: 1 });
+    const before = await readFile(next.state, "utf8");
+    const failed = await readFile(next.results, "utf8");
+    assert.match(failed, /invalid QA scenario selection/);
+    await assert.rejects(next.cli("cleanup", args, first.owner), /CI cleanup owner mismatch/);
+    // Tests such as the Keycloak diagnostics case start a nested runner. Its
+    // independent result directory must not inherit the outer journal owner.
+    const root = await createRunnerFixture(t);
+    await writeSingleFileRunnerLane(
+      root,
+      lane,
+      "tests/integration/child.test.mjs",
+      `import assert from "node:assert/strict";
+import test from "node:test";
+test("child starts without the parent journal owner", () => {
+  assert.equal(process.env.OCC_CI_ADVISORY_OWNER, undefined);
+});
+`,
+    );
+    await first.cli("run-tests", laneArgs(root, lane, first.state, first.results));
+    await first.cli("cleanup", ["--state", first.state, "--results", first.results]);
+    assert.equal(JSON.parse(await readFile(first.results, "utf8")).cleanup.status, "passed");
+    await assert.rejects(stat(first.state), { code: "ENOENT" });
+    assert.equal(await readFile(next.state, "utf8"), before);
+    assert.equal(await readFile(next.results, "utf8"), failed);
+    await next.cli("cleanup", args);
+    assert.equal(JSON.parse(await readFile(next.results, "utf8")).cleanup.status, "passed");
+    await assert.rejects(stat(next.state), { code: "ENOENT" });
+  });
+
   async function loadAdvisoryWorkflow() {
     const yaml = await readFile(join(repo, ".github/workflows/qa-advisory.yml"), "utf8");
     const workflow = parseWorkflow(yaml);
@@ -234,6 +304,8 @@ export function registerAdvisoryCases(repo: string) {
     assert.ok(typeof selector === "string" && selector);
     const prEnv = "integration-qa-pr";
     const gateway = getJob(workflow, "oidc-agent-chat");
+    const producer = getJob(workflow, "runtime-artifact");
+    const shared = getJob(workflow, "openshell-shared");
     const gatewaySteps = getSteps(gateway);
     const gatewayAction = gatewaySteps.find(({ id }) => id === "native-browser-lane");
     const media = gatewaySteps.find(({ name }) => name === "Retain native browser review media");
@@ -256,6 +328,7 @@ export function registerAdvisoryCases(repo: string) {
     // Matrix selection must reach the same narrow leaf invocation and isolated evidence.
     for (const [job, runner, env, lane, testFile, artifact] of [
       [getJob(workflow, "openshell"), "ubuntu-24.04", prEnv, "openshell", file, shard],
+      [shared, "ubuntu-24.04", prEnv, "openshell", file, shard],
       [local, "ubuntu-22.04", undefined, "dev-up-k3d", file, "local-installation-" + shard],
       [
         qa,
@@ -287,6 +360,13 @@ export function registerAdvisoryCases(repo: string) {
     }
     const root = await fixture(t);
     const { base, head, sha, checkout, full, openshellFiles } = await createPrMerge(repo, root);
+    const { prepare } = JSON.parse(
+      await readFile(join(checkout, manifestDirectory, "openshell.json"), "utf8"),
+    );
+    const nativeBuilds = new Set<string>([
+      ...prepare.sourceBuildFiles,
+      ...prepare.selfProvisionedFiles,
+    ]);
     const event = (
       labels: readonly string[],
       {
@@ -438,9 +518,40 @@ export function registerAdvisoryCases(repo: string) {
           evaluate(expr, selection) ?? "",
         ]),
       );
-      const jobContext = { ...ctx, needs: { eligibility: { outputs } } };
       const selectedManual = name === "workflow_dispatch" && testFile && testFile !== "all";
       const gatewayEnabled = selectedManual ? gatewaySelection !== undefined : isFull;
+      const expectsImage = Boolean(isFull && !selectedManual);
+      const jobContext = {
+        ...ctx,
+        needs: {
+          eligibility: { outputs, result: "success" },
+          "runtime-artifact": { result: expectsImage ? "success" : "skipped" },
+        },
+      };
+      assert.equal(evaluate(producer.if, jobContext), expectsImage);
+      const expectedGroups = {
+        ...expected,
+        openshell: expected.openshell?.filter((path) => !expectsImage || nativeBuilds.has(path)),
+        "openshell-shared": expected.openshell?.filter(
+          (path) => expectsImage && !nativeBuilds.has(path),
+        ),
+      };
+      if (expectsImage) {
+        const failed = {
+          ...jobContext,
+          needs: { ...jobContext.needs, "runtime-artifact": { result: "failure" } },
+        };
+        assert.equal(evaluate(gateway.if, failed), false);
+        assert.equal(evaluate(shared.if, failed), false);
+        assert.equal(evaluate(getJob(workflow, "openshell").if, failed), true);
+        const slots = [getJob(workflow, "openshell"), shared].map((job) =>
+          Number(evaluate(asRecord(job.strategy)?.["max-parallel"], jobContext)),
+        );
+        assert.equal(
+          slots.reduce((a, b) => a + b, 0),
+          10,
+        );
+      }
       assert.equal(evaluate(gateway.if, jobContext), gatewayEnabled);
       assert.equal(
         evaluate(podman.if, jobContext),
@@ -473,7 +584,7 @@ export function registerAdvisoryCases(repo: string) {
       for (const group of matrixJobs) {
         const job = getJob(workflow, group);
         const label = [name, ...labels, group].join("/");
-        const enabled = Boolean(expected[group]?.length);
+        const enabled = Boolean(expectedGroups[group]?.length);
         assert.equal(evaluate(job.if, jobContext), enabled, label);
         if (!enabled) {
           continue;
@@ -483,7 +594,7 @@ export function registerAdvisoryCases(repo: string) {
         if (group !== "qa") {
           const files = rows.map(asRecord);
           const paths = files.map((row) => row?.file);
-          assert.deepEqual(paths, expected[group], label);
+          assert.deepEqual(paths, expectedGroups[group], label);
           assert.equal(new Set(files.map((row) => row?.shard)).size, rows.length, label);
           continue;
         }
@@ -691,14 +802,17 @@ export function registerAdvisoryCases(repo: string) {
       );
       const tied = await run(event([]), "schedule");
       assert.equal(tied.status, 0, tied.stderr);
-      const matrix = tied.output.split("\n").find((line) => line.startsWith("openshell-matrix="));
-      assert.ok(matrix);
-      const rows = asRecord(JSON.parse(matrix.slice("openshell-matrix=".length)))?.include;
-      assert.ok(Array.isArray(rows));
-      assert.deepEqual(
-        rows.map((row: unknown) => asRecord(row)?.file),
-        [firstMax, middle, firstFile, secondMax],
-      );
+      const outputs = parseOutputs(tied.output);
+      for (const group of ["openshell", "openshell-shared"]) {
+        const rows = asRecord(JSON.parse(outputs[`${group}-matrix`]!))?.include;
+        assert.ok(Array.isArray(rows));
+        assert.deepEqual(
+          rows.map((row: unknown) => asRecord(row)?.file),
+          [firstMax, middle, firstFile, secondMax].filter(
+            (entry) => nativeBuilds.has(entry) === (group === "openshell"),
+          ),
+        );
+      }
 
       manifest.files.push({ path: routingFile });
       await writeFile(openshellManifest, JSON.stringify(manifest));
@@ -862,5 +976,175 @@ export function registerAdvisoryCases(repo: string) {
     assert.equal(await readFile(path, "utf8"), "synthetic-codex-token");
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     assert.ok(!result.stdout.includes("synthetic-codex-token"));
+  });
+
+  test("Advisory budget counts all jobs across overlapping pushes and never qualifies a PR", async (t) => {
+    const root = await fixture(t);
+    const { workflow } = await loadAdvisoryWorkflow();
+    const json = (file: string, value: unknown) => writeFile(file, JSON.stringify(value));
+    // Build API fixtures from the workflow's actual full matrices and display names.
+    const selector = getSteps(getJob(workflow, "eligibility")).find((s) => s.id === "selection");
+    const event = join(root, "event");
+    const output = join(root, "output");
+    await json(event, {});
+    const selected = bash(String(selector?.run), repo, {
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_PATH: event,
+      GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: join(root, "summary"),
+    });
+    assert.equal(selected.status, 0, selected.stderr);
+    const outputs = parseOutputs(await readFile(output, "utf8"));
+    const context = { needs: { eligibility: { outputs } } };
+    const build = parseWorkflow(
+      await readFile(join(repo, ".github/workflows/ci-runtime-artifact.yml"), "utf8"),
+    );
+    const planned = Object.keys(workflow.jobs).flatMap((job) => {
+      const spec = getJob(workflow, job);
+      const strategy = asRecord(spec.strategy);
+      const matrix = strategy && asRecord(evaluate(strategy.matrix, context));
+      const rows =
+        matrix?.include ??
+        (Array.isArray(matrix?.lane) ? matrix.lane.map((lane: string) => ({ lane })) : [{}]);
+      assert.ok(Array.isArray(rows));
+      const action =
+        spec.steps && getSteps(spec).find((s) => s.uses === "./.github/actions/run-ci-lane");
+      return rows.map((row: Record<string, string>, jobIndex: number) => {
+        const name = String(spec.name).replace(/\$\{\{ matrix\.(\w+) \}\}/g, (_, key: string) =>
+          String(row[key]),
+        );
+        return {
+          job,
+          jobIndex,
+          lane: row.lane ?? asRecord(asRecord(action)?.with)?.lane,
+          name: spec.uses ? name + " / " + getJob(build, "build").name : name,
+        };
+      });
+    });
+    const budget = (mode: string, ...dirs: string[]) =>
+      spawnSync(process.execPath, ["scripts/ci/qa-advisory-budget.mjs", mode, ...dirs], {
+        cwd: repo,
+        encoding: "utf8",
+      });
+    const stamp = (second: number) =>
+      new Date(Date.UTC(2026, 11, 10, 0, 0, second)).toISOString().replace(".000Z", "Z");
+    async function trial(id: number, pr = false) {
+      const dir = join(root, String(id));
+      await mkdir(dir);
+      const sha = String(id).repeat(40);
+      const identity = { runId: String(id), attempt: "2", sha };
+      const status = {
+        head_sha: pr ? "a".repeat(40) : sha,
+        run_attempt: 2,
+        status: "completed",
+        conclusion: "success",
+      };
+      const repository = { full_name: "openclaw/openclaw-enterprise" };
+      const run = {
+        ...status,
+        id,
+        repository,
+        head_repository: repository,
+        path: ".github/workflows/qa-advisory.yml",
+        event: pr ? "pull_request" : "push",
+        head_branch: pr ? "feature" : "main",
+        created_at: stamp(id),
+        updated_at: stamp(id + 300),
+      };
+      await json(join(dir, "run.json"), run);
+      if (pr) {
+        await writeFile(join(dir, "merge-sha.txt"), sha);
+      }
+      const jobs = [];
+      for (const { name, lane, job, jobIndex } of planned) {
+        const start = id + (lane ? 150 : job === "eligibility" ? 5 : 70);
+        jobs.push({
+          ...status,
+          name,
+          run_id: id,
+          id: id * 100 + jobs.length,
+          labels: [lane ? "pool1" : "pool2"],
+          created_at: stamp(start - 5),
+          started_at: stamp(start),
+          completed_at: stamp(start + 60),
+        });
+        if (lane) {
+          const artifact = join(dir, `qa-timing-${job}-${jobIndex}-attempt-2`);
+          await mkdir(artifact);
+          const phase = { outcome: "success", elapsedMs: 1000 };
+          await json(join(artifact, "qa-phase-timing.json"), {
+            ...identity,
+            lane,
+            job,
+            jobIndex,
+            selection: "advisory",
+            complete: true,
+            result: "success",
+            verification: "success",
+            actionOutcome: "success",
+            elapsedMs: 4000,
+            residualMs: 0,
+            phases: {
+              setup: phase,
+              run: phase,
+              cleanup: phase,
+              retention: { ...phase, outcome: "measured" },
+            },
+          });
+        }
+      }
+      await json(join(dir, "jobs.json"), { total_count: jobs.length, jobs });
+      return { dir, identity, run, jobs };
+    }
+
+    const first = await trial(1);
+    const dirs = [first.dir];
+    for (let id = 2; id <= 7; id++) {
+      dirs.push((await trial(id)).dir);
+    }
+    const burst = budget("burst", ...dirs);
+    assert.equal(burst.status, 0, burst.stderr);
+    const report = JSON.parse(burst.stdout);
+    const lanes = planned.filter((row) => row.lane).length;
+    assert.equal(report.qualified, true);
+    assert.equal(report.peakSlots.pool1, lanes * 7);
+    assert.equal(report.runs[0].runnerMinutes, planned.length);
+    assert.equal(report.runs[0].cleanupMs, lanes * 1000);
+    assert.equal(report.runs[0].maxPickupMs, 5000);
+    assert.match(budget("burst", ...dirs.slice(0, 6), first.dir).stderr, /Duplicate run/);
+
+    const pr = await trial(8, true);
+    assert.equal(JSON.parse(budget("observe", pr.dir).stdout).qualified, false);
+    assert.notEqual(budget("burst", ...dirs.slice(0, 6), pr.dir).status, 0);
+    assert.notEqual(budget("cold", first.dir).status, 0);
+    await json(join(first.dir, "cold.json"), { ...first.identity, cold: true, evidence: "audit" });
+    // A manual path filter can keep the same display names and omit cases.
+    await json(join(first.dir, "run.json"), { ...first.run, event: "workflow_dispatch" });
+    const selection = { run: "1", attempt: "2", sha: first.identity.sha };
+    await json(join(first.dir, "selection.json"), { ...selection, paths: [] });
+    assert.match(budget("cold", first.dir).stderr, /Partial dispatch/);
+    await json(join(first.dir, "selection.json"), {
+      ...selection,
+      paths: outputs.paths?.split(","),
+    });
+    assert.equal(budget("cold", first.dir).status, 0);
+    // The second attempt still counts from the original creation time.
+    await json(join(first.dir, "run.json"), { ...first.run, updated_at: stamp(1201) });
+    const late = budget("cold", first.dir);
+    assert.equal(late.status, 1);
+    assert.equal(JSON.parse(late.stdout).runs[0].elapsedMs, 1_200_000);
+    const receipt = join(first.dir, "qa-timing-qa-0-attempt-2", "qa-phase-timing.json");
+    const failedCleanup = JSON.parse(await readFile(receipt, "utf8"));
+    failedCleanup.phases.cleanup.outcome = "failure";
+    await json(receipt, failedCleanup);
+    assert.match(budget("observe", first.dir).stderr, /Incomplete cleanup/);
+    await json(receipt, { ...failedCleanup, attempt: "1" });
+    assert.match(budget("observe", first.dir).stderr, /mismatch for attempt/);
+    await json(join(first.dir, "jobs.json"), {
+      total_count: first.jobs.length - 1,
+      jobs: first.jobs.slice(1),
+    });
+    assert.match(budget("observe", first.dir).stderr, /Incomplete full job list/);
   });
 }
