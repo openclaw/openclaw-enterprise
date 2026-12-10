@@ -63,8 +63,10 @@ relies on restricted writes to the startup Secret in place of an independent
 digest. Keep Namespace identity, Pod admission and launch checks.
 
 Installed verification remains open. Deploy two Agents in the same guarded
-Namespace. Check independent approval, replay refusal and local-only routes
-(AC-4). Stop one Agent and confirm the other still serves a new request.
+Namespace. Check independent approval, stale receipt and cross-Box approval
+refusal, post-Stop Proxy removal refusal and recovery, and local-only routes
+(AC-4 / [#8572](https://github.com/openclaw/openclaw-enterprise/pull/8572)).
+Stop one Agent and confirm the other still serves a new request.
 
 Check [additional model endpoints and Codex renewal](https://github.com/openclaw/openclaw-enterprise/pull/8191)
 with two Agents. Keep executable-only grants unavailable on Box. Verify

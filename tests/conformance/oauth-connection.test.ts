@@ -674,6 +674,7 @@ test("OAuthAccountTokens bounds non-cooperative Box renewalAuthorizer, fences la
       namespace: k8sNamespace,
       labels: { "openclaw.dev/managed": "true" },
       client: k8sClient,
+      isStockNamespace: false,
       verifyNamespace: async () => {},
     }),
     renewalPod: async (_ns: string, copy: { metadata?: { name?: string } }) =>

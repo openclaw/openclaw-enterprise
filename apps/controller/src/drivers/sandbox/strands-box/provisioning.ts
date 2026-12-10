@@ -617,7 +617,6 @@ export async function provisionHarnessResources(
       }
     }
   }
-  await verifyBeforeWrite?.(context);
   for (const resource of resources) {
     let current = await read(context, resource);
     let created = false;
