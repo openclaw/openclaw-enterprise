@@ -24,12 +24,17 @@ Usage: install.sh [options]
 
 Install the SHA-256-verified occ CLI and pinned tools (kubectl, k3d, helm),
 then launch `occ dev up` (passing `--open` when supported unless `--no-open`
-is set). Runs standalone outside a checkout using released images and chart,
-or uses an enclosing OpenClaw Enterprise source checkout when invoked inside
-one. Pass --no-start to install without starting the local stack.
+is set). Standalone startup with embedded defaults requires a coordinated
+Release OCE tag (not a CLI-only Release OCC CLI tag); run `occ version -o json`
+to inspect embedded image and chart metadata. CLI-only builds work inside an
+enclosing OpenClaw Enterprise source checkout or standalone with explicit
+OCC_DEVELOPMENT_CONTROLLER_IMAGE, OCC_KUBERNETES_RUNTIME_IMAGE, and
+OCC_DEVELOPMENT_CHART_REF overrides. Pass --no-start to install without
+starting the local stack.
 
 Options:
-  --version <vX.Y.Z>  Install a specific occ version (default: latest)
+  --version <vX.Y.Z>  Install a specific occ version (default: latest; use a
+                      coordinated Release OCE tag for standalone defaults)
   --bin-dir <dir>     Install directory (default: $OCC_INSTALL_DIR,
                       $XDG_BIN_HOME, or $HOME/.local/bin)
   --skip-tools        Install only occ; skip kubectl, k3d, and helm
@@ -307,6 +312,7 @@ prepare_tool() {
 
 print_start_hint() {
   printf "To start a local OpenClaw Enterprise stack with occ %s (standalone or from a source checkout), run:\n  PATH=%q:\"\$PATH\" occ dev up\n" "$1" "$2"
+  printf "Standalone defaults require a coordinated Release OCE build (inspect with 'occ version -o json').\n"
 }
 
 main() {

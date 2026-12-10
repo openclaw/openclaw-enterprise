@@ -487,6 +487,10 @@ test("end-to-end download verifies checksums for explicit version and latest red
     explicit.stdout.includes(`  PATH=${binExplicit}:"$PATH" occ dev up\n`),
     `expected escaped start hint in stdout:\n${explicit.stdout}`,
   );
+  assert.match(
+    explicit.stdout,
+    /Standalone defaults require a coordinated Release OCE build \(inspect with 'occ version -o json'\)\./,
+  );
   assert.deepEqual((await readdir(binExplicit)).sort(), ["helm", "k3d", "kubectl", "occ"]);
   assert.deepEqual(await readFile(join(binExplicit, "occ")), artifacts.occBytes);
   assert.deepEqual(await readFile(join(binExplicit, "kubectl")), artifacts.kubectlBytes);
@@ -857,6 +861,15 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
   const help = await runBash(installScriptPath, ["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /^Usage: install\.sh \[options\]/m);
+  assert.match(
+    help.stdout,
+    /Standalone startup with embedded defaults requires a coordinated\nRelease OCE tag \(not a CLI-only Release OCC CLI tag\)/,
+  );
+  assert.match(help.stdout, /occ version -o json/);
+  assert.match(help.stdout, /OCC_DEVELOPMENT_CONTROLLER_IMAGE/);
+  assert.match(help.stdout, /OCC_KUBERNETES_RUNTIME_IMAGE/);
+  assert.match(help.stdout, /OCC_DEVELOPMENT_CHART_REF/);
+  assert.match(help.stdout, /coordinated Release OCE tag for standalone defaults/);
 
   for (const args of [["--unknown-flag"], ["unexpected-arg"], ["--version"], ["--bin-dir"]]) {
     const res = await runBash(installScriptPath, args);
@@ -1082,6 +1095,10 @@ esac
   assert.match(
     installOnly.stdout,
     /start a local OpenClaw Enterprise stack with occ v0\.1\.0 \(standalone or from a source checkout\)/,
+  );
+  assert.match(
+    installOnly.stdout,
+    /Standalone defaults require a coordinated Release OCE build \(inspect with 'occ version -o json'\)\./,
   );
   await assert.rejects(stat(engineLog), { code: "ENOENT" });
 
