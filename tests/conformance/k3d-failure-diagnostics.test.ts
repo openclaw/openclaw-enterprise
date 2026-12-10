@@ -267,7 +267,7 @@ test("a Ready endpoint rechecks a Gateway listed before IP assignment", async ()
   let reads = 0;
   const recheck = async () => {
     reads++;
-    return observe([ready]).target;
+    return observe([ready]);
   };
   assert.equal(await gatewayServes([serving], service, first.current, recheck), true);
   assert.equal(first.target, undefined);
@@ -288,7 +288,21 @@ test("a Ready endpoint rechecks a Gateway listed before IP assignment", async ()
     assert.throws(() => gatewayServes([serving], service, current, recheck), /conflicting/);
   }
   assert.equal(reads, 1);
+
+  const retiring = {
+    metadata: { ...metadata, name: "old", uid: "old", deletionTimestamp: "2026-01-01T00:00:00Z" },
+    status: { phase: "Failed", conditions: [{ type: "Ready", status: "False" }] },
+  };
+  const overlap = observe([retiring, ready]);
+  assert.equal(await gatewayServes([serving], service, pending, async () => overlap), true);
+  assert.equal(overlap.target, undefined);
+  assert.equal(observe([ready]).target, ready);
+
   for (const changed of [
+    [
+      retiring,
+      { ...ready, status: { ...ready.status, conditions: [{ type: "Ready", status: "False" }] } },
+    ],
     [],
     [ready, ready],
     [{ ...ready, metadata: { ...metadata, uid: "new" } }],
@@ -300,7 +314,7 @@ test("a Ready endpoint rechecks a Gateway listed before IP assignment", async ()
     [{ ...ready, status: { ...ready.status, podIP: "192.0.2.2" } }],
   ]) {
     await assert.rejects(
-      async () => gatewayServes([serving], service, pending, async () => observe(changed).target),
+      async () => gatewayServes([serving], service, pending, async () => observe(changed)),
       /changed|conflicting|Ambiguous/,
     );
   }

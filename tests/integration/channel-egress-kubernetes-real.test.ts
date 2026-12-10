@@ -1041,7 +1041,7 @@ test(
         slices,
         service,
         observation.current,
-        converging ? async () => (await observePods()).target : undefined,
+        converging ? observePods : undefined,
       );
       if (!serving) {
         details += " No serving Gateway endpoint.";
