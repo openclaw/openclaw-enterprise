@@ -11,40 +11,47 @@ To deploy through the browser, see [Create and deploy Agents in the console](../
 
 ## Install the CLI and start a local stack
 
-Use a trusted OCE checkout at the release tag you want. Check its
-[local requirements](quickstart.md#requirements) and
-[Kubernetes tools and engine setup](deploy/local-kubernetes-development.md#start-the-profile).
-For native Linux Podman, follow that guide's rootful startup and cleanup
-commands. Keep the system `PATH` in its `sudo env` command.
+`install.sh` installs a SHA-256-verified `occ` release binary along with pinned
+`kubectl`, `k3d`, and `helm`, then launches `occ dev up`. You can run it
+standalone from any directory with a released `occ` binary without cloning the
+repository, or from inside a trusted OCE source checkout. For standalone and
+checkout behavior, see
+[Local development commands](../reference/cli/local-development.md#standalone-mode-no-checkout).
+
+Check the [local requirements](quickstart.md#requirements) and
+[Kubernetes tools and engine setup](deploy/local-kubernetes-development.md#start-the-profile)
+first. For native Linux Podman, follow that guide's rootful startup and cleanup
+commands and keep the system `PATH` in its `sudo env` command.
 
 For Docker or a rootful Podman machine, start the engine as usual. If both are
 installed and you want Podman, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
-Replace `vX.Y.Z` with your tag. Run the installer from the checkout root.
+Replace `vX.Y.Z` with your release tag and run the installer (or `./install.sh`
+from a source checkout):
 
 ```bash
-bash ./install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
+bash /path/to/install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
 ```
 
 This installer verifies all downloads before it replaces any binaries. It
-prepares `kubectl`, `k3d` and `helm`, replaces `occ` last, then runs
-`occ dev up`. Use `--no-open` to skip opening a browser on versions that
-support it.
+prepares `kubectl`, `k3d`, and `helm`, replaces `occ` last, then runs
+`occ dev up` (passing `--open` when supported unless `--no-open` is set).
 
 The installer replaces one file at a time. An interruption can leave a mix of
 versions. Older installers can also replace files before a download fails.
-In either case, check the installed versions, fix the error and rerun the same
-script with the same version, directory and tool options.
+In either case, check the installed versions, fix the error, and rerun the same
+script with the same version, directory, and tool options.
 
 For normal shutdown or recovery, run the printed cleanup command from the same
-checkout and account. Keep its state directory and environment settings. If it
-names `<checkout>/bin/occ`, substitute the installed CLI. In the example above,
-use `"$HOME/.local/bin/occ"` with `$HOME/.local/bin` on your `PATH`.
+context (outside a checkout for a standalone stack, or from the same checkout
+for a checkout stack) and account. Keep its state directory and environment
+settings. If it names `<checkout>/bin/occ`, substitute the installed CLI. In the
+example above, use `"$HOME/.local/bin/occ"` with `$HOME/.local/bin` on your `PATH`.
 
 If startup fails, the binaries stay installed. Complete any requested cleanup,
-fix the reported problem and retry with `PATH="$HOME/.local/bin:$PATH" occ dev up`.
+fix the reported problem, and retry with `PATH="$HOME/.local/bin:$PATH" occ dev up`.
 
-To install only the CLI from any directory, use
-`bash /path/to/install.sh --version vX.Y.Z --no-start --skip-tools`.
+To install only the CLI without starting a local stack or downloading Kubernetes
+tools, use `bash /path/to/install.sh --version vX.Y.Z --no-start --skip-tools`.
 Without `--bin-dir`, the script uses `OCC_INSTALL_DIR`, then `XDG_BIN_HOME`, then
 `$HOME/.local/bin`. Without `--version`, it uses `OCC_VERSION` or the latest release.
 
@@ -114,8 +121,10 @@ instead, use the Go version in `go.mod`, run
 `go build -trimpath -o bin/occ ./cmd/occ` from the repository root, and substitute
 `./bin/occ` for `occ` below. Building the CLI does not require Node.js, pnpm, or
 installed JavaScript dependencies.
-`occ dev up` and `occ dev down` still require a source checkout even when the
-binary came from a GitHub Release.
+For Kubernetes-only local development, `occ dev up`, `occ dev check`, and
+`occ dev down` work standalone with released binaries without a source checkout;
+source-built binaries outside a checkout require explicit image and chart
+overrides (see [Standalone mode](../reference/cli/local-development.md#standalone-mode-no-checkout)).
 
 Set the endpoint and the service-key file supplied by your administrator or
 created during [bootstrap](../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key):

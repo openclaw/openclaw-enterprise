@@ -23,9 +23,10 @@ usage() {
 Usage: install.sh [options]
 
 Install the SHA-256-verified occ CLI and pinned tools (kubectl, k3d, helm),
-then launch `occ dev up`. Run the installer from a trusted OpenClaw Enterprise
-source checkout (or a subdirectory) that matches the occ version. To install
-from any directory without starting the local stack, use --no-start.
+then launch `occ dev up` (passing `--open` when supported unless `--no-open`
+is set). Runs standalone outside a checkout using released images and chart,
+or uses an enclosing OpenClaw Enterprise source checkout when invoked inside
+one. Pass --no-start to install without starting the local stack.
 
 Options:
   --version <vX.Y.Z>  Install a specific occ version (default: latest)
@@ -304,22 +305,8 @@ prepare_tool() {
   stage_binary "${staged}" "${tool}" "${version}"
 }
 
-# Look for a candidate only. occ validates the checkout before starting the stack.
-has_checkout_candidate() {
-  local dir="${PWD%/}" module=""
-  while :; do
-    if [[ -f "${dir}/go.mod" && ( -e "${dir}/compose.yaml" || -L "${dir}/compose.yaml" ) ]] &&
-      IFS= read -r module <"${dir}/go.mod" &&
-      [[ "${module%$'\r'}" == 'module github.com/openclaw/openclaw-enterprise' ]]; then
-      return 0
-    fi
-    [[ -n "${dir}" ]] || return 1
-    dir="${dir%/*}"
-  done
-}
-
 print_start_hint() {
-  printf "From a trusted OpenClaw Enterprise source checkout for %s, run:\n  PATH=%q:\"\$PATH\" occ dev up\n" "$1" "$2"
+  printf "To start a local OpenClaw Enterprise stack with occ %s (standalone or from a source checkout), run:\n  PATH=%q:\"\$PATH\" occ dev up\n" "$1" "$2"
 }
 
 main() {
@@ -408,12 +395,6 @@ main() {
   if [[ "${no_start}" -eq 1 ]]; then
     print_start_hint "${version}" "${bin_dir}"
     return 0
-  fi
-
-  if ! has_checkout_candidate; then
-    printf 'error: Installation succeeded, but startup requires an OpenClaw Enterprise source checkout.\n' >&2
-    print_start_hint "${version}" "${bin_dir}" >&2
-    return 1
   fi
 
   export PATH="${bin_dir}:${PATH:-}"
