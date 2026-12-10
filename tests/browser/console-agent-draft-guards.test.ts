@@ -2082,9 +2082,8 @@ test("Console approves a discovered GitHub account and saves only assigned repos
         assert.equal(patches().length, 1);
 
         // Only the member's next Save can restore Site. It must use the version just read.
-        const choice = repositoryCheckbox(memberPage, "acme/site");
-        assert.equal(await choice.isChecked(), false);
-        await choice.check();
+        assert.equal(await siteChoice.isChecked(), false);
+        await siteChoice.check();
         await siteAccess.selectOption("read");
         await settlePageRequests(memberPage);
         assert.equal(patches().length, 1);
