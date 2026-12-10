@@ -43,7 +43,10 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
     let lane = file === matrixFile ? "qa-matrix" : "dev-up-k3d";
     if (file.endsWith("openshell-k3d-real.test.mjs")) {
       lane = "openshell";
+    } else if (file.endsWith("oidc-agent-chat-k3d-real.test.ts")) {
+      lane = "gateway-routing";
     }
+    const podman = file === matrixFile && matrix.OCC_TEST_QA_PRESET === "OpenClaw";
     const counts = { total: names.length, passed: names.length, failed: 0, skipped: 0, todo: 0 };
     const passed = { status: "passed", counts, cleanup: { status: "passed" }, issues: [] };
     const result = {
@@ -51,7 +54,7 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
       command: "run",
       sourceSha: sha,
       lane,
-      scope: "focused",
+      scope: podman ? "full" : "focused",
       exitCode: 0,
       ...passed,
       files: [
@@ -82,9 +85,12 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
         GITHUB_RUN_ID: "12",
         GITHUB_RUN_ATTEMPT: "3",
         CI_SELECTED_LANE: lane,
-        CI_SELECTED_TEST_FILE: file,
+        CI_SELECTED_TEST_FILE: podman ? "" : file,
         CI_ADVISORY_PATHS: paths,
         ...(file === matrixFile ? matrix : {}),
+        ...(podman
+          ? { OCC_TEST_QA_CONTAINER_ENGINE: "podman", OCC_TEST_QA_SANDBOX_DRIVER: "openshell" }
+          : {}),
       },
     });
     assert.ifError(command.error);
@@ -106,18 +112,19 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
     stage: "shipped startup, default Namespace, presets and both plugin catalogs",
   };
   const preset = { cell, stage: "check preset prerequisites" };
+  const sourceAgent = { cell, scenario, agentIds: ["source-agent"] };
   const outcomes = [
     startup,
     { cell: "compose", stage: "authenticated console login" },
     preset,
-    { cell, scenario, stage: "preset deployment and supported authentication" },
+    { ...sourceAgent, stage: "preset deployment and supported authentication" },
     {
-      cell,
-      scenario,
-      stage:
-        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
+      ...sourceAgent,
+      path: source,
+      stage: "Console Credential Source lifecycle and Configuration references",
     },
-    { cell, scenario, stage: "ordinary Agent cleanup" },
+    { ...sourceAgent, path: deletion, stage: "Console Namespace deletion blockers" },
+    { ...sourceAgent, stage: "ordinary Agent cleanup" },
   ].map((entry) => ({ ...entry, outcome: "passed" }));
   const names = [suite, scenario, ...outcomes.map(({ stage }) => stage)];
   const evidence = {
@@ -139,6 +146,12 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   for (const changes of [
     { selection: [] },
     { outcomes: outcomes.filter(({ stage }) => !stage.startsWith("Console Credential")) },
+    {
+      outcomes: outcomes.map((row) =>
+        row.stage.startsWith("Console Namespace") ? { ...row, path: source } : row,
+      ),
+    },
+    { outcomes: [...outcomes.slice(0, -1), { ...outcomes.at(-1), agentIds: ["different-agent"] }] },
     { outcomes: [...outcomes, outcomes.at(-1)] },
     { outcomes: [...outcomes, { cell, stage: marker, outcome: "failed" }] },
   ]) {
@@ -197,6 +210,75 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
     1,
   );
 
+  // Podman shares a dedicated Agent across the provider change and browser
+  // reply. An embedded turn or a second chat step cannot prove the change.
+  const model = "model-ui";
+  const provider = "agent/switch-model";
+  matrix.OCC_TEST_QA_PRESET = "OpenClaw";
+  matrix.OCC_TEST_QA_SCENARIOS = model;
+  const modelCell = "compose/OpenClaw";
+  const modelAgent = { cell: modelCell, scenario: model, agentIds: ["model-agent"] };
+  const modelOutcomes = [
+    startup,
+    { cell: "compose", stage: "authenticated console login" },
+    { ...preset, cell: modelCell },
+    { ...modelAgent, stage: "preset deployment and supported authentication" },
+    {
+      ...modelAgent,
+      path: chat,
+      stage: "real model nonce, unauthenticated denial and exact identity",
+    },
+    {
+      ...modelAgent,
+      path: provider,
+      stage: "dedicated configured-provider Source and real model turn",
+    },
+    { ...modelAgent, path: chat, stage: "trusted native UI and live WebSocket model response" },
+    { ...modelAgent, stage: cleanup },
+  ].map((row) => ({ ...row, outcome: "passed" }));
+  for (const replacement of [
+    {},
+    { path: chat },
+    { stage: "embedded configured-provider Source and real model turn" },
+  ]) {
+    const rows = modelOutcomes.map((row) =>
+      row.stage.startsWith("dedicated ") ? { ...row, ...replacement } : row,
+    );
+    await writeFile(
+      report,
+      JSON.stringify({ ...evidence, selection: selectQaMatrix(matrix).cells, outcomes: rows }),
+    );
+    const summary = await check(
+      provider,
+      [suite, model, ...rows.map((row) => row.stage)],
+      Object.keys(replacement).length ? 1 : 0,
+    );
+    assert.ok(!summary.includes(chat));
+  }
+
+  // Selecting the schedule still requires all checks on the shared browser.
+  // A passing top-level access check cannot stand in for a missing child.
+  const oidc = "tests/integration/oidc-agent-chat-k3d-real.test.ts";
+  const children = [
+    "OIDC owner creates an Agent and a shared operator chats without administrative access",
+    "OIDC enrolls and recognizes returning Console users",
+    "Linked password and OIDC sign-ins share one native profile",
+    "A shared OIDC operator creates and removes a paused automation",
+    "A shared OIDC operator stops and resumes native chat",
+    "Gateway replacement preserves both OIDC profiles and message attribution",
+  ];
+  const schedule = "automation/manage-schedule";
+  const scheduleOnly = await check(schedule, children, 0, {}, oidc);
+  assert.ok(scheduleOnly.includes(schedule) && !scheduleOnly.includes(chat));
+  await check(schedule, children.slice(0, -1), 1, {}, oidc);
+  await check(
+    schedule,
+    children.filter((name) => !name.includes("automation")),
+    1,
+    {},
+    oidc,
+  );
+
   // A mixed file still has to complete every required case, including those
   // outside the requested path. An extra pass cannot cover a missing title.
   const file = "tests/integration/dev-up-k3d-refusals-real.test.ts";
@@ -216,7 +298,15 @@ test("Advisory paths require the selected outcomes and cleanup from the same job
   // The hosted Kubernetes wrapper creates a fresh installation. Its audit
   // reader must link the replacement turn as well as the first one.
   const wrapper = "tests/integration/local-first-agent-openshell-k3d-real.test.mjs";
+  const { default: openShell } = await import("../../scripts/ci/test-suites/openshell.json", {
+    with: { type: "json" },
+  });
+  const sharedChecks = openShell.files.find(
+    (entry) => entry.path === "tests/integration/local-first-agent-openshell-real.test.mjs",
+  );
   const audit = [
+    ...Object.keys(sharedChecks!.ownership.supportingChecks!),
+    "the first native worker reads its workspace and runs exec",
     "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
     "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution",
     "dedicated OpenClaw links HTTP turns in the same session to their saved messages",
