@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: "2026-12-10"
-last_updated_session: "authoring-run/e28e48ab-583c-41ce-9204-96b10b5e38a1"
+last_updated_session: "authoring-run/21581619-eae0-4cc0-9734-97d4deb150a1"
 ---
 
 # How OCC saves a connection template
@@ -62,19 +62,20 @@ opens the same form with examples for the selected plugin.
 Administrators choose availability and review the settings. On save, OCC checks Installation
 administration and the selected Namespace. New Installations start without a Google Template.
 
-For Static Templates, OCC validates and canonicalizes each complete method, host, port and path rule. Credential policies use the same path validator (`packages/contracts/src/request-path.ts:validRequestPath`). PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
+OCC validates and canonicalizes each Static Template rule (method, host, port and path). Credential policies share `packages/contracts/src/request-path.ts:validRequestPath`. PostgreSQL enforces the same path grammar. Static Templates need no discovery or OAuth client.
 
-The repository stores the template identity and version 1. Changing settings adds an immutable version and makes it current. Renaming alone keeps the version. [Audit delivery](audit-ledger.md) follows commit.
+Templates start at version 1. Settings changes create an immutable current version. Renaming preserves it. [Audit delivery](audit-ledger.md) follows commit.
 
-For manual OAuth, the administrator supplies HTTPS endpoints.
-**Use shared callback URL** defaults off. Enable it only if the provider
-always returns its exact issuer in `iss`, including on errors.
+Manual OAuth uses administrator-supplied HTTPS endpoints.
+**Use shared callback URL** defaults off and requires the exact `iss` on every response, including errors.
 The editor omits `methods` for unchecked destinations and recommends
 GitHub App Repository Access for `github.com` and `api.github.com`.
 
-For MCP, OCC reads protected resource metadata over HTTPS, pins each request to
-public addresses and contacts the selected advertised authorization server.
-It records the endpoints, methods and resource. Only verified metadata with
+MCP discovery pins HTTPS requests to public addresses. `issuerDiscoveryUrl`
+groups a bare origin and its root URL as one advertised choice. OCC returns
+the selected authorization server's exact issuer. On save, OCC repeats discovery
+and requires that exact issuer before recording endpoints, methods and resource.
+Only verified metadata with
 `authorization_response_iss_parameter_supported: true` selects the shared path.
 
 `packages/occ/src/oauth-template.ts:connectionCallbackPath` uses
@@ -243,6 +244,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-10 18:29: Trace MCP issuer selection with a root slash. (authoring-run/21581619-eae0-4cc0-9734-97d4deb150a1 - 5a7de3d4a73941fc5d4f25bc48d250735fd1c230)
 - 2026-12-10 08:01: Trace imported and bundled settings. (authoring-run/e28e48ab-583c-41ce-9204-96b10b5e38a1 - bdfe8652cc0d0063b8ab9026ea6829c671d3a5ee)
 - 2026-12-09 18:34: Check the selected Template version before consent. (authoring-run/a02ece65-fb84-45f6-94ab-fc3875e572f4 - 2c527f8dfbe7a318c16b8a031f32342ed48ed23c)
 - 2026-12-08 17:45: Explain renewal through the Vault Driver. (authoring-run/86d44b1e-e8eb-4c0c-806f-0b5e801ad8a0 - 77476ac691a0059d03f5fec824488fc5c2903ba1)
