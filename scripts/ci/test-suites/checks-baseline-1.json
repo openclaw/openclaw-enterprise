@@ -594,7 +594,8 @@
     {
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
-        "closed Installation limits Compute and Configuration to its operator-bound Namespace"
+        "closed Installation limits Compute and Configuration to its operator-bound Namespace",
+        "Vault Secret Driver startup selects private custody and redacts authentication"
       ]
     },
     {

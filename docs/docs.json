@@ -537,6 +537,14 @@
                       {
                         "page": "reference/drivers/kubernetes-secret",
                         "label": "Kubernetes"
+                      },
+                      {
+                        "page": "reference/drivers/vault-private-store",
+                        "label": "Vault KV v2"
+                      },
+                      {
+                        "page": "guides/vault-private-store",
+                        "label": "Configure Vault"
                       }
                     ]
                   },
@@ -1423,7 +1431,8 @@
               "flows/credential-source-egress",
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
-              "flows/agent-sandbox-policy"
+              "flows/agent-sandbox-policy",
+              "testing/vault"
             ]
           }
         ]

@@ -211,6 +211,14 @@ true
 {{- if not (kindIs "bool" .Values.backend.openshell.operatorWorkerOnly) -}}{{- fail "backend.openshell.operatorWorkerOnly must be a boolean" -}}{{- end -}}
 {{- if and .Values.backend.openshell.operatorWorkerOnly (not .Values.backend.openshell.operatorSecretName) -}}{{- fail "backend.openshell.operatorWorkerOnly requires backend.openshell.operatorSecretName" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- if or (not (kindIs "map" .Values.vaultPrivateStore)) (not (kindIs "bool" .Values.vaultPrivateStore.enabled)) -}}{{- fail "vaultPrivateStore.enabled must be a boolean" -}}{{- end -}}
+{{- if .Values.vaultPrivateStore.enabled -}}
+{{- include "openclaw.requireString" (dict "label" "vaultPrivateStore.audience" "value" .Values.vaultPrivateStore.audience) -}}
+{{- if or (eq (len .Values.vaultPrivateStore.audience) 0) (gt (len .Values.vaultPrivateStore.audience) 256) -}}{{- fail "vaultPrivateStore.audience must be 1 to 256 characters" -}}{{- end -}}
+{{- if .Values.vaultPrivateStore.caConfigMapName -}}
+{{- include "openclaw.validateResourceName" (dict "label" "vaultPrivateStore.caConfigMapName" "value" .Values.vaultPrivateStore.caConfigMapName) -}}
+{{- end -}}
+{{- end -}}
 {{- if and (hasKey .Values.controlPlaneAudit "tlsMode") (not (kindIs "invalid" .Values.controlPlaneAudit.tlsMode)) -}}
 {{- include "openclaw.requireString" (dict "label" "controlPlaneAudit.tlsMode" "value" .Values.controlPlaneAudit.tlsMode) -}}
 {{- end -}}
@@ -641,6 +649,12 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if and $oidcEnabled $oidc.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/api-extra-ca" -}}
+{{- end -}}
+{{- if .Values.vaultPrivateStore.enabled -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/var/run/secrets/vault" -}}
+{{- if .Values.vaultPrivateStore.caConfigMapName -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/vault" -}}
+{{- end -}}
 {{- end -}}
 {{- /* Linux kubelet makes relative mounts absolute; the runtime resolves dot segments, trailing slashes and image symlinks. Compare destinations without changing the emitted operator path. */ -}}
 {{- $caDestination := include "openclaw.runtimeMountDestination" .Values.database.caMountPath -}}
