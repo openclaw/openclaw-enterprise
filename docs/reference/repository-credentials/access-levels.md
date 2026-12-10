@@ -26,9 +26,9 @@ On a Console-managed account using OCC TokenService, **Read/write Git** also
 allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
 Issues write, every repository on the token has Write, and the runtime supports
 it (Box must allow `api.github.com:443`). GitHub handles the whole issue,
-including parent links, with no separate picker switch. Review the selection
-again before deploying if available permissions change, even for Read; renewal
-cannot add issue access to a running revision.
+including parent links, with no separate picker switch. If available
+permissions change, review the selection before deploying, even for Read;
+renewal cannot add issue access to a running revision.
 
 <a id="writing-issues-and-pull-requests"></a>
 Then **Write** admits every REST write under `/repos/{owner}/{repo}/issues/**`,
@@ -47,7 +47,7 @@ An editor can select up to 16 eligible repositories by name. Use one Git access
 level for the revision. With Write, the pull request permission must also match.
 GitHub applies token permissions across the whole set.
 OCC checks the saved IDs, names and permissions on use. Review changed choices
-again, even if a replacement repository has the same name.
+again, even for a same-named replacement repository.
 
 For manual GitHub Source enrollment, supply the Client, installation ID and
 repository IDs. OCC checks that policy stays current during enrollment.
@@ -60,13 +60,13 @@ and [withdrawal](../credential-sources/withdrawal.md).
 On OpenShell or Strands Box with OCC TokenService and a Console-managed App
 account, both Read and Write can include issue and pull request reads. The App,
 Source and Namespace must allow at least read on Issues and Pull
-requests on every repository on the token. Each GET
+requests on every token repository. Each GET
 family covers the collection and descendants on `/repos/{owner}/{repo}/issues/**`
 and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
 `/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
 headers. Issue and pull request creation keep their own checks.
 
-A running Agent cannot gain these reads by renewing its token. Box requires `api.github.com:443` and applies
+Renewal cannot add these reads to a running Agent. Box requires `api.github.com:443` and applies
 the grant to the [whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
 Configured registries keep their current routes. Stock OpenShell does not yet require TLS on inspected read
 routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
@@ -150,7 +150,7 @@ Migration 0105 can narrow the permissions saved on a TokenService GitHub App Sou
 OCE can still deploy a new Agent with a token issued before the upgrade. That token
 keeps its original permissions until it expires or GitHub revokes it.
 
-If the new Agent needs a token with the narrower permissions, ask an operator who
+For a token with the narrower permissions, ask an operator who
 can read and update every matching Source to [rotate each one](../credential-sources.md#request-renewal).
 Confirm each renewal succeeds before you deploy. Your list can omit Sources
 you can operate but cannot read. For an existing deployment,
