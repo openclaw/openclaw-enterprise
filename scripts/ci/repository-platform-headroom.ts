@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { lstat, readFile, realpath, statfs } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -108,14 +109,81 @@ const receipt: Receipt = {
   rootsSkipped: [],
 };
 
+type CommandFailureReason =
+  | "exit"
+  | "signal"
+  | "unknown-close"
+  | "spawn"
+  | "deadline"
+  | "output-limit"
+  | "aggregate-output-limit";
+
+// Arguments may contain private paths; only these source-owned operation names
+// and a digest of the complete command vector may enter a receipt.
+function commandOperation(command: string, args: string[]): string {
+  if (command === "git" && args[0] === "-C") {
+    if (["rev-parse", "show", "diff"].includes(args[2] ?? "")) {
+      return `git-${args[2]}`;
+    }
+  }
+  if (command === "docker") {
+    if (["info", "version", "inspect"].includes(args[0] ?? "")) {
+      return `docker-${args[0]}`;
+    }
+    if (args[0] === "system" && args[1] === "df") {
+      return "docker-system-df";
+    }
+    if (args[0] === "buildx" && ["ls", "inspect", "du"].includes(args[1] ?? "")) {
+      return `docker-buildx-${args[1]}`;
+    }
+  }
+  if (command === "/usr/bin/sudo" && args[0] === "-n" && args[1] === "--") {
+    if (args[2] === "/usr/bin/readlink") {
+      return "protected-readlink";
+    }
+    if (args[2] === "/usr/bin/stat") {
+      return "protected-stat";
+    }
+    if (args[2] === "/usr/bin/timeout") {
+      return "sdk-removal";
+    }
+  }
+  return "unclassified";
+}
+
+export class HeadroomCommandError extends Error {
+  readonly details: {
+    operation: string;
+    argvSha256: string;
+    reason: CommandFailureReason;
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+    spawnCode: string | null;
+    stdoutBytes: number;
+    stderrBytes: number;
+  };
+
+  constructor(details: HeadroomCommandError["details"]) {
+    super(`Headroom command failed: ${JSON.stringify(details)}`);
+    this.name = "HeadroomCommandError";
+    this.details = details;
+  }
+}
+
 // Bound the command and its descendants; never forward raw command output.
-function execute(
+export function executeHeadroomCommand(
   command: string,
   args: string[],
   timeout: number,
   consume?: (bytes: number) => void,
 ): Promise<string> {
   return new Promise<string>((resolveResult, reject: (reason: Error) => void) => {
+    const identity = {
+      operation: commandOperation(command, args),
+      argvSha256: createHash("sha256")
+        .update(JSON.stringify([command, ...args]))
+        .digest("hex"),
+    };
     const child: RunningCommand = spawn(command, args, {
       cwd: "/",
       env: {
@@ -128,8 +196,10 @@ function execute(
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
-    let bytes = 0;
-    let failed = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let failure: CommandFailureReason | undefined;
+    let spawnCode: string | null = null;
     let settled = false;
     let joinTimer: NodeJS.Timeout | undefined;
     const kill = () => {
@@ -141,7 +211,7 @@ function execute(
         }
       }
     };
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, signal: NodeJS.Signals | null = null) => {
       if (settled) {
         return;
       }
@@ -149,14 +219,24 @@ function execute(
       clearTimeout(timer);
       clearTimeout(joinTimer);
       kill();
-      if (failed || code !== 0) {
-        reject(new Error("Headroom command failed."));
+      if (failure || code !== 0) {
+        reject(
+          new HeadroomCommandError({
+            ...identity,
+            reason: failure ?? (signal ? "signal" : code === null ? "unknown-close" : "exit"),
+            exitCode: code,
+            signal,
+            spawnCode,
+            stdoutBytes,
+            stderrBytes,
+          }),
+        );
       } else {
         resolveResult(stdout);
       }
     };
-    const stop = () => {
-      failed = true;
+    const stop = (reason: CommandFailureReason) => {
+      failure ??= reason;
       kill();
       joinTimer ??= setTimeout(() => {
         child.stdout.destroy();
@@ -166,33 +246,44 @@ function execute(
       }, 1_000);
     };
     const collect = (chunk: Buffer, output: boolean) => {
-      bytes += chunk.length;
+      if (output) {
+        stdoutBytes += chunk.length;
+      } else {
+        stderrBytes += chunk.length;
+      }
       try {
         consume?.(chunk.length);
       } catch {
-        stop();
+        stop("aggregate-output-limit");
         return;
       }
-      if (bytes > 2 * 1024 * 1024) {
-        stop();
-      } else if (output && !failed) {
+      if (stdoutBytes + stderrBytes > 2 * 1024 * 1024) {
+        stop("output-limit");
+      } else if (output && !failure) {
         stdout += chunk.toString();
       }
     };
-    const timer = setTimeout(stop, timeout);
+    const timer = setTimeout(() => stop("deadline"), timeout);
     child.stdout.on("data", (chunk: Buffer) => collect(chunk, true));
     child.stderr.on("data", (chunk: Buffer) => collect(chunk, false));
-    child.once("error", stop);
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      spawnCode = ["ENOENT", "EACCES", "EPERM", "EAGAIN", "EMFILE", "ENFILE", "ENOMEM"].includes(
+        error.code ?? "",
+      )
+        ? error.code!
+        : "UNKNOWN";
+      stop("spawn");
+    });
     child.once("close", finish);
   });
 }
 
 export async function requireCertificateSourceBuildResources(phase: ResourcePhase) {
   try {
-    await guardCertificateSourceBuild(phase, execute);
+    await guardCertificateSourceBuild(phase, executeHeadroomCommand);
   } catch (error) {
     process.stdout.write(
-      `${JSON.stringify({ kind: "certificate-source-build-resources", status: "failed", phase, source: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, job: process.env.GITHUB_JOB, runner: process.env.RUNNER_NAME, error: error instanceof Error ? error.name : "UnknownError" })}\n`,
+      `${JSON.stringify({ kind: "certificate-source-build-resources", status: "failed", phase, source: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT, job: process.env.GITHUB_JOB, runner: process.env.RUNNER_NAME, error: error instanceof Error ? error.name : "UnknownError", ...(error instanceof HeadroomCommandError ? { command: error.details } : {}) })}\n`,
     );
     throw error;
   }
@@ -314,7 +405,7 @@ async function main(): Promise<void> {
       removal.status = "failed";
       try {
         // The privileged timeout can terminate root-owned rm; the runner cannot.
-        await execute(
+        await executeHeadroomCommand(
           "/usr/bin/sudo",
           [
             "-n",
@@ -368,7 +459,7 @@ if (
     await requireCertificateSourceBuildResources("before-setup");
   } else {
     assert(process.argv[3] === "consume-setup");
-    await consumeCertificateSourceBuildSetup(execute);
+    await consumeCertificateSourceBuildSetup(executeHeadroomCommand);
   }
 } else if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {

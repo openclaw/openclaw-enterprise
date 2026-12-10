@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -152,6 +153,98 @@ test("certificate resource policy counts physical copies and refuses incomplete 
       ),
     /Unknown filesystem bytes/,
   );
+});
+
+test("headroom subprocess failures preserve safe identity and enforce bounds", async () => {
+  const { executeHeadroomCommand: execute } =
+    await import("../../scripts/ci/repository-platform-headroom.ts");
+  const secret = "private-subprocess-content-7f80d2";
+  const digest = (command: string, args: string[]) =>
+    createHash("sha256")
+      .update(JSON.stringify([command, ...args]))
+      .digest("hex");
+  async function failure(
+    command: string,
+    args: string[],
+    reason: string,
+    timeout = 10_000,
+    consume?: (bytes: number) => void,
+  ) {
+    let actual:
+      import("../../scripts/ci/repository-platform-headroom.ts").HeadroomCommandError | undefined;
+    await assert.rejects(execute(command, args, timeout, consume), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.doesNotMatch(error.stack ?? "", new RegExp(secret));
+      actual = error as typeof actual;
+      assert.ok(actual);
+      assert.equal(actual.name, "HeadroomCommandError");
+      assert.equal(actual.details.argvSha256, digest(command, args));
+      assert.equal(actual.details.reason, reason);
+      assert.doesNotMatch(JSON.stringify(actual), new RegExp(secret));
+      return true;
+    });
+    assert.ok(actual);
+    return actual.details;
+  }
+  const args = [
+    "-e",
+    `process.stdout.write('${secret}');process.stderr.write('${secret}');process.exitCode=23`,
+  ];
+  const exited = await failure(process.execPath, args, "exit");
+  assert.equal(exited.exitCode, 23);
+  assert.equal(exited.signal, null);
+  assert.equal(exited.stdoutBytes, Buffer.byteLength(secret));
+  assert.equal(exited.stderrBytes, Buffer.byteLength(secret));
+  const gitArgs = ["-C", `/nonexistent-${secret}`, "rev-parse", "HEAD"];
+  const git = await failure("git", gitArgs, "exit");
+  assert.equal(git.operation, "git-rev-parse");
+  assert.equal(git.exitCode, 128);
+  const missing = await failure(`/nonexistent-${secret}`, [], "spawn");
+  assert.equal(missing.spawnCode, "ENOENT");
+  assert.equal(missing.operation, "unclassified");
+  const signaled = await failure(
+    process.execPath,
+    ["-e", "process.kill(process.pid,'SIGTERM')"],
+    "signal",
+  );
+  assert.equal(signaled.signal, "SIGTERM");
+  assert.equal(signaled.exitCode, null);
+  const timedOut = await failure(
+    process.execPath,
+    ["-e", "setInterval(()=>{},1000)"],
+    "deadline",
+    200,
+  );
+  assert.equal(timedOut.signal, "SIGKILL");
+  const output = await failure(
+    process.execPath,
+    ["-e", "process.stdout.write('x'.repeat(3*1024*1024))"],
+    "output-limit",
+  );
+  assert.ok(output.stdoutBytes > 2 * 1024 * 1024);
+  const aggregate = await failure(
+    process.execPath,
+    ["-e", `process.stderr.write('${secret}')`],
+    "aggregate-output-limit",
+    10_000,
+    () => {
+      throw new Error(secret);
+    },
+  );
+  assert.equal(aggregate.stderrBytes, Buffer.byteLength(secret));
+  let consumed = 0;
+  assert.equal(
+    await execute(
+      process.execPath,
+      ["-e", `process.stdout.write('ordinary-result');process.stderr.write('${secret}')`],
+      10_000,
+      (bytes) => {
+        consumed += bytes;
+      },
+    ),
+    "ordinary-result",
+  );
+  assert.equal(consumed, Buffer.byteLength("ordinary-result" + secret));
 });
 
 function runShell(command: string, env: NodeJS.ProcessEnv) {
