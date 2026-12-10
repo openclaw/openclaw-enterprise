@@ -78,6 +78,7 @@ type RecoveryChart = {
   values?(values: ChartValues): Record<string, unknown>;
   installation(installation: ChartInstallation): Record<string, unknown>;
   configMaps?: Record<string, { data: Record<string, string> }>;
+  environmentSecrets?: Record<string, Record<string, string>>;
 };
 
 type PluginDrivers = Record<string, unknown> | readonly unknown[];
@@ -169,6 +170,7 @@ type RecoverySeed = {
     preflight?: RecoveryState;
     recoveryCandidateResources?: readonly object[];
     themeConfigMaps: NonNullable<RecoveryChart["configMaps"]>;
+    environmentSecrets: NonNullable<RecoveryChart["environmentSecrets"]>;
   };
 
 function assertChartValues(value: unknown): asserts value is ChartValues {
@@ -709,9 +711,10 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
           },
         };
       }
-      if (agent && agentExecutionMode === "dedicated") {
-        // Automatic deployments need a Sandbox. Exercise the candidate image's
-        // actual OpenShell placement check without contacting an upstream provider.
+      if (agent && agentExecutionMode === "dedicated" && !executionCluster) {
+        // Automatic deployments need a Sandbox. Managed OpenShell is single-cluster
+        // and owns Harness identity, so Compute must not project ServicePrincipals.
+        compute.servicePrincipalCredentials = { mode: "disabled" };
         const { backend, drivers } = createCredentialProxyInstallationConfiguration();
         openShellTestToken = join(directory, "openshell-test-token");
         await writeFile(openShellTestToken, "fixture-only");
@@ -769,6 +772,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       realChart: Boolean(chart),
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
+      environmentSecrets: chart?.environmentSecrets ?? {},
       kubeconfig: api?.kubeconfig ?? null,
       openShellTestToken,
       preflightResults,

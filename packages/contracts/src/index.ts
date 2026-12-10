@@ -1,3 +1,4 @@
+export { isLabelGlob, hostPatternsMayOverlap } from "./host-pattern.ts";
 import type { Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
@@ -61,6 +62,7 @@ export type {
   CredentialProviderDefinition,
   CredentialSourceControl,
   CredentialUpdateNotification,
+  CredentialUpdateRecipient,
   CredentialProxyDriver,
   CredentialDeploymentContext,
 } from "./drivers/credential-proxy/index.ts";
@@ -339,8 +341,24 @@ export type OpenShellTlsFiles = {
 };
 
 type OpenShellMutualTls = OpenShellTlsFiles & { readonly mode: "mtls" };
+type OpenShellOidcClientCredentials = {
+  readonly mode: "oidcClientCredentials";
+  /** Absolute https token URL; http only to a numeric loopback address. */
+  readonly tokenUrl: string;
+  readonly clientId: string;
+  /** Absolute path to the client secret, mirroring bearerTokenFile. */
+  readonly clientSecretPath: string;
+  readonly tokenAuth?: "client_secret_post" | "client_secret_basic";
+  /** The gateway's expected audience, not the client ID. */
+  readonly audience?: string;
+  readonly scope?: string;
+};
+
 type OpenShellBackendAuth =
-  OpenShellUnauthenticated | OpenShellBearerTokenFile | OpenShellMutualTls;
+  | OpenShellUnauthenticated
+  | OpenShellBearerTokenFile
+  | OpenShellMutualTls
+  | OpenShellOidcClientCredentials;
 
 /** Connection settings for one OpenShell gateway deployment; no workspace policy. */
 export interface OpenShellBackendConfiguration {
@@ -1964,6 +1982,19 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export {
+  ScimConfigurationStatusSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimTokenResultSchema,
+} from "./api/scim.ts";
+export type {
+  ScimConfigurationStatus,
+  ScimConfigurationAvailability,
+  ScimConfigurationMutation,
+  ScimConfigurationMutationResult,
+  ScimTokenResult,
+} from "./api/scim.ts";
 
 export {
   embeddedModelSourceAuth,

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-07
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: 2026-12-09 06:22
+last_updated_session: authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0
 ---
 
 # Compose development startup
@@ -39,7 +39,7 @@ graph TD
   F2 -- "Yes" --> F3["<b>Expose browser endpoint</b><br/>Loopback HTTPS console and Agent hosts"]
   F3 --> F4["<b>Admit exact browser origin</b><br/>Trusted bridge peer only"]
   F4 --> R
-  F3 --> H["<b>Own Workspace</b><br/>OpenShell operator mode"]
+  F3 --> H["<b>Own Workspace</b><br/>OpenShell managed workspace"]
   E --> R
   R -- "Validated cni0 source" --> G
   R -- "Deadline or query failure" --> X["<b>Fail startup</b><br/>Skip Installation writing"]
@@ -189,12 +189,11 @@ PostgreSQL, and reauthorizes the actor before Compute. Only it has engine access
 `internal/occdev/repository_k3d.go:enableDevelopmentRepository`.
 
 Before tools or state creation, `upK3d` requires a Namespace DNS label (`<= 63`
-chars); cleanup accepts longer historical names after checking ownership.
-`upK3d` preflights `k3d`, `kubectl`, `helm`, and `git` without host `node`
-(including Sandbox `none` `workspace-write` verification). Local
-managed channel egress is disabled by default (`OCC_DEVELOPMENT_CHANNEL_EGRESS=1`
-opts in using the pinned Envoy Gateway `gateway_k3d.go` installs), so `occ dev up`
-does not call `scripts/setup-channel-egress` and requires neither `python3` nor `yq`.
+chars); cleanup accepts longer historical names once ownership verifies. It
+preflights `k3d`, `kubectl`, `helm`, and `git` without host `node` (including
+Sandbox `none` `workspace-write` checks). Managed channel egress defaults off
+(`OCC_DEVELOPMENT_CHANNEL_EGRESS=1` opts in via `gateway_k3d.go`'s Envoy
+Gateway), avoiding `scripts/setup-channel-egress`, `python3`, and `yq`.
 
 Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/iptables_k3d.go:checkLegacyNATTable` checks legacy iptables and
@@ -209,18 +208,17 @@ For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
 disconnecting stopped containers.
 
-Without OpenShell, startup verifies pinned cert-manager and Envoy manifests,
-waits for k3s Gateway API CRDs, then installs Envoy before rollback on failure.
-`internal/occdev/gateway_k3d.go:waitDevelopmentCRDEstablished` polls each CRD
-until `Established`, a non-transient `kubectl` error, cancellation, or timeout,
-retrying transient `kubectl get crd` errors (reporting the last error on
-timeout); `waitDevelopmentGatewayAPICRDs` shares one deadline across the four
-k3s Gateway API CRDs and skips 15s add-on diagnostics when canceled. Before gateway proxy trust,
-`internal/occdev/network_k3d.go:verifyDevelopmentNetworkPolicy` checks allowed
-and denied traffic with credential-free Pods and rechecks Driver policies after
-bootstrap. Probe Pods use short grace periods and UID-preconditioned deletes;
-cleanup waits for matching Pods before removing egress policy. Checks are
-point-in-time and single-node.
+Without OpenShell, startup verifies the pinned Envoy manifest, awaits k3s
+Gateway API CRDs, installs Envoy (rolling back on failure), and mints local
+gateway TLS in Go. `internal/occdev/gateway_k3d.go:waitDevelopmentCRDEstablished`
+polls each CRD until `Established`, retrying transient `kubectl get crd` errors
+until non-transient failure, cancellation, or timeout;
+`waitDevelopmentGatewayAPICRDs` shares one deadline across the four k3s CRDs and
+skips 15s diagnostics on cancel. Before proxy trust,
+`internal/occdev/network_k3d.go:verifyDevelopmentNetworkPolicy` verifies
+allowed/denied traffic with credential-free Pods (short grace periods,
+UID-preconditioned deletes, cleanup before policy removal) and rechecks Driver
+policies post-bootstrap (point-in-time, single-node).
 
 With `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`,
 `internal/occdev/kubernetes.go:prepareDevelopmentCodexSandbox` returns no custom
@@ -242,8 +240,8 @@ SIGPIPE-safe, 250 ms-bounded pipe/socket writes. Cleanup uses a fresh context to
 delete the Namespace (`--wait=true`) and `codex-seccomp-*` scratch directory,
 preserving primary errors; failure triggers rollback.
 
-Startup awaits Gateway, certificate and proxy Pods. Envoy sources must match the
-node's Pod CIDR; tenant ingress admits only the Gateway's exact proxy peer.
+Startup awaits the programmed Gateway and proxy Pods. Envoy sources must match
+the node's Pod CIDR; tenant ingress admits only that proxy peer.
 
 Loopback HTTPS uses a per-installation CA whose leaf covers only its console
 and Agent hosts. API and browser NodePorts publish only on host loopback; the CA
@@ -310,9 +308,9 @@ import and OpenShell install before routing resolves PostgreSQL and starts OCC;
 failure drains siblings before rollback. Cold builds and Podman install routing
 afterward.
 
-Cert-manager and Envoy install concurrently (checksum, CRD, and rollout checks)
-before GatewayClass acceptance; Envoy waits for k3s Gateway API CRDs. Without
-OpenShell, `OCC_DEVELOPMENT_K3S_IMAGE` defaults to `+v1.35` (latest patch);
+Envoy installs after waiting for k3s Gateway API CRDs (checksum, CRD, and
+rollout checks) before GatewayClass acceptance; Go mints local gateway TLS
+directly. Without OpenShell, `OCC_DEVELOPMENT_K3S_IMAGE` defaults to `+v1.35` (latest patch);
 explicit images skip lookup, and OpenShell pins its image. Cluster creation
 binds loopback API, preserves default kubeconfig/context, and uses
 `internal/occdev/kubernetes.go:developmentImageGCArgs` (thresholds 100/99;
@@ -322,24 +320,23 @@ Non-root API/worker containers receive read-only config and kubeconfig without
 engine access; host kubeconfig stays private.
 
 `importRuntime`, `importDevelopmentController`, and
-`importDevelopmentRepositoryService` validate and forward optional
-`OCC_DEVELOPMENT_BUILD_CA_FILE` as the
-[build CA](../../reference/settings/development.md) secret for source builds;
-selected images skip building.
+`importDevelopmentRepositoryService` validate and pass `OCC_DEVELOPMENT_BUILD_CA_FILE`
+as an optional [build CA](../../reference/settings/development.md) secret.
+Selected images skip builds. `importRuntime` retries once within budget only
+on Podman exit 125 with a final Buildah cache-lookup error for a missing top layer.
 
-`internal/occdev/kubernetes.go:engineImageReference` resolves engine names
-(including Podman `localhost/` and Docker Hub), defaults tags to `:latest`, and
-rejects missing/ambiguous matches. For multi-arch digests Docker 29 cannot fully
-export, `internal/occdev/k3d_import.go:stageDevelopmentPlatformChild` selects
-the platform child; unlisted sources or failed pulls keep the pinned reference.
+`internal/occdev/kubernetes.go:engineImageReference` resolves Podman
+`localhost/` and Docker Hub names, defaults to `:latest`, and rejects missing
+or ambiguous matches. When Docker 29 cannot export a multi-arch digest,
+`internal/occdev/k3d_import.go:stageDevelopmentPlatformChild` selects the
+platform child. Unlisted sources and failed pulls retain pins.
 `importDevelopmentImage` resolves cluster digests. Both paths call
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` before
 `writeInstallation`, keeping caller context.
 
-`internal/occdev/up.go:poll` bounds route commands to two minutes.
-`developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the
-Pod CIDR (`/32`); errors/cancellation skip Installation writing and trigger
-cleanup.
+`internal/occdev/up.go:poll` limits route commands to two minutes.
+`developmentStatusProxyCidr` requires one non-network `cni0` IPv4 /32 within
+the Pod CIDR. Errors/cancellation skip Installation writes and trigger cleanup.
 
 `internal/occdev/kubernetes.go:writeInstallation` enables Kubernetes Compute,
 Configuration, and Secret Drivers, native IAM, OpenClaw and curated Codex
@@ -349,8 +346,8 @@ storage class, and 4 GiB Gateway / 6 GiB Harness memory limits.
 `internal/occdev/up.go:Up` writes the kubeconfig, then creates
 `oce-installation-secrets` for the OCC TokenService custody marker before API
 startup. Creation failure aborts startup. Deleting the owned cluster removes the
-Namespace. With OpenShell, `Up` also installs the Gateway in
-[operator workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
+Namespace. With OpenShell, `Up` installs the Gateway in
+[managed workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 `internal/occdev/compose_routing.go:prepareComposePrivateFiles` builds selected
 services before `--no-build` startup, assigning `0600` browser TLS files to the
@@ -438,6 +435,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-09 06:22: Document Podman retry. (authoring-run/65ba5198-326b-457d-8702-c6afdd4ba7a0 - 11485e834358a1bc5ad38cbe04ba43767c847898)
 - 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.

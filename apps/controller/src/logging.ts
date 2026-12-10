@@ -259,6 +259,7 @@ const INSTALLATION_ID = new RegExp(`^ins_${UUID_V4}$`);
 const IDENTIFIER_FIELDS: ReadonlyMap<string, RegExp> = new Map([
   ["installationId", INSTALLATION_ID],
   ["credentialClientId", new RegExp(`^ccr_${UUID_V4}$`)],
+  ["credentialSourceId", new RegExp(`^cs_${UUID_V4}$`)],
   ["orphanedConfigurationId", new RegExp(`^cfg_${UUID_V4}$`)],
 ]);
 // On authentication events, the ID the API gives a request and answers with (`req_<UUID>`, or

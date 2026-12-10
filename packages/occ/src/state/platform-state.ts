@@ -3911,6 +3911,46 @@ function repositories(
               .map((revision) => immutableCopy(revision))
           : [],
       ),
+    // In-memory state lacks controller_work lease/retirement tables, so unlike postgres-revisions.ts
+    // it conservatively returns all interceptor revisions and checks pending reconcile operations.
+    staticReplacementTargets: async (source, includeProxy) =>
+      [...snapshot.agents.values()].flatMap((agent) => {
+        if (agent.namespaceId !== source.namespaceId) {
+          return [];
+        }
+        const history = snapshot.revisions.get(agentKey(agent.namespaceId, agent.id)) ?? [];
+        const requested = agent.desiredRuntimeState === "running" ? history.at(-1) : undefined;
+        return history.flatMap((revision) => {
+          const auth = revision.harnessAuth;
+          const interceptor =
+            auth.method === "credential_source" &&
+            auth.sourceId === source.id &&
+            auth.startup?.delivery === "interceptor";
+          const inUse =
+            revision.id === agent.activeRevisionId ||
+            (revision === requested &&
+              snapshot.operations.some(
+                (op) => operationIdempotencyKey(op) === `agent_revision:${revision.id}:reconcile`,
+              ));
+          const proxy =
+            includeProxy &&
+            inUse &&
+            revision.credentialDeployment?.bindings.some(
+              ({ sourceRef }) =>
+                sourceRef.id === source.id && sourceRef.namespaceId === source.namespaceId,
+            );
+          return interceptor || proxy
+            ? [
+                {
+                  agentId: agent.id,
+                  revisionId: revision.id,
+                  computeId: revision.compute.id,
+                  inUse,
+                },
+              ]
+            : [];
+        });
+      }),
     hasConflictingCredentialProxyRevision: async (selection, source) =>
       [...snapshot.revisions.values()].some((history) =>
         history.some(
