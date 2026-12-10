@@ -110,19 +110,19 @@ Configuration JSON. See the [Configuration reference](../../reference/configurat
 
 For dedicated OpenClaw, [import and select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent) to add skills or hosted MCP servers. Check for workspace skills with the same name before deploying.
 
-In **Open draft** → **Plugins**, edit the Agent's existing selections and
-tool policies with **Configure plugins** or **Plugin selections JSON**. With a bound
-Service Accounts token Secret, the tab preloads the first catalog page for the
-picker. Search and tool lookups show loading indicators. Dedicated Codex browsing
-requires exact active Agent `read`/`update` and a catalog-capable Plugin Driver. The
-curated catalog needs no Secret. Hosted discovery uses the bound Service Accounts
-token Secret server-side and requires caller and Agent ServicePrincipal Secret
-`operate`; the browser never receives the token. Other execution modes cannot
-browse this catalog. Hosted results use the draft credential, which may differ
-from the running version's; neither catalog proves installation or runtime
-access. Existing
-selections and **Plugin selections JSON** remain editable when browsing is
-unavailable.
+In **Open draft** → **Plugins**, use **Configure plugins** or **Plugin selections JSON**
+to edit selections and tool policies. Browsing requires Dedicated Codex, exact
+Agent `read` and `update` access, and a catalog-capable Plugin Driver.
+
+The curated catalog needs no model credential. For hosted discovery, use a
+supported ChatGPT sign-in or a service account token. The server uses the bound
+TokenService account Source. Both you and the Agent need permission to use it.
+The browser does not receive the stored token. The draft may use a different
+credential from the running version.
+
+Search and tool lookups show loading indicators. Neither catalog proves
+installation or runtime access. If browsing is unavailable, you can still edit
+existing selections and **Plugin selections JSON**.
 
 If **Plugin selections JSON** contains a number too large in magnitude to save,
 such as `1e400`, the Console keeps the draft and asks you to correct it before
@@ -141,10 +141,10 @@ selections on the next deployment. The selected Plugin Driver validates policy
 at save and deployment; installation and app access are checked later during
 startup. A rejected save leaves the running version unchanged. For policy
 limits and errors, see [Agent plugins](../../reference/agent-plugins.md).
-Without Agent `update`, the selections and default plugin approvers show as a read-only summary
-with no editor, and a note names the grant to ask for. Every Agent save also needs `operate` on each Secret and credential
-source that the Agent and its Configuration bind, and `read` on a ChatGPT service account it uses
-for authentication; without them, the selections show as that summary too, and a note says so.
+Saving requires Agent `update`, `operate` on each Credential Source bound by
+the Agent or its Configuration, and `read` on any ChatGPT service account used
+for Harness authentication. If a grant is missing, the Console shows a read-only
+summary of selections and default plugin approvers and names the missing grant.
 
 If you see **Plugin selections changed**, the Console stopped before saving.
 If you see **Outcome unknown**, your changes may already be saved. Note any edits

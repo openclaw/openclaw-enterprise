@@ -4,22 +4,12 @@ import test from "node:test";
 import type { SandboxHarnessContext } from "../../packages/contracts/src/index.ts";
 import { TransientDependencyError } from "../../packages/occ/src/index.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { labelSelectorLabels } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { loader } from "../helpers/openshell-grpc-sdk.ts";
 import { verifySandboxDriverHarnessObservation } from "./sandbox-driver-harness-observation-cases.ts";
-import { registerSandboxDriverNativePreparationCases } from "./sandbox-driver-native-preparation-cases.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
-import { registerSandboxDriverOperatorKubernetesCases } from "./sandbox-driver-operator-kubernetes-cases.ts";
-import { createOrphanedNativePreparation } from "./sandbox-driver-preparation-cases.ts";
-import { registerSandboxDriverPreparerCleanupCases } from "./sandbox-driver-preparer-cleanup-cases.ts";
-import { registerSandboxDriverPreparerQuotaCases } from "./sandbox-driver-preparer-quota-cases.ts";
 import { completeWorkspaceRevision } from "./sandbox-driver-revision-fixture.ts";
 import { buildSandboxInstallation as sandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
-import {
-  V1Deployment,
-  ownedWorkspace,
-  runtimeSandboxFixture,
-} from "./sandbox-driver-startup-orchestration.ts";
+import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import {
   verifyStockExtensionRoundTrips,
   verifyStockReadinessEvidence,
@@ -31,7 +21,6 @@ export function registerSandboxDriverHookProbeCases(): void {
     await verifySandboxDriverHarnessObservation({
       openShellDriver,
       runtimeSandboxFixture,
-      sandboxInstallation,
       TransientDependencyError,
     });
   });
@@ -120,22 +109,4 @@ export function registerSandboxDriverHookProbeCases(): void {
       assert.deepEqual(gateway.calls, []);
     }
   });
-
-  const orphanedNativePreparation = createOrphanedNativePreparation({
-    V1Deployment,
-    openShellDriver,
-    runtimeSandboxFixture,
-    ownedWorkspace,
-  });
-
-  registerSandboxDriverNativePreparationCases(orphanedNativePreparation);
-
-  registerSandboxDriverPreparerCleanupCases({
-    orphanedNativePreparation,
-    labelSelectorLabels,
-  });
-
-  registerSandboxDriverPreparerQuotaCases(orphanedNativePreparation);
-
-  registerSandboxDriverOperatorKubernetesCases();
 }

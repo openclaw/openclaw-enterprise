@@ -14,13 +14,13 @@ import (
 )
 
 func developmentCommand() *cobra.Command {
-	command := commandGroup("dev", "Start or stop a local development stack from a source checkout")
+	command := commandGroup("dev", "Start or stop a local development stack")
 	command.AddCommand(&cobra.Command{
 		Use:   "check",
 		Short: "Check recorded Local Setup provisioning dependencies",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			repository, err := developmentRepository()
+			repository, err := optionalDevelopmentRepository()
 			if err != nil {
 				return err
 			}
@@ -38,6 +38,7 @@ func developmentCommand() *cobra.Command {
 		var sandboxNetworkPolicyFile string
 		var sandboxNetworkPolicyCeilingFile string
 		var volumes bool
+		var openBrowser bool
 		child := &cobra.Command{
 			Use:   action.name + " [-- COMPOSE_GLOBAL_OPTIONS...]",
 			Short: action.description,
@@ -48,11 +49,11 @@ func developmentCommand() *cobra.Command {
 				return nil
 			},
 			RunE: func(cmd *cobra.Command, args []string) error {
-				repository, err := developmentRepository()
+				repository, err := optionalDevelopmentRepository()
 				if err != nil {
 					return err
 				}
-				options := occdev.Options{Repository: repository, KeyOutput: keyOutput, SandboxNetworkPolicyFile: sandboxNetworkPolicyFile, SandboxNetworkPolicyCeilingFile: sandboxNetworkPolicyCeilingFile, ComposeArgs: args, Volumes: volumes, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
+				options := occdev.Options{Repository: repository, KeyOutput: keyOutput, SandboxNetworkPolicyFile: sandboxNetworkPolicyFile, SandboxNetworkPolicyCeilingFile: sandboxNetworkPolicyCeilingFile, ComposeArgs: args, Volumes: volumes, OpenBrowser: openBrowser, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
 				if action.name == "down" {
 					return occdev.Down(cmd.Context(), options)
 				}
@@ -64,8 +65,14 @@ func developmentCommand() *cobra.Command {
 				case "kubernetes":
 					return occdev.Up(cmd.Context(), options)
 				case "docker":
+					if openBrowser {
+						return fmt.Errorf("--open is supported with Kubernetes Compute")
+					}
 					if sandboxNetworkPolicyFile != "" || sandboxNetworkPolicyCeilingFile != "" {
 						return fmt.Errorf("Sandbox policy input requires Kubernetes Compute and a Sandbox Driver")
+					}
+					if repository == "" {
+						return fmt.Errorf("Docker Compose preview (OCC_DEVELOPMENT_COMPUTE_DRIVER=docker) requires an OpenClaw Enterprise source checkout; default Kubernetes mode works standalone")
 					}
 					// Reuse the established Docker startup flow. Its Kubernetes
 					// dispatch cannot recur because this branch selects Docker.
@@ -88,6 +95,7 @@ func developmentCommand() *cobra.Command {
 		}
 		if action.name == "up" {
 			child.Flags().StringVar(&keyOutput, "key-output", "", "Absent absolute path in a private directory for the bootstrap service key")
+			child.Flags().BoolVar(&openBrowser, "open", false, "Open the local Console in the default browser after startup completes")
 			child.Flags().StringVar(&sandboxNetworkPolicyCeilingFile, "sandbox-network-policy-ceiling-file", "", "YAML file bounding per-Agent network policy additions; grants no access")
 			child.Flags().StringVar(&sandboxNetworkPolicyFile, "sandbox-network-policy-file", "", "YAML file of additional OpenShell binary and endpoint network policies")
 		} else {
@@ -181,4 +189,8 @@ func developmentCommand() *cobra.Command {
 
 func developmentRepository() (string, error) {
 	return checkoutRepository("occ dev", "compose.yaml")
+}
+
+func optionalDevelopmentRepository() (string, error) {
+	return optionalCheckoutRepository("occ dev", "compose.yaml")
 }

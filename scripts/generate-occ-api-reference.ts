@@ -324,7 +324,6 @@ function schemaTable(schema: unknown, document: unknown): string {
 const permissionScopeQualifiers: Record<string, string> = {
   associated_service_account: " (when associated)",
   existing_namespace: " (when selecting an existing namespace)",
-  bound_secret: " (when bound)",
   imported_plugin_release: " (when using an imported plugin release)",
   bound_credential_source: " (when bound)",
   native_chat: " (chat access)",
@@ -477,7 +476,13 @@ function errorSchema(document: unknown, operationList: Entry[]) {
       "details",
     ),
   );
-  return detailed.find((schema) => field(schema, "$ref")) ?? detailed[0] ?? schemas[0];
+  return (
+    detailed.find(
+      (schema) => optionalField(resolveSchema(schema, document), "title") === "ErrorResponse",
+    ) ??
+    detailed[0] ??
+    schemas[0]
+  );
 }
 
 function generatedComment() {

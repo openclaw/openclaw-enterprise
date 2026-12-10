@@ -79,7 +79,7 @@ export function registerConfigurationDocumentCases(): void {
 
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
 
@@ -135,7 +135,7 @@ export function registerConfigurationDocumentCases(): void {
 
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
 
@@ -169,7 +169,7 @@ export function registerConfigurationDocumentCases(): void {
       });
       return controller.deployAgent(
         administrator,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       );
     };

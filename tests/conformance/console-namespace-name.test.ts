@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { SecretValue } from "../../packages/contracts/src/api/common.ts";
+import { RegisterTokenServiceSourceBody } from "../../packages/contracts/src/api/token-service-sources.ts";
 import { normalizeInitialWorkspaceFiles } from "../../packages/contracts/src/workspace-setup.ts";
 import {
   NAME_MAX_CHARACTERS as API_NAME_MAX_CHARACTERS,
@@ -14,20 +14,14 @@ import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 const { NAME_MAX_CHARACTERS, NAME_PATTERN, namespaceNameProblem } =
   await importConsoleModule("namespaces.mjs");
-const { SECRET_NAME_MAX_CHARACTERS, suggestedSecretName } = await importConsoleModule(
-  "agents/secret-picker.mjs",
-);
-const {
-  CREDENTIAL_VALUE_MAX_BYTES: SECRET_VALUE_MAX_BYTES,
-  credentialValueProblem: secretValueProblem,
-} = await importConsoleModule("credential-value.mjs");
+const { CREDENTIAL_VALUE_MAX_BYTES, credentialValueProblem } =
+  await importConsoleModule("credential-value.mjs");
 const { workspaceFileProblem } = await importConsoleModule("agents/workspace.mjs");
 
 test("the console's Namespace name rule is the API's Name rule", () => {
   assert.equal(NAME_PATTERN.source, PLAIN_TEXT_PATTERN);
   assert.equal(NAME_PATTERN.flags, "u");
   assert.equal(NAME_MAX_CHARACTERS, API_NAME_MAX_CHARACTERS);
-  assert.equal(SECRET_NAME_MAX_CHARACTERS, API_NAME_MAX_CHARACTERS);
 });
 
 test("the console refuses exactly the trimmed names the API refuses", () => {
@@ -60,46 +54,21 @@ test("the console refuses exactly the trimmed names the API refuses", () => {
   assert.equal(namespaceNameProblem("   "), "");
 });
 
-test("suggested Secret names meet the Name rule and keep what the Secret is for", () => {
-  // Create Secret dialogs suggest "<Agent name> <purpose>", and an Agent name may use all 200
-  // characters, so a long suggestion is shortened in the middle (finding 1809).
-  for (const agentName of [
-    "Support",
-    "a".repeat(185),
-    "a".repeat(200),
-    "\u{1F680}".repeat(200),
-    `${"a".repeat(158)} ${"b".repeat(41)}`,
-  ]) {
-    for (const purpose of ["model credential", "harness authentication", "Slack bot token"]) {
-      const suggestion = `${agentName} ${purpose}`;
-      const name = suggestedSecretName(suggestion);
-      assert.ok(isName(name), JSON.stringify(name));
-      assert.ok(name.endsWith(` ${purpose}`), name);
-      if (Array.from(suggestion).length <= NAME_MAX_CHARACTERS) {
-        assert.equal(name, suggestion, "a suggestion that fits is kept as is");
-      } else {
-        assert.ok(name.startsWith(Array.from(agentName).slice(0, 100).join("")), name);
-        assert.match(name, /…/u);
-      }
-    }
-  }
-});
-
-test("the console refuses exactly the Secret values the API refuses", () => {
-  // Every Create Secret form (the Secrets page and the inline dialogs) shares this check
-  // (finding 2339). The API caps the value at 65,536 characters by schema and 65,536 UTF-8 bytes
-  // in the Secret Driver; the console checks the bytes, which also bound the characters.
-  assert.ok("maxLength" in SecretValue && typeof SecretValue.maxLength === "number");
-  assert.ok("pattern" in SecretValue && typeof SecretValue.pattern === "string");
-  assert.equal(SecretValue.maxLength, SECRET_VALUE_MAX_BYTES);
-  const maxLength = SecretValue.maxLength;
-  const pattern = new RegExp(SecretValue.pattern, "u");
+test("the Console refuses exactly the credential values the API refuses", () => {
+  // Source enrollment shares the API credential-value constraint. The Console checks UTF-8 bytes,
+  // which also bounds the number of characters.
+  const credential = RegisterTokenServiceSourceBody.properties.secret;
+  assert.ok("maxLength" in credential && typeof credential.maxLength === "number");
+  assert.ok("pattern" in credential && typeof credential.pattern === "string");
+  assert.equal(credential.maxLength, CREDENTIAL_VALUE_MAX_BYTES);
+  const maxLength = credential.maxLength;
+  const pattern = new RegExp(credential.pattern, "u");
   const apiAccepts = (value: string) =>
     value.length >= 1 &&
     value.length <= maxLength &&
     pattern.test(value) &&
     value.isWellFormed() &&
-    Buffer.byteLength(value, "utf8") <= SECRET_VALUE_MAX_BYTES;
+    Buffer.byteLength(value, "utf8") <= CREDENTIAL_VALUE_MAX_BYTES;
   for (const value of [
     "token",
     "  spaced token  ",
@@ -112,13 +81,13 @@ test("the console refuses exactly the Secret values the API refuses", () => {
     "\u00e9".repeat(32_769),
   ]) {
     assert.equal(
-      secretValueProblem(value) === "",
+      credentialValueProblem(value) === "",
       apiAccepts(value),
       JSON.stringify(value.slice(0, 20)),
     );
   }
-  assert.equal(secretValueProblem("nul\0inside"), "Use valid UTF-8 without NUL characters.");
-  assert.equal(secretValueProblem("v".repeat(65_537)), "Use at most 65,536 UTF-8 bytes.");
+  assert.equal(credentialValueProblem("nul\0inside"), "Use valid UTF-8 without NUL characters.");
+  assert.equal(credentialValueProblem("v".repeat(65_537)), "Use at most 65,536 UTF-8 bytes.");
 });
 
 test("the console refuses exactly the workspace files the API refuses, naming the file", () => {

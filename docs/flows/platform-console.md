@@ -43,9 +43,9 @@ graph TD
     D --> E["Request current page resource"]
     E --> NC["Create Namespace"]
     E --> ND["Confirm deletion"]
-    E --> SEC["Manage Namespace Secret metadata and values"]
+    E --> SEC["Manage Credential Sources"]
     E --> E1["Edit starter JSON and select associations"]
-    E1 --> S1["Select Secret or open creation modal"]
+    E1 --> S1["Select or create a Credential Source"]
     S1 -->|select| S3["Stage binding until Apply"]
     S3 -->|apply| E1
     E --> E2["Open new version draft or admitted version by URL"]
@@ -59,19 +59,19 @@ graph TD
     F -->|Agents or Namespaces| G["OCC reads and filters by IAM"]
     F -->|Backends and Installation admin| H["Project loaded Backend IDs and types"]
     NC --> NPOST["POST authorizes, persists and queues provisioning"]
-    S1 -->|create| S2["POST stores Namespace Secret immediately"]
+    S1 -->|create| S2["POST creates a reusable Source"]
     S2 --> S3
-    SEC --> SAPI["Authorize Secret list, read, create, replace or delete"]
+    SEC --> SAPI["Authorize Source discovery and each exact operation"]
     SAPI -->|metadata or confirmed mutation| I
     SAPI -->|unconfirmed write| SU["Erase input and block resubmission"]
     SU -->|manual inspection| SEC
-    E1 -->|draft runtime| M1["POST creates Configuration with staged bindings"]
-    E1 -->|supported Dedicated and valid repository selection| M3["POST queues provisioning with inline Configuration"]
+    E1 -->|Save draft| M1["POST creates Configuration with staged bindings"]
+    E1 -->|Provision and deploy| M3["POST queues provisioning with inline Configuration"]
     M3 --> M4["Worker creates resources, grants and first deployment"]
     M1 -->|returned Configuration ID| M["POST creates Agent draft only"]
-    M --> M2["Console grants Agent use of selected Secrets"]
+    M --> M2["Check whether the model Source needs a grant"]
     E2 --> N["GET draft Configuration or Agent revision"]
-    E3 --> O["PATCH Configuration, then grant selected Secret access"]
+    E3 --> O["PATCH Configuration with Source references"]
     E4 --> P["DELETE exact Agent"]
     E5 --> P2["POST exact Agent stop"]
   end
@@ -206,30 +206,14 @@ immediately. Visible rows retain their Namespace label.
 
 `packages/occ/src/namespace-operations.ts:listNamespaces`, `packages/occ/src/agent-queries.ts:listAgents`
 
-Agent, Secret and Source requests use the selected readable Namespace; OCC filters exact reads.
+Agent and Source requests use the selected readable Namespace; OCC filters exact reads.
 `GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
 The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
-[`secrets.mts:renderSecrets`](../guides/console/secrets.md) lists metadata.
-Actions read `consumers` and advisory `callerPermissions`. Only readable Agents
-show names. References disable Delete. The server rechecks.
-`console.mts:takeLinkedSecret` retains linked IDs until shown. Creation and
-replacement require Namespace readiness. Tracked writes use the Secret API.
-
-After revalidation or Back, `console.mts:loadPage` restores scoped, session-owned
-Namespace and Secret searches, filtering readable names and IDs locally.
-`focusInShownView` restores selection or row focus by ID unless focus moved.
-Missing Secrets refocus search. Back reveals the opened Namespace. Back from an
-Agent consumer revalidates, restores scroll, and focuses the visible Secret row
-by key (Credentials heading if absent), unless focus moved. **Refresh** clears search.
-
-`secrets.mts:editValue` masks input, preserves whitespace (CRLF to LF), and
-clears input after request, dismissal, or retention (`console.mts:clearPasswordInputs`).
-Pending requests block navigation and dismissal. Denial disables submission.
-The dialog cannot replay unconfirmed writes. `secrets.mts:confirmDelete` offers
-an exact status read after uncertain deletion. Denial never confirms removal.
-Replacement requires explicit Agent deployment or CredentialSource
-update under the [Secret delivery contract](../reference/drivers/kubernetes-secret.md#update-and-redeploy).
+After revalidation or Back, `console.mts:loadPage` restores the Namespace search
+for the current session. The search filters readable names and IDs locally.
+`focusInShownView` restores selection or row focus unless focus moved.
+**Refresh** clears the search.
 
 [`namespaces.mts:renderNamespaces`](../guides/console/create-namespace.md) validates names.
 `OpenClawController.createNamespace` authorizes `POST /namespaces` and queues
@@ -246,14 +230,19 @@ search toolbar disappears, the result receives focus. A 403 signals lost access.
 Failed or invalid reads close confirmation. For **Status unknown**,
 [**Refresh status**](../guides/console/delete-namespace.md) restores confirmed actions.
 
-Agents, Secrets and Create Agent read Namespace permissions. False `agents.create` or an Agent-refusing
+Agents, Credentials and Create Agent read Namespace permissions. False `agents.create` or an Agent-refusing
 [Namespace status](../reference/namespaces.md#lifecycle) explains why, rechecking on return; failed reads keep creation open.
 Refused `GET /installation` saves only drafts. `agents/collection.mts` polls provisioning Namespaces;
 omission disables Create (`NAMESPACE_MISSING`), clears rows and feedback, closes
 confirmations, and ends polling. Its note replaces empty states. Late outcomes are
 generic, without replay; 401 expires the session. Focus: Search. Failed reads retry.
 
-See [Agent setup and provisioning](platform-console/agent-creation.md).
+`agents/create.mts:shouldProvision` selects [guided provisioning](platform-console/agent-creation.md)
+for a supported Dedicated runtime in a ready Namespace. A model Source can
+accompany that request. Scoped Git or additional Agent Source bindings require
+a draft, even with a valid repository selection. The form shows **Save Agent draft**
+for the repository draft action and **Create Agent** otherwise. Guided setup sends the
+**Development mode** choice. Saving a stopped draft omits it.
 
 ### 4–6. Edit the Agent and access runtime files
 
@@ -282,10 +271,8 @@ has no **Retry** button. Agent **Refresh** rechecks access. Logout clears denial
 place. Tabs retain drafts across visits except during pending or failed reads,
 password entry, or mutations. The Console ignores responses for unmounted tabs.
 [Draft captures](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-exclude passwords. Secret saves update the shared snapshot. `boundSecretsDenied`
-reuses Deploy's authorized names. Configuration excludes Harness-only Secrets.
-Plugins and Credentials include them. Rechecks clear stale names. Deploy keeps
-its last Secret operate answer until it receives a fresh one.
+exclude passwords. Console saves Source references in the draft. Deployment
+checks current permissions even if the editor previously showed access.
 
 [Save handling](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version)
 owns receipts and draft retirement.
@@ -357,7 +344,7 @@ this client never infers it from a network error.
 ## Deploy the new version
 
 **Deploy new version** sends `POST /namespaces/:namespaceId/agents/:agentId/deploy`
-with `harnessOverrides` and optional `expectedRepositoryPolicyVersion`.
+with `development`, `harnessOverrides` and optional `expectedRepositoryPolicyVersion`.
 [Agent editing](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
 covers checks and uncertain outcomes. With **Operator-managed credentials**
 (`{"method":"runtime"}`), OCC skips managed setup and host credential validation.
@@ -372,10 +359,9 @@ Workspace reads check gateway startup and file availability.
   with Fastify, Better Auth, Native IAM, and in-memory storage. PostgreSQL
   persistence, Backend health, runtime dispatch, worker leases, and Compute
   effects need runtime tests.
-- `node --test tests/browser/console-secrets.test.ts` covers Secret writes, Agent
-  references, denials, and lost replies with passive test storage. The
-  [`console-secrets` QA scenario](../testing/ci/qa-advisory.md) exercises shipped
-  storage with runtime and credential setup.
+- `console-credential-clients.test.ts` covers Client and Template management.
+  `console-create-agent-provisioning-400.test.ts` covers Source enrollment,
+  replacement, access refusals and lost replies.
 - API tests cover discovery, permissions, wiring, static MIME and allowlisting,
   and JSON errors. See [Testing](../testing/README.md) for commands and image smoke coverage.
 
@@ -391,6 +377,10 @@ Workspace reads check gateway startup and file availability.
 ## Changelog
 
 - 2026-12-06 08:42: Correct deployment inputs and access recovery. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
+- 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
+
+- 2026-12-04 23:33: Trace the single Credentials inventory and its Source requests. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
+
 - 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
 
 - 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)

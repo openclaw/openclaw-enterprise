@@ -1,9 +1,9 @@
 import {
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
-  embeddedModelSourceAuth,
+  startupModelSourceAuth,
   isNativeStagedRepositoryRevision,
-  isSecretHarnessAuth,
+  startupCodexLogin,
   importedPluginDigest,
   normalizeSecretBindings,
   type AgentRevision,
@@ -12,7 +12,6 @@ import {
   type CredentialSourceSnapshot,
   type InspectedPluginPackage,
   type ResolvedHarnessAuth,
-  type Secret,
   type SecretBindings,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -88,15 +87,6 @@ export function validateRepositoryNetworkPolicy(
   }
 }
 
-function projectableSecretBackend(ref: Secret["backendRef"]): boolean {
-  return (
-    ref.namespaceName.trim().length > 0 &&
-    ref.name.trim().length > 0 &&
-    ref.key.trim().length > 0 &&
-    ref.uid.trim().length > 0
-  );
-}
-
 export async function resolveRevisionCredentialSource(
   state: Pick<PostgresPlatformState, "read">,
   revision: Readonly<AgentRevision>,
@@ -129,7 +119,6 @@ export async function resolveRevisionCredentialSource(
 interface RevisionCredentialDependencies {
   readonly state: Pick<PostgresPlatformState, "read" | "transactWithQueue">;
   readonly compute: ComputeDriver;
-  readonly secretDriverId: string | undefined;
   readonly credentialDeliveryRef:
     NonNullable<AgentRevision["credentialDeployment"]>["driver"] | undefined;
   readonly currentTokenServiceInstanceId: () => string | undefined;
@@ -140,45 +129,20 @@ export async function resolveRevisionHarnessAuth(
   revision: Readonly<AgentRevision>,
   {
     state,
-    secretDriverId,
     currentTokenServiceInstanceId,
-  }: Pick<
-    RevisionCredentialDependencies,
-    "state" | "secretDriverId" | "currentTokenServiceInstanceId"
-  >,
+  }: Pick<RevisionCredentialDependencies, "state" | "currentTokenServiceInstanceId">,
   view?: PlatformReadView,
 ): Promise<
   | { readonly harnessAuth: ResolvedHarnessAuth }
   | { readonly result: ReturnType<typeof refuseRevisionInputs>["result"] }
 > {
   let harnessAuth: ResolvedHarnessAuth;
-  if (isSecretHarnessAuth(revision.harnessAuth)) {
+  if (revision.harnessAuth.method === "credential_source") {
     const auth = revision.harnessAuth;
-    if (typeof secretDriverId !== "string" || auth.secretDriverId !== secretDriverId) {
-      return refuseRevisionInputs("SECRET_DRIVER_MISMATCH");
-    }
-    const loadSecret = (readView: PlatformReadView) =>
-      readView.secrets.findSecret(auth.source.namespaceId, auth.source.id);
-    const secret = view === undefined ? await state.read(loadSecret) : await loadSecret(view);
-    if (
-      secret === undefined ||
-      secret.namespaceId !== revision.namespaceId ||
-      secret.namespaceId !== auth.source.namespaceId ||
-      secret.id !== auth.source.id ||
-      secret.driverId !== secretDriverId ||
-      !projectableSecretBackend(secret.backendRef)
-    ) {
-      return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
-    }
-    // Admission verifies the physical source. Workers project authoritative
-    // OCC metadata without requiring permission to read backend Secret values.
-    harnessAuth = { ...auth, backendRef: secret.backendRef };
-  } else if (revision.harnessAuth.method === "credential_source") {
-    const auth = revision.harnessAuth;
-    const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
+    const startupModel = startupModelSourceAuth(revision.harness, auth);
     if (
       auth.tokenServiceInstanceId === undefined ||
-      (embeddedModel
+      (startupModel
         ? auth.sourceType !== "static" || revision.credentialDeployment !== undefined
         : revision.credentialDeployment === undefined) ||
       currentTokenServiceInstanceId() !== auth.tokenServiceInstanceId
@@ -197,7 +161,9 @@ export async function resolveRevisionHarnessAuth(
     if (
       source === undefined ||
       source.ownerCapability !== "token_service" ||
-      source.tokenServiceInstanceId !== auth.tokenServiceInstanceId
+      source.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
+      (auth.startup !== undefined &&
+        startupCodexLogin(source, auth.startup.delivery) !== auth.startup.loginMode)
     ) {
       return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
     }

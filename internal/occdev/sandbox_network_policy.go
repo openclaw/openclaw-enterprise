@@ -19,6 +19,9 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 	if r.opts.SandboxNetworkPolicyFile == "" {
 		return nil, nil
 	}
+	if r.opts.Repository == "" {
+		return nil, fmt.Errorf("--sandbox-network-policy-file requires an OpenClaw Enterprise source checkout")
+	}
 	if sandboxDriver != "openshell" {
 		return nil, fmt.Errorf("--sandbox-network-policy-file requires the OpenShell Sandbox Driver")
 	}
@@ -44,7 +47,7 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 		return nil, fmt.Errorf("Sandbox network policy file requires one document with a nonempty networkPolicies list")
 	}
 	state := &developmentState{SandboxNetworkPolicies: document.NetworkPolicies}
-	configuration := openShellInstallationConfiguration(state, nil, nil)["configuration"]
+	configuration := openShellInstallationConfiguration(state, nil)["configuration"]
 	input, err := json.Marshal(configuration)
 	if err != nil {
 		return nil, fmt.Errorf("invalid Sandbox network policy values: %w", err)
@@ -62,6 +65,9 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 func (r *runner) loadSandboxNetworkPolicyCeiling(ctx context.Context, sandboxDriver string) ([]any, error) {
 	if r.opts.SandboxNetworkPolicyCeilingFile == "" {
 		return nil, nil
+	}
+	if r.opts.Repository == "" {
+		return nil, fmt.Errorf("--sandbox-network-policy-ceiling-file requires an OpenClaw Enterprise source checkout")
 	}
 	if sandboxDriver == "none" {
 		return nil, fmt.Errorf("--sandbox-network-policy-ceiling-file requires a Sandbox Driver")

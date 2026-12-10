@@ -147,16 +147,20 @@ attempt can queue the work again. Subtracting the two times does not tell you
 how long the retry waited in the queue. Neither signal proves the Agent can
 serve requests.
 
-For a slow channel proxy deployment, compare its `wait` time with
-`sampled gateway Pod intervals` under the same label. The intervals (milliseconds) cover Pod
-creation to scheduling, scheduling to Gateway container start, and container
-start to the latest Ready time. The script samples the Pod after deployment.
-A failed deployment can have no sample. A later readiness change can extend
-the last interval past the wait.
+Compare each deployment's `wait` with `sampled gateway Pod intervals` (milliseconds)
+between creation, scheduling, Gateway container start and the latest Ready transition.
+The script samples after deployment. Failure can leave no sample. Readiness can
+change after the wait.
 
-To see where the time before Gateway creation went, compare three log fields
-for the same deployment. Each measures milliseconds since PostgreSQL recorded
-the Agent revision.
+For `channel-proxy-move-deploy-a`, `sampled gateway startup` splits the last
+interval at the log timestamp of `native-spawn`. The wrapper emits this marker
+before it tries to launch the Gateway. Pod times have whole-second precision.
+Only `gatewayWrapperToSpawnMarkerMs` starts at wrapper initialization.
+The script skips timestamped responses over 64 KiB. It requires one complete
+marker from the same running container. Rotation can hide earlier entries.
+The container log cannot authenticate the process that wrote the marker.
+
+These offsets start when PostgreSQL records the Agent revision.
 
 | Field                               | Event                                                    |
 | ----------------------------------- | -------------------------------------------------------- |
@@ -164,10 +168,9 @@ the Agent revision.
 | `revisionToHarnessPodLatestReadyMs` | The Harness Pod last became Ready, if it is still Ready. |
 | `revisionToPodCreationMs`           | Kubernetes created the sampled Gateway Pod.              |
 
-For example, if the Harness appears at 2 seconds, becomes Ready at 18 seconds,
-and the Gateway appears at 20 seconds, check Harness startup first. Either
-Pod can appear first. Harness timings require one live matching Pod in the
-same Pod list.
+If the Harness appears at 2 seconds, becomes Ready at 18 and the Gateway
+appears at 20, check Harness startup first. Either Pod can appear first.
+Harness timings require one live match in the Pod list.
 
 `sampled gateway configuration snapshot offsets` splits `revisionToPodCreationMs`
 at the creation time of the immutable ConfigMap that the Ready Gateway
@@ -178,22 +181,24 @@ references. Check the longer interval first.
 - `gatewayConfigMapToPodCreationMs` can include remaining preparation, channel
   policy reconciliation, workload creation, or retries.
 
-When the sampled Pod has a controlling ReplicaSet created between the ConfigMap
-and Pod, an optional lookup logs `gatewayConfigMapToReplicaSetCreationMs` and
-`gatewayReplicaSetToPodCreationMs`. A matching Deployment check logs
+For a controlling ReplicaSet created between the ConfigMap and Pod, compare
+`gatewayConfigMapToReplicaSetCreationMs` and `gatewayReplicaSetToPodCreationMs`.
+A matching Deployment adds
 `gatewayConfigMapToDeploymentCreationMs` and
-`gatewayDeploymentToReplicaSetCreationMs`. All optional ConfigMap, ReplicaSet,
-and Deployment reads share a two-second deadline, log only timings, and omit
-failed or out-of-order reads.
+`gatewayDeploymentToReplicaSetCreationMs`. Optional timing reads share two
+seconds and omit failed or out-of-order measurements.
 
-Compare `gatewayConfigMapToDeploymentCreationMs` across Agent A's first channel proxy
-deployment (HTTP), move to HTTPS, and redeployment after clearing the upstream
-proxy. A already has a running revision before the first channel proxy deployment.
-When the script reports Deployment offsets for these three cases, it uses the
-remaining time to sample the Worker log for that Agent and revision.
-`channelPrepareMs` is the longest sampled channel preparation. It includes
-`channelWaitInstalledMs` from the same pass when available. The log tail can
-miss a pass. These durations alone cannot explain the gap or measure downtime.
+Compare `gatewayConfigMapToDeploymentCreationMs` as running Agent A adds an
+HTTP proxy, moves to HTTPS, then clears it. After each Deployment sample, the
+script reads that revision's Worker log if time remains. The tail can miss passes.
+`channelPrepareMs` shows the longest sampled preparation and includes
+`channelWaitInstalledMs` from that pass when available.
+
+For the move and clear, PostgreSQL timestamps revision creation and marks
+the predecessor as stopping. `revisionToPredecessorStoppingRecordMs` gives
+the difference when the sample contains one distinct valid stop time and
+no conflicting values. These timings cannot establish Pod removal time or
+workspace downtime.
 
 Only `channel-proxy-move-deploy-a` also samples the Harness workspace-node log.
 
@@ -208,9 +213,8 @@ and `predecessorChannelRetireMs` (first pass wins ties; shared pass prints once,
 keeping each pass's timings together, omitting missing or invalid values while
 preserving zero; `stop yielded` means that pass did not finish the stop).
 Compare `reader-successor` with `codex-after-stop` cautiously because different
-starting states prevent isolating channel cost. Pod timestamps have whole-second
-precision and can come from differing clocks; missing, invalid, or out-of-range
-(0–60 min) offsets are omitted.
+starting states prevent isolating channel cost. Clocks can differ. The script
+omits missing or invalid offsets and those outside 0–60 minutes.
 
 For real model providers and browser checks, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.

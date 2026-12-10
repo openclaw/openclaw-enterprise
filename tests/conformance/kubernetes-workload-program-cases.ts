@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { inflateRawSync } from "node:zlib";
+import { brotliDecompressSync, inflateRawSync } from "node:zlib";
 import {
   AGENT_READINESS_ENTRYPOINT,
   AGENT_WITH_NODE_ENTRYPOINT as SANDBOX_AGENT_WITH_NODE_ENTRYPOINT,
@@ -317,11 +317,11 @@ export async function checkRenderedExecStringBudget() {
   const nestedArgumentsSource = AGENT_WITH_NODE_ENTRYPOINT.match(/args: (\["-e"[^\n]+\]),/u)?.[1];
   assert.ok(nestedArgumentsSource, "expected the embedded Codex command");
   const nestedArguments = strings(JSON.parse(nestedArgumentsSource));
-  assert.equal(nestedArguments[1], nodeProgramArguments("")[0]);
+  assert.equal(nestedArguments[1], compactNodeChildArguments("")[0]);
   for (const argument of nestedArguments) {
     assert.ok(Buffer.byteLength(argument) <= EXEC_STRING_BUDGET);
   }
-  const child = inflateRawSync(Buffer.from(nestedArguments.slice(2).join(""), "base64"));
+  const child = brotliDecompressSync(Buffer.from(nestedArguments.slice(2).join(""), "base64"));
   const syntax = spawnSync(process.execPath, ["--check", "-"], { input: child });
   assert.equal(syntax.status, 0, syntax.stderr.toString());
 }
