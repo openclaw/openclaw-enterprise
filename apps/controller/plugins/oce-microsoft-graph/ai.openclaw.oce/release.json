@@ -9,23 +9,6 @@
   "credentials": {
     "account": {
       "label": "Microsoft account",
-      "endpoints": [
-        {
-          "issuer": "https://login.microsoftonline.com/organizations/v2.0",
-          "authorizationUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
-          "tokenUrl": "https://login.microsoftonline.com/organizations/oauth2/v2.0/token"
-        },
-        {
-          "issuer": "https://login.microsoftonline.com/consumers/v2.0",
-          "authorizationUrl": "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
-          "tokenUrl": "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
-        },
-        {
-          "issuer": "https://login.microsoftonline.com/common/v2.0",
-          "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-          "tokenUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/token"
-        }
-      ],
       "delivery": {
         "role": "harness",
         "env": "MICROSOFT_GRAPH_TOKEN",

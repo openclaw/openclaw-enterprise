@@ -25,6 +25,10 @@ For example, Microsoft Graph includes the following entry in `requests`.
 The separate `path: "/**"` covers every path on the specified host.
 OCE rejects direct requests that omit `binary`. The Connection Template can narrow the route.
 
+For Google Workspace and Microsoft Graph, the Plugin Driver declares
+`recipient: { mode: "manual" }`. The Connection Template specifies the OAuth endpoints.
+OCC offers manual Templates whose API destinations permit at least one request for the slot.
+
 To bundle another managed MCP server, add its package to the marketplace index. Its `mcp.json` declares one Streamable HTTP server with a fixed HTTPS endpoint. Its [release](./oce-slack/ai.openclaw.oce/release.json) pins the descriptor hash and declares the credential slot, bearer placeholder, and MCP protocol versions. The controller and runtime images ship the reviewed package together. OCE discovers tools with the selected account, and the operator selects tools in the Agent configuration. The Sandbox translates those names into request policy; the bundled OpenShell implementation enforces them before credential injection. Newly discovered tools require selection and deployment before calls are allowed.
 
 The Plugin Driver registers each package by version. Publish changed release bytes under a new version so existing Agent selections continue to identify the reviewed release.

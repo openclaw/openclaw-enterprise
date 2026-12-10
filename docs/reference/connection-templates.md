@@ -220,14 +220,14 @@ OCC generates the Source name. If setup stops, check for an [interrupted OpenShe
 Eligible Plugin selections can use a ready Source at Agent admission. See
 [current support limits](credential-sources.md#implementation-status) for verified delivery paths.
 
-To connect through the API, follow these steps.
+Connect through the API in three steps.
 
-1. Use a signed-in browser session. List available templates at
-   `GET /namespaces/{namespaceId}/connection-templates`. OCC requires
-   `credential_source:create` for that Namespace. The list can include Static
-   Templates. For OAuth consent, select a template whose `current.mode`
-   is `manual` or `mcp_discovery`. Check that `current.configured` is true
-   and `current.redirectUri` is present.
+1. In a signed-in browser, call `GET /namespaces/{namespaceId}/connection-templates`
+   with Namespace `credential_source:create` permission. For manual OAuth plugin slots,
+   supply `pluginId` and `slotId` to list manual Templates permitting at least one slot request.
+   Unknown or ambiguous slots return no matches. A single parameter returns `400`.
+   Unfiltered results can include Static Templates. For OAuth, choose a configured
+   `manual` or `mcp_discovery` Template with `current.redirectUri`.
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
    `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. To start

@@ -130,7 +130,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     }),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const id = "occ-plugin:google@1.1.1";
+  const id = "occ-plugin:google@1.1.2";
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -223,7 +223,7 @@ test("A superseded Google package selection is removed before the current packag
     }),
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const id = "occ-plugin:google@1.1.1";
+  const id = "occ-plugin:google@1.1.2";
   const supersededId = "occ-plugin:google@1.0.0";
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
@@ -696,7 +696,7 @@ async function openPendingCatalog(
 }
 
 async function openPendingConfiguredCatalog(t: TestContext) {
-  const id = "occ-plugin:google@1.1.1";
+  const id = "occ-plugin:google@1.1.2";
   const picker = await openPendingCatalog(t, "openclaw", id);
   const { page, dialog, configure, catalogUrl, releaseCapabilities } = picker;
   const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
@@ -1346,7 +1346,7 @@ for (const moveToBack of [false, true]) {
       once: true,
       afterServer: true,
     });
-    const id = "occ-plugin:google@1.1.1";
+    const id = "occ-plugin:google@1.1.2";
     const enable = (name: string) =>
       dialog.getByRole("checkbox", { name: `Enable ${name}`, exact: true });
     await row.click();
@@ -2023,7 +2023,7 @@ test("Unreadable Plugin selections JSON keeps tool details without claiming inhe
   await ui.checkDraft();
 });
 
-const googlePluginId = "occ-plugin:google@1.1.1";
+const googlePluginId = "occ-plugin:google@1.1.2";
 const slackPluginId = "occ-plugin:slack@1.0.1";
 const managedTool = "Controlled Slack tool";
 const accessDenied = { status: 403, code: "FORBIDDEN" } as const;
@@ -5541,7 +5541,7 @@ test("plugin prefetch remains usable after leaving during its debounce", async (
     }),
   );
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const initialSelections = { "occ-plugin:google@1.1.1": { enabled: false } };
+  const initialSelections = { "occ-plugin:google@1.1.2": { enabled: false } };
   const saved = record(
     await fixture.request("PATCH", agentPath, {
       body: { configurationId: agent.configurationId, plugins: initialSelections },
@@ -6169,7 +6169,7 @@ test("driver policy controls distinguish saved types, empty strings, and inherit
   }
 });
 
-test("Microsoft Graph offers only Templates with a complete trusted Entra endpoint set", async (t) => {
+test("Microsoft Graph offers tenant-specific Templates that permit a Graph request", async (t) => {
   let state: PlatformStateStore | undefined;
   const { fixture, namespace: resource } = await createReadyConsoleNamespace(t, "Mail accounts", {
     publicOrigin: true,
@@ -6198,48 +6198,45 @@ test("Microsoft Graph offers only Templates with a complete trusted Entra endpoi
       harnessAuth: null,
     }),
   );
-  // Each URL in the mixed Templates is valid on its own. The picker must match all
-  // three URLs to a single authority before it lets a user start sign-in.
-  const base = "https://login.microsoftonline.com/";
-  const settings = {
-    mode: "manual",
-    scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
-    destinations: [
-      {
-        host: "graph.microsoft.com",
-        port: 443,
-        path: "/v1.0/me/mailFolders/inbox/messages",
-        methods: ["GET"],
-      },
-    ],
-  };
-  for (const [displayName, issuer, authorize, token] of [
-    ["Personal", "consumers", "consumers", "consumers"],
-    ["Both", "common", "common", "common"],
-    ["Work", "organizations", "organizations", "organizations"],
-    ["Mixed sign-in", "consumers", "common", "consumers"],
-    ["Mixed token", "consumers", "consumers", "organizations"],
-    ["Mixed issuer", "organizations", "consumers", "consumers"],
+  // The same tenant can authorize both APIs. Only the Graph destination qualifies.
+  const tenant = crypto.randomUUID();
+  function settings(audience: string) {
+    const base = "https://login.microsoftonline.com/" + audience;
+    return {
+      mode: "manual",
+      scopes: ["https://graph.microsoft.com/Mail.Read", "offline_access"],
+      issuer: base + "/v2.0",
+      authorizationUrl: base + "/oauth2/v2.0/authorize",
+      tokenUrl: base + "/oauth2/v2.0/token",
+    };
+  }
+  const inbox = [
+    {
+      host: "graph.microsoft.com",
+      port: 443,
+      path: "/v1.0/me/mailFolders/inbox/messages",
+      methods: ["GET"],
+    },
+  ];
+  const azure = [
+    { host: "management.azure.com", port: 443, path: "/subscriptions", methods: ["GET"] },
+  ];
+  for (const [displayName, audience, destinations] of [
+    ["Personal", "consumers", inbox],
+    ["Tenant inbox", tenant, inbox],
+    ["Azure Management", tenant, azure],
   ] as const) {
     const created = await fixture.request("POST", "/connection-templates", {
-      body: {
-        namespaceId: namespace.id,
-        displayName,
-        ...settings,
-        issuer: base + issuer + "/v2.0",
-        authorizationUrl: base + authorize + "/oauth2/v2.0/authorize",
-        tokenUrl: base + token + "/oauth2/v2.0/token",
-      },
+      body: { namespaceId: namespace.id, displayName, ...settings(audience), destinations },
     });
     assert.equal(created.status, 201);
   }
-  const issuer = base + "consumers/v2.0";
-  const tokenUrl = base + "consumers/oauth2/v2.0/token";
+  const { issuer, tokenUrl, authorizationUrl } = settings(tenant);
   const client = await fixture.request("POST", "/credential-clients", {
     body: {
       kind: "oauth2",
       namespaceId: namespace.id,
-      displayName: "Personal mail",
+      displayName: "Tenant mail",
       issuer,
       allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "client_secret_post",
@@ -6261,19 +6258,18 @@ test("Microsoft Graph offers only Templates with a complete trusted Entra endpoi
     await picker.waitFor();
     return (await picker.locator('option:not([value=""])').allTextContents()).sort();
   }
-  assert.deepEqual(await availableTemplates(), ["Both", "Personal", "Work"]);
-  await picker.selectOption({ label: "Personal" });
+  assert.deepEqual(await availableTemplates(), ["Personal", "Tenant inbox"]);
+  await picker.selectOption({ label: "Tenant inbox" });
   await connect.getByRole("combobox", { name: /OAuth client/ }).waitFor();
 
-  // A concurrent edit keeps the Client eligible but changes the sign-in destination.
-  // Never let the browser contact the replacement authority, even on regression.
-  const authorizationUrl = "https://redirect.example.org/authorize";
+  // A concurrent edit keeps the Client eligible but removes access to Graph.
+  // Never contact the provider, even on regression.
   await page.context().route(authorizationUrl + "**", (route) => route.abort());
   const changed = await fixture.request(
     "PATCH",
     "/connection-templates/" + (await picker.inputValue()),
     {
-      body: { ...settings, issuer, authorizationUrl, tokenUrl },
+      body: { ...settings(tenant), destinations: azure },
     },
   );
   assert.equal(changed.status, 200);
@@ -6287,5 +6283,5 @@ test("Microsoft Graph offers only Templates with a complete trusted Entra endpoi
   assert.equal(response.status(), 409);
   await connect.getByText(/Refresh the templates and try again/).waitFor();
   await connect.getByRole("button", { name: "Refresh templates" }).click();
-  assert.deepEqual(await availableTemplates(), ["Both", "Work"]);
+  assert.deepEqual(await availableTemplates(), ["Personal"]);
 });

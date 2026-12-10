@@ -166,7 +166,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   });
   assert.ok(google);
   assert.ok(slack);
-  assert.equal(google.id, "occ-plugin:google@1.1.1");
+  assert.equal(google.id, "occ-plugin:google@1.1.2");
   assert.equal(slack.id, "occ-plugin:slack@1.0.1");
   // The catalog ID and release digest move together: changed release bytes require a
   // new plugin.json version, or saved selections are refused at their next deploy.
@@ -174,7 +174,7 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
   const googleInstall = managedInstalls.find(({ id }) => id === google.id);
   assert.equal(
     googleInstall?.releaseSha256,
-    "e6f848636af7c822a726ec6c0ae8132b11594f05e2f272ca36f90019cb763b1e",
+    "04e295b2939d6c983097db18247e0431e2a3e93d4f3998f96bd628369447d3c3",
   );
   assert.equal(driver.policyCapabilities.policyScopeByPlugin?.[slack.id], "tool_human_approval");
   assert.deepEqual((await driver.discoverCatalog({ q: "SLACK" })).plugins, [slack]);

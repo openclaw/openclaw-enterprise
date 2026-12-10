@@ -26,12 +26,11 @@ Match **Supported account types** to the people who will sign in.
 | Who will sign in | Supported account types in Entra | OAuth authority |
 | --- | --- | --- |
 | [Personal accounts](#personal-accounts) | Personal accounts only | `consumers` |
+| [Work or school accounts](#work-or-school-accounts) | Single Entra ID tenant | Directory (tenant) ID |
 | [Work or school accounts](#work-or-school-accounts) | Multiple Entra ID tenants | `organizations` |
 | [Both personal and work or school accounts](#both-personal-and-work-or-school-accounts) | Any Entra ID tenant and personal Microsoft accounts | `common` |
 
-The [plugin release](./ai.openclaw.oce/release.json) accepts only these three
-authorities. It cannot use a tenant ID or domain in the URL. For `common`,
-choose permissions that work with both account types.
+For `common`, choose permissions that work with both account types.
 
 1. Open **API permissions → Add a permission → Microsoft Graph → Delegated permissions**.
    Select `Mail.Read` and choose **Add permissions**. Obtain administrator
@@ -48,7 +47,8 @@ and choose **Enter OAuth details manually**.
 #### Enter the three URLs for one account type
 
 Copy all three URLs from the table that matches your Entra registration.
-Mixing authorities or adding a trailing slash prevents a match.
+For a single tenant, replace `organizations` in all three work or school URLs
+with the **Directory (tenant) ID** from **Overview**.
 
 ##### Personal accounts
 
@@ -76,7 +76,7 @@ Mixing authorities or adding a trailing slash prevents a match.
 
 #### Set the scopes and destinations
 
-All three account types use the same inbox settings. Under **Scope selection**,
+All account types use the same inbox settings. Under **Scope selection**,
 choose **Use fixed scopes**. Paste this line into **Requested scopes**.
 
 ```text
@@ -130,8 +130,9 @@ Ask the Agent to list the five newest inbox messages and summarize the
 newest one. Then ask it to list Sent Items. OpenShell should allow the
 inbox reads and deny the Sent Items request.
 
-If the Template is missing from the picker, check its availability and all
-three URLs. If the Client is missing, check its availability, issuer and
+If the Template is missing from the picker, check its availability and that
+its destinations allow a [Graph request](./ai.openclaw.oce/release.json).
+If the Client is missing, check its availability, issuer and
 allowed token URL. For a denied request, check the method, path and
 permissions Microsoft granted. To request new scopes, update the Template
 and reconnect the account. Existing grants keep the scopes from the original
