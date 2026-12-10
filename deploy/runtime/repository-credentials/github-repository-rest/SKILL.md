@@ -66,12 +66,15 @@ sha=$(GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com \
   "repos/$repo/pulls/$number" --jq '.head.sha') || exit 1
 case "$sha" in *[!0-9a-f]*) exit 1 ;; esac
 [ "${#sha}" -eq 40 ] || exit 1
+# Check runs: needs Checks read
 GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --paginate \
   "repos/$repo/commits/$sha/check-runs?per_page=100" \
   --jq '{total_count, runs: [.check_runs[] | {id, name, status, conclusion}]}' || exit 1
+# Commit statuses: needs Commit statuses read
 GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --paginate \
   "repos/$repo/commits/$sha/status?per_page=100" \
   --jq '{state, total_count, statuses: [.statuses[] | {context, state}]}' || exit 1
+# Check run annotations: needs Checks read
 GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --paginate \
   "repos/$repo/check-runs/$id/annotations?per_page=100" || exit 1
 ```
