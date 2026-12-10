@@ -145,14 +145,20 @@ export function revisionPluginSelections(
   return Object.fromEntries(
     Object.entries(plugins).map(([id, selection]) => {
       const release = releases[id];
-      if (!release || !selection.enabled) return [id, selection];
+      if (!release || !selection.enabled) {
+        return [id, selection];
+      }
       const servers = Object.entries(asRecord(selection.driverPolicy?.servers) ?? {});
       const active = servers.filter(([, binding]) => {
         const names = asRecord(binding)?.toolNames;
         return Array.isArray(names) && names.length > 0;
       });
-      if (!active.length) return [id, { enabled: release.skills.length > 0 }];
-      if (active.length === servers.length) return [id, selection];
+      if (!active.length) {
+        return [id, { enabled: release.skills.length > 0 }];
+      }
+      if (active.length === servers.length) {
+        return [id, selection];
+      }
       return [
         id,
         {
