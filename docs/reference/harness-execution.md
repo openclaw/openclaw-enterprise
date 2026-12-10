@@ -63,26 +63,25 @@ The worker rechecks authority and source ownership before runtime effects.
 
 ### Harness authentication
 
-An Agent draft can have an empty `harnessAuth`; deployment requires an
-[explicit binding](../../packages/contracts/src/harness-auth.ts).
+Bind a ready [model Source](agents.md#harness-authentication) for both the
+deployer and the Agent. If Agent code can read any usable credential, enable
+[development mode](agents/deployment.md#development-mode)
+and use test credentials.
 
-| Binding                                | Authority and delivery                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api_key` or `codex_pat` from a Secret | The caller and Agent service principal need `operate` on the exact Secret. On Kubernetes the embedded process or dedicated Harness receives the key. PAT login is for dedicated Codex.                                                                                                                                                                                                   |
-| `credential_source`                    | The caller and Agent principal need Source `operate`. A dedicated Harness receives a placeholder. The paired Credential Proxy injects the credential on authorized requests. [Codex device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login) and [issued ServiceAccount PATs](service-accounts.md#version-snapshots-and-credential-delivery) use this binding. |
-| `runtime`                              | SSH embedded OpenClaw uses operator-managed credentials; gateway readiness excludes model probes. Kubernetes requires protected Dedicated Codex and a qualified Credential Proxy, even without sources or repositories. Deployment saves a plan with no inference route; Proxy refusal saves no revision. Agent provisioning rejects this method.                                        |
+| Execution                                                        | Model delivery                                                                                                                                                                      |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kubernetes Embedded OpenClaw                                     | The Gateway and Harness share the [static key](drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw). A custom provider uses `OCE_MODEL_API_KEY`.                    |
+| Plain Kubernetes Dedicated Codex or the default Strands receiver | Only the Harness workload gets the static Source. Omit a Connection Template. Codex reads its input through stdin. The `codex-pat` preset selects PAT login.                        |
+| Older stock Strands launcher                                     | Its trusted interceptor uses a plain static key without a preset or Template. Codex gets a placeholder.                                                                             |
+| Managed Credential Proxy                                         | The Proxy authenticates approved requests. A refusal blocks delivery. [Codex device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login) requires this path. |
 
-For embedded OpenClaw, Kubernetes projects the Secret as `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, or `OCE_MODEL_API_KEY`. A custom provider must reference
-`OCE_MODEL_API_KEY` in its Configuration. Dedicated Codex logs in with the key
-or PAT through stdin on the direct Secret path. For managed model authentication
-in OpenShell, use a [compatible TokenService Source](credential-sources.md#implementation-status).
+Redeploy after replacing a startup key.
 
-The dedicated gateway does not receive the selected Harness model credential.
-The revision records source references, never historical Secret bytes. A managed
-Source records the selected owner and never exposes its credential. See
-[Agent credential grants](agents.md#harness-authentication) and
-[renewal and revocation](../guides/deploy/credential-lifecycle.md).
+With `runtime`, SSH Embedded OpenClaw uses operator-managed credentials and
+readiness excludes model probes. Kubernetes requires protected Dedicated
+Codex and a qualified Credential Proxy even without Sources or repositories.
+Deployment saves a plan with no inference route. Agent provisioning refuses
+this method.
 
 ## Lifecycle
 
@@ -215,9 +214,9 @@ secret input reads an unset variable: Codex `appServer.authToken` or
 `appServer.headers`, or Google `webSearch.headers`. Kubernetes sets the
 `APP_SERVER_` variables only in a dedicated Codex Gateway, so deployment and
 Agent save refuse them for other Agents. Deployment also refuses another
-variable that no Secret binding sets (for `${NAME}`, nor an `env` value
+variable that no Source binding sets (for `${NAME}`, nor an `env` value
 OpenClaw applies), unless an Installation Driver adds launch variables. Bind a
-Secret, or remove or disable the entry. OpenClaw reads these inputs only in an
+Source, or remove or disable the entry. OpenClaw reads these inputs only in an
 entry keyed by the exact
 plugin ID, such as `google`, not `Google`. Saves and deployment refuse another
 spelling of a `codex` or `acpx` key, such as `Codex`, and on Kubernetes of

@@ -4,7 +4,6 @@ import type {
   OpenClawConfigurationDocument,
   PresetDraftTemplate,
   SecretBindings,
-  SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 
@@ -162,12 +161,17 @@ type TopologyLaunchValues = Readonly<Record<string, unknown>> & {
   };
 };
 
+export function topologyModelBindings(sourceId: string) {
+  return {
+    harnessAuth: { method: "credential_source" as const, sourceId },
+    credentialSources: [{ sourceId }],
+  };
+}
+
 export function createTopologyPresetTemplate(
   launchValues: TopologyLaunchValues,
   mode: "embedded" | "dedicated",
-  modelSecret: SecretReference,
   secretBindings: SecretBindings,
-  modelAuthenticationMethod: "api_key" | "codex_pat" = "api_key",
 ) {
   const templateValues = structuredClone(launchValues);
   const modelReference = templateValues.agents.defaults.model;
@@ -180,15 +184,12 @@ export function createTopologyPresetTemplate(
     variables: {
       name: { type: "string" },
       model: { type: "string", default: modelReference },
-      secretId: { type: "string" },
+      credentialId: { type: "string" },
     },
     agent: {
       name: "{{ vars.name }}",
       executionMode: mode,
-      harnessAuth: {
-        method: modelAuthenticationMethod,
-        source: { ...modelSecret, id: "{{ vars.secretId }}" },
-      },
+      ...topologyModelBindings("{{ vars.credentialId }}"),
     },
     configuration: {
       values: templateValues,

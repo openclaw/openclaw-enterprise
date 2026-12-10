@@ -28,11 +28,10 @@ Use an authorized AWS account and role. The Kubernetes operator needs permission
 
 Choose a cluster whose workloads can trust the OpenShell Gateway with its
 [cluster-wide Kubernetes authority](../../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority).
-For stock OpenShell v0.1.9 operator mode, namespace selectors do not restrict
-that authority. Use a dedicated evaluation cluster when other tenants must
-remain outside this trust boundary.
+Namespace selectors do not restrict that authority. Use a dedicated evaluation
+cluster when other tenants must remain outside this trust boundary.
 
-- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. The chart uses exact IPv4 `/32` API and database egress rules; [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html).
+- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Check [egress scope and Service ports](eks-openshell-installation.md#check-network-policy-coverage) before choosing this setup.
 - Separate EC2 managed node groups labeled `oce-role=control` and `oce-role=agents`. OCC and Agent Gateways use the control group; Codex workloads use the Agent group. Reserve capacity for volume reattachment in each volume’s availability zone. Verify the [Codex node requirements](../../reference/drivers/kubernetes-compute.md#requirements), including the reviewed seccomp profile on replacement nodes. The EKS-managed Kubernetes control plane is separate from OCC’s Pods.
 - NetworkPolicy enforcement, encrypted EBS storage and narrowly scoped IAM permissions for their add-ons, as described below.
 - Private PostgreSQL with separate application and migrator roles. Permit traffic only from intended clients, using the security group of the actual source interface.
@@ -65,7 +64,7 @@ for the volume and time of the failed attach.
 
 ### Enable Console workspace files
 
-Private gateway routing is enabled by default. Prepare its controllers, CRDs, GatewayClass and service-key Secret before installing OCC; the Helm chart does not install these prerequisites.
+Private gateway routing is enabled by default. Before installing or reusing the controllers, check the [routing requirements and Envoy Gateway security advisory](workspace-routing.md#requirements). Prepare the controllers, CRDs, GatewayClass and service-key Secret separately before installing OCC.
 
 To add Slack, also [prepare managed channel egress](channel-egress.md) before
 installing OCC. It needs EnvoyPatchPolicy support and matching Helm and
@@ -151,9 +150,39 @@ printf 'API egress: %s\nWebhook ingress: %s\n' "$API_CIDRS" "$webhook_cidrs"
 
 A failed read or target mismatch produces no CIDRs.
 
-Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels. Use the refreshed `API_CIDRS` when rendering OCC values.
+Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels.
+
+Run the inventory command above again after applying the policies. Compare
+both address sets with the peers you allowed. If either set changed, review
+the new inventory, update the affected policies and check again.
 
 Before changing OCC workloads, verify real API-server admission through every installed prerequisite webhook using its owning infrastructure procedure. Controller readiness alone does not prove webhook connectivity. For cert-manager, also confirm that a certificate request produces a Ready certificate under strict NetworkPolicy. The production upgrade command checks server-side admission for rendered Certificates before stopping the controllers.
+
+For a new installation, the EKS template uses `API_CIDRS` for Helm
+`cluster.cidrs`. If you use an installation profile, set
+`controlPlane.clusterCidrs` to the same list.
+
+For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
+`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
+the deployed values and any existing protected `values.yaml` in separate
+owner-only files.
+Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
+copy to the [`helm upgrade` step](production-installation-changes.md) for
+your release, namespace and context with the installed chart and unchanged
+images. This change needs no Installation Secret or checksum edit. Helm
+still runs the chart's upgrade hooks.
+
+After Helm succeeds, verify the live NetworkPolicies. Save the values you
+applied as `<installationDirectory>/values.yaml`, owned by the upgrade
+operator with mode `0600`. Resolve a relative `installationDirectory` from
+the upgrade profile's directory. Use that file when you
+[record the matching baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
+before the next [image upgrade](production-upgrade-command.md). Live preflight
+rejects a baseline that differs from the release, and `--candidate-values`
+cannot change `cluster.cidrs`.
+
+Before reusing a [quickstart session](quickstart-session.md), update
+`cluster.cidrs` in its JSON `VALUES_FILE` too. Preserve pending edits.
 
 ### Authenticate the image builder to ECR
 
@@ -169,7 +198,7 @@ aws ecr get-login-password --region "$AWS_REGION" | \
 
 Retain these values for image publication. Builder login does not authorize node pulls.
 
-[Build the controller and runtime](production-installation.md#build-and-publish-production-images) from one release or [copy verified images](private-registry-images.md) into a registry the nodes can pull from. Set `CONTROLLER_IMAGE` and `RUNTIME_IMAGE` to the resulting immutable references. The templates target AMD64 nodes, OpenShell 0.1.9 and Codex 0.164.0. Mirror the stock Gateway, supervisor and Sandbox runtime AMD64 manifests into the repository selected below, retaining their digests. Set `OPENSHELL_CHART` and `OCE_CHART` to the matching absolute chart archives or directories, `ENVOY_IMAGE` to the qualified proxy image, and `SANDBOX_REGISTRY`/`SANDBOX_REPOSITORY` to the stock-image mirror. Set `ADMIN_EMAIL`, `DATABASE_CIDRS` and `API_CIDRS` from the owner and network inventory. Create the system namespace before its policies and chart jobs. Use the source commit and image digests in the publication receipt.
+[Build the controller and runtime](production-installation.md#build-and-publish-production-images) from one release or [copy verified images](private-registry-images.md) into a registry the nodes can pull from. Set `CONTROLLER_IMAGE` and `RUNTIME_IMAGE` to the resulting immutable references. The templates target AMD64 nodes, OpenShell 0.1.11 and Codex 0.164.0. Mirror the stock Gateway, supervisor and Sandbox runtime AMD64 manifests into the repository selected below, retaining their digests. Set `OPENSHELL_CHART` and `OCE_CHART` to the matching absolute chart archives or directories, `ENVOY_IMAGE` to the qualified proxy image, and `SANDBOX_REGISTRY`/`SANDBOX_REPOSITORY` to the stock-image mirror. Set `ADMIN_EMAIL`, `DATABASE_CIDRS` and `API_CIDRS` from the owner and network inventory. Create the system namespace before its policies and chart jobs. Use the source commit and image digests in the publication receipt.
 
 <a id="openshell-gateway-upgrade-recovery"></a>
 
@@ -177,9 +206,13 @@ Retain these values for image publication. Builder login does not authorize node
 
 Version 0.1.9 applies migration 10. The 0.1.8 Gateway refuses to open the migrated database. To return to 0.1.8, stop the 0.1.9 Gateway, restore the pre-upgrade database and its matching key if used, then start 0.1.8. Restoration discards Gateway database writes made after the backup. For a SQLite database, include its `-wal` and `-shm` files in the backup and the restore. After the restore, redeploy every running Agent. A Sandbox whose supervisor renewed its session after the backup can no longer authenticate, and its Agent fails every request while it still shows as active. [SQLite migration](https://github.com/NVIDIA/OpenShell/blob/v0.1.9/crates/openshell-server/migrations/sqlite/010_add_mutation_admission_expiry_index.sql) · [PostgreSQL migration](https://github.com/NVIDIA/OpenShell/blob/v0.1.9/crates/openshell-server/migrations/postgres/010_add_mutation_admission_expiry_index.sql)
 
+Before upgrading to 0.1.11, render the Gateway chart with your existing values and compare `resources.requests` with `resources.limits`. The chart now defaults to limits of 2 CPUs and `2Gi` of memory. Kubernetes rejects a request above its limit. For example, if you request `4Gi`, set `resources.limits.memory` to at least `4Gi`. If your cluster policy permits running without limits, set `resources.limits` to `null` to keep only the requests.
+
+Keep `enable_gateway_service_routing` set to `true` under `gatewayConfig."openshell.gateway"`, as in the installation template. OCC and the Agent Gateway connect to Harness HTTP and WebSocket services through the Gateway listener. The stock 0.1.11 chart disables this route by default.
+
 <a id="openshell-gateway-admission-limit"></a>
 
-The OpenShell values that the installation renders set `mutation_admission_limit_per_caller` to 5000 under `gatewayConfig."openshell.gateway"`. OpenShell 0.1.9 sets 1000 by default. This setting is the number of durable request admissions that one caller can hold. The OCC controller is one caller for every Namespace, an Agent redeploy uses about three admissions, and the Gateway keeps completed admissions for `mutation_replay_window_seconds` (default 24 hours). If deployments report [`SANDBOX_ADMISSION_LIMIT_REACHED`](../../reference/drivers/openshell-sandbox.md#troubleshooting) at your deploy rate, increase the value in the OpenShell Helm values and upgrade the release.
+The OpenShell values that the installation renders set `mutation_admission_limit_per_caller` to 5000 under `gatewayConfig."openshell.gateway"`. OpenShell 0.1.11 sets 1000 by default. This setting is the number of durable request admissions that one caller can hold. The OCC controller is one caller for every Namespace, an Agent redeploy uses about three admissions, and the Gateway keeps completed admissions for `mutation_replay_window_seconds` (default 24 hours). If deployments report [`SANDBOX_ADMISSION_LIMIT_REACHED`](../../reference/drivers/openshell-sandbox.md#troubleshooting) at your deploy rate, increase the value in the OpenShell Helm values and upgrade the release.
 
 Register the GatewayClass before installing OCC. Installing the Envoy Gateway controller does not create a class named `eg`. On a fresh cluster, create the class only when absent. Stop if an existing class belongs to another controller.
 

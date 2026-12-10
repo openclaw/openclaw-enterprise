@@ -1,0 +1,23 @@
+{
+  "env": { "OCC_TEST_STRANDS_STOCK_WORKSPACES": "1" },
+  "requiredEnv": [
+    "OCC_URL",
+    "OCC_NAMESPACE",
+    "OCC_SERVICE_KEY_FILE",
+    "OCC_TEST_PROVIDER_AGENT",
+    "OCC_TEST_STRANDS_PEER_KEY_FILE",
+    "OCC_TEST_STRANDS_PEER_AGENT",
+    "OCC_TEST_KUBERNETES_KUBECONFIG",
+    "OCC_TEST_KUBERNETES_CONTEXT",
+    "OCC_TEST_PROVIDER_TENANT",
+    "OCC_TEST_STRANDS_TENANT_UID",
+    "OCC_TEST_STRANDS_WORKSPACE_RECEIPT"
+  ],
+  "prepare": {},
+  "files": [
+    {
+      "path": "tests/integration/strands-stock-workspaces-real.test.ts",
+      "expectedTests": ["two stock Box Agents keep separate workspaces across redeployments"]
+    }
+  ]
+}

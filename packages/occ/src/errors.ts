@@ -3,7 +3,6 @@ import type {
   AuthorizationRequest,
   ResourceRef,
   RuntimeLogSourceId,
-  SecretConsumers,
 } from "@openclaw-enterprise/contracts";
 
 import {
@@ -190,6 +189,32 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
   }
 }
 
+// HTTP can show these recovery instructions. Never include signer or transport errors.
+const discoveryFailures = {
+  verification:
+    "Could not verify the App and its installations. Check the App ID, private key and GitHub connection.",
+  cleanup:
+    "GitHub discovery stopped. A temporary GitHub token may remain valid until expiry. Review access at GitHub.",
+  openshell:
+    "Stored GitHub discovery is unavailable. Check GitHub and operator TLS. Discovery requires Gateway-wide Secret reveal. You can still remove saved access.",
+  incomplete: "GitHub discovery is unavailable or incomplete. Retry or remove saved access.",
+};
+
+export class GitHubDiscoveryUnavailableError extends DependencyUnavailableError {
+  constructor(reason: keyof typeof discoveryFailures) {
+    super(discoveryFailures[reason]);
+    this.name = "GitHubDiscoveryUnavailableError";
+  }
+}
+
+/** Only for a definitive refusal before any Client material could be written, even later. */
+export class ClientRegistrationRefusedError extends DependencyUnavailableError {
+  constructor() {
+    super("The selected TokenService refused Client registration before writing any material.");
+    this.name = "ClientRegistrationRefusedError";
+  }
+}
+
 /** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
 export class CredentialDeliveryFailedError extends DependencyUnavailableError {
   readonly credentialUpdated: boolean;
@@ -213,17 +238,30 @@ export class PostgresCommitOutcomeUnknownError extends DependencyUnavailableErro
   }
 }
 
+export class AgentChatAccessUnavailableError extends DependencyUnavailableError {}
+
 export class AgentAuditDisclosureUnavailableError extends DependencyUnavailableError {
   constructor() {
     super("The Agent audit disclosure record is unavailable.");
   }
 }
 
+export class AgentAuditRevisionUnavailableError extends Error {
+  constructor() {
+    super("The Agent revision for this audit event is not available for message lookup.");
+    this.name = "AgentAuditRevisionUnavailableError";
+  }
+}
+
 /** The database did not accept required audit evidence in the current transaction. */
 export class AuditAppendUnavailableError extends DependencyUnavailableError {
-  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | undefined;
+  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED" | undefined;
 
-  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED") {
+  /**
+   * `AUDIT_HEADROOM_EXCEEDED`: a workload-produced row reached its tier below the shared
+   * storage limit; control-plane rows can still be written.
+   */
+  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED") {
     super("The platform audit write failed.");
     this.name = "AuditAppendUnavailableError";
     this.reasonCode = reasonCode;
@@ -245,82 +283,9 @@ export class RuntimeDiagnosticsTransportError extends DependencyUnavailableError
  */
 export class PersistedStateInvalidError extends DependencyUnavailableError {}
 
-/**
- * A Secret the selected Secret Driver cannot serve, typically one stored through a driver the
- * Installation no longer selects. Each subclass is raised only after the caller's grant and the
- * Secret lookup, so it reveals nothing a 403 or 404 hides, and carries a fixed message naming
- * the fix for its own path. HTTP returns that message; every other 503 keeps the generic text.
- */
-export abstract class SecretDriverOwnershipError extends DependencyUnavailableError {}
-
-export class NetworkProxySecretDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own the Network proxy credential Secret. Select a Secret stored through the current driver.",
-    );
-    this.name = "NetworkProxySecretDriverError";
-  }
-}
-
-/**
- * A Configuration Secret binding the selected Secret Driver cannot serve. Only a Configuration
- * write can replace the binding, so the fixed message says so.
- */
-export class SecretBindingDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
-    );
-    this.name = "SecretBindingDriverError";
-  }
-}
-
-/**
- * An Agent's requested or bound Harness authentication Secret the selected Secret Driver cannot
- * serve. The Agent's `harnessAuth` must name another Secret.
- */
-export class HarnessAuthSecretDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own the Harness authentication Secret. Bind a Secret stored through the selected driver: set harnessAuth to another Secret, or create a new Secret with the key and bind that.",
-    );
-    this.name = "HarnessAuthSecretDriverError";
-  }
-}
-
-/**
- * A Secret an Agent provisioning request or its accepted work uses that the selected Secret
- * Driver cannot serve. Accepted work keeps its inputs, so only a new request can replace it.
- */
-export class ProvisioningSecretDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own a Secret this Agent provisioning uses. Use only Secrets stored through the selected driver: save replacement Secrets and submit a new provisioning request with them.",
-    );
-    this.name = "ProvisioningSecretDriverError";
-  }
-}
-
-const SECRET_STORAGE_DRIVER_MESSAGES = Object.freeze({
-  update:
-    "The selected Secret Driver does not own this Secret, so its value cannot be updated. Create a new Secret with the value through the selected driver and bind it in place of this one.",
-  delete:
-    "The selected Secret Driver does not own this Secret, so its stored value cannot be deleted. Delete it once the Installation again selects the Secret Driver that stored it.",
-});
-
-/**
- * An exact Secret update or delete the selected Secret Driver cannot perform: OCC never writes or
- * removes a value through a driver that does not own it.
- */
-export class SecretStorageDriverError extends SecretDriverOwnershipError {
-  readonly operation: keyof typeof SECRET_STORAGE_DRIVER_MESSAGES;
-
-  constructor(operation: keyof typeof SECRET_STORAGE_DRIVER_MESSAGES) {
-    super(SECRET_STORAGE_DRIVER_MESSAGES[operation]);
-    this.name = "SecretStorageDriverError";
-    this.operation = operation;
-  }
-}
+export class SecretBackendUnavailableError extends DependencyUnavailableError {}
+/** The storage address is absent. An unknown read or write outcome must not report absence. */
+export class SecretBackendMissingError extends SecretBackendUnavailableError {}
 
 /**
  * A credential source registered through a Credential Gateway Driver the Installation no longer
@@ -466,7 +431,8 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
-export type TokenServiceSourceInputReason = "line_break_not_allowed";
+export type TokenServiceSourceInputReason =
+  "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
 
 /** A submitted source field failed validation by the selected TokenService. */
 export class TokenServiceSourceInputError extends ScopeViolationError {
@@ -511,13 +477,11 @@ export class ConfigurationHarnessError extends ScopeViolationError {
   }
 }
 
-/** Proxy validation discloses only fixed rules, never submitted values or Secret state. */
+/** Proxy validation discloses only fixed rules, never submitted values or Source state. */
 export class NetworkProxyValidationError extends ScopeViolationError {
-  constructor(reason: "selection" | "credential") {
+  constructor() {
     super(
-      reason === "selection"
-        ? "Invalid Network proxy selection. Use an HTTP or HTTPS endpoint without credentials and an exact Secret reference."
-        : "The Network proxy credential Secret must contain a valid Basic authorization value.",
+      "Invalid Network proxy selection. Use an HTTP or HTTPS endpoint without credentials and an exact Credential Source reference.",
     );
     this.name = "NetworkProxyValidationError";
   }
@@ -534,14 +498,17 @@ export class NetworkProxyEnforcementUnavailableError extends DependencyUnavailab
 }
 
 /**
- * An Agent's `harnessAuth` names a credential source its `credentialSources` list does not
- * hold. OCC raises it only after every source authorization, and the rule depends only on
- * the request and the Agent the caller may already update, so HTTP reports it as an invalid
- * request instead of hiding it as a scope miss.
+ * An Agent's `credentialSources` or `harnessAuth` breaks a caller-fixable binding rule (such as
+ * omitting the Harness source from `credentialSources`, omitting or forbidding `environment` on a
+ * bound source, or naming a reserved or duplicate direct placeholder variable). OCC raises it from
+ * request input validation or only after every source authorization, and each text is fixed, so
+ * HTTP reports it as an invalid request instead of hiding it as a scope miss.
  */
 export class AgentCredentialSourceBindingError extends ScopeViolationError {
-  constructor() {
-    super("The Harness credential source must be listed in the Agent's credentialSources.");
+  constructor(
+    message = "The Harness credential source must be listed in the Agent's credentialSources.",
+  ) {
+    super(message);
     this.name = "AgentCredentialSourceBindingError";
   }
 }
@@ -686,7 +653,7 @@ const inlineCredentialMessage =
   (path: string): string =>
     `Configuration field ${path} holds a credential value inline, where a reference is required. ${instead}`;
 const modelCredentialMessage = inlineCredentialMessage(
-  "Store the key as a Secret and select it as the Agent's model credential instead.",
+  "Save the key as a Credential Source and select it for the Agent's model.",
 );
 const gatewayPasswordMessage = inlineCredentialMessage(
   "Use the OPENCLAW_GATEWAY_PASSWORD environment reference, whose value the Compute Driver generates, instead.",
@@ -748,6 +715,9 @@ export class ResourceConflictError extends ScopeViolationError {
   }
 }
 
+export const CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE =
+  "Restore the recorded Credential Proxy selection. Stop and delete the affected Agents and confirm credential retirement before changing the selection.";
+
 /**
  * A conflict raised only after the caller was authorized on the resource, whose message
  * names what blocks the operation. HTTP returns that message instead of the generic text.
@@ -763,6 +733,25 @@ export class ResourceStateConflictError extends ResourceConflictError {
       this.details = details;
     }
     this.name = "ResourceStateConflictError";
+  }
+}
+
+export class LegacyRepositoryPolicyResetNotReadyError extends ResourceStateConflictError {
+  constructor() {
+    super(
+      "Stop the Agent and wait for its workload to stop, then remove all saved Repository selections before resetting the legacy policy.",
+    );
+    this.name = "LegacyRepositoryPolicyResetNotReadyError";
+  }
+}
+
+/** Installation-wide repository delivery relied on the retired protected Proxy. */
+export class InstallationRepositoryAccessRetiredError extends ResourceStateConflictError {
+  constructor() {
+    super(
+      "Installation-wide repository access (profile github-installation) is unavailable. Select the approved repositories individually.",
+    );
+    this.name = "InstallationRepositoryAccessRetiredError";
   }
 }
 
@@ -835,34 +824,6 @@ export class RepositoryGitSenderUnqualifiedError extends ResourceStateConflictEr
   }
 }
 
-/** The configured Git transport does not support protected credential-source admission. */
-export class CredentialProxyRepositoryOnlyError extends ResourceStateConflictError {
-  static readonly description =
-    "With repository.openShell the Credential Proxy serves only repository Git. Protected credential sources require a qualified execution profile. Ordinary model sources can use Credential Gateway without live adoption.";
-
-  constructor() {
-    super(CredentialProxyRepositoryOnlyError.description);
-    this.name = "CredentialProxyRepositoryOnlyError";
-  }
-}
-
-/**
- * Finding 2360: a protected revision admits only credential sources the Proxy admitted
- * (created or adopted while it is selected), and beside repository Git only the Agent's ready
- * Gateway Harness source. Deploy refused any other
- * binding, such as a Gateway source registered before the Proxy was selected, as a bare 404;
- * the caller already holds deploy on the Agent, whose bindings it can read.
- */
-export class CredentialSourceUnprotectedError extends ResourceStateConflictError {
-  static readonly description =
-    "With drivers.credential_proxy selected, a revision can use only credential sources created or adopted under the Proxy, and beside repository Git its ready Gateway Harness source. Replace the other bindings, then deploy again.";
-
-  constructor() {
-    super(CredentialSourceUnprotectedError.description);
-    this.name = "CredentialSourceUnprotectedError";
-  }
-}
-
 const REPOSITORY_GIT_PROFILE_UNSUPPORTED_MESSAGES = Object.freeze({
   several:
     "To use more than one repository, set each one to use its approved GitHub App permissions. API callers: set `profile` to `github-repository` for each entry in `repositoryAccess.repositories`.",
@@ -902,89 +863,6 @@ export class ConfigurationGenerationConflictError extends ResourceStateConflictE
       "The Configuration changed since it was read. Read its current generation before updating it.",
     );
     this.name = "ConfigurationGenerationConflictError";
-  }
-}
-
-const SECRET_CONSUMER_LABELS = [
-  ["agents", "Agent", "Agents"],
-  ["configurations", "Configuration", "Configurations"],
-  ["credentialSources", "credential source", "credential sources"],
-  [
-    "provisioningRequests",
-    "pending Agent provisioning request",
-    "pending Agent provisioning requests",
-  ],
-] as const satisfies readonly (readonly [keyof SecretConsumers, string, string])[];
-
-/** The HTTP error contract caps messages at 256 characters. */
-const SECRET_REFERENCED_MESSAGE_LIMIT = 256;
-
-/**
- * Names each kind of readable reference and as many of its IDs as fit the message cap,
- * one ID per kind in turn, so many Agents cannot crowd out a Configuration. References the
- * caller cannot read are only counted. The Secret's `consumers` on GET has the full list.
- */
-function secretReferencedMessage(consumers: Readonly<SecretConsumers>): string {
-  const kinds = SECRET_CONSUMER_LABELS.filter(([key]) => consumers[key].length > 0);
-  const shown = new Map<string, number>(kinds.map(([key]) => [key, 0]));
-  const suffix =
-    consumers.provisioningRequests.length > 0
-      ? "Remove those references, or let provisioning finish, first."
-      : "Remove those references first.";
-  const render = (): string => {
-    const parts: string[] = kinds.map(([key, singular, plural]) => {
-      const ids = consumers[key];
-      const label = ids.length === 1 ? singular : plural;
-      const count = shown.get(key) ?? 0;
-      if (count === 0) {
-        return `${label} (${ids.length})`;
-      }
-      const more = ids.length - count;
-      return `${label} ${ids.slice(0, count).join(", ")}${more === 0 ? "" : ` and ${more} more`}`;
-    });
-    if (consumers.unreadable > 0) {
-      parts.push(
-        `${consumers.unreadable} ${consumers.unreadable === 1 ? "resource" : "resources"} you cannot read`,
-      );
-    }
-    if (consumers.truncated) {
-      parts.push("and more");
-    }
-    return `The Secret is still referenced by ${parts.join("; ")}. ${suffix}`;
-  };
-  // Counts alone fit today (at most SECRET_CONSUMER_LIMIT references); the fallback below
-  // keeps the HTTP contract if a label or that limit grows.
-  const done = new Set<string>();
-  while (done.size < kinds.length) {
-    for (const [key] of kinds) {
-      if (done.has(key)) {
-        continue;
-      }
-      const count = shown.get(key) ?? 0;
-      shown.set(key, count + 1);
-      if (count + 1 > consumers[key].length || render().length > SECRET_REFERENCED_MESSAGE_LIMIT) {
-        shown.set(key, count);
-        done.add(key);
-      }
-    }
-  }
-  const message = render();
-  return message.length <= SECRET_REFERENCED_MESSAGE_LIMIT
-    ? message
-    : `The Secret is still referenced by other resources. ${suffix}`;
-}
-
-/**
- * Secret deletion found current references. Raised only after the delete authorization;
- * the message names the references the caller may read and counts the others.
- */
-export class SecretReferencedError extends ResourceStateConflictError {
-  readonly consumers: Readonly<SecretConsumers>;
-
-  constructor(consumers: Readonly<SecretConsumers>) {
-    super(secretReferencedMessage(consumers));
-    this.name = "SecretReferencedError";
-    this.consumers = consumers;
   }
 }
 
@@ -1036,8 +914,6 @@ export class ComputeProvisioningRefusedError extends ResourceStateConflictError 
  */
 export const AGENT_NAME_CONFLICT =
   "An Agent with this name already exists in this Namespace. Choose a different name.";
-export const SECRET_NAME_CONFLICT =
-  "A Secret with this name already exists in this Namespace. Choose a different name.";
 export const PRESET_NAME_CONFLICT =
   "A Preset with this name already exists in this Namespace. Choose a different name.";
 export const SERVICE_ACCOUNT_NAME_CONFLICT =
@@ -1314,6 +1190,30 @@ export class CredentialDeploymentFailedError extends Error {
 }
 
 /**
+ * A staged credential deployment's IAM authorization check failed while resolving
+ * or handing off a credential. Credential Proxy Drivers must preserve this refusal
+ * rather than replacing it with a generic delivery error so the Worker can finalize
+ * and audit the attributable IAM denial.
+ */
+export class CredentialDeploymentAuthorizationError extends Error {
+  constructor(message = "The staged Agent revision is no longer authorized.") {
+    super(message);
+    this.name = "CredentialDeploymentAuthorizationError";
+  }
+}
+
+/** A revision's repository credential authority or scoped deployment grant no longer holds. */
+export class RepositoryCredentialAuthorityError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.code = code;
+    this.name = "RepositoryCredentialAuthorityError";
+  }
+}
+
+/**
  * A workload cannot activate under its current configuration or managed policy.
  * Preparation and activation can both discover the refusal. The worker fails
  * deployment with `code` instead of waiting for the convergence deadline.
@@ -1358,12 +1258,22 @@ export class SandboxRevisionUnsupportedError extends Error {
     | "SANDBOX_RECREATION_REQUIRED"
     | "SANDBOX_WORKLOAD_IMMUTABLE"
     | "SANDBOX_POD_LABELS_NOT_PERMITTED"
+    | "SANDBOX_POLICY_REJECTED"
     | "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED";
+  /** Fixed Driver-owned request diagnostics; never copy supplier text or request values here. */
+  readonly requestDiagnostic?: NonNullable<DependencyUnavailableError["requestDiagnostic"]>;
 
-  constructor(code: SandboxRevisionUnsupportedError["code"], message: string) {
+  constructor(
+    code: SandboxRevisionUnsupportedError["code"],
+    message: string,
+    requestDiagnostic?: NonNullable<DependencyUnavailableError["requestDiagnostic"]>,
+  ) {
     super(message);
     this.name = "SandboxRevisionUnsupportedError";
     this.code = code;
+    if (requestDiagnostic !== undefined) {
+      this.requestDiagnostic = Object.freeze({ ...requestDiagnostic });
+    }
   }
 }
 
@@ -1556,21 +1466,6 @@ export class IAMPolicyValidationError extends ScopeViolationError {
   }
 }
 
-/**
- * A Secret value passed the request schema but not OCC's stricter rules: it holds an
- * unpaired UTF-16 surrogate (not valid UTF-8) or exceeds 65536 UTF-8 bytes. HTTP reports
- * it as an invalid `/value` instead of hiding it as a scope miss.
- */
-export class SecretValueError extends ScopeViolationError {
-  readonly code: "INVALID_VALUE" | "TOO_LONG";
-
-  constructor(code: "INVALID_VALUE" | "TOO_LONG", message: string) {
-    super(message);
-    this.name = "SecretValueError";
-    this.code = code;
-  }
-}
-
 /** A Namespace Role cannot be deleted while AccessBindings still reference it. */
 export class IAMRoleInUseError extends ResourceConflictError {
   constructor() {
@@ -1622,25 +1517,9 @@ export class StoredCredentialSourceConfigError extends ResourceStateConflictErro
 }
 
 /**
- * The selected Credential Proxy does not offer the source type. This Installation property
- * is reported only after the caller's grant and source lookup, so it reveals nothing a 403
- * or 404 hides. The message identifies the configuration to check.
- */
-export class CredentialSourceTypeNotOfferedError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "The Credential Proxy does not offer this credential source type. An Installation administrator must check the selected Credential Proxy's provider configuration and any required token issuer.",
-    );
-    this.name = "CredentialSourceTypeNotOfferedError";
-  }
-}
-
-/**
  * Finding 2362: the Installation selects no repository credential Driver (it has no
  * `repository` settings), so an Agent cannot bind repositories. Save answered a generic 503
- * for this permanent configuration state; it now names the setting, as
- * CredentialSourceTypeNotOfferedError does for sources. An Installation property, raised only
- * after the caller's Agent grant.
+ * for this permanent configuration state. This names the setting after the caller's Agent grant.
  */
 export class RepositoryDriverNotConfiguredError extends ResourceStateConflictError {
   static readonly description =
@@ -1683,77 +1562,25 @@ export class SavedRepositorySelectionError extends ResourceStateConflictError {
   }
 }
 
-const CREDENTIAL_PROXY_ADMISSION_MESSAGES = Object.freeze({
-  installationAccess:
-    "Installation-wide repository access (profile github-installation) needs a Credential Proxy, and this Installation selects none. Choose another repository profile, or ask an Installation administrator to select drivers.credential_proxy.",
-  sourcesWithoutProxy:
-    "This Agent binds credential sources admitted under a Credential Proxy, and this Installation no longer selects one. Bind Credential Gateway sources instead, or ask an Installation administrator to select drivers.credential_proxy again.",
-  oneSource:
-    "The selected Credential Proxy cannot verify a reduced policy, so a protected revision can use only one credential source. Remove the others, or ask an Installation administrator to select a Proxy release with policy reduction.",
-  dedicatedSandbox:
-    "With a Credential Proxy, an Agent deploys only as a dedicated Agent under a Sandbox, and this Installation selects no Sandbox Driver. Ask an Installation administrator to select one, or to drop drivers.credential_proxy.",
-  gitAlone:
-    "The selected Credential Proxy cannot add other credential sources beside this Agent's repository Git. Remove those sources or the repository binding, or ask an Installation administrator to select a Proxy with policy reduction.",
-  installationPreview:
-    "Installation-wide repository access (profile github-installation) needs the OpenShell Credential Proxy's observed-hook preview, which this Installation does not enable. Choose another profile, or ask an Installation administrator to enable the preview.",
-});
-
-/**
- * Protected deploy admission (OCC `admitProxyPlan`) refuses an Agent the selected, or missing,
- * Credential Proxy can never start (finding 2536). Each is an Installation property or the
- * Agent's own saved bindings, raised after the caller's deploy grant and the authorization of
- * every bound credential source; the fixed texts name no source, repository or ID. A retry
- * never helps, so HTTP answers 409 and provisioning fails the job at once. The bundled OpenShell
- * Proxy raises `installationPreview` from its availability check, which admission calls last.
- */
-export class CredentialProxyAdmissionError extends ResourceStateConflictError {
-  static readonly messages = CREDENTIAL_PROXY_ADMISSION_MESSAGES;
-  readonly reason: keyof typeof CREDENTIAL_PROXY_ADMISSION_MESSAGES;
-
-  constructor(reason: keyof typeof CREDENTIAL_PROXY_ADMISSION_MESSAGES) {
-    super(CREDENTIAL_PROXY_ADMISSION_MESSAGES[reason]);
-    this.name = "CredentialProxyAdmissionError";
-    this.reason = reason;
-  }
-}
-
 const RETRY_LATER_MESSAGES = Object.freeze({
-  registrationFence: (seconds: number) =>
-    `This credential source was registered moments ago, and its registration may still be completing. Retry the deletion in ${seconds === 1 ? "1 second" : `${seconds} seconds`}; nothing else needs to change.`,
-  deviceLoginFailed: () =>
+  deviceLoginFailed:
     "The sign-in service did not complete this device login, so it was cancelled. Start a new device login. If it keeps failing, ask an operator to check the API logs.",
-  proxyRegistration: () =>
-    "The OpenShell gateway does not offer the protected egress middleware the Credential Proxy is configured to use. Ask an operator to check the gateway's middleware registration, protocol and capabilities, then retry.",
-  githubRepositoryEnrollment: () =>
+  githubRepositoryEnrollment:
     "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
 });
 
 /**
- * A 503 whose fixed text tells the caller when to retry or what to start again (finding 2536).
- * Each is raised only after the caller's grant and lookup, and names no resource, so HTTP
- * returns the text instead of the generic one. It stays a DependencyUnavailableError, so
- * workers still retry it. A failed device login keeps the Refresh Driver's error as `cause`, so
- * the API's 503 log record, which the text points the caller to, names that error's class and
- * code (never its message). The bundled OpenShell Credential Proxy raises the gateway states an
- * operator can fix (`proxyRegistration`) from its availability check.
+ * Returns a fixed retry or restart message after the caller's grant and resource lookup. A device
+ * login failure retains its cause so the API can log the upstream error class and code.
  */
 export class RetryLaterError extends DependencyUnavailableError {
-  readonly retryAfterSeconds?: number;
   constructor(reason: "deviceLoginFailed", cause: unknown);
-  constructor(reason: "registrationFence", seconds: number);
-  constructor(reason: "proxyRegistration" | "githubRepositoryEnrollment");
-  constructor(reason: keyof typeof RETRY_LATER_MESSAGES, detail?: unknown) {
-    super(
-      RETRY_LATER_MESSAGES[reason](
-        Math.max(1, Math.ceil(reason === "registrationFence" ? Number(detail) : 0)),
-      ),
-    );
+  constructor(reason: "githubRepositoryEnrollment");
+  constructor(reason: keyof typeof RETRY_LATER_MESSAGES, cause?: unknown) {
+    super(RETRY_LATER_MESSAGES[reason]);
     this.name = "RetryLaterError";
-    if (reason === "registrationFence") {
-      this.retryAfterSeconds = Math.max(1, Math.ceil(Number(detail)));
-    }
     if (reason === "deviceLoginFailed") {
-      this.cause = detail;
+      this.cause = cause;
     }
   }
 }

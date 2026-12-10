@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request, type IncomingMessage, type Server } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { createServer as createTcpServer } from "node:net";
 import type { EventEmitter } from "node:events";
 import type { Duplex } from "node:stream";
 import { createRequire } from "node:module";
@@ -8,6 +13,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import pg from "pg";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createOccLogger, resemblesCredential } from "../../apps/controller/src/logging.ts";
 import {
@@ -29,18 +35,32 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
+import { recordImportedMcpCall, verifyNativeMcpTurn } from "../helpers/imported-skill-evidence.ts";
 import { listen } from "../helpers/listen.ts";
+import { issueServingCertificate } from "../helpers/keycloak-issuer-material.ts";
+import {
+  assertUpstreamGitRead,
+  parseUpstreamGitResult,
+  createUpstreamGitServers,
+  upstreamGitProbeScript,
+} from "../helpers/openshell-upstream-git.ts";
+import {
+  containsModelCredential,
+  observeFailedGatewayTurn,
+} from "../helpers/openshell-model-outage.ts";
 import { hasOrderedDurableCommands } from "../helpers/openshell-durable-command-proof.ts";
 import {
-  createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
   createOpenShellServiceLoopbackLookup,
+  OpenShellDeploymentFailedError,
   openShellChartImageValues,
   openShellGatewayNetworkPolicies,
   outageAttemptRead,
   waitForOpenShellRevisionActivation,
+  waitForOpenShellWorkerCompletion,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { observeOptionalActivation } from "../helpers/openshell-optional-activation.ts";
+import { waitFor, waitForResult } from "../helpers/wait-for.ts";
 import { openShellTestDirectory } from "./ci-openshell-fixtures.ts";
 
 function jsonObject(text: string) {
@@ -72,6 +92,60 @@ function completedRolloutCommand(nonce: string, fields: Record<string, unknown> 
     }) + "\n"
   );
 }
+
+test("OpenShell native MCP evidence ties the reply to a fresh authenticated call", async () => {
+  const rows: Parameters<typeof recordImportedMcpCall>[0] = [];
+  // Reuse the RPC ID so only the returned marker can identify the successful call.
+  const allowed = { id: 0, params: { name: "get_allowed" } };
+  const call = (rpc = allowed) => {
+    const result = recordImportedMcpCall(rows, rpc, true);
+    const text = result?.content[0]?.text;
+    assert.ok(text && rows.at(-1)?.marker === text);
+    return text;
+  };
+  const turn = (respond: () => string) =>
+    verifyNativeMcpTurn(
+      async () => [...rows],
+      "agent",
+      async () => {
+        const content = respond();
+        return { statusCode: 200, json: () => ({ choices: [{ message: { content } }] }) };
+      },
+    );
+
+  const old = call();
+  await turn(() => {
+    const fresh = call();
+    assert.notEqual(fresh, old);
+    return `Tool returned ${fresh}`;
+  });
+  const reject = (respond: () => string) =>
+    assert.rejects(
+      turn(respond),
+      /did not return the result of a fresh authenticated get_allowed call/,
+    );
+  await reject(() => old);
+  await reject(() => {
+    call();
+    return old;
+  });
+  await reject(() => {
+    call();
+    return call({ id: 0, params: { name: "get_denied" } });
+  });
+  // The policy check must see every excluded call that reaches the receiver.
+  const start = rows.length;
+  const params = { name: "get_denied" };
+  assert.equal(recordImportedMcpCall(rows, { id: 0, params }, false), undefined);
+  assert.equal(recordImportedMcpCall(rows, { params }, true), undefined);
+  assert.deepEqual(
+    rows.slice(start).map(({ name, authenticated, marker }) => [name, authenticated, marker]),
+    [
+      ["get_denied", false, undefined],
+      ["get_denied", true, undefined],
+    ],
+  );
+});
 
 test("OpenShell durable proof requires two ordered successful commands in one complete rollout", () => {
   const [firstNonce, secondNonce] = gatewayCommandNonces;
@@ -549,14 +623,14 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     deployment: unknown,
     activeRevisionId: string | null = null,
     workerEvents: Parameters<typeof waitForOpenShellRevisionActivation>[1]["workerEvents"] = [],
-    checkDeploymentBeforeActivation = false,
+    requireDeploymentSuccess = false,
     deploymentStatus = 200,
   ) =>
     waitForOpenShellRevisionActivation(waitOnce, {
       agentPath,
       revisionId,
       workerEvents,
-      checkDeploymentBeforeActivation,
+      requireDeploymentSuccess,
       request: async (method: string, path: string) => {
         assert.equal(method, "GET");
         if (path === agentPath) {
@@ -625,7 +699,12 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
   });
   // Replacement reconciliation can fail after publishing the active pointer.
   await assert.rejects(
-    activate({ status: "failed", error: { code: refusalCode } }, revisionId, [], true),
+    activate(
+      { deploymentId: revisionId, status: "failed", error: { code: refusalCode } },
+      revisionId,
+      [],
+      true,
+    ),
     {
       code: refusalCode,
       message: `OpenShell revision ${revisionId} deployment failed (${refusalCode}).`,
@@ -635,14 +714,263 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     name: "AssertionError",
     message: /OpenShell deployment status read failed/,
   });
-  assert.deepEqual(await activate({ status: "succeeded" }, revisionId, [], true), {
-    activeRevisionId: revisionId,
-  });
   assert.deepEqual(
     await activate(undefined, revisionId, [], false, 503),
     { activeRevisionId: revisionId },
     "initial activation keeps its existing pointer-first behavior",
   );
+
+  const chatReady = (status: string, active = revisionId, id = revisionId) =>
+    activate({ deploymentId: id, status }, active, [], true);
+  const pending = { message: `Timed out waiting for OpenShell revision ${revisionId} activation.` };
+  await assert.rejects(chatReady("queued"), pending);
+  await assert.rejects(chatReady("running"), pending);
+  await assert.rejects(chatReady("failed"), {
+    name: "Error",
+    message: `OpenShell revision ${revisionId} deployment failed.`,
+  });
+  await assert.rejects(chatReady("succeeded", "previous"), pending);
+  await assert.rejects(chatReady("succeeded", revisionId, "previous"), {
+    message: "Unexpected OpenShell deployment ID.",
+  });
+  assert.deepEqual(await chatReady("succeeded"), { activeRevisionId: revisionId });
+});
+
+test("OpenShell worker completion requires the original activation event", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  const activation = {
+    ...identity,
+    event: "worker.completed",
+    workId: "agent_revision:rev:reconcile",
+    outcome: "success",
+    code: "REVISION_ALREADY_ACTIVE",
+  };
+  const events = [{ ...activation, workId: "maintenance" }];
+  const options = { ...identity, description: "scratch sibling worker completion", events, pool };
+  const query = t.mock.method(pool, "query", async () => ({
+    rows: [{ state: "succeeded", reason_code: activation.code }],
+  }));
+  const once: PollOnce = (label, read) => waitForResult(label, read, { timeoutMs: 0 });
+  await assert.rejects(waitForOpenShellWorkerCompletion(once, options), /Timed out waiting/);
+  events.push(activation);
+  await waitForOpenShellWorkerCompletion(once, options);
+  events[1] = { ...activation, code: "REVISION_ACTIVATED" };
+  await waitForOpenShellWorkerCompletion(once, options);
+  assert.equal(query.mock.callCount(), 1);
+});
+
+test("OpenShell worker completion reports committed failure after an unavailable read", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const workId = "agent_revision:rev:reconcile";
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  let reads = 0;
+  t.mock.method(pool, "query", async ({ values }: { values: string[] }) => {
+    assert.deepEqual(values, ["ns", "agent", "rev", workId]);
+    if (++reads === 1) {
+      throw new Error("observer unavailable");
+    }
+    return { rows: [{ state: "failed_permanent", reason_code: code }] };
+  });
+  const poll: PollOnce = async (label, read) => {
+    assert.equal(await read(), undefined);
+    return waitForResult(label, read, { timeoutMs: 0 });
+  };
+  await assert.rejects(
+    waitForOpenShellWorkerCompletion(poll, {
+      ...identity,
+      description: "worker completion for rev",
+      pool,
+      events: [{ ...identity, event: "worker.completed", workId, outcome: "retry", code }],
+    }),
+    { code, message: `OpenShell revision rev deployment failed (${code}).` },
+  );
+  assert.equal(reads, 2);
+});
+
+test("OpenShell worker completion reports only a matching model probe cause", async (t) => {
+  const canary = "private probe output";
+  const failure = {
+    state: "failed_permanent",
+    reason_code: "RUNTIME_MODEL_PROBE_FAILED",
+    runtime_code: "MODEL_PROBE_FAILED",
+    runtime_cause: { kind: "PROBE_STATUS", detail: "rate_limit-attempt2" },
+  };
+  const cases = [
+    [failure, ": PROBE_STATUS rate_limit-attempt2"],
+    [{ ...failure, runtime_cause: { kind: "WRAPPER_ERROR" } }, ": WRAPPER_ERROR"],
+    [
+      { ...failure, runtime_cause: { kind: "PROCESS_EXIT", detail: "UNRECOGNIZED" } },
+      ": PROCESS_EXIT",
+    ],
+    [{ ...failure, runtime_cause: null }, ""],
+    [{ ...failure, runtime_cause: { kind: "PROBE_STATUS", detail: canary } }, ""],
+    [{ ...failure, runtime_cause: { ...failure.runtime_cause, extra: canary } }, ""],
+    [{ ...failure, runtime_code: canary }, ""],
+    [{ ...failure, reason_code: "DEPENDENCY_UNAVAILABLE" }, ""],
+    [{ ...failure, state: "succeeded" }, ""],
+  ] as const;
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const options = {
+    namespaceId: "ns",
+    agentId: "agent",
+    revisionId: "rev",
+    description: "worker completion for rev",
+    events: [],
+    pool,
+  };
+  for (const [row, suffix] of cases) {
+    t.mock.method(pool, "query", async () => ({ rows: [row] }), { times: 1 });
+    await assert.rejects(
+      waitForOpenShellWorkerCompletion((_, read) => read(), options),
+      (error: unknown) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error.code, row.reason_code);
+        assert.equal(
+          error.message,
+          `OpenShell revision rev deployment failed (${row.reason_code}${suffix}).`,
+        );
+        return true;
+      },
+    );
+  }
+});
+
+test("optional activation binds the Gateway observation to the failed deployment", async () => {
+  const identity = { namespaceId: "ns", agentId: "a", revisionId: "r" };
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const deployment = {
+    namespaceId: "ns",
+    agentId: "a",
+    deploymentId: "r",
+    status: "failed",
+    error: { code },
+  };
+  const final = {
+    ...identity,
+    event: "worker.completed",
+    operation: "agent_revision.reconcile",
+    workId: "agent_revision:r:reconcile",
+    attempt: 2,
+    result: "retry",
+    outcome: "retry",
+    code,
+    method: "CreateSandbox",
+    grpcStatus: 9,
+    validationCategory: "PrivateCategory",
+    cause: "PrivateName",
+  };
+  const original = `OpenShell revision r deployment failed (${code}).`;
+  async function check(
+    events: Record<string, unknown>[],
+    expected = original,
+    status = deployment,
+    duringCleanup?: Record<string, unknown>[],
+  ) {
+    const activation = observeOptionalActivation({ ...identity, maxAttempts: 2 });
+    for (const event of events) {
+      activation.emit(event);
+    }
+    let thrown: unknown;
+    let finish: (() => void) | undefined;
+    await assert.rejects(
+      activation.wait(
+        (_, read) =>
+          read().catch((error: unknown) => {
+            thrown = error;
+            if (!events.length && !duringCleanup) {
+              // Too late for the QA stage's snapshot.
+              activation.emit(final);
+            }
+            throw error;
+          }),
+        {
+          agentPath: "/namespaces/ns/agents/a",
+          revisionId: "r",
+          request: async (_, path) => ({
+            status: 200,
+            data: path.endsWith("/deployments/r") ? status : {},
+          }),
+        },
+        duringCleanup
+          ? (report) => {
+              finish = report;
+            }
+          : undefined,
+      ),
+      (error) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error, thrown);
+        assert.equal(error.code, code);
+        assert.equal(error.message, duringCleanup ? original : expected);
+        return true;
+      },
+    );
+    if (duringCleanup) {
+      assert.ok(thrown instanceof OpenShellDeploymentFailedError);
+      for (const event of duringCleanup) {
+        activation.emit(event);
+      }
+      finish?.();
+      assert.equal(thrown.message, expected);
+    }
+  }
+  const earlier = { ...final, attempt: 1, method: "AttachSandboxProvider" };
+  const reported = original + " Worker observed CreateSandbox (gRPC 9).";
+  await check([earlier, final], reported);
+  await check([], reported, deployment, [final]);
+  // Only the standalone failure can describe what was observed through cleanup.
+  await check(
+    [earlier],
+    original + " At cleanup, the test had seen no matching Worker completion at the attempt limit.",
+    deployment,
+    [],
+  );
+  await check(
+    [final],
+    original +
+      " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.",
+    deployment,
+    [final],
+  );
+  const single = original + " At cleanup, one Worker completion matched the attempt limit, but ";
+  const mismatch = single + "its result, outcome or code did not match a dependency retry.";
+  const incomplete = single + "its Gateway method or gRPC status was missing or invalid.";
+  const unsupported = single + "the test does not report that Gateway method.";
+  for (const [fields, expected] of [
+    [{ result: "pending" }, mismatch],
+    [{ outcome: "private" }, mismatch],
+    [{ code: "private" }, mismatch],
+    [{ method: undefined, grpcStatus: undefined }, incomplete],
+    [{ method: " " }, incomplete],
+    [{ grpcStatus: 0 }, incomplete],
+    [{ grpcStatus: 17 }, incomplete],
+    [{ grpcStatus: 1.5 }, incomplete],
+    [{ method: "UpdateConfig", outcome: "permanent" }, unsupported],
+    [{ method: "CreateSandbox\nprivate" }, unsupported],
+  ] as const) {
+    const event = { ...final, ...fields };
+    await check([event]);
+    await check([], expected, deployment, [event]);
+  }
+  await check([final], original, { ...deployment, agentId: "other" }, []);
+  await check(
+    [{ ...final, outcome: "permanent", method: "AttachSandboxProvider" }],
+    original + " Worker observed AttachSandboxProvider (gRPC 9).",
+  );
+  await check([]);
+  await check([earlier]);
+  await check([final], original, { ...deployment, agentId: "other" });
+  await check([{ ...final, workId: "agent_revision:r:maintenance:1" }]);
+  await check([final, final]);
+  await check([final, { ...final, method: "Health" }]);
+  // Deferral can refund the attempt number. Do not pick a winner.
+  await check([{ ...final, result: "pending", outcome: "pending" }, final]);
+  await check([{ ...final, result: "permanent", outcome: "permanent" }]);
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {
@@ -671,14 +999,14 @@ test("the OpenShell policy replacement timeout reports only the last recognized 
           }
           assert.equal(path, `${agentPath}/deployments/${revisionId}`);
           if (++reads === 1) {
-            return { status: 200, data: { status: "running" } };
+            return { status: 200, data: { deploymentId: revisionId, status: "running" } };
           }
           t.mock.timers.setTime(deadline);
-          return { status: 200, data: { status } };
+          return { status: 200, data: { deploymentId: revisionId, status } };
         },
         agentPath,
         revisionId,
-        checkDeploymentBeforeActivation: true,
+        requireDeploymentSuccess: true,
         reportDeploymentStatusOnTimeout: true,
       }),
       {
@@ -905,17 +1233,7 @@ async function kubectlFailure(promise: Promise<unknown>) {
   return { message: error.message, stderr: error.stderr, code: error.code };
 }
 
-test("OpenShell probe observes its command after the turn ends, or preserves the unknown outcome", async (t) => {
-  // Run the actual in-Pod client and probe decision. Only kubectl transport and the
-  // app-server peer are fixtures. WebSocket message order, not a sleep, creates the boundary.
-  const server = createServer();
-  const WebSocketServer = probeWebSocketServer(t);
-  const peer = new WebSocketServer({ noServer: true });
-  server.on("upgrade", (request, stream, head) => {
-    peer.handleUpgrade(request, stream, head, (socket) => peer.emit("connection", socket, stream));
-  });
-  const port = await listen(t, server);
-
+async function runGatewayProbeLocally(t: TestContext, port: number) {
   const directory = await openShellTestDirectory(t);
   await writeFile(
     join(directory, "kubectl"),
@@ -929,6 +1247,102 @@ test("OpenShell probe observes its command after the turn ends, or preserves the
     { mode: 0o755 },
   );
   prependPath(t, directory);
+}
+
+test("model outage requires an accepted turn and its own failed terminal", async (t) => {
+  const server = createServer();
+  const WebSocketServer = probeWebSocketServer(t);
+  const peer = new WebSocketServer({ server });
+  const port = await listen(t, server);
+  await runGatewayProbeLocally(t, port);
+  const { requestCodexTurnFromGatewayPod } = createOpenShellKubernetesFixture(localProbeOptions);
+  const secret = 'synthetic-"model\\key';
+  assert.equal(containsModelCredential({ assistant: secret }, secret), true);
+  assert.equal(containsModelCredential({ assistant: "recovered" }, secret), false);
+  const run = (timeoutMs = 10_000) =>
+    observeFailedGatewayTurn(
+      (options) => requestCodexTurnFromGatewayPod({ ...gatewayProbe, ...options, timeoutMs }),
+      secret,
+    );
+  assert.equal(
+    await observeFailedGatewayTurn(async () => ({ status: "failed", items: [] }), secret),
+    "missing accepted turn",
+  );
+  for (const [scenario, expected] of Object.entries({
+    stalled: "accepted turn timed out before terminal",
+    disconnected: "no turn result",
+    badSandbox: "no turn result",
+    missingId: "no turn result",
+    refused: "no turn result",
+    foreignThread: "no turn result",
+    foreignTurn: "no turn result",
+    succeeded: "missing failed terminal",
+    leaked: "credential exposed in turn result",
+    failed: "accepted failed turn",
+  })) {
+    peer.once("connection", (socket) => {
+      if (scenario === "disconnected") {
+        socket.close();
+        return;
+      }
+      socket.on("message", (data) => {
+        const { id, method } = readPeerMessage(data);
+        const send = (message: object) => socket.send(JSON.stringify(message));
+        if (method === "initialize") {
+          return send({ id, result: {} });
+        }
+        if (method === "thread/start") {
+          return send({
+            id,
+            result: {
+              thread: { id: "thread" },
+              sandbox: { type: scenario === "badSandbox" ? "readOnly" : "dangerFullAccess" },
+            },
+          });
+        }
+        if (method !== "turn/start") {
+          return;
+        }
+        if (scenario === "refused") {
+          return send({ id, error: { message: secret } });
+        }
+        send({
+          id,
+          result: { turn: { id: scenario === "missingId" ? "" : "turn", status: "inProgress" } },
+        });
+        if (scenario === "stalled") {
+          return;
+        }
+        send({
+          method: "turn/completed",
+          params: {
+            threadId: scenario === "foreignThread" ? "another" : "thread",
+            turn: {
+              id: scenario === "foreignTurn" ? "another" : "turn",
+              status: scenario === "succeeded" ? "completed" : "failed",
+              error: { message: scenario === "leaked" ? secret : "offline" },
+            },
+          },
+        });
+      });
+    });
+    const result = await run(scenario === "stalled" ? 2_000 : 10_000);
+    assert.equal(result, expected, scenario);
+  }
+});
+
+test("OpenShell probe observes its command after the turn ends, or preserves the unknown outcome", async (t) => {
+  // Run the actual in-Pod client and probe decision. Only kubectl transport and the
+  // app-server peer are fixtures. WebSocket message order, not a sleep, creates the boundary.
+  const server = createServer();
+  const WebSocketServer = probeWebSocketServer(t);
+  const peer = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (request, stream, head) => {
+    peer.handleUpgrade(request, stream, head, (socket) => peer.emit("connection", socket, stream));
+  });
+  const port = await listen(t, server);
+
+  await runGatewayProbeLocally(t, port);
   const { requestCodexTurnFromGatewayPod, readCodexThreadFromGatewayPod } =
     createOpenShellKubernetesFixture(localProbeOptions);
 
@@ -1650,21 +2064,6 @@ test("a turn the model answered at capacity runs again only for its own final er
 });
 
 test("OpenShell fixture networking admits the supervisor callback without granting tenant Pods", () => {
-  const configuration = createOpenShellInstallationConfiguration({
-    authentication: {},
-    platformNamespace: "openclaw-system",
-    gatewayImage: "gateway-fixture",
-    codexImage: "codex-fixture",
-    cluster: { name: "fixture" },
-  });
-  const drivers = configuration.drivers;
-  assert.ok("sandbox" in drivers);
-  const sandbox = asRecord(drivers.sandbox);
-  const sandboxConfig = asRecord(sandbox?.configuration);
-  const gateway = asRecord(sandboxConfig?.gateway);
-  const networkPolicyResources = gateway?.networkPolicyResources;
-  // Compute owns Harness DNS; the supervisor's egress comes from OpenShell's own policy.
-  assert.deepEqual(networkPolicyResources, []);
   const apiPeers = [{ ipBlock: { cidr: "192.0.2.10/32" } }];
   const policies = openShellGatewayNetworkPolicies("tenant-fixture", apiPeers).items;
   for (const policy of policies) {
@@ -1679,23 +2078,11 @@ test("OpenShell fixture networking admits the supervisor callback without granti
     "openshell.ai/managed-by": "openshell",
     "openshell.ai/boundary-role": "supervisor",
   };
-  const callbacks = policies.filter((policy) => matches(policy.spec.podSelector, supervisor));
-  assert.equal(callbacks.length, 1);
-  const [callback] = callbacks;
-  assert.ok(callback);
-  assert.equal(callback.metadata.name, "allow-openshell-sandbox-callback");
-  assert.deepEqual(callback.spec.policyTypes, ["Egress"]);
-  const callbackEgress = callback.spec.egress?.[0];
-  assert.ok(callbackEgress);
-  assert.deepEqual(callbackEgress.ports, [{ protocol: "TCP", port: 8080 }]);
-  const gatewayPeer = callbackEgress.to[0];
-  assert.ok(gatewayPeer && "podSelector" in gatewayPeer);
-  const gatewayLabels = gatewayPeer.podSelector.matchLabels;
-  const gatewayPolicies = policies.filter((policy) =>
-    matches(policy.spec.podSelector, gatewayLabels),
-  );
-  assert.equal(gatewayPolicies.length, 3);
-  const controlPlane = gatewayPolicies.find((policy) => policy.spec.egress !== undefined);
+  const controlPlane = policies.find((policy) => policy.spec.egress !== undefined);
+  assert.ok(controlPlane);
+  const gatewayLabels = controlPlane.spec.podSelector.matchLabels;
+  assert.equal(gatewayLabels["app.kubernetes.io/name"], "openshell");
+  assert.ok(policies.every((policy) => matches(policy.spec.podSelector, gatewayLabels)));
   const controlPlaneEgress = controlPlane?.spec.egress;
   assert.ok(controlPlaneEgress);
   assert.deepEqual(
@@ -1711,22 +2098,45 @@ test("OpenShell fixture networking admits the supervisor callback without granti
   );
   assert.deepEqual(controlPlaneEgress[1]?.to, apiPeers);
   assert.deepEqual(controlPlaneEgress[2]?.to, apiPeers);
-  const callbackIngress = gatewayPolicies.find(
+  // A matching workload label in the tenant or another Workspace must not
+  // grant callback access. OpenShell labels its own physical namespace.
+  const managedCallback = policies.find(
     (policy) => policy.metadata.name === "allow-openshell-gateway-callback",
   );
-  const supervisorRule = callbackIngress?.spec.ingress?.[0];
-  assert.ok(supervisorRule);
-  assert.deepEqual(supervisorRule.ports, [
-    { protocol: "TCP", port: 8080 },
-    { protocol: "TCP", port: 8081 },
-  ]);
-  assert.equal(supervisorRule.from.length, 1);
-  const [supervisorCaller] = supervisorRule.from;
-  assert.ok(supervisorCaller);
-  assert.equal(asRecord(supervisorCaller)?.namespaceSelector, undefined);
-  assert.equal(matches(supervisorCaller.podSelector, supervisor), true);
+  const managedRule = managedCallback?.spec.ingress?.[0];
+  assert.deepEqual(managedRule?.ports, [{ protocol: "TCP", port: 8080 }]);
+  assert.equal(managedRule?.from.length, 1);
+  const managedPeer = managedRule?.from[0];
+  assert.ok(managedPeer && "namespaceSelector" in managedPeer && managedPeer.namespaceSelector);
+  const managedNamespaceSelector = managedPeer.namespaceSelector;
+  const instance = gatewayLabels["app.kubernetes.io/instance"];
+  const workspace = {
+    "kubernetes.io/metadata.name": `openshell-${instance}-tenant-fixture`,
+    "openshell.ai/managed-by": "openshell",
+    "openshell.ai/gateway-id": instance,
+    "openshell.ai/sandbox-workspace": "tenant-fixture",
+  };
+  const allowedCaller = (namespaceLabels: Labels, labels: Labels) =>
+    matches(managedNamespaceSelector, namespaceLabels) && matches(managedPeer.podSelector, labels);
+  assert.equal(allowedCaller(workspace, supervisor), true);
+  assert.equal(
+    allowedCaller({ "kubernetes.io/metadata.name": "tenant-fixture" }, supervisor),
+    false,
+  );
+  assert.equal(
+    allowedCaller(
+      { ...workspace, "openshell.ai/sandbox-workspace": "other-workspace" },
+      supervisor,
+    ),
+    false,
+  );
+  assert.equal(
+    allowedCaller(workspace, { ...supervisor, "openshell.ai/boundary-role": "workload" }),
+    false,
+  );
+
   // Dedicated Agent Gateways reach the OpenShell-exposed Codex endpoint on the service port only.
-  const agentGatewayIngress = gatewayPolicies.find(
+  const agentGatewayIngress = policies.find(
     (policy) => policy.metadata.name === "allow-openshell-gateway-agent-gateways",
   );
   const agentGatewayRule = agentGatewayIngress?.spec.ingress?.[0];
@@ -1755,7 +2165,7 @@ test("OpenShell fixture networking admits the supervisor callback without granti
       "openclaw.dev/workload-role": "agent",
       ...(profile === undefined ? {} : { "openclaw.dev/network-profile": profile }),
     };
-    assert.equal(matches(supervisorCaller.podSelector, agent), false);
+    assert.equal(allowedCaller(workspace, agent), false);
     assert.equal(
       matches(agentGatewayCaller.podSelector, {
         "app.kubernetes.io/managed-by": "openclaw-enterprise",
@@ -1768,4 +2178,181 @@ test("OpenShell fixture networking admits the supervisor callback without granti
       false,
     );
   }
+});
+
+// Exercise the same Git client, shell parser and TLS endpoint used by the installed case.
+// The loopback credential helper supplies a synthetic value where OpenShell normally substitutes it.
+test("the upstream Git probe distinguishes a disconnected receiver, a new credential and stale evidence", async (t) => {
+  const home = await openShellTestDirectory(t);
+  await issueServingCertificate(home, "github.com");
+  const service = { host: "127.0.0.1", port: 0 };
+  const servers = await createUpstreamGitServers(
+    "/fixture/repository.git/info/refs?service=git-upload-pack",
+    service,
+    {
+      key: await readFile(join(home, "tls.key")),
+      cert: await readFile(join(home, "tls.crt")),
+    },
+  );
+  service.port = await listen(t, servers.receiver);
+  const relay = await listen(t, servers.relay);
+  const receipts = await listen(t, servers.receipts);
+  const observe = async (token: string) => {
+    const response = await fetch("http://127.0.0.1:" + receipts);
+    assert.equal(response.status, 200);
+    const receipt = (await response.json()) as Awaited<Parameters<typeof assertUpstreamGitRead>[0]>;
+    return {
+      ...receipt,
+      expectedDigest: createHash("sha256")
+        .update("Basic " + Buffer.from("x-access-token:" + token).toString("base64"))
+        .digest("hex"),
+    };
+  };
+  const run = async (token: string, proxy = relay, transparentPort?: number) => {
+    const { stdout } = await promisify(execFile)("bash", ["-c", upstreamGitProbeScript()], {
+      cwd: home,
+      timeout: 15_000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_SSL_CAINFO: join(home, "ca.crt"),
+        GIT_CONFIG_COUNT: "3",
+        GIT_CONFIG_KEY_0: transparentPort
+          ? `url.https://github.com:${transparentPort}/.insteadOf`
+          : "http.proxy",
+        GIT_CONFIG_VALUE_0: transparentPort ? "https://github.com/" : "http://127.0.0.1:" + proxy,
+        GIT_CONFIG_KEY_1: "http.curloptResolve",
+        GIT_CONFIG_VALUE_1: `github.com:${transparentPort ?? 443}:127.0.0.1`,
+        GIT_CONFIG_KEY_2: "credential.helper",
+        GIT_CONFIG_VALUE_2:
+          '!f() { printf "username=x-access-token\\npassword=%s\\n" "$FIXTURE_TOKEN"; }; f',
+        FIXTURE_TOKEN: token,
+      },
+    });
+    return stdout;
+  };
+  const first = randomUUID();
+  const refusedProxy = createServer();
+  const marker = "never-log-" + randomUUID();
+  refusedProxy.on("connect", (_request, socket) =>
+    socket.end("HTTP/1.1 403 Forbidden\r\nX-Private: " + marker + "\r\n\r\n"),
+  );
+  const denied = await run(first, await listen(t, refusedProxy));
+  assert.match(denied, /TOOL_HTTP=1/);
+  assert.equal(denied.includes(marker), false);
+  const receiverPort = service.port;
+  let reached = 0;
+  let releasedByTest = false;
+  const stalled = createHttpsServer(
+    {
+      key: await readFile(join(home, "tls.key")),
+      cert: await readFile(join(home, "tls.crt")),
+    },
+    (_request, response) => {
+      reached++;
+      // Continuous progress defeats an idle timeout. Never complete the advertisement.
+      const socket = response.socket;
+      assert.ok(socket);
+      // An incomplete header can look like an empty reply and trigger a second Git read.
+      // Declare the full body so closing the tunnel is always a truncated transfer.
+      response.writeHead(200, {
+        "content-type": "application/x-git-upload-pack-advertisement",
+        "content-length": "1024",
+      });
+      response.flushHeaders();
+      const drip = setInterval(() => response.write("."), 500);
+      // Release even a broken relay so a failed regression cannot strand the Git subprocess.
+      const release = setTimeout(() => {
+        releasedByTest = true;
+        socket.destroy();
+      }, 10_000);
+      response.on("close", () => {
+        clearInterval(drip);
+        clearTimeout(release);
+      });
+    },
+  );
+  service.port = await listen(t, stalled);
+  const started = performance.now();
+  const blocked = await run(first);
+  const ms = performance.now() - started;
+  assert.equal(reached, 1);
+  assert.equal(releasedByTest, false, "The relay must close the tunnel itself.");
+  assert.match(blocked, /TOOL_EXIT=128/);
+  assert.match(blocked, /TOOL_RESULT=failed/);
+  assert.ok(
+    ms >= 4_800 && ms < 14_000,
+    "The connected tunnel must close before the post-turn grace.",
+  );
+  service.port = receiverPort;
+  const before = await observe(first);
+  assert.deepEqual(before.requests, []);
+  assert.equal(before.connects, 1);
+  assert.equal(before.failedConnections, 0, "A connected stall is not a failed dial.");
+  const good = await run(first);
+  assert.match(good, /TOOL_RESULT=matched/);
+  assert.match(good, /TOOL_HTTP=1/);
+  const served = await observe(first);
+  assertUpstreamGitRead(before, served);
+  await new Promise<void>((resolve, reject) =>
+    servers.receiver.close((error) => (error ? reject(error) : resolve())),
+  );
+  // Like the transparent supervisor, consume CONNECT before passing the workload's
+  // TLS bytes. If the relay drops the socket before replying, the bridge never opens.
+  let established = false;
+  const bridge = createTcpServer((client) => {
+    const tunnel = request({
+      host: "127.0.0.1",
+      port: relay,
+      method: "CONNECT",
+      path: "github.com:443",
+    });
+    tunnel.on("error", () => client.destroy());
+    tunnel.on("connect", (response, socket, head) => {
+      assert.equal(response.statusCode, 200);
+      assert.equal(head.length, 0);
+      established = true;
+      socket.on("error", () => client.destroy());
+      client.on("error", () => socket.destroy());
+      socket.on("close", () => client.destroy());
+      client.on("close", () => socket.destroy());
+      client.pipe(socket).pipe(client);
+    });
+    tunnel.end();
+  });
+  const refused = await run(first, relay, await listen(t, bridge));
+  assert.equal(
+    established,
+    true,
+    "The transparent bridge must receive CONNECT 200 before the failed dial.",
+  );
+  assert.match(refused, /TOOL_EXIT=128/);
+  assert.match(refused, /TOOL_RESULT=failed/);
+  assert.match(refused, /TOOL_HTTP=0/);
+  const down = await observe(first);
+  assert.deepEqual(down.requests, served.requests);
+  assert.ok(down.failedConnections > served.failedConnections);
+  service.port = await listen(t, servers.receiver);
+  const next = randomUUID();
+  assert.match(await run(next), /TOOL_RESULT=matched/);
+  const recovered = await observe(next);
+  assertUpstreamGitRead(down, recovered);
+  assert.throws(
+    () => assertUpstreamGitRead(down, { ...recovered, expectedDigest: served.expectedDigest }),
+    /current issued credential/,
+  );
+});
+
+test("unexpected model output cannot enter Git outage diagnostics", () => {
+  const unexpected = "untrusted-" + randomUUID();
+  const parsed = parseUpstreamGitResult(() => unexpected);
+  assert.deepEqual(parsed, {
+    exitCode: null,
+    elapsedMs: null,
+    result: "unknown",
+    receivedHttp: "unknown",
+  });
+  assert.equal(JSON.stringify(parsed).includes(unexpected), false);
 });

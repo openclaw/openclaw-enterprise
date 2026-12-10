@@ -19,8 +19,22 @@
       "drivers": {
         "sandbox": "openshell-sandbox"
       }
+    },
+    {
+      "id": "github-primary",
+      "type": "github",
+      "configuration": {},
+      "drivers": {
+        "repo": "repository-credentials"
+      }
     }
   ],
+  "repository": {
+    "id": "repository-credentials",
+    "configuration": {
+      "sessionDurationSeconds": 600
+    }
+  },
   "presets": {
     "includeDefaults": true
   },
@@ -112,12 +126,6 @@
             "port": 8080
           }
         },
-        "gatewayRouting": {
-          "gatewayName": "oce-agent-gateways",
-          "gatewayNamespace": "oce-system",
-          "envoyNamespace": "envoy-gateway-system",
-          "hostname": $hostname
-        },
         "servicePrincipalCredentials": {
           "mode": "disabled"
         },
@@ -145,258 +153,7 @@
     "sandbox": {
       "id": "openshell-sandbox",
       "configuration": {
-        "integrationMode": "legacy",
-        "gateway": {
-          "operatorNamespaceLabels": {
-            "openshell.ai/openclaw-workspace": "true"
-          },
-          "operatorWorkspaceResources": [
-            {
-              "apiVersion": "networking.k8s.io/v1",
-              "kind": "NetworkPolicy",
-              "metadata": {
-                "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
-                  "app.kubernetes.io/name": "openshell-workspace",
-                  "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
-                  "app.kubernetes.io/managed-by": "Helm"
-                },
-                "name": "openshell-workspace-sandbox-ssh"
-              },
-              "spec": {
-                "ingress": [
-                  {
-                    "from": [
-                      {
-                        "namespaceSelector": {
-                          "matchLabels": {
-                            "kubernetes.io/metadata.name": "oce-system"
-                          }
-                        },
-                        "podSelector": {
-                          "matchLabels": {
-                            "app.kubernetes.io/instance": "openshell-gateway",
-                            "app.kubernetes.io/name": "openshell"
-                          }
-                        }
-                      }
-                    ],
-                    "ports": [
-                      {
-                        "port": 2222,
-                        "protocol": "TCP"
-                      }
-                    ]
-                  }
-                ],
-                "podSelector": {
-                  "matchLabels": {
-                    "openshell.ai/managed-by": "openshell"
-                  }
-                },
-                "policyTypes": [
-                  "Ingress"
-                ]
-              }
-            },
-            {
-              "apiVersion": "v1",
-              "kind": "ServiceAccount",
-              "metadata": {
-                "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
-                  "app.kubernetes.io/name": "openshell-workspace",
-                  "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
-                  "app.kubernetes.io/managed-by": "Helm"
-                },
-                "name": "openshell-sandbox"
-              }
-            },
-            {
-              "apiVersion": "rbac.authorization.k8s.io/v1",
-              "kind": "Role",
-              "metadata": {
-                "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
-                  "app.kubernetes.io/name": "openshell-workspace",
-                  "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
-                  "app.kubernetes.io/managed-by": "Helm"
-                },
-                "name": "openshell-workspace-sandbox"
-              },
-              "rules": [
-                {
-                  "apiGroups": [
-                    ""
-                  ],
-                  "resources": [
-                    "persistentvolumeclaims"
-                  ],
-                  "verbs": [
-                    "get"
-                  ]
-                },
-                {
-                  "apiGroups": [
-                    "agents.x-k8s.io"
-                  ],
-                  "resources": [
-                    "sandboxes",
-                    "sandboxes/status"
-                  ],
-                  "verbs": [
-                    "create",
-                    "delete",
-                    "get",
-                    "list",
-                    "patch",
-                    "update",
-                    "watch"
-                  ]
-                },
-                {
-                  "apiGroups": [
-                    ""
-                  ],
-                  "resources": [
-                    "events"
-                  ],
-                  "verbs": [
-                    "get",
-                    "list",
-                    "watch"
-                  ]
-                },
-                {
-                  "apiGroups": [
-                    ""
-                  ],
-                  "resources": [
-                    "pods"
-                  ],
-                  "verbs": [
-                    "create",
-                    "delete",
-                    "get",
-                    "list",
-                    "patch",
-                    "watch"
-                  ]
-                },
-                {
-                  "apiGroups": [
-                    ""
-                  ],
-                  "resources": [
-                    "services"
-                  ],
-                  "verbs": [
-                    "create",
-                    "get"
-                  ]
-                },
-                {
-                  "apiGroups": [
-                    "networking.k8s.io"
-                  ],
-                  "resources": [
-                    "networkpolicies"
-                  ],
-                  "verbs": [
-                    "create",
-                    "get"
-                  ]
-                },
-                {
-                  "apiGroups": [
-                    ""
-                  ],
-                  "resources": [
-                    "secrets"
-                  ],
-                  "verbs": [
-                    "create",
-                    "delete"
-                  ]
-                }
-              ]
-            },
-            {
-              "apiVersion": "rbac.authorization.k8s.io/v1",
-              "kind": "RoleBinding",
-              "metadata": {
-                "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
-                  "app.kubernetes.io/name": "openshell-workspace",
-                  "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
-                  "app.kubernetes.io/managed-by": "Helm"
-                },
-                "name": "openshell-workspace-sandbox"
-              },
-              "roleRef": {
-                "apiGroup": "rbac.authorization.k8s.io",
-                "kind": "Role",
-                "name": "openshell-workspace-sandbox"
-              },
-              "subjects": [
-                {
-                  "kind": "ServiceAccount",
-                  "name": "openshell-gateway",
-                  "namespace": "oce-system"
-                }
-              ]
-            }
-          ],
-          "networkPolicyResources": [
-            {
-              "apiVersion": "networking.k8s.io/v1",
-              "kind": "NetworkPolicy",
-              "metadata": {
-                "name": "allow-openshell-sandbox-callback"
-              },
-              "spec": {
-                "podSelector": {
-                  "matchLabels": {
-                    "openshell.ai/managed-by": "openshell",
-                    "openshell.ai/boundary-role": "supervisor"
-                  }
-                },
-                "policyTypes": [
-                  "Egress"
-                ],
-                "egress": [
-                  {
-                    "to": [
-                      {
-                        "namespaceSelector": {
-                          "matchLabels": {
-                            "kubernetes.io/metadata.name": "oce-system"
-                          }
-                        },
-                        "podSelector": {
-                          "matchLabels": {
-                            "app.kubernetes.io/name": "openshell",
-                            "app.kubernetes.io/instance": "openshell-gateway"
-                          }
-                        }
-                      }
-                    ],
-                    "ports": [
-                      {
-                        "protocol": "TCP",
-                        "port": 8080
-                      }
-                    ]
-                  }
-                ]
-              }
-            }
-          ]
-        },
+        "gateway": {},
         "kubernetes": {
           "userNamespaces": false,
           "agentResources": {
@@ -414,18 +171,16 @@
           },
           "sandboxDataMount": {
             "subPath": "workspace",
-            "mountPath": "/sandbox/enterprise",
+            "mountPath": "/sandbox/oce/workspace",
             "readOnly": false
           }
         },
         "policy": {
+          "filesystem": { "readWrite": ["/sandbox"] },
           "process": {
             "runAsUser": "10001",
             "runAsGroup": "10001"
           },
-          "codexArtifactRuleNames": [
-            "codex-plugin-artifacts"
-          ],
           "networkPolicies": [
             {
               "name": "codex-plugin-artifacts",
@@ -495,9 +250,12 @@
               ]
             }
           ]
-        },
-        "sandboxNamePrefix": "os"
+        }
       }
+    },
+    "credential_proxy": {
+      "id": "openshell-sandbox",
+      "implementation": "openshell"
     },
     "token_service": {
       "id": "occ",

@@ -76,7 +76,6 @@ const NAMESPACE_POLICY_RESOURCE_KINDS: ReadonlySet<ResourceKind> = new Set<Resou
   "credential_source",
   "sandbox_policy",
   "preset",
-  "secret",
   "service_account",
 ]);
 
@@ -416,25 +415,53 @@ export function createIAMPolicyOperations({
       );
     }
     const namespace = await admitIAMPolicyOperation(principalId, input.namespaceId);
-    await authority.authorize(principalId, "read", {
-      kind: resourceKind,
-      id: input.resourceId,
-      namespaceId: namespace.id,
-    });
-    const driver = iamPolicyDriver("createNamespaceAccessBinding");
-    const roles = iamPolicyDriver("getNamespaceRole");
-    return transactions.transact(async (state) => {
-      await holdIAMPolicyAuthority(state, principalId, namespace.id, {
+    const deletedTarget =
+      resourceKind === "agent" &&
+      (await transactions.read(
+        async (state) =>
+          (await state.agents.hasDeletedAgent?.(namespace.id, input.resourceId)) === true,
+      ));
+    if (!deletedTarget) {
+      await authority.authorize(principalId, "read", {
         kind: resourceKind,
         id: input.resourceId,
         namespaceId: namespace.id,
       });
+    }
+    const driver = iamPolicyDriver("createNamespaceAccessBinding");
+    const roles = iamPolicyDriver("getNamespaceRole");
+    return transactions.transact(async (state) => {
+      await holdIAMPolicyAuthority(
+        state,
+        principalId,
+        namespace.id,
+        deletedTarget
+          ? undefined
+          : {
+              kind: resourceKind,
+              id: input.resourceId,
+              namespaceId: namespace.id,
+            },
+      );
       await verifyNamespacePolicyResource(namespace.id, resourceKind, input.resourceId);
       const role = await iamPolicyOperation(() =>
         roles.getNamespaceRole!({ policy: state.iamPolicy }, namespace.id, input.roleId),
       );
       if (role !== undefined) {
         assertAccessBindingRoleApplies(role, resourceKind);
+        if (
+          deletedTarget &&
+          role.permissions.some(
+            (permission) =>
+              permission.resourceKind !== "agent" ||
+              !["read_audit", "read_audit_content", "delete_audit"].includes(permission.action),
+          )
+        ) {
+          throw new IAMPolicyValidationError(
+            "/roleId",
+            "A deleted Agent binding can grant only audit permissions.",
+          );
+        }
       }
       return iamPolicyOperation(() =>
         driver.createNamespaceAccessBinding!(
@@ -704,16 +731,24 @@ export function createIAMPolicyOperations({
     return namespace;
   }
 
-  /** Called with the policy writer's Namespace lock; hold the acting account through commit. */
-  async function holdNamespacePolicyActor(
-    state: PlatformUnitOfWork,
-    principalId: string,
-  ): Promise<void> {
+  function requireNamespacePolicyTransaction(): void {
     if (selectedIAM().namespacePolicyTransaction !== "platform-unit-of-work") {
       throw new DependencyUnavailableError(
         "Namespace policy mutations require transactional IAM Driver support.",
       );
     }
+  }
+
+  /** Called with the policy writer's Namespace lock. */
+  async function holdNamespacePolicyActor(
+    state: PlatformUnitOfWork,
+    principalId: string,
+  ): Promise<void> {
+    requireNamespacePolicyTransaction();
+    await holdActingAccount(state, principalId);
+  }
+
+  async function holdActingAccount(state: PlatformUnitOfWork, principalId: string): Promise<void> {
     if (!(await state.installations.holdPrincipalAccount(principalId))) {
       throw new CallerStateDeniedError("The acting account is disabled.");
     }
@@ -891,22 +926,29 @@ export function createIAMPolicyOperations({
   }
 
   /**
-   * Re-checks the admitted actor inside the policy write's transaction and holds that
-   * authority until COMMIT. The shared IAM configuration fence comes before the Namespace
-   * lock, so a configured read grant cannot change between authorization and COMMIT. The
-   * Namespace lock orders this write with other policy writes and deletion there; the
-   * account hold does the same for a disable. The actor's Installation
-   * grants have no runtime writer that removes them.
+   * Recheck the exact operation after taking these locks. They order the write
+   * with IAM configuration changes, Namespace policy edits, deletion and account
+   * disablement. Device login can use external IAM without writing local policy.
    */
+  async function holdNamespaceAuthority(
+    state: PlatformUnitOfWork,
+    principalId: string,
+    namespaceId: string,
+  ): Promise<Readonly<Namespace>> {
+    await authority.holdAuthority(state);
+    const namespace = await lockNamespace(state, namespaceId);
+    await holdActingAccount(state, principalId);
+    return namespace;
+  }
+
   async function holdIAMPolicyAuthority(
     state: PlatformUnitOfWork,
     principalId: string,
     namespaceId: string,
     target?: ResourceRef,
   ): Promise<void> {
-    await authority.holdAuthority(state);
-    await lockNamespace(state, namespaceId);
-    await holdNamespacePolicyActor(state, principalId);
+    requireNamespacePolicyTransaction();
+    await holdNamespaceAuthority(state, principalId, namespaceId);
     await authorizeNamespaceAdministration(principalId, namespaceId);
     if (target !== undefined) {
       await authority.authorize(principalId, "read", target);
@@ -930,7 +972,10 @@ export function createIAMPolicyOperations({
         return;
       }
       if (resourceKind === "agent") {
-        if ((await state.agents.findAgent(namespaceId, resourceId)) === undefined) {
+        if (
+          (await state.agents.findAgent(namespaceId, resourceId)) === undefined &&
+          (await state.agents.hasDeletedAgent?.(namespaceId, resourceId)) !== true
+        ) {
           throw new IAMPolicyValidationError(
             "/resourceId",
             "The IAM target Agent does not belong to the Namespace.",
@@ -981,15 +1026,6 @@ export function createIAMPolicyOperations({
         }
         return;
       }
-      if (resourceKind === "secret") {
-        if ((await state.secrets.findSecret(namespaceId, resourceId)) === undefined) {
-          throw new IAMPolicyValidationError(
-            "/resourceId",
-            "The IAM target Secret does not belong to the Namespace.",
-          );
-        }
-        return;
-      }
       if (resourceKind === "credential_source") {
         const source = await state.credentialSources.findCredentialSource(namespaceId, resourceId);
         if (source === undefined) {
@@ -1033,6 +1069,7 @@ export function createIAMPolicyOperations({
     applyConfiguredPolicy,
     occBindingDriver,
     lockNamespaceForPolicyDelete,
+    holdNamespaceAuthority,
     holdNamespacePolicyActor,
     iamPolicyDriver,
   };
