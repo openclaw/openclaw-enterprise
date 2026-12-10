@@ -27,6 +27,7 @@ import {
   githubRepositoryGitRequests,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
+  githubRepositoryWriteRequests,
   githubRepositoryMetadataRequest,
   githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
@@ -407,14 +408,21 @@ export function admitGitHubRepositoryCredentials(
       checks: eligibility.checksRepositories.includes(repository.toLowerCase()),
       statuses: eligibility.statusesRepositories.includes(repository.toLowerCase()),
     });
+    // Issue routes also change pull requests, so both write subtrees need pull request
+    // creation on every repository, and only where reads are admitted.
+    const subtrees =
+      eligibility.reads.length > 0 &&
+      eligibility.pullRequestRepositories.length === input.grants.length;
     const apiRequests = api
       ? [
-          ...eligibility.pullRequestRepositories.map((repository) =>
+          ...eligibility.pullRequestRepositories.flatMap((repository) => [
             githubPullRequestCreationRequest(repository, api.publication),
-          ),
-          ...eligibility.issueRepositories.map((repository) =>
+            ...(subtrees ? githubRepositoryWriteRequests(repository, "pulls", api.read) : []),
+          ]),
+          ...eligibility.issueRepositories.flatMap((repository) => [
             githubIssueCreationRequest(repository, api.read),
-          ),
+            ...(subtrees ? githubRepositoryWriteRequests(repository, "issues", api.read) : []),
+          ]),
           ...eligibility.reads.map(({ host, ports, requestPolicy }) => ({
             ...api.read,
             host,
