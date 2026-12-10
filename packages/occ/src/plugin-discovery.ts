@@ -19,6 +19,7 @@ import {
   type CredentialSourceReference,
   type HarnessExecutionMode,
   type InspectedPluginPackage,
+  type McpDiscoveryConnection,
   type Namespace,
   type PluginCatalogEntry,
   type PluginCatalogPage,
@@ -56,11 +57,7 @@ export type PluginDiscoveryCredential = {
   readonly credentialSource?: CredentialSourceReference;
 };
 
-export type ManagedMcpConnection =
-  | { readonly slot: string; readonly sourceId: string }
-  | { readonly slot: string; readonly public: true };
-
-export type ManagedMcpToolReader = (
+export type McpToolReader = (
   endpoint: string,
   accessToken: string | null,
   signal?: AbortSignal,
@@ -421,10 +418,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     input: PluginDiscoveryCredential & {
       readonly harnessId: string;
       readonly pluginId: string;
-      readonly managedConnection?: ManagedMcpConnection;
+      readonly managedConnection?: McpDiscoveryConnection;
     },
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
     if (
       input.harnessId === "codex" &&
@@ -451,12 +448,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     if (input.managedConnection) {
       if (!readMcpTools || input.credentialSource) {
-        throw new NotImplementedError(
-          "agent_plugins.discovery",
-          "Managed MCP discovery is unavailable.",
-        );
+        throw new NotImplementedError("agent_plugins.discovery", "MCP discovery is unavailable.");
       }
-      return discoverManagedMcpTools(
+      return discoverMcpTools(
         principalId,
         namespaceId,
         { harnessId: input.harnessId },
@@ -985,19 +979,16 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     input: {
       readonly pluginId: string;
       readonly credentialSource?: CredentialSourceReference;
-      readonly managedConnection?: ManagedMcpConnection;
+      readonly managedConnection?: McpDiscoveryConnection;
     },
     signal?: AbortSignal,
-    readMcpTools?: ManagedMcpToolReader,
+    readMcpTools?: McpToolReader,
   ): Promise<PluginCatalogEntry> {
     if (input.managedConnection) {
       if (!readMcpTools || input.credentialSource) {
-        throw new NotImplementedError(
-          "agent_plugins.discovery",
-          "Managed MCP discovery is unavailable.",
-        );
+        throw new NotImplementedError("agent_plugins.discovery", "MCP discovery is unavailable.");
       }
-      return discoverManagedMcpTools(
+      return discoverMcpTools(
         principalId,
         namespaceId,
         { agentId },
@@ -1141,13 +1132,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return recheck((target) => use({ ...target, recheck }));
   }
 
-  async function discoverManagedMcpTools(
+  async function discoverMcpTools(
     principalId: string,
     namespaceId: string,
     context: { readonly agentId: string } | { readonly harnessId: string },
     pluginId: string,
-    connection: ManagedMcpConnection,
-    readTools: ManagedMcpToolReader,
+    connection: McpDiscoveryConnection,
+    readTools: McpToolReader,
     signal?: AbortSignal,
   ): Promise<PluginCatalogEntry> {
     const authorizeSource = async (
@@ -1183,11 +1174,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       sourceRef: CredentialSourceReference,
     ) => {
       const source = await state.credentialSources.findCredentialSource(namespace.id, sourceRef.id);
-      if (
-        namespace.status !== "ready" ||
-        source?.ownerCapability !== "token_service" ||
-        source.state !== "ready"
-      ) {
+      if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
         throw new ResourceStateConflictError(
           "Choose a ready, compatible credential source for this Plugin slot.",
         );
@@ -1212,51 +1199,40 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         pluginId,
         harness.id === "codex",
       );
+      if (namespace.status !== "ready") {
+        throw new NamespaceNotReadyError();
+      }
+      let account;
       if ("public" in connection) {
-        // Resolve the endpoint only from a readable, immutable Namespace release.
-        // An empty or inaccessible Source must never trigger anonymous discovery.
-        const server = release?.mcpServers.find(({ name }) => name === connection.slot);
-        if (
-          connection.public !== true ||
-          "sourceId" in connection ||
-          namespace.status !== "ready" ||
-          harness.id !== "codex" ||
-          harness.mode !== "dedicated" ||
-          !server ||
-          server.bearerEnv !== undefined
-        ) {
+        if (connection.public !== true || "sourceId" in connection) {
           throw new ResourceStateConflictError(
-            "Public tool discovery is unavailable for this MCP server.",
+            "Choose either public access or a Credential Source.",
           );
         }
-        return { driver, harness, release, endpoint: server.url, account: undefined };
+      } else {
+        const sourceRef = {
+          kind: "credential_source" as const,
+          id: connection.sourceId,
+          namespaceId,
+        };
+        await authorizeSource(sourceRef, state, driver, agent, release);
+        account = { sourceRef, ...(await qualifySource(state, namespace, sourceRef)) };
       }
-      const sourceRef = {
-        kind: "credential_source" as const,
-        id: connection.sourceId,
-        namespaceId,
-      };
-      await authorizeSource(sourceRef, state, driver, agent, release);
-      const { source, template } = await qualifySource(state, namespace, sourceRef);
       const discovery = driver.credentials?.mcpToolDiscovery?.(
         pluginId,
         connection.slot,
-        source,
-        template,
+        account?.source ?? null,
+        account?.template,
         release,
       );
       if (!discovery) {
         throw new ResourceStateConflictError(
-          "Choose a ready, compatible credential source for this Plugin slot.",
+          account
+            ? "Choose a ready, compatible credential source for this Plugin slot."
+            : "Public tool discovery is unavailable for this MCP server.",
         );
       }
-      return {
-        driver,
-        harness,
-        release,
-        endpoint: discovery.endpoint,
-        account: { sourceRef, source, template },
-      };
+      return { driver, harness, release, endpoint: discovery.endpoint, account };
     };
     const readNamespaceTarget = async <R>(use: (target: PluginTarget) => Promise<R>) => {
       if (!("harnessId" in context)) {

@@ -18,7 +18,7 @@ interface DiscoveryTransport {
 }
 
 /** Only an explicit null selects anonymous discovery at the reviewed endpoint. */
-export async function listManagedMcpToolNames(
+export async function listMcpToolNames(
   endpoint: string,
   accessToken: string | null,
   signal?: AbortSignal,

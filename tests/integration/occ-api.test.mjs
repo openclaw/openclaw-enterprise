@@ -1305,7 +1305,7 @@ test("dedicated Codex admits an explicitly public imported MCP server without Op
         ...overrides,
       },
     });
-  const discoverPublicTools = async (path) => {
+  const discoverPublicTools = async (path, overrides = {}) => {
     const denied = { managedConnection: { slot: "loans", public: true } };
     const mixed = { managedConnection: { ...publicConnection, sourceId: "cs_" + randomUUID() } };
     assertApiError(await discover(path, denied), 409, "RESOURCE_CONFLICT");
@@ -1313,7 +1313,7 @@ test("dedicated Codex admits an explicitly public imported MCP server without Op
     assert.deepEqual(lookups, []);
     assert.deepEqual(requests, []);
 
-    const details = await discover(path);
+    const details = await discover(path, overrides);
     assert.equal(details.status, 200, JSON.stringify(details.body));
     assert.equal(details.data.id, pluginId);
     assert.deepEqual(
@@ -1327,7 +1327,8 @@ test("dedicated Codex admits an explicitly public imported MCP server without Op
     }
   };
   // Creation has no model credential or plugin Source. Reject invalid targets before DNS.
-  assertApiError(await discover(agents, { harnessId: "openclaw" }), 409, "RESOURCE_CONFLICT");
+  // Both Harnesses can discover a server. Deployment support is checked separately.
+  await discoverPublicTools(agents, { harnessId: "openclaw" });
   assertApiError(
     await discover(agents, { pluginId: "occ-import:" + "0".repeat(64) }),
     400,

@@ -57,7 +57,7 @@ import {
   type ProvisionAuthAccount,
 } from "./auth/index.ts";
 import type { discoverMcpAuthorization } from "./connections/mcp-discovery.ts";
-import type { listManagedMcpToolNames } from "./connections/mcp-tool-discovery.ts";
+import type { listMcpToolNames } from "./connections/mcp-tool-discovery.ts";
 import type { ConsoleTheme } from "./console-theme.ts";
 import type { ControllerWorkspaceFilesAccess } from "./gateway/contracts.ts";
 import type { NativeAdminAccessConfig } from "./gateway/native-admin.ts";
@@ -146,7 +146,7 @@ export interface ControllerAppOptions {
   readonly workspaceFileRequestTimeoutMs?: number;
   readonly discoverMcpAuthorization?: typeof discoverMcpAuthorization;
   readonly managedMcpDiscoveryTransport?: Pick<
-    NonNullable<Parameters<typeof listManagedMcpToolNames>[3]>,
+    NonNullable<Parameters<typeof listMcpToolNames>[3]>,
     "resolveHost" | "fetch"
   >;
   readonly nativeAdmin?: NativeAdminAccessConfig;
