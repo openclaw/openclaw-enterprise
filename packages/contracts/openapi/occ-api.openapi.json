@@ -25333,10 +25333,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
+                                      "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "tokenUrl"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -27189,6 +27188,7 @@
                           "displayName": "example/site",
                           "githubSelection": {
                             "access": "read",
+                            "issueCreation": false,
                             "repository": "example/site",
                             "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                           },
@@ -27255,7 +27255,7 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+                            "description": "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -27270,6 +27270,11 @@
                                 },
                                 "required": ["pull_requests"],
                                 "type": "object"
+                              },
+                              "issueCreation": {
+                                "description": "True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving.",
+                                "readOnly": true,
+                                "type": "boolean"
                               },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
@@ -40631,10 +40636,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
+                                      "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "tokenUrl"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -40987,10 +40991,9 @@
                                   {
                                     "additionalProperties": false,
                                     "properties": {
-                                      "mode": { "const": "manual", "type": "string" },
-                                      "tokenUrl": { "type": "string" }
+                                      "mode": { "const": "manual", "type": "string" }
                                     },
-                                    "required": ["mode", "tokenUrl"],
+                                    "required": ["mode"],
                                     "type": "object"
                                   },
                                   {
@@ -42110,6 +42113,7 @@
                           "displayName": "example/site",
                           "githubSelection": {
                             "access": "read",
+                            "issueCreation": false,
                             "repository": "example/site",
                             "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                           },
@@ -42176,7 +42180,7 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+                            "description": "For Console-managed Git, access is the most the editor can select. On supported runtimes, pull_requests write in apiLimits allows PR creation with Write. Writes under /pulls/** also require issue and PR reads on every selected repository. Writes under /issues/** additionally require issueCreation. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -42191,6 +42195,11 @@
                                 },
                                 "required": ["pull_requests"],
                                 "type": "object"
+                              },
+                              "issueCreation": {
+                                "description": "True if Write allows the Agent to create issues (and write under /issues/** when pull request writes and reads are also admitted) on this runtime. All selected repositories must have matching Write permissions. Read never allows issue writes. If omitted, issue write access is unknown. Do not send this field when saving.",
+                                "readOnly": true,
+                                "type": "boolean"
                               },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
@@ -49462,6 +49471,32 @@
         "operationId": "listUsableConnectionTemplates",
         "parameters": [
           {
+            "description": "Filter manual OAuth Templates for this plugin. Requires slotId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "occ-plugin:microsoft-graph@1.0.1"
+              }
+            },
+            "in": "query",
+            "name": "pluginId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
+          {
+            "description": "Credential slot on the specified plugin. Requires pluginId.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "account"
+              }
+            },
+            "in": "query",
+            "name": "slotId",
+            "required": false,
+            "schema": { "maxLength": 253, "minLength": 1, "type": "string" }
+          },
+          {
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
@@ -49648,6 +49683,7 @@
                     "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
                   },
+                  "expectedTemplateVersion": { "minimum": 1, "type": "integer" },
                   "oauthClientId": {
                     "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"

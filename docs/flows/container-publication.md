@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-12-04 23:40"
-last_updated_session: "authoring-run/aa159b57-5f10-4b39-939e-856ec24bd6fa"
+updated: "2026-12-10"
+last_updated_session: "authoring-run/62d90cf5-7cee-4730-b8b2-7aac0da09444"
 ---
 
 # Container publication flow
@@ -77,64 +77,57 @@ docker build -f deploy/runtime/Dockerfile \
   "${openclaw_build_args[@]}" --target openclaw-bridge-tests .
 ```
 
-`openclaw-bridge-tests` typechecks and runs only the tests that exercise a kept
-carried patch; upstream CI covers the rest. Failure blocks smoke and upload.
+`openclaw-bridge-tests` checks types and runs the bridge tests offline.
+The build stops before smoke and upload on failure.
 
 The resource step checks the native architecture, CPU count, and memory.
 Before smoke, `scripts/ci/setup-tools.sh` installs checksum-pinned kubectl, k3d,
 Helm and yq. See [build settings](../release/configuration.md#build-settings).
 
-Buildx runs up to two steps at once and caches by image and architecture on
-Blacksmith sticky disks or in GitHub Actions. Standalone `container-check.yml`
-uses the source's CI base. Manual `CI` and publication use the approved
-repository base. BuildKit sets `SOURCE_DATE_EPOCH` from the OCE commit to
-normalize image and filesystem timestamps, including cold-cache rebuilds.
-It exports OCI directories without registry credentials.
+Buildx runs up to two steps concurrently, caching per image and architecture
+on Blacksmith sticky disks or in GitHub Actions. Standalone `container-check.yml`
+uses the source’s CI base. Manual `CI` and publication use the approved repository
+base. BuildKit sets `SOURCE_DATE_EPOCH` from the OCE commit for reproducible
+timestamps and exports OCI directories without registry credentials.
 
-`scripts/lib/openclaw-source.ts` reads the commit, archive checksum, and timestamp
-from `deploy/runtime/openclaw-source.json`. The Dockerfile verifies build arguments
-against the manifest before downloading source. Manifest changes invalidate runtime
-build caches independently of credential-service targets.
+`scripts/lib/openclaw-source.ts` reads the commit, archive checksum and timestamp
+from `deploy/runtime/openclaw-source.json`. The Dockerfile checks build arguments
+against this manifest before download. Manifest changes invalidate runtime caches independently
+of credential-service targets.
 
-The `openclaw-source` stage verifies and patches the archive. Then
-`scripts/build-runtime-assets.ts inputs` copies preparation manifests and lists
-required bundled plugins, Codex, and Slack for the frozen production install.
-The standalone Codex command uses the plugin's installation. Build stages use full Bookworm; final images use separately
-pinned slim bases. The controller and runtime require stock Node 24.22.1+
-within the 24 series. The runtime uses the executable from each selected base
-without compiling Node or applying a Node patch. The repository-credential
-service retains its original base.
-Both bases apply updates from mutable Debian repositories, even with pinned image digests.
-Every index refresh uses
-`apt-get update --error-on=any` to stop builds on incomplete downloads.
+`openclaw-source` verifies and patches the archive.
+`scripts/build-runtime-assets.ts inputs` copies manifests and selects bundled
+plugins, including Codex and Slack, for the frozen production install.
+The Codex command uses the plugin’s installation.
 
-`inventory` includes the installed Node executable digest in `downloadClients`.
-Native qualification tests packaged Gateway shutdown and restart. Stock Node 24.22.1 can
-abort the Gateway if worker termination interrupts synchronous ESM loading;
-see the [runtime limits](../../deploy/runtime/README.md#build-a-local-runtime-image).
+The controller and runtime require stock Node 24.22.1 or later in the 24 series.
+`deploy/runtime/Dockerfile` copies and runs `image-build/check-node.mts`
+on each selected base (`BUILD_BASE`, `SLIM_BUILD_BASE` and `RUNTIME_BASE`).
+[Alternate bases](../guides/deploy/image-bases.md) can replace the pinned
+Bookworm and slim defaults. Only `debian-*` and `curl-packages` use Debian
+package tools. Updates follow mutable repositories. `apt-get update --error-on=any`
+stops the build on incomplete downloads.
 
-The Agent runtime installs stock GitHub CLI. `deploy/runtime/Dockerfile`
-retries the archive and manifest downloads up to six times, including partial
-transfers and permanent errors. Curl resets partial files. Before extraction
-or execution, the build checks the pinned manifest digest and the archive checksum.
-Exhausted retries or a checksum failure stop the build immediately.
+Native qualification tests packaged Gateway shutdown and restart.
+Stock Node 24.22.1 can abort the Gateway if worker termination interrupts
+synchronous ESM loading. See the [runtime limits](../../deploy/runtime/README.md#build-a-local-runtime-image).
 
-Publication builds use the default package registries. Operators building from
-source can [configure a package registry mirror](../guides/deploy/production-installation.md#build-through-a-package-registry-mirror)
-for both the pinned pnpm download and dependency installation.
+The runtime installs stock GitHub CLI. Curl resets partial files and retries
+all download errors up to six times. Exhausted retries, a wrong pinned
+manifest digest or an archive checksum mismatch stop extraction.
 
-`deploy/runtime/Dockerfile:curl-packages` builds the Bookworm curl backport
-from checksum-pinned Debian source and runs its proxy authentication and TLS
-tests without external networking. `deploy/runtime/curl/build.sh` inserts the
-CVE-2026-86414 fix before Debian's backend patches, so both OpenSSL curl and
-Git's GnuTLS library reject origin authentication challenges on CONNECT. The
-final runtime installs all three generated Debian packages together and records
-their source and package checksums under `/usr/share/doc/curl/oce/`. Debian
-package metadata and the changelog retain the base version and the `+oce1`
-backport revision; a vulnerability scanner may still report the upstream CVE.
-The final install compares fresh APT indexes with the recorded Debian base
-version before selecting local packages, so a cached backport cannot silently
-replace a newer Debian security update.
+Publication uses default registries. Local builds can
+[mirror pnpm and dependencies](../guides/deploy/production-installation.md#build-through-a-package-registry-mirror).
+
+`deploy/runtime/Dockerfile:curl-packages` builds curl from checksum-pinned
+Bookworm source and tests proxy authentication and TLS offline.
+`deploy/runtime/curl/build.sh` applies the CVE-2026-86414 fix before Debian’s
+backend patches. OpenSSL curl and Git’s GnuTLS library reject origin
+authentication challenges on CONNECT. `debian-runtime-base` checks the current
+Debian candidate against the backport’s base version before installing all
+three packages. A mismatch stops the build. The stage saves source and
+package checksums under `/usr/share/doc/curl/oce/`. Scanners can still flag the base
+version despite the `+oce1` revision.
 
 The build runs the caller-authority, Gateway recovery and Linux private-store
 tests offline. The private-store bridge normalizes inherited setgid only for a
@@ -159,14 +152,18 @@ The runtime disables npm background update checks. See the
 and SHA-256 for the selected architecture and [tool paths](../../deploy/runtime/README.md#select-optional-native-tools).
 `scripts/ci/download-pinned.sh` rejects failed downloads and checksum mismatches.
 `deploy/runtime/native-tools/install.sh` installs the verified files offline.
-Cargo adds `gcc` and `libc6-dev` from signed Debian repositories.
+For Cargo, `debian-runtime-base` adds `gcc` and `libc6-dev` from signed Debian repositories.
 
-`deploy/runtime/image-build/` contains the build scripts and bridge inputs.
 For Codex 0.164.0, [staging](../release/staging-qualification.md#source-and-credential-constraints)
-checks this directory and the recipe. `scripts/build-runtime-assets.ts` packages the
-pruned tree. After permission normalization, `inventory` records each native
-download client’s path and SHA-256, the contents digest and Codex identity.
-Missing files, unexpected paths or scripts stop the build.
+requires the Dockerfile and `deploy/runtime/image-build/` tree to match the
+workflow revision before pulling images. The tree contains the build scripts,
+bridge test list and compiler settings.
+
+`scripts/build-runtime-assets.ts` packages the pruned tree. After permission
+normalization, `inventory` records the contents digest and Codex identity.
+`downloadClients` lists native executable paths and SHA-256 digests for Node,
+other selected clients and apt’s HTTP methods when apt is present. Missing
+required executables, unexpected paths or scripts stop the build.
 `org.openclaw.image.revision` identifies the packaged OpenClaw source.
 `org.opencontainers.image.revision` and receipt `sourceSha` identify OCE.
 
@@ -303,6 +300,10 @@ owns package-write access and coordination.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-10 19:18: Trace Node checks on selected bases and staging checks on build inputs. (authoring-run/62d90cf5-7cee-4730-b8b2-7aac0da09444 - b579732cecec162a25e92c71062e2dddda77187b)
+
+- 2026-12-08 20:19: Keep Debian package steps in the Debian base stages and let build arguments select other bases. (authoring-run/a5d8ca00-2bdb-4799-9c34-fa6e7efff059 - 01cf4118cbabe03edf2aed3c19c16bfa93d4e3a2)
 
 - 2026-12-04 23:40: Track extracted runtime build inputs. (authoring-run/aa159b57-5f10-4b39-939e-856ec24bd6fa - fb29caf6cd19012bcae8ddce82fc7c0ec03ee260)
 

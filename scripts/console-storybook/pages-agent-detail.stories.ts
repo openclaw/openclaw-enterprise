@@ -114,6 +114,7 @@ export const SlackMcpAccountRecovery = {
 };
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
+export const MicrosoftGraphTemplates = story("microsoftGraphTemplates");
 export const PluginAccountConsent = story("pluginAccountConsent");
 export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");
@@ -121,6 +122,8 @@ export const PluginAccountConsentClientsLoading = story("pluginAccountConsentCli
 export const PluginAccountConsentClientsFailed = story("pluginAccountConsentClientsFailed");
 export const PluginAccountConsentStartFailed = story("pluginAccountConsentStartFailed");
 export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStartDelayed");
+export const PluginAccountTemplateCreate = story("pluginAccountTemplateCreate");
+export const PluginAccountTemplateMember = story("pluginAccountTemplateMember");
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsSetupFocus = story("pluginsSetupFocus");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");

@@ -389,6 +389,8 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  pluginId: "occ-plugin:microsoft-graph@1.0.1",
+  slotId: "account",
   auditEventId: linkedTurn.id,
   ref: uuid,
   projectionVersion: "6",
@@ -1246,6 +1248,7 @@ export const repositoryOptionsExamples = {
           githubSelection: {
             repository: discoveredRepo.repository,
             access: "read",
+            issueCreation: false,
             review: "a".repeat(64),
           },
         },

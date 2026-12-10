@@ -30,7 +30,12 @@ import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
-import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
+import {
+  PUBLIC_GIT_READ_CEDAR_PREDICATES,
+  STOCK_RESPONSES_MATCH,
+  STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME,
+  strandsBoxPublicGitReadRule,
+} from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   strandsBoxAgentModelGrant,
@@ -4457,4 +4462,177 @@ test("staticUpdateGuard bounds hung Kubernetes probes with DependencyUnavailable
     t.signal,
   );
   assert.equal(liveNotifyCalls, 1);
+});
+
+test("staged Box inspects and observes frozen oce-public-git-reads policy even after admin opts out for new revisions", async (t) => {
+  const { staged, stagedOptions, deployment, configurationId } = await stagedStockFixture();
+  const githubOptions = {
+    ...stagedOptions,
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+        ],
+      },
+    },
+  };
+  const publicDriver = new StrandsBoxSandboxDriver(githubOptions, {
+    managed: true,
+    id: deployment.driver.id,
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  });
+  const admittedPolicy = publicDriver.admitNetworkPolicy!([], 1);
+  assert.deepEqual(admittedPolicy.defaults, {
+    [STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME]: strandsBoxPublicGitReadRule(),
+  });
+  const publicRevision = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      sandboxPolicy: admittedPolicy,
+    },
+  };
+
+  // Switch to an opted-out driver (sandboxNetworkPolicyDefaults: []) to verify the saved revision
+  // still provisions, passes inspectLauncher/stagedTarget, and observes its frozen public Git policy.
+  const optedOutDriver = new StrandsBoxSandboxDriver(githubOptions, {
+    managed: true,
+    id: deployment.driver.id,
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    sandboxNetworkPolicyDefaults: [],
+  });
+  assert.equal(optedOutDriver.publicGitReadsEnabled, false);
+  const { resourceName: name, namespaceName: namespace } =
+    optedOutDriver.harnessResource(publicRevision);
+  const transportToken = "synthetic-transport-pubgit";
+  const podUid = randomUUID();
+  const directory = await temporaryDirectory(t, "oce-box-pubgit-");
+  const tls = createListenerTls(directory, podUid, name, namespace);
+  const port = await listen(
+    t,
+    createServer(tls, (_req, res) => {
+      res.end(JSON.stringify({ state: "starting" }));
+    }),
+  );
+  const {
+    client: kubernetes,
+    resources,
+    pods,
+    create,
+  } = createStrandsBoxKubernetesStore({
+    guardedCreate: true,
+    onDuplicateCreate: "conflict",
+    patchMode: "replace",
+  });
+  const serviceAddress = Reflect.get(optedOutDriver, "harnessServiceAddress").bind(optedOutDriver);
+  Object.assign(optedOutDriver, {
+    observer: Promise.resolve(kubernetes),
+    harnessServiceAddress: async (...args: unknown[]) => {
+      await serviceAddress(...args);
+      return "localhost:" + port;
+    },
+    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
+    gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
+  });
+  const labels = {
+    "openclaw.dev/namespace": publicRevision.namespace.id,
+    "openclaw.dev/agent": publicRevision.revision.agentId,
+    "openclaw.dev/revision": publicRevision.revision.id,
+  };
+  const transport = publicRevision.requirements.environment.find(
+    (entry) => entry.name === "APP_SERVER_TOKEN",
+  );
+  assert.ok(transport && "valueFrom" in transport);
+  const transportRef = transport.valueFrom.secretKeyRef;
+  create({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { labels, namespace, name: transportRef.name },
+    data: { [transportRef.key]: Buffer.from(transportToken).toString("base64") },
+  } as KubernetesObject);
+
+  const context = {
+    ...publicRevision,
+    dispatchStagedWrite: allowStagedWrite,
+    kubernetes,
+    signal: new AbortController().signal,
+  };
+  const targetRef = await optedOutDriver.provisionStagedHarness(context);
+  const configMap = resources.get(`ConfigMap/${name}`) as V1ConfigMap;
+  const policy = configMap.data?.["policy.dw"] ?? "";
+  const toml = configMap.data?.["box.toml"] ?? "";
+  for (const predicate of PUBLIC_GIT_READ_CEDAR_PREDICATES) {
+    assert.ok(policy.includes(predicate));
+  }
+  assert.equal(toml.includes("[egress.github_git]"), false);
+
+  const deploymentObj = resources.get(`Deployment/${name}`)!;
+  const deploymentLabels = deploymentObj.metadata?.labels ?? {};
+  const rs = create({
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    metadata: {
+      name: `${name}-rs`,
+      namespace,
+      labels: deploymentLabels,
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          name,
+          uid: deploymentObj.metadata!.uid!,
+          controller: true,
+        },
+      ],
+    },
+  });
+  const rsUid = rs.metadata!.uid!;
+  pods.push({
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: `${name}-pod`,
+      namespace,
+      uid: podUid,
+      labels: deploymentLabels,
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "ReplicaSet",
+          name: `${name}-rs`,
+          uid: rsUid,
+          controller: true,
+        },
+      ],
+    },
+    status: { phase: "Running" },
+  } as KubernetesObject);
+  create({
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    immutable: true,
+    metadata: {
+      name: `${name}-listener`,
+      namespace,
+      labels: deploymentLabels,
+    },
+    data: {
+      deploymentUid: deploymentObj.metadata!.uid!,
+      podUid,
+      certificate: tls.cert,
+    },
+  } as KubernetesObject);
+
+  const inspected = await optedOutDriver.stagedTarget(context, { targetRef, configurationId });
+  assert.equal(inspected.podUid, podUid);
+  const observation = await optedOutDriver.observeNetworkPolicy!(context, admittedPolicy);
+  assert.equal(observation.matches, true);
+  assert.equal(observation.state, "pending");
+  assert.equal(observation.policyVersion, "1");
 });

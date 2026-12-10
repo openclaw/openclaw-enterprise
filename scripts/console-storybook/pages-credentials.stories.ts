@@ -47,6 +47,7 @@ export const CredentialSourceCreateConflictUnknown = story(
 export const CredentialSourceCreateDenied = story("credentialsSourceCreateDenied");
 
 export const ConnectionTemplates = story("credentialsTemplateCatalog");
+export const ImportTemplate = story("credentialsImportTemplate");
 export const PluginTemplatePrefill = story("credentialsPluginTemplatePrefill");
 export const PluginTemplateEdit = story("credentialsPluginTemplateEdit");
 export const ConnectionTemplatesMobile = story("credentialsTemplateCatalog", {
@@ -63,7 +64,7 @@ export const ManualOAuthTemplateMethods = story("credentialsManualTemplateMethod
 export const ManualSharedCallback = story("credentialsManualSharedCallback");
 export const McpWithoutIssuer = story("credentialsMcpWithoutIssuer");
 export const ChooseTemplateAvailability = story("credentialsTemplateWithoutNamespace");
-export const AllowedScopeLimit = story("credentialsAllowedScopeLimit");
+export const RequestedScopes = story("credentialsRequestedScopes");
 export const DiscoveredMcpTemplate = story("credentialsMcpDiscovery");
 export const McpDiscoveryUnavailable = story("credentialsMcpDiscoveryError");
 export const OAuthClientCatalog = story("credentialsOAuthClientCatalog");
