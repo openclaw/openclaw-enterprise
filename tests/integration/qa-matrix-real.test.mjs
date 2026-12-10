@@ -534,7 +534,7 @@ test(
       await stage(
         context,
         "kubernetes/OpenClaw",
-        "OIDC enrollment, returning sign-in, owner setup, real chat and administrative denial",
+        "OIDC enrollment, real chat, administrative denial and a Console automation visible in the Gateway UI",
         () => runOidcAgentChatScenario(context),
         "oidc-agent-chat",
       );
