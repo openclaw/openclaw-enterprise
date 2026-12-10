@@ -69,8 +69,8 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                   |
 | Manage a Source and try to delete it and its Namespace in `console-secrets`.                                   | The draft binding blocks Source deletion. The Namespace dialog identifies the Agent that blocks deletion.     | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                          |
-| Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
-| Run [`vault-gateway-startup-credentials`](../vault.md#real-agent-delivery).                                    | Redeploy replaces the Gateway value. The dedicated Harness cannot read it.                                    | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Revoke Source `operate` after deployment in `gateway-startup-credentials`.                                     | Denial preserves the revision and Gateway Secret.                                                             | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Repeat with [`vault-gateway-startup-credentials`](../vault.md#real-agent-delivery). Change each Source value.  | Only redeployment updates the Gateway. The dedicated Harness gets no copy. Stop removes both Gateway Secrets. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                      |
 | Send a threaded reply and root message in `slack`.                                                             | Both appear in Slack.                                                                                         | [Slack](../../../tests/helpers/qa-slack.mjs)                                               |
 | Upgrade an installation with legacy Slack and a channel-free Agent.                                            | Legacy Slack stops. The channel-free Agent cannot use the Slack proxy but still chats.                        | [`channel-egress-upgrade`](../../../scripts/ci/test-suites/channel-egress-upgrade.json)    |
@@ -131,10 +131,11 @@ nonce prompt once. `persisted reply; read=…` means the model returned the nonc
 `answer_missing` means the bounded transcript has the prompt without its answer.
 Both must share a Gateway run. Codex can finish on a new native turn after an internal retry.
 
-Local installation runs one job per manifest file. Its six required cases cover
-input and network-policy refusals, Kubernetes and Compose profiles, and Keycloak
-sign-in and recovery. Peer jobs finish independently. Hosted first-Agent images
-build from checkout with read-only caches. Local Setup owns installation cleanup.
+Eight local installation cases run in independent [per-file jobs](../../../scripts/ci/test-suites/dev-up-k3d.json).
+They check input and NetworkPolicy refusals, Kubernetes and Compose profiles,
+Keycloak sign-in and recovery, and standalone [`occ dev` startup and rollback](../../../tests/integration/dev-up-k3d-standalone-real.test.ts).
+Hosted first-Agent images build from checkout with read-only caches.
+Local Setup owns cleanup.
 [OpenShell CI preparation and timing](openshell-execution.md) covers runners and setup.
 
 [Full Integration](full-integration.md) runs these files serially with
