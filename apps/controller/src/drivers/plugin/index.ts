@@ -4,8 +4,12 @@ import { describeManagedDeployment, describeImportedDeployment } from "./managed
 import { requireManagedCredentialRuntime } from "./managed-runtime.ts";
 import {
   importedPluginDigest,
+  SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+  startupCodexLogin,
+  type CredentialSource,
   type InspectedPluginPackage,
   type PluginConnectionRelease,
+  type PluginDiscoveryDecision,
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -76,6 +80,7 @@ interface PluginDriverSelection {
 }
 
 type BundledCatalogEntry = PluginCatalogEntry;
+type DiscoveryContext = Parameters<NonNullable<PluginDriver["checkDiscovery"]>>[0];
 
 export class PluginValidationError extends ScopeViolationError {}
 
@@ -420,6 +425,50 @@ function splitOpenClawSelections(selections: PluginDesiredState) {
   return { managed, native, imported };
 }
 
+function codexAccount(
+  source: CredentialSource,
+): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined {
+  if (source.state !== "ready" || source.connectionTemplateId !== undefined) {
+    return undefined;
+  }
+  if (
+    source.type === "static" &&
+    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "codex-pat"
+  ) {
+    // The hosted catalog derives PAT account identity from the issuer.
+    return {};
+  }
+  if (
+    source.type === "oauth2-refresh-token" &&
+    source.consent.kind === "builtin_codex" &&
+    source.consent.revocationRequestedBy === undefined &&
+    source.consent.revokedAt === undefined
+  ) {
+    const { accountId, isFedramp } = source.consent.account;
+    return { accountId, isFedramp };
+  }
+}
+
+function codexLogin({
+  source,
+  delivery,
+}: DiscoveryContext): "api_key" | "codex_account" | undefined {
+  if (source?.state !== "ready") {
+    return undefined;
+  }
+  if (codexAccount(source)) {
+    return "codex_account";
+  }
+  if (delivery === "direct" || delivery === "interceptor") {
+    return startupCodexLogin(source, delivery) === "api_key" ? "api_key" : undefined;
+  }
+  return source.type === "static" &&
+    source.connectionTemplateId === undefined &&
+    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai"
+    ? "api_key"
+    : undefined;
+}
+
 export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDriver {
   readonly harnessId = "openclaw" as const;
   readonly inspectPackage = inspectPluginPackage;
@@ -532,6 +581,10 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     }
     ensureHarness(context, this.harnessId, "embedded");
     return this.catalog(OCC_CATALOG);
+  }
+
+  checkDiscovery({ harnessId }: DiscoveryContext): PluginDiscoveryDecision | undefined {
+    return harnessId === this.harnessId ? { catalog: "combined" } : undefined;
   }
 
   async discoverCatalog(input: {
@@ -778,6 +831,21 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
             },
           ];
     }
+  }
+
+  readonly discoveryAccount = codexAccount;
+  readonly incompatibleAuthMethods = ["api_key"];
+
+  checkDiscovery(context: DiscoveryContext): PluginDiscoveryDecision | undefined {
+    if (context.harnessId !== this.harnessId) return undefined;
+    // The curated catalog is readable anonymously even if the selected model login cannot use it.
+    const login = codexLogin(context);
+    if (login && this.incompatibleAuthMethods.includes(login)) {
+      return { catalog: "default", unavailableReason: "incompatible_login" };
+    }
+    return this.discoveryCredential === "required" && !login
+      ? { catalog: "default", unavailableReason: "credential_required" }
+      : { catalog: "default" };
   }
 
   async discoverCatalog(

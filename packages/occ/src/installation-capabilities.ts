@@ -13,6 +13,7 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { ConfigurationHarnessError, DependencyUnavailableError } from "./errors.ts";
 import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
+import { checkPluginDiscovery } from "./plugin-discovery.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 interface InstallationCapabilityDependencies {
@@ -75,16 +76,32 @@ async function readInstallationCapabilities(
   const nativeWorkers = openclaw.executionModes.includes("dedicated")
     ? nativeWorkerSupport
     : undefined;
-  const catalogs = dependencies.enabledPluginDrivers().map((driver) => ({
-    harnessId: driver.harnessId,
-    pluginPolicies: {
-      driver: { id: driver.id, implementation: driver.implementation },
-      ...driver.policyCapabilities,
-    },
-    ...(driver.discoverCatalog && driver.getCatalogPlugin
-      ? { pluginDiscovery: { credential: driver.discoveryCredential ?? "required" } }
-      : {}),
-  }));
+  const catalogs = dependencies.enabledPluginDrivers().flatMap((driver) =>
+    (["openclaw", "codex"] as const).flatMap((harnessId) => {
+      const harness = { id: harnessId, mode: "dedicated" as const };
+      const decision = checkPluginDiscovery(driver, harness);
+      if (!decision) {
+        return [];
+      }
+      const { incompatibleAuthMethods } = driver;
+      return [
+        {
+          harnessId,
+          pluginPolicies: {
+            driver: { id: driver.id, implementation: driver.implementation },
+            ...driver.policyCapabilities,
+          },
+          ...(decision.unavailableReason !== "unsupported" && {
+            pluginDiscovery: {
+              catalog: decision.catalog,
+              credential: driver.discoveryCredential ?? "required",
+              ...(incompatibleAuthMethods?.length && { incompatibleAuthMethods }),
+            },
+          }),
+        },
+      ];
+    }),
+  );
   const modelCredentialSourcePresets = dependencies.modelCredentialSourcePresets();
   return {
     ...declared,

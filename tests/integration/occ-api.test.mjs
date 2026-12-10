@@ -1385,6 +1385,13 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       catalog.data.plugins.some((entry) => entry.id === pluginId),
       expected,
     );
+    const imports = await controller.request("POST", `${path}/agents/plugins`, {
+      body: { harnessId: "openclaw", catalog: "namespace" },
+    });
+    assert.deepEqual(
+      imports.data.plugins.map(({ id }) => id),
+      expected ? [pluginId] : [],
+    );
     const details = await controller.request("POST", `${path}/agents/plugins/details`, {
       body: { harnessId: "openclaw", pluginId },
     });

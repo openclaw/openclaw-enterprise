@@ -1044,16 +1044,27 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           return policyReply;
         }
         if (suffix === "/plugins/capabilities" && method === "GET" && scenario.pluginCapabilities) {
+          const harness = scenario.harnessId ?? "codex";
+          const discovery = installationFixture(
+            installationScenario(scenario),
+            createdAt,
+          ).capabilities?.pluginCatalogs?.find(
+            ({ harnessId }) => harnessId === harness,
+          )?.pluginDiscovery;
+          if (!discovery) {
+            return error(404);
+          }
+          const { catalog, credential: discoveryCredential } = discovery;
           return response({
             ...scenario.pluginCapabilities,
-            discoveryCredential: scenario.pluginDiscoveryCredential ?? "required",
-            ...(scenario.pluginDiscoveryCredential === "none"
-              ? {}
-              : scenario.auth === "oauth"
-                ? { hostedCredential: "codex_account" }
-                : scenario.auth === "api-source"
-                  ? { hostedCredential: "api_key" }
-                  : {}),
+            discoveryCredential,
+            catalog,
+            ...(scenario.auth === "api-source" &&
+            discovery.incompatibleAuthMethods?.includes("api_key")
+              ? { unavailableReason: "incompatible_login" }
+              : discoveryCredential === "required" && scenario.auth !== "oauth"
+                ? { unavailableReason: "credential_required" }
+                : {}),
             ...(publishedPlugin && {
               credentialSlots: [
                 {

@@ -77,7 +77,8 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
       discoveryCredential: "none",
-      hostedCredential: "api_key",
+      catalog: "default",
+      unavailableReason: "incompatible_login",
     },
   );
 
@@ -209,7 +210,7 @@ export async function readsHostedCapabilitiesWithoutSecret(t: TestContext) {
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
       discoveryCredential: "required",
-      hostedCredential: "codex_account",
+      catalog: "default",
     },
   );
   const catalog = await fixture.request("POST", path, { session, body: {} });

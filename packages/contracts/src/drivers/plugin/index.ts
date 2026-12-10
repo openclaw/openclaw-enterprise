@@ -6,6 +6,8 @@ import type {
   AgentPluginCredentialSlot,
   ConnectionEndpoint,
   ConnectionTemplateVersion,
+  CredentialSource,
+  InstallationCapabilities,
   StoredCredentialSource,
   DeploymentRequestMatch,
   Namespace,
@@ -30,6 +32,11 @@ export interface PluginDiscoveryAuthentication {
   readonly accessToken?: string;
   readonly accountId?: string;
   readonly isFedramp?: boolean;
+}
+
+export interface PluginDiscoveryDecision {
+  readonly catalog: "default" | "combined" | "namespace";
+  readonly unavailableReason?: "incompatible_login" | "credential_required" | "unsupported";
 }
 
 export interface PluginDriver extends Driver {
@@ -114,6 +121,18 @@ export interface PluginDriver extends Driver {
   listCatalog(context: PluginDriverContext): Promise<readonly PluginCatalogEntry[]>;
   /** Pre-Agent discovery defaults to requiring a transient credential. Results are not persisted. */
   readonly discoveryCredential?: "required" | "none";
+  /** Draft Agents can choose an auth method before they have a saved Source. */
+  readonly incompatibleAuthMethods?: readonly string[];
+  /** Report discovery eligibility for a Harness and its attached Source. */
+  checkDiscovery?(context: {
+    readonly harnessId: string;
+    readonly source?: CredentialSource | undefined;
+    readonly delivery?: InstallationCapabilities["dedicatedModelDelivery"];
+  }): PluginDiscoveryDecision | undefined;
+  /** Check a Source before OCC resolves its token. Return only nonsecret account metadata. */
+  discoveryAccount?(
+    source: CredentialSource,
+  ): Omit<PluginDiscoveryAuthentication, "accessToken"> | undefined;
   discoverCatalog?(
     input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
     signal?: AbortSignal,

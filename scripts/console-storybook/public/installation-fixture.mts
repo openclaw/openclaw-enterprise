@@ -202,11 +202,34 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
   };
 }
 
-function installationPluginPolicies({
-  credentialSlots,
-  ...policies
-}: NonNullable<InstallationScenario["pluginCapabilities"]>) {
-  return policies;
+function installationPluginCatalogs({
+  pluginCapabilities,
+  pluginDiscoveryCredential = "required",
+}: InstallationScenario): NonNullable<InstallationCapabilities["pluginCatalogs"]> {
+  if (!pluginCapabilities) {
+    return [];
+  }
+  const { credentialSlots, ...pluginPolicies } = pluginCapabilities;
+  if (pluginPolicies.driver.implementation === "occ/openclaw-plugin") {
+    return [
+      {
+        harnessId: "openclaw",
+        pluginPolicies,
+        pluginDiscovery: { credential: "none", catalog: "combined" },
+      },
+    ];
+  }
+  return [
+    {
+      harnessId: "codex",
+      pluginPolicies,
+      pluginDiscovery: {
+        credential: pluginDiscoveryCredential,
+        catalog: "default",
+        incompatibleAuthMethods: ["api_key"],
+      },
+    },
+  ];
 }
 
 export function installationFixture(
@@ -250,20 +273,7 @@ export function installationFixture(
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
       ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
       ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
-      pluginCatalogs:
-        scenario.pluginCatalogs ??
-        (scenario.pluginCapabilities
-          ? [
-              {
-                harnessId:
-                  scenario.pluginCapabilities.driver.implementation === "occ/openclaw-plugin"
-                    ? "openclaw"
-                    : "codex",
-                pluginPolicies: installationPluginPolicies(scenario.pluginCapabilities),
-                pluginDiscovery: { credential: scenario.pluginDiscoveryCredential ?? "required" },
-              },
-            ]
-          : []),
+      pluginCatalogs: scenario.pluginCatalogs ?? installationPluginCatalogs(scenario),
     },
   };
 }

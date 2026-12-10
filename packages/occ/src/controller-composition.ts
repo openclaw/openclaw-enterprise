@@ -786,6 +786,7 @@ export function createControllerComposition(
     );
   }
   const pluginDiscovery = createPluginDiscovery({
+    enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
     dedicatedModelDelivery,
     transactions,
     authority,
@@ -800,7 +801,7 @@ export function createControllerComposition(
   const pluginReleases = createPluginReleases({
     authority,
     transactions,
-    pluginDriver: () => drivers.pluginDriver("openclaw"),
+    pluginDriver: () => drivers.enabledPluginDrivers().find((driver) => driver.inspectPackage),
   });
   const modelCredentialSourcePresets = () =>
     drivers.hasSelection("credential_proxy") && drivers.hasSelection("token_service")

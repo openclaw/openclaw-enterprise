@@ -1,0 +1,45 @@
+---
+status: Proposed
+implementation_status: Partially implemented
+author: stevenlee-oai
+---
+
+# Deploy imported plugins to dedicated Codex Agents
+
+An Agent owner who uses a Codex model API key needs to read skills and call remote Model Context Protocol (MCP) tools from one [Namespace release](20261105-dedicated-openclaw-plugin-import.md). Use `occ-plugin` to install that release as a local Codex plugin. Keep hosted Codex discovery and enablement in `codex-plugin`.
+
+## Interface changes
+
+### APIs
+
+[Catalog requests](../../docs/reference/drivers/plugin.md#selection-and-catalogs) can specify `"catalog": "namespace"` to read published releases without a hosted account. The OpenClaw Control Plane (OCC) appends readable releases to the first page of a combined catalog. External catalog searches receive no Namespace releases.
+
+For MCP details, send `managedConnection` with the published slot and either a Source ID or explicit `sourceId: null` for anonymous discovery. Both use the same MCP client and network checks. Listing tools grants no runtime access.
+
+### IAM
+
+Reuse Agent `create` or saved Agent `read` and `update`, plus Namespace `read`. OCC checks Source grants before resolving credentials. Each server can use a managed account, connect anonymously if the release permits it, or remain disconnected. Save `public: true` and the selected tool names for a public connection. Never retry a failed managed connection anonymously. Reject public destinations that could receive injected credentials.
+
+### Database entities
+
+Keep immutable releases in `occ.plugin_releases`. Cache text-file eligibility for new releases and inspect older files when needed. The Agent revision pins the Driver, selected release digests and delivery mode. Keep credentials out of plugin files.
+
+### Driver contracts
+
+- The [Plugin Driver](../../docs/reference/drivers/plugin.md) evaluates the Harness and attached Source metadata. OCC authorizes the caller and reads the release store. The Driver declares import policy and delivery separately from discovery.
+- [Compute](../../docs/reference/drivers/compute.md) verifies the selected content. OpenClaw loads skills on the Gateway. Codex installs the generated local marketplace, checks its skills and MCP tool lists, and blocks readiness on a mismatch.
+- Kubernetes mounts read-only ConfigMaps when it owns the Harness Pod. A [Sandbox](../../docs/reference/drivers/sandbox.md) that provisions the Codex Harness must accept inline files. Managed MCP also requires credential delivery to the approved executable and endpoint. OpenShell supplies that support.
+
+## Simplifications
+
+One release digest covers skills and servers. One native install replaces separate skill and MCP setup on Codex. Keep package verification independent of ConfigMap delivery so a future image can carry the same reviewed content.
+
+### Future support for multiple Drivers
+
+Each Agent has one Plugin Driver. A future design could record the owner and digest per selection, group entries by Driver and verify a combined Codex configuration. Installing each catalog in sequence would overwrite settings. Mixed ownership is outside this proposal.
+
+## Acceptance Criteria
+
+- **AC-1.** A Namespace reader with Agent permissions can find imports without access to the hosted model credential. An unauthorized reader cannot fetch release details.
+- **AC-2.** On dedicated OpenClaw, load and select public tools. Verify that the endpoint receives no credentials and that the Gateway enforces the selected tool names and approvals.
+- **AC-3.** Deploy a mixed release to a dedicated Codex Agent with an API key. Verify companion reads, the selected tools and replacement after a tool change. Codex enforces tool enablement and rejects per-tool approval overrides. Verify that a missing managed credential blocks deployment.
