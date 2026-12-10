@@ -1,7 +1,9 @@
 import type {
   CredentialClient,
+  GitHubAppClient,
   GitHubAppRegistration,
   Namespace,
+  OAuthClient,
 } from "@openclaw-enterprise/contracts";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
@@ -20,6 +22,12 @@ import {
 } from "./oauth-client-registration.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
+
+const clientTypes: Record<CredentialClient["kind"], string> = {
+  oauth2: "OAuth 2.0",
+  "github-app": "GitHub App",
+  "entra-inference": "Microsoft Entra (inference only)",
+};
 
 export async function loadCredentialClients(context: Pick<ConsolePageContext, "request">) {
   const { data, meta } = (await context.request("/credential-clients", {
@@ -143,9 +151,10 @@ export function renderCredentialClients(
             );
           }
           if (
-            (github && !!item.installations) ||
-            (item.allowedTokenUrls.length > 0 &&
-              (github || item.tokenEndpointAuthMethod !== "none"))
+            (github && (!!item.installations || item.allowedTokenUrls.length > 0)) ||
+            (item.kind === "oauth2" &&
+              item.allowedTokenUrls.length > 0 &&
+              item.tokenEndpointAuthMethod !== "none")
           ) {
             actions.push(rotationButton(item));
           }
@@ -154,14 +163,12 @@ export function renderCredentialClients(
           );
           return {
             name: item.displayName,
-            details: github
-              ? ["GitHub App", issuerDetails(item), scope, "Signing key"]
-              : [
-                  "OAuth 2.0",
-                  issuerDetails(item),
-                  scope,
-                  element("code", {}, item.tokenEndpointAuthMethod),
-                ],
+            details: [
+              clientTypes[item.kind],
+              issuerDetails(item),
+              scope,
+              github ? "Signing key" : element("code", {}, item.tokenEndpointAuthMethod),
+            ],
             actions,
           };
         }),
@@ -209,14 +216,14 @@ export function renderCredentialClients(
     });
   }
 
-  function rotationButton(client: CredentialClient) {
+  function rotationButton(client: GitHubAppClient | OAuthClient) {
     return button("Rotate", () => rotate(client), {
       size: "sm",
       "aria-label": "Rotate " + client.displayName,
     });
   }
 
-  function rotate(client: CredentialClient) {
+  function rotate(client: GitHubAppClient | OAuthClient) {
     const github = client.kind === "github-app";
     const title = github ? "Rotate GitHub App key" : "Rotate OAuth client secret";
     const dialog = element("dialog", {

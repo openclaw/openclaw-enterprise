@@ -228,6 +228,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       "oauth2-public": ["installation", "namespace"],
       ...(options.backend.client.hasOperatorCredentials && {
         oauth2: ["namespace"],
+        "entra-inference": ["namespace"],
         "github-app": ["namespace"],
       }),
     };

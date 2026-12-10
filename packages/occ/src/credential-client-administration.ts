@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
+  entraInferenceAuthority,
   validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
@@ -41,6 +42,13 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
         readonly clientSecret?: string;
       })
     | {
+        readonly kind: "entra-inference";
+        readonly namespaceId: string;
+        readonly tenantId: string;
+        readonly clientId: string;
+        readonly clientSecret: string;
+      }
+    | {
         readonly kind: "github-app";
         readonly appId: string;
         readonly expectedTokenUrl?: string;
@@ -50,12 +58,12 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
       }
   );
 export type RotateCredentialClientInput =
-  | { readonly kind: "oauth2"; readonly clientSecret: string }
+  | { readonly kind: "oauth2" | "entra-inference"; readonly clientSecret: string }
   | { readonly kind: "github-app"; readonly privateKey: string };
 
 type ScopedClient =
   | Pick<OAuthClient, "kind" | "namespaceId" | "tokenEndpointAuthMethod">
-  | { readonly kind: "github-app"; readonly namespaceId?: string | undefined };
+  | { readonly kind: "github-app" | "entra-inference"; readonly namespaceId?: string | undefined };
 
 function clientScope(namespaceId?: string) {
   return namespaceId === undefined ? "installation" : "namespace";
@@ -292,6 +300,20 @@ export function createCredentialClientAdministration({
         };
       }
       material = input.privateKey;
+    } else if (input.kind === "entra-inference") {
+      const identity = entraInferenceAuthority(input.tenantId, input.clientId);
+      if (
+        !identity ||
+        !isNonEmptyString(input.clientSecret) ||
+        input.clientSecret.trim() !== input.clientSecret
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "clientId",
+          "Provide an Entra tenant ID, application ID and managed client secret.",
+        );
+      }
+      client = { ...common, ...identity, kind: input.kind, namespaceId: input.namespaceId };
+      material = input.clientSecret;
     } else {
       const oauth = input;
       validateOAuthUrl("issuer", oauth.issuer);
@@ -359,6 +381,9 @@ export function createCredentialClientAdministration({
       if (namespace?.status === "deleting") {
         throw new ResourceStateConflictError("The Namespace is being deleted.");
       }
+      if (client.kind === "entra-inference" && namespace?.status !== "ready") {
+        throw new ResourceStateConflictError("Choose a ready Namespace.");
+      }
       if (secret === undefined) {
         await state.credentialClients.create(registration);
         if (audit) {
@@ -377,7 +402,7 @@ export function createCredentialClientAdministration({
             "TokenService",
           )
         : undefined;
-      if (prepare && !registrationRef) {
+      if ((prepare || client.kind === "entra-inference") && !registrationRef) {
         throw new DependencyUnavailableError("The TokenService did not identify the Client store.");
       }
       const cleanupAfter = new Date(now().getTime() + 5 * 60_000).toISOString();
@@ -395,6 +420,12 @@ export function createCredentialClientAdministration({
         await transact(async (state) => {
           await authorizeAdministration(principalId);
           await holdSession?.(state);
+          if (
+            client.kind === "entra-inference" &&
+            (await lockNamespace(state, client.namespaceId)).status !== "ready"
+          ) {
+            throw new ResourceStateConflictError("The Namespace is no longer ready.");
+          }
           const reserved = await state.credentialClients.lockReservation(id);
           if (!reserved) {
             throw new ResourceStateConflictError(
@@ -415,7 +446,15 @@ export function createCredentialClientAdministration({
             }
             throw error;
           });
-          if (reserved.kind === "github-app" && reserved.installations) {
+          if (reserved.kind === "entra-inference" && !receipt) {
+            throw new DependencyUnavailableError(
+              "The TokenService did not confirm the Client registration.",
+            );
+          }
+          if (
+            reserved.kind === "entra-inference" ||
+            (reserved.kind === "github-app" && reserved.installations)
+          ) {
             await authority.holdAuthority(state);
             await authorizeAdministration(principalId);
             await holdSession?.(state);
@@ -461,6 +500,11 @@ export function createCredentialClientAdministration({
       await holdSession?.(state);
       if (!client) {
         throw new ScopeViolationError("The client does not exist.");
+      }
+      if (client.kind === "entra-inference") {
+        throw new ResourceStateConflictError(
+          "Register a replacement inference Client instead of rotating its secret.",
+        );
       }
       if (client.kind === "oauth2" && client.tokenEndpointAuthMethod === "none") {
         throw new ResourceStateConflictError("This public client authenticates without a secret.");

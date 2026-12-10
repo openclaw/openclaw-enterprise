@@ -77,6 +77,7 @@ export const connectionTemplateScenarios = {
     description: "The administrator sees Installation-wide and Engineering clients in one catalog.",
     steps: [
       "Compare the Availability cells for Repository automation and Engineering repository App.",
+      "Check that Engineering models shows Microsoft Entra (inference only) and offers Delete without Rotate.",
       "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
       "Choose Register client. Switch between OAuth 2.0 and GitHub App and inspect each kind's write-only fields and shared Availability picker.",
     ],

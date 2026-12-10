@@ -66,15 +66,27 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
           : urls,
     });
   }
+  const oauth = {
+    ...common,
+    issuer: text(row, "issuer"),
+    allowedTokenUrls: row.allowed_token_urls as string[],
+    clientId: text(row, "client_id"),
+  };
+  if (row.kind === "entra-inference") {
+    return immutableCopy({
+      ...oauth,
+      kind: "entra-inference",
+      namespaceId: text(row, "namespace_id"),
+      tokenEndpointAuthMethod:
+        row.token_endpoint_auth_method === "client_secret_post" ? "client_secret_post" : invalid(),
+    });
+  }
   if (row.kind !== "oauth2") {
     return invalid();
   }
   return immutableCopy({
-    ...common,
+    ...oauth,
     kind: "oauth2",
-    issuer: text(row, "issuer"),
-    allowedTokenUrls: row.allowed_token_urls as string[],
-    clientId: text(row, "client_id"),
     tokenEndpointAuthMethod:
       row.token_endpoint_auth_method as OAuthClient["tokenEndpointAuthMethod"],
   });
@@ -363,7 +375,7 @@ export function postgresCredentialClients(
     },
     create: async (registration, cleanupAfter) => {
       await requireInitialized();
-      const oauth = registration.kind === "oauth2" ? registration : undefined;
+      const oauth = registration.kind === "github-app" ? undefined : registration;
       await client.query(
         `INSERT INTO occ.oauth_clients
          (id, kind, namespace_id, issuer, client_id, token_service_instance_id, created_at, display_name,

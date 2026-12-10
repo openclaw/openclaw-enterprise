@@ -35,11 +35,10 @@ write-only secret. OCC TokenService supports both scopes for confidential Client
 [OpenShell custody](credential-sources/openshell.md#oauth-clients) requires a
 Namespace and operator access for confidential Clients.
 
-In the Console, choose **Availability**. With
-`POST /credential-clients`, supply `kind: "oauth2"` or `kind: "github-app"` and the
-fields for that kind. Include `allowedTokenUrls` for OAuth. Include `namespaceId` for a Namespace Client. Omit it for
-Installation-wide use. The registration keeps that scope through rotation.
-`GET /credential-clients` lists registered Clients.
+Choose **Availability** in the Console. For `POST /credential-clients`,
+set `kind` to `oauth2` or `github-app`. OAuth requires `allowedTokenUrls`.
+Include `namespaceId` for a Namespace Client or omit it for Installation
+scope. Rotation preserves scope. List Clients with `GET /credential-clients`.
 
 Use **Rotate OAuth client secret** or
 `POST /credential-clients/{credentialClientId}/rotate` to replace the secret for the
@@ -47,6 +46,8 @@ same client ID. Include `kind: "oauth2"` and the write-only `clientSecret` in th
 request. Later code exchanges and renewals use the new value. Before
 retrying an operation with an unknown outcome, refresh the list. A pending
 consent attempt or a Source that uses the client blocks its removal. After deletion, the worker removes the private value and [records cleanup or a retry](../flows/connection-templates.md#2-register-and-maintain-a-credential-client).
+
+Register [inference-only Entra Clients](credential-sources/openshell.md#inference-only-entra-clients) by API. They cannot rotate or authorize browser connections.
 
 For GitHub App registration, see the [repository access guide](../guides/repository-credentials.md#select-a-github-source-for-an-openshell-agent).
 

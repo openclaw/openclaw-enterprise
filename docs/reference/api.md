@@ -3450,7 +3450,7 @@ List registered credential clients
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `array<object or object>` | Yes | — |
+| `data` | `array<object or object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.githubAppRegistration` | `object` | No | — |
 | `meta.githubAppRegistration.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
@@ -3528,6 +3528,17 @@ Register an OAuth or GitHub App credential client
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `tokenEndpointAuthMethod` | `"none" or "client_secret_basic" or "client_secret_post"` | Yes | — |
 
+**Register a managed client secret for team inference only (required fields: `kind`, `displayName`, `namespaceId`, `clientId`, `tenantId`, `clientSecret`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `clientId` | `string (uuid)` | Yes | Microsoft Entra application ID. |
+| `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `kind` | `"entra-inference"` | Yes | — |
+| `namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `tenantId` | `string (uuid)` | Yes | Microsoft Entra directory ID. |
+
 **Register the GitHub App configured in the registry file (required fields: `kind`, `displayName`, `appId`, `privateKey`)**
 
 | Field | Type | Required | Constraints |
@@ -3593,7 +3604,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -3927,7 +3938,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -4210,6 +4221,13 @@ Rotate credential client private material
 | `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
 | `kind` | `"oauth2"` | Yes | — |
 
+**`kind: "entra-inference"`**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `clientSecret` | `string` | Yes | min length: 1; max length: 4096 |
+| `kind` | `"entra-inference"` | Yes | — |
+
 **`kind: "github-app"`**
 
 | Field | Type | Required | Constraints |
@@ -4244,7 +4262,7 @@ Example request
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object` | Yes | — |
+| `data` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 

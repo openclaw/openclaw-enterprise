@@ -154,21 +154,30 @@ permissions then, so removing its `operate` grant does not end access.
 
 ## OAuth Clients
 
-[Register a public Client](../connection-templates.md#register-a-client) (`none`)
-for the Installation or one Namespace. OCC stores only the registration metadata.
-Each account gets a separate Source and Provider in its own Namespace.
+[Public Clients](../connection-templates.md#register-a-client) (`none`) store only metadata
+at Installation or Namespace scope. Each account gets its own Namespace Source and Provider.
 
-Register confidential Clients in a ready Namespace with a generated placement.
-Accounts can share the Client's Workspace Secret (up to 8,192 UTF-8 bytes).
-Supply 1–16 exact, canonical HTTPS token URLs without queries, each at most
-2,048 UTF-8 bytes. Rotation preserves the Secret identity and allowed URLs.
+Confidential Clients require a ready Namespace with generated placement.
+Accounts can share a Workspace Secret (8,192 UTF-8 bytes maximum).
+Allow 1–16 exact, canonical HTTPS token URLs without queries, each up to
+2,048 UTF-8 bytes. Rotation preserves Secret identity and URLs.
 
-Use OAuth client secrets and refresh tokens without leading or trailing whitespace.
-OpenShell 0.1.11 trims these values when it sends a renewal request.
+Avoid surrounding whitespace in OAuth secrets and refresh tokens.
+OpenShell 0.1.11 trims them during renewal.
 
-If registration fails, follow [Client recovery](../connection-templates.md#recover-an-interrupted-client-registration).
-The Worker records the original Secret ID before deleting an orphan. A missing
-Secret can still indicate a pending write. Never remove a replacement by name.
+During [Client recovery](../connection-templates.md#recover-an-interrupted-client-registration),
+the Worker records the original Secret ID before deletion. Absence can mean
+a pending write. Never remove a replacement by name.
+
+## Inference-only Entra Clients
+
+**Synthetic registration only.** Installation administrators with [operator access](#configure-the-installation)
+can `POST /credential-clients` with `kind: "entra-inference"`, `displayName`,
+`namespaceId`, `tenantId`, `clientId` and write-only `clientSecret`.
+Use a dedicated Workspace and a different application per team.
+
+OCC fixes `client_secret_post` and `https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token`.
+Rotation returns `409`. Register a replacement. No token exchange or Agent delivery yet.
 
 ## OAuth accounts
 

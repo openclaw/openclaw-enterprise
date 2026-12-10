@@ -42,6 +42,15 @@ Switch back to **Use fixed scopes** and check that both entries remain.
 Change **OAuth configuration** to MCP discovery. Check that the editor now
 shows **OAuth scope limit** and **Allowed OAuth scopes**.
 
+## Inspect an inference client
+
+Open **Pages/Credentials → Credential client catalog**. Find **Engineering models**
+in **Namespace · Engineering**. Check that the type is **Microsoft Entra (inference only)**.
+Expand **Allowed token URLs** and compare the tenant ID with the issuer.
+The row has **Delete** and no **Rotate**. Open **Delete**, check the name and
+Namespace, then choose **Cancel**. Check that **Customer operations reporting**
+and **Repository automation** still offer **Rotate**.
+
 ## Register a client from a saved template
 
 Open **Pages/Credentials → Connection templates**. Choose **Register client**

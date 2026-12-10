@@ -35,6 +35,15 @@ export function githubAppInstance(client: Extract<StoredCredentialClient, { kind
 }
 
 export function clientInstance(client: StoredCredentialClient) {
+  if (client.kind === "entra-inference") {
+    return {
+      ...owner(client),
+      kind: client.kind,
+      namespaceId: client.namespaceId,
+      issuer: client.issuer,
+      clientId: client.clientId,
+    };
+  }
   return client.kind === "oauth2" ? oauthClientInstance(client) : githubAppInstance(client);
 }
 

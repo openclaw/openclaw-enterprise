@@ -3,6 +3,7 @@ import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
+  matchesEntraInferenceAuthority,
   isCanonicalRepositoryNetworkPolicy,
   isNativeStagedRepositoryRevision,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -907,6 +908,30 @@ type ClientRegistration = Readonly<StoredCredentialClient> & {
   readonly registrationState: "reserved" | "failed" | "published" | "teardown";
   readonly cleanupAfter?: string;
 };
+
+function validClientRef(ref: unknown): boolean {
+  return (
+    isPlainRecord(ref) &&
+    Object.keys(ref).length > 0 &&
+    Object.values(ref).every((value) => typeof value === "string" && value.length > 0)
+  );
+}
+
+function validInferenceReservation(
+  client: Extract<StoredCredentialClient, { kind: "entra-inference" }>,
+  cleanupAfter: string | undefined,
+): boolean {
+  return (
+    matchesEntraInferenceAuthority(client) &&
+    client.tokenEndpointAuthMethod === "client_secret_post" &&
+    isNonEmptyString(client.namespaceId) &&
+    client.githubOrigin === undefined &&
+    validClientRef(client.registrationRef) &&
+    client.backendRef === undefined &&
+    cleanupAfter !== undefined &&
+    Number.isFinite(Date.parse(cleanupAfter))
+  );
+}
 
 function storedClient({
   cleanupAfter: _cleanup,
@@ -1885,7 +1910,11 @@ function repositories(
     },
     publish: async (id, backendRef) => {
       const row = snapshot.clientRegistrations.get(id);
-      if (row?.registrationState !== "reserved" || !!row.registrationRef !== !!backendRef) {
+      if (
+        row?.registrationState !== "reserved" ||
+        !!row.registrationRef !== !!backendRef ||
+        (row.kind === "entra-inference" && !validClientRef(backendRef))
+      ) {
         throw new ResourceConflictError("The Client has no matching reservation.");
       }
       snapshot.clientRegistrations.set(
@@ -1909,7 +1938,12 @@ function repositories(
     },
     recordOrphan: async (id, backendRef) => {
       const row = snapshot.clientRegistrations.get(id);
-      if (!row?.registrationRef || row.registrationState === "published" || row.backendRef) {
+      if (
+        !row?.registrationRef ||
+        row.registrationState === "published" ||
+        row.backendRef ||
+        (row.kind === "entra-inference" && !validClientRef(backendRef))
+      ) {
         throw new ResourceConflictError("The Client has no matching reservation.");
       }
       snapshot.clientRegistrations.set(
@@ -1989,6 +2023,12 @@ function repositories(
         throw new ResourceConflictError("The GitHub App ID is invalid.");
       }
       if (
+        registration.kind === "entra-inference" &&
+        !validInferenceReservation(registration, cleanupAfter)
+      ) {
+        throw new ResourceConflictError("The inference Client reservation is invalid.");
+      }
+      if (
         snapshot.clientRegistrations.has(registration.id) ||
         (registration.kind === "github-app" &&
           registration.registrationId &&
@@ -1997,13 +2037,14 @@ function repositories(
               existing.kind === "github-app" &&
               existing.registrationId === registration.registrationId,
           )) ||
-        (registration.kind === "oauth2" &&
+        (registration.kind !== "github-app" &&
           Array.from(snapshot.clientRegistrations.values()).some(
             (existing) =>
-              existing.kind === "oauth2" &&
-              existing.namespaceId === registration.namespaceId &&
+              existing.kind !== "github-app" &&
               existing.issuer === registration.issuer &&
-              existing.clientId === registration.clientId,
+              existing.clientId === registration.clientId &&
+              (existing.namespaceId === registration.namespaceId ||
+                (existing.kind === "entra-inference" && registration.kind === "entra-inference")),
           ))
       ) {
         throw new ResourceConflictError("The client is already registered.");

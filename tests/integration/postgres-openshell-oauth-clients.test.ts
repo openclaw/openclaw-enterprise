@@ -17,6 +17,7 @@ import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import {
   checkWorkspaceMembership,
+  connectPostgresOpenShellTokenService,
   createPostgresOpenShellTokenService,
 } from "../helpers/postgres-openshell-token-service.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -168,14 +169,20 @@ async function createFixture(t: TestContext, { operatorTls = true } = {}) {
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
-async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string) {
+type TemplateEndpoints = Pick<Fixture["issuer"], "issuer" | "authorizationUrl" | "tokenUrl">;
+
+async function createTemplate(
+  { inject, issuer }: Fixture,
+  namespaceId?: string,
+  endpoints: TemplateEndpoints = issuer,
+) {
   const template = await inject("POST", "/connection-templates", {
     mode: "manual",
     namespaceId,
     displayName: "Controlled OAuth issuer",
-    issuer: issuer.issuer,
-    authorizationUrl: issuer.authorizationUrl,
-    tokenUrl: issuer.tokenUrl,
+    issuer: endpoints.issuer,
+    authorizationUrl: endpoints.authorizationUrl,
+    tokenUrl: endpoints.tokenUrl,
     scopes: ["read"],
     destinations: [{ host: "api.example.test", port: 443, path: "/resource" }],
   });
@@ -577,13 +584,11 @@ async function retireAccount(fixture: Fixture, registration: Registration, accou
   );
 }
 
-async function checkPublicRecords({ pool, namespaceId }: Fixture, registration: Registration) {
-  const {
-    id,
-    visible,
-    protocol: { privateValues },
-    backendRef,
-  } = registration;
+async function checkPublicRecords(
+  { pool, namespaceId }: Fixture,
+  { id, visible, backendRef }: Pick<Registration, "id" | "visible" | "backendRef">,
+  privateValues: Iterable<string>,
+) {
   const audit = await pool.query(
     "SELECT details FROM occ.audit_events WHERE namespace_id=$1 OR details->>'credentialClientId'=$2",
     [namespaceId, id],
@@ -601,7 +606,7 @@ async function checkPublicRecords({ pool, namespaceId }: Fixture, registration: 
 
 async function retireClient(
   fixture: Fixture,
-  { id, templateId }: Registration,
+  { id, templateId }: { id: string; templateId?: string },
   secretName: string,
 ) {
   const { inject, controller, client, workspace, signal, pool } = fixture;
@@ -612,7 +617,9 @@ async function retireClient(
     (await pool.query("SELECT id FROM occ.oauth_clients WHERE id=$1", [id])).rowCount,
     0,
   );
-  assert.equal((await inject("DELETE", `/connection-templates/${templateId}`)).statusCode, 204);
+  if (templateId) {
+    assert.equal((await inject("DELETE", `/connection-templates/${templateId}`)).statusCode, 204);
+  }
 }
 
 async function exerciseConfidentialClient(
@@ -653,7 +660,7 @@ async function exerciseConfidentialClient(
     await checkAccountCustody(fixture, registration, account);
     await retireAccount(fixture, registration, account);
   }
-  await checkPublicRecords(fixture, registration);
+  await checkPublicRecords(fixture, registration, registration.protocol.privateValues);
   await retireClient(fixture, registration, first.secretName);
 }
 
@@ -803,6 +810,204 @@ test(
     assert.ok(issuer.requests.every((request) => request.url === issuer.tokenUrl));
     assert.equal(occSecretStorage.secrets.size, 0);
     assert.equal(occSecretStorage.calls.createNamespacedSecret, 0);
+  },
+);
+
+async function checkInferenceConsent(
+  fixture: Fixture,
+  endpoints: TemplateEndpoints,
+  inferenceId: string,
+  peer: { id: string; clientId: string },
+) {
+  const { inject, namespaceId, base } = fixture;
+  const connectionTemplateId = await createTemplate(fixture, namespaceId, endpoints);
+  const path = base + "/connections";
+  const choices = await inject(
+    "GET",
+    path + "/oauth-clients?connectionTemplateId=" + connectionTemplateId,
+  );
+  assert.equal(choices.statusCode, 200);
+  assert.deepEqual(
+    choices.json().data.map((entry: { id: string }) => entry.id),
+    [peer.id],
+  );
+  const denied = await inject("POST", path, { connectionTemplateId, oauthClientId: inferenceId });
+  assert.equal(denied.statusCode, 409);
+  assert.match(denied.body, /correct the connection template/);
+  assert.ok(!denied.body.includes("authorizationUrl"));
+
+  // Start consent only. Cancel through the local callback without visiting Microsoft.
+  const start = await inject("POST", path, { connectionTemplateId, oauthClientId: peer.id });
+  assert.equal(start.statusCode, 201);
+  const params = new URL(start.json().data.authorizationUrl).searchParams;
+  assert.equal(params.get("client_id"), peer.clientId);
+  const state = params.get("state");
+  assert.ok(state);
+  const callback = new URL(params.get("redirect_uri")!);
+  const query = new URLSearchParams({ state, error: "access_denied" });
+  const cancelled = await inject("GET", callback.pathname + "?" + query);
+  assert.equal(cancelled.statusCode, 303);
+  assert.match(String(cancelled.headers.location), /reason=consent_denied/);
+  return {
+    templateId: connectionTemplateId,
+    responses: [choices.body, denied.body, start.body, cancelled.body],
+  };
+}
+
+test(
+  "OpenShell isolates a Namespace Entra inference Client from OAuth consent and rotation",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t);
+    const { inject, namespaceId, client, workspace, workspaceId, state, controller } = fixture;
+    const tenantId = randomUUID();
+    const clientId = randomUUID();
+    const authority = "https://login.microsoftonline.com/" + tenantId;
+    const template = {
+      issuer: authority + "/v2.0",
+      authorizationUrl: authority + "/oauth2/v2.0/authorize",
+      tokenUrl: authority + "/oauth2/v2.0/token",
+    };
+    const endpoints = {
+      issuer: template.issuer,
+      allowedTokenUrls: [template.tokenUrl],
+      tokenEndpointAuthMethod: "client_secret_post",
+    };
+    const identity = {
+      kind: "entra-inference",
+      namespaceId,
+      displayName: "Team inference",
+      clientId,
+    };
+    const input = {
+      ...identity,
+      tenantId: tenantId.toUpperCase(),
+      clientId: clientId.toUpperCase(),
+      clientSecret: randomUUID(),
+    };
+    // Observe the real Gateway receipts. Caller-supplied destinations must fail before any write.
+    const creation = t.mock.method(client, "createSecret");
+    const operator = fixture.backend.client.credentialClientForNamespace(workspace);
+    assert.ok(operator instanceof GrpcOpenShellGatewayClient);
+    const reveal = t.mock.method(operator, "revealSecret");
+    const visible: string[] = [];
+    for (const override of [
+      { namespaceId: undefined },
+      { tenantId: "common" },
+      { clientId: "application" },
+      { allowedTokenUrls: ["https://other.example.test/token"] },
+    ]) {
+      const refused = await inject("POST", "/credential-clients", { ...input, ...override });
+      assert.equal(refused.statusCode, 400);
+      visible.push(refused.body);
+    }
+    assert.equal(creation.mock.callCount(), 0);
+    const created = await inject("POST", "/credential-clients", input);
+    assert.equal(created.statusCode, 201);
+    const secret = await creation.mock.calls[0]?.result;
+    assert.ok(secret);
+    assert.equal(secret.workspace, workspace);
+    assert.deepEqual(secret.allowedEndpoints, endpoints.allowedTokenUrls);
+    const id: string = created.json().data.id;
+    const stored = await state.read((view) => view.credentialClients.find(id));
+    assert.ok(stored?.backendRef);
+    assert.equal(stored.registrationRef?.workspaceId, workspaceId);
+    assert.deepEqual(stored.backendRef, { workspaceId, secretId: secret.id });
+    assert.equal(stored.tokenServiceInstanceId, controller.currentTokenServiceInstanceId());
+    const metadata = { id, ...identity, ...endpoints, createdAt: stored.createdAt };
+    assert.ok(!JSON.stringify(stored).includes(input.clientSecret));
+    assert.deepEqual(created.json().data, metadata);
+
+    // An application already assigned to this team cannot be registered by a second team.
+    const other = await secondNamespace(t, fixture);
+    const register = t.mock.method(fixture.owner, "registerClientSecret");
+    const duplicate = await inject("POST", "/credential-clients", {
+      ...input,
+      namespaceId: other.namespaceId,
+      clientId,
+      tenantId,
+    });
+    assert.equal(duplicate.statusCode, 409);
+    assert.equal(register.mock.callCount(), 0);
+    visible.push(duplicate.body);
+
+    // A second controller can read the registration but cannot enroll without operator TLS.
+    const management = await connectPostgresOpenShellTokenService(t, { publicOrigin });
+    t.after(() => management.backend.client.close());
+    management.occSecretStorage.addNamespace(namespaceId);
+    const listed = await management.inject("GET", "/credential-clients");
+    assert.equal(listed.statusCode, 200);
+    assert.deepEqual(
+      listed.json().data.find((entry: { id: string }) => entry.id === id),
+      metadata,
+    );
+    const unsupported = await management.inject("POST", "/credential-clients", {
+      ...input,
+      clientId: randomUUID(),
+    });
+    assert.equal(unsupported.statusCode, 503);
+
+    // Match the Namespace, issuer, token endpoint and authentication method on the OAuth peer.
+    const peerSecret = randomUUID();
+    const peer = await inject("POST", "/credential-clients", {
+      kind: "oauth2",
+      namespaceId,
+      displayName: "Browser consent",
+      clientId: randomUUID(),
+      clientSecret: peerSecret,
+      ...endpoints,
+    });
+    assert.equal(peer.statusCode, 201);
+    const peerMetadata = peer.json().data;
+    const peerKey = await creation.mock.calls[1]?.result;
+    assert.ok(peerKey);
+    assert.notEqual(peerKey.id, secret.id);
+    const { templateId, responses } = await checkInferenceConsent(
+      fixture,
+      template,
+      id,
+      peerMetadata,
+    );
+
+    // A schema-valid OAuth rotation must also fail when addressed to the inference Client.
+    const update = t.mock.method(client, "updateSecret");
+    const replacement = randomUUID();
+    for (const kind of ["oauth2", "entra-inference"]) {
+      const refused = await inject("POST", `/credential-clients/${id}/rotate`, {
+        kind,
+        clientSecret: replacement,
+      });
+      assert.equal(refused.statusCode, 409);
+      visible.push(refused.body);
+    }
+    assert.equal(update.mock.callCount(), 0);
+    assert.deepEqual(await client.getSecret(workspace, secret.name, t.signal), secret);
+    assert.deepEqual(await state.read((view) => view.credentialClients.find(id)), stored);
+
+    // Removing the unreferenced Client must preserve the peer and its ability to rotate.
+    await retireClient(fixture, { id }, secret.name);
+    assert.deepEqual(await client.getSecret(workspace, peerKey.name, t.signal), peerKey);
+    const rotated = await inject("POST", `/credential-clients/${peerMetadata.id}/rotate`, {
+      kind: "oauth2",
+      clientSecret: replacement,
+    });
+    assert.equal(rotated.statusCode, 200);
+    assert.equal(update.mock.callCount(), 1);
+    visible.push(
+      created.body,
+      listed.body,
+      unsupported.body,
+      peer.body,
+      ...responses,
+      rotated.body,
+    );
+    await checkPublicRecords(fixture, { id, visible, backendRef: stored.backendRef }, [
+      input.clientSecret,
+      peerSecret,
+      replacement,
+    ]);
+    await retireClient(fixture, { id: peerMetadata.id, templateId }, peerKey.name);
+    assert.equal(reveal.mock.callCount(), 0);
   },
 );
 

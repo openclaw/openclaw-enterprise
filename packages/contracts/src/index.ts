@@ -183,9 +183,14 @@ export {
   type RepositoryNetworkPolicy,
 } from "./repository-network-policy.ts";
 
-export { maxGitHubPolicyRepositories } from "./credential-clients.ts";
+export {
+  entraInferenceAuthority,
+  matchesEntraInferenceAuthority,
+  maxGitHubPolicyRepositories,
+} from "./credential-clients.ts";
 export type {
   OAuthClient,
+  EntraInferenceClient,
   GitHubAppClient,
   GitHubAppRegistration,
   GitHubAppInstallation,
