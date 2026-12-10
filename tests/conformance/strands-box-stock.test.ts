@@ -3856,6 +3856,23 @@ test("Strands Box public Git reads render Cedar predicates, scope managed gitcon
     assert.ok(publicPolicy.includes(predicate), `missing predicate: ${predicate}`);
   }
   assert.equal(publicPolicy.includes("git-receive-pack"), false);
+  // Box removes dot segments before policy; the guards left are contains-patterns
+  // and must not refuse a repository name with two dots.
+  const publicGuards = [
+    ...new Set(
+      [...publicPolicy.matchAll(/!\(context\.input\.path like "\*([^"*]+)\*"\)/gu)].map(
+        ([, fragment]) => fragment!,
+      ),
+    ),
+  ];
+  assert.deepEqual(publicGuards, ["%", ";", "//"]);
+  for (const path of ["/acme/repo..one/info/refs", "/acme/repo..one.git/git-upload-pack"]) {
+    assert.equal(
+      publicGuards.some((fragment) => path.includes(fragment)),
+      false,
+      path,
+    );
+  }
   assert.ok(publicPolicy.includes('@id("admitted_tools")'));
   assert.ok(publicPolicy.includes('context.input.program_path == "/usr/bin/git"'));
   assert.equal(publicPolicy.includes('"/usr/local/bin/gh"'), false);

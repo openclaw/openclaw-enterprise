@@ -196,8 +196,10 @@ export const OPENAI_RESPONSES = {
 export const GITHUB_GIT_ENV = "OCE_GITHUB_GIT_AUTH";
 export const STRANDS_BOX_PUBLIC_GIT_READ_RULE_NAME = "oce-public-git-reads";
 
+// Box removes dot segments before policy, so `..` and `/./` never reach these
+// predicates. It keeps `//`, which GitHub collapses, and escapes such as `%2f`.
 const PUBLIC_GIT_READ_ESCAPE_GUARD =
-  '!(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like "*..*") && !(context.input.path like "*/./*")';
+  '!(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*")';
 
 /** Public GitHub smart-HTTP clone/fetch only. Exact two-segment paths; never permits git-receive-pack. */
 export const PUBLIC_GIT_READ_CEDAR_PREDICATES = Object.freeze([
