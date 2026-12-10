@@ -33,7 +33,8 @@
 - [`getAuthAccount`](../api.md#get-apiauthaccountsuserid): Inspect current human account state.
 - [`createAuthAccount`](../api.md#post-apiauthaccounts): Create a local auth account as an Installation administrator.
 - [`attachGoogleIdentity`](../api.md#post-apiauthaccountsuseridprovidersgoogle): Attach an exact Google identity to an existing account.
-- [`attachOidcIdentity`](../api.md#post-apiauthaccountsuseridprovidersoidc): Attach an exact OIDC identity to an existing account.
+- [`attachNamedOidcIdentity`](../api.md#post-apiauthaccountsuseridprovidersoidcproviderkey): Attach an OIDC identity by provider key, issuer and client ID.
+- [`attachOidcIdentity`](../api.md#post-apiauthaccountsuseridprovidersoidc): Attach an OIDC identity in single-provider flat mode.
 - [`detachAuthMethod`](../api.md#post-apiauthaccountsuseridmethodsmethodiddetach): Detach an external sign-in identity from an account.
 - [`disableAuthAccount`](../api.md#post-apiauthaccountsuseriddisable): Disable a human account.
 - [`enableAuthAccount`](../api.md#post-apiauthaccountsuseridenable): Re-enable a disabled human account.
@@ -54,11 +55,13 @@
 ### Authentication
 
 - [`completeGoogleSignIn`](../api.md#get-apiauthprovidersgooglecallback): Complete an enrolled Google sign-in.
+- [`completeNamedOidcSignIn`](../api.md#get-apiauthprovidersoidcproviderkeycallback): Complete an enrolled named OIDC sign-in.
 - [`completeOidcSignIn`](../api.md#get-apiauthprovidersoidccallback): Complete an enrolled OIDC sign-in.
 - [`getAuthProviders`](../api.md#get-apiauthproviders): List configured browser sign-in methods.
 - [`getAuthRecovery`](../api.md#get-apiauthrecovery): Inspect the recovery account designation.
 - [`getScimConfiguration`](../api.md#get-apiauthscim): Inspect SCIM configuration and prerequisites.
 - [`confirmGoogleSignIn`](../api.md#post-apiauthprovidersgoogleresult): Confirm which session a Google sign-in created.
+- [`confirmNamedOidcSignIn`](../api.md#post-apiauthprovidersoidcproviderkeyresult): Confirm which session a named OIDC sign-in created.
 - [`confirmOidcSignIn`](../api.md#post-apiauthprovidersoidcresult): Confirm which session an OIDC sign-in created.
 - [`disableScim`](../api.md#post-apiauthscimdisable): Disable SCIM and resume the configured OIDC sign-in enrollment rules.
 - [`disableScimGroups`](../api.md#post-apiauthscimgroupsdisable): Pause group synchronization and retain memberships.
@@ -69,6 +72,7 @@
 - [`revokeScimToken`](../api.md#post-apiauthscimtokenrevoke): Revoke the SCIM bearer token.
 - [`rotateScimToken`](../api.md#post-apiauthscimtokenrotate): Rotate the SCIM bearer token.
 - [`startGoogleSignIn`](../api.md#post-apiauthprovidersgooglestart): Start Google sign-in for an enrolled account.
+- [`startNamedOidcSignIn`](../api.md#post-apiauthprovidersoidcproviderkeystart): Start named OIDC sign-in for an enrolled account.
 - [`startOidcSignIn`](../api.md#post-apiauthprovidersoidcstart): Start OIDC sign-in for an enrolled account.
 
 ### Installation

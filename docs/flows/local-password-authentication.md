@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-12-08 10:19"
-last_updated_session: "authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a"
+updated: "2026-12-09 23:15"
+last_updated_session: "oidc-cleanup-20261209"
 ---
 
 # Bootstrap and human authentication flow
@@ -14,9 +14,8 @@ Human sign-in requires exact IAM authorization.
 ## Entry Points
 
 - Trigger: `node scripts/bootstrap-installation.mjs` with `NODE_ENV=development`
-  or `production`, `POST /api/auth/sign-in/email`, `POST /api/auth/providers/oidc/start`,
-  `GET /api/auth/providers/oidc/callback`, the matching `google` routes, or a protected
-  controller request.
+  or `production`, `POST /api/auth/sign-in/email`, external sign-in under
+  `/api/auth/providers`, or a protected controller request.
 - Source: [`scripts/bootstrap-installation.mjs`](../../scripts/bootstrap-installation.mjs),
   [`apps/controller/src/auth/index.ts:createControllerAuth`](../../apps/controller/src/auth/index.ts),
   and [`apps/controller/src/index.ts:createFastifyApp`](../../apps/controller/src/index.ts).
@@ -66,179 +65,180 @@ graph TD
 ### 1. Load state and create the fresh administrator identities
 
 [`scripts/bootstrap-installation.mjs`](../../scripts/bootstrap-installation.mjs)
-loads the singleton Installation. Existing Installations, including those predating
-service administrators, verify immutable account/IAM identity without reading
-inputs, issuing keys or repairing grants. Both paths first check the base URL.
-`verifiedWithoutAuth` checks the administrator's `occ."user"` row and IAM Principal
-before Better Auth. Success logs `installation.already-bootstrapped` with
-`step: "fast-path"`; misses or errors use the full check.
+loads the singleton Installation. Existing Installations (including those
+predating service administrators) verify immutable account/IAM identity without
+reading inputs, issuing keys or repairing grants. Both paths check the base URL
+first. `verifiedWithoutAuth` checks the administrator's `occ."user"` row and IAM
+Principal before Better Auth, logging `installation.already-bootstrapped`
+(`step: "fast-path"`); misses or errors fall back to the full check.
 
 `scripts/lib/bootstrap-credentials.ts:bootstrapCredentials` validates both inputs
-before authentication writes, following Secret symlinks under the
+before auth writes, following Secret symlinks under the
 [input contract](../reference/authentication.md#installation-and-account-ownership).
 Both modes use the supplied password.
 `packages/iam/src/index.ts:createBootstrapAdministratorSeed` adds a non-Agent
-`spn_<uuid>` without a Namespace, with a separate unrestricted binding to the human's
-administrator Role ([exact actions](../reference/authorization.md#supported-policy-surface)).
+`spn_<uuid>` without a Namespace and binds it to the human's administrator Role
+([exact actions](../reference/authorization.md#supported-policy-surface)).
 Additional accounts create no service administrator.
 
 ### 2. Register the supplied key, then commit the Installation
 
 [`apps/controller/src/auth/index.ts:registerBootstrapServiceKey`](../../apps/controller/src/auth/index.ts)
-uses initializer-only auth and the API-key plugin's supported `customKeyGenerator`.
-The plugin saves a unique `bootstrap-admin` key hash for the service
-principal with a 30-day expiry. Auth commits separately. Startup requires committed IAM.
+uses initializer-only auth and `customKeyGenerator` to save a unique
+`bootstrap-admin` key hash (30-day expiry) for the service principal. Auth
+commits separately; startup requires committed IAM.
 
-Helm mounts the Secret read-only at `/run/openclaw-bootstrap` during install.
-Compose mounts the files as secrets. Migration, API and worker containers
-receive neither input. Logs, audit and results omit plaintext.
+Helm mounts the Secret read-only at `/run/openclaw-bootstrap` during install;
+Compose mounts secret files. Migration, API and worker containers receive
+neither input, and logs/audit/results omit plaintext.
 
 Singleton constraints reject competing seeds. `PostgresPlatformState.appendAuditReceipt`
-caps receipt waits at one second per lock and three seconds per statement,
-preserving tighter limits. Rejection rolls back grants and Namespace
-work. Other [observations](audit-ledger.md) await commit. API startup verifies
-state without `POST /installation/bootstrap`.
+caps receipt waits (1s lock, 3s statement, preserving tighter limits). Rejection
+rolls back grants and Namespace work; other [observations](audit-ledger.md)
+await commit. API startup verifies state without `POST /installation/bootstrap`.
 
-Errors record `installation.bootstrap-failed` with available non-secret IDs and
-then exit nonzero. Helm sets `backoffLimit: 0`. Tracked accounts and keys
-remain for inspection. If password `linkAccount` fails before
-`createAccount` returns, the helper attempts to delete the new user and rethrows.
-The initializer never retries, revokes or repairs uncertain or committed state.
-For [recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap),
-confirm commit and retain the exact attempt IDs. Input files cannot confirm
-commit or rotate credentials. Identify disposable storage before reset.
-[Service-key management](service-api-keys.md) covers replacement and revocation.
+Errors log `installation.bootstrap-failed` with non-secret IDs and exit nonzero
+(Helm `backoffLimit: 0`). Tracked accounts/keys stay for inspection. If
+`linkAccount` fails before `createAccount` returns, the helper tries to delete
+the new user and rethrows. The initializer never retries, revokes or repairs
+uncertain/committed state. For [recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap),
+confirm commit, retain attempt IDs, and identify disposable storage before reset
+(inputs cannot confirm commit or rotate credentials). See
+[service-key management](service-api-keys.md).
 
 ### 3. Construct session authentication
 
 `apps/controller/src/auth/index.ts:createPostgresControllerAuth` connects
-Better Auth to PostgreSQL through the [public binding](../reference/postgres-auth-binding.md#composition).
-The session token stays in an HttpOnly cookie. The
+Better Auth to PostgreSQL via the [public binding](../reference/postgres-auth-binding.md#composition).
+Sessions stay in an HttpOnly cookie; the
 [Console](platform-console.md#2-resolve-the-session-before-private-reads)
-clears retained views and drafts when the session key changes.
+clears retained views and drafts on session-key changes.
 `apps/controller/src/auth/password-sign-out.ts:createPasswordSignOut` clears the
-cookie after it confirms session deletion. State stages `authentication.logout` during
-deletion. If deletion fails, OCC returns `503` and leaves the cookie intact.
+cookie only after confirmed deletion (staging `authentication.logout`); failure
+returns `503` with the cookie intact.
 `auth/admission.ts:passwordFailureAdmission` counts failures and reports
-`authentication.sign-in-limited` once per lane and window. Fast success clears
-the selected identity's count. The email-bound MAC selects the
+`authentication.sign-in-limited` once per lane/window; fast success clears the
+identity's count. The email-bound MAC selects the
 [known-device lane](../reference/authentication.md#known-devices) after bounded
-State reads. Other attempts use the shared lane. Signed keys still constrain
-email and address if the read fails.
+State reads (other attempts use the shared lane; signed keys still constrain
+email/address on read failure).
 Password-only admission captures issuance state before credentials so resets
-invalidate stale state. Success may reissue it. With password-only PostgreSQL
-State, `apps/controller/src/auth/password-sessions.ts` passes the session
-insert to `packages/occ/src/state/human-authentication.ts:issuePasswordSession`.
-State stages `authentication.login` when saving the session. The API
-returns `503` without a cookie if it cannot confirm the commit.
-`DenialAuditUnavailable` counts as a credential failure, as does
-`PASSWORD_DENIAL_AUDIT_UNAVAILABLE` from guarded `/oce/password`. See
-[audit fields, statuses, and unconfirmed outcomes](../reference/authentication.md#session-lifecycle).
-Better Auth logs only errors, so wrong passwords produce no unstructured console warning.
+invalidate stale state. With password-only PostgreSQL,
+`apps/controller/src/auth/password-sessions.ts` delegates session insert to
+`packages/occ/src/state/human-authentication.ts:issuePasswordSession`, staging
+`authentication.login` and returning `503` without a cookie on unconfirmed commit.
+`DenialAuditUnavailable` and `PASSWORD_DENIAL_AUDIT_UNAVAILABLE` (guarded
+`/oce/password`) count as credential failures; see
+[audit fields and unconfirmed outcomes](../reference/authentication.md#session-lifecycle).
+Better Auth logs errors only.
 
 `requireSessionKey` checks optional `x-occ-session-key` after cookie resolution in
 `ControllerAdmissionVerifier.verify`, `session`, `resolveSession`, and `signOut`.
-Malformed, duplicated or foreign keys return `401` without revoking the session
-or clearing its cookie. The header only narrows the cookie-selected session.
-The native admin proxy strips it upstream.
+Malformed, duplicate or foreign keys return `401` without revoking the session or
+cookie; the native admin proxy strips it upstream.
 
 For `GET /api/auth/session`, `apps/controller/src/auth/index.ts:session` omits
-Better Auth's cookie headers. A late invalid-session response preserves a newer
-sign-in cookie.
+Better Auth cookie headers so a late invalid-session reply preserves a newer cookie.
 
-When external sign-in is configured, `apps/controller/src/auth/human-login.ts:createHumanLogin`
-provides password, provider, and logout endpoints through a guarded Better Auth adapter.
+With external sign-in, `apps/controller/src/auth/human-login.ts:createHumanLogin`
+exposes password, provider and logout endpoints via a guarded adapter.
 `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication` owns
-account and method checks and the State transaction. With `recovery-only`,
-`snapshotPassword` reads a credential only for the durable recovery holder.
-Password verification finishes before `issueSession` starts its `READ COMMITTED`
-transaction. That transaction takes the Installation recovery advisory lock before
-user locks, compares the proof's user, Principal and method with the current
-designation, then rechecks account and credential versions. It holds the lock
-through the session and binding commit. If replacement commits first,
-the former holder receives `401` for bad credentials. If session
-creation commits first, that session survives the move. Lock failure or uncertain
-`COMMIT` returns `503` without a cookie or session key. Admission reads the durable
-holder for the reserved password lane. Session reads still
-check account, method, version and Principal; sessions expire after eight hours
-without refresh. HTTPS uses the [shared session cookie](../reference/authentication.md#native-admin-shared-sessions);
-session reads and logout reject duplicates.
+account/method checks and the State transaction. In `recovery-only`,
+`snapshotPassword` reads credentials only for the durable recovery holder.
+Password verification completes before `issueSession`'s `READ COMMITTED`
+transaction takes the Installation recovery advisory lock before user locks,
+verifies user/Principal/method and account/credential versions, and holds the
+lock through commit. If replacement commits first, the former holder gets `401`;
+if session creation commits first, that session survives. Lock failure or
+uncertain `COMMIT` returns `503` without a cookie or session key. Admission
+reads the durable holder for the reserved password lane. Session reads check
+account, method, version and Principal; sessions expire after 8h without refresh.
+HTTPS uses the [shared session cookie](../reference/authentication.md#native-admin-shared-sessions);
+reads and logout reject duplicates.
 
-`apps/controller/src/auth/human-login.ts:oidcProvider` binds each five-minute
-attempt to the provider, client-secret digest, resolved enrollment policy, SCIM
-source, identity claim and scope override. It stores state and browser-secret
-digests, callback and PKCE verifier. A host-only HttpOnly cookie binds the browser.
-Consumption commits before exchange, preventing replay.
+For Helm installs, `deploy/helm/openclaw-enterprise/templates/deployments.yaml`
+sorts named keys, selects each client's Secret and doubles dollar signs in
+literal OIDC fields so Kubernetes preserves them. The [profile renderer](installation-profile-rendering.md)
+can supply the chart values. Neither step attaches an identity.
 
-`auth/oidc.ts:oidcLoginConfiguration` pins the selected HTTPS endpoints.
-`exchangeOidcSubject` sends client authentication only to the token URL, fetches
-the selected JWKS, and checks the issuer exactly;
-`auth/provider-transport.ts:providerJSON` refuses redirects.
+`auth/oidc.ts:oidcLoginConfigurations` reads flat settings or up to eight
+[named providers](../reference/settings/oidc.md#multiple-oidc-providers) in
+`OCC_AUTH_OIDC_PROVIDERS` order. `createPostgresControllerAuth` resolves default
+Groups; `GET /api/auth/providers` publishes routes; `auth/index.ts:resolveOidcRoutes`
+maps `oidc/<key>` or single `oidc` start/callback/result routes.
 
-`apps/controller/src/auth/oidc.ts:exchangeOidcSubject` verifies the ID token and,
-when configured, its admission claim. One string is one group. Arrays require
-strings only. Matching is exact and case-sensitive, with no trimming or comma
-splitting. Missing, malformed or unmatched claims fail before account lookup.
-Signed `sub` or validated Entra `oid` selects the identity.
-[SCIM](scim-provisioning.md#5-associate-a-directory-identity) checks directory membership.
+`auth/human-login.ts:oidcProvider` binds each 5-minute attempt to provider
+instance, client-secret/policy digests, SCIM source, identity claim, scope
+override and callback URL, storing the PKCE verifier and state/host-only HttpOnly
+browser-cookie digests. State commits attempt consumption before exchange;
+unmatched callbacks cannot exchange codes or emit login audits. Named-provider
+success/denial audits include issuer/client-ID-derived `providerId`, even on the
+unkeyed route.
+
+`auth/oidc.ts:exchangeOidcSubject` uses pinned token/JWKS URLs (`auth/provider-transport.ts:providerJSON`
+refuses redirects), verifies the ID token, exact issuer and any admission claim
+(exact, case-sensitive string or string-array match, no trimming/comma splitting)
+before lookup by instance and `sub` or validated Entra `oid`.
+[SCIM](scim-provisioning.md#5-associate-a-directory-identity) checks directory
+membership. Eligible unknown identities reach [enrollment](#6-enroll-an-oidc-identity).
 No provider token enters State.
 
-The signed login receipt binds provider, session and attempt. The Console
-[consumes it once](../reference/authentication/external-sign-in.md) with the
-matching origin and session cookie.
+The signed login receipt binds provider, session and attempt; the starting tab
+[consumes it once](../reference/authentication/external-sign-in.md) with matching
+origin and session cookie.
 
 Google reuses `auth/human-login.ts:externalProviderEndpoints`.
-`apps/controller/src/auth/google.ts:exchangeGoogleSubject` verifies its ID token,
-including `hd` and `email_verified` for allowed domains, and returns `sub` without
-applying OIDC enrollment policy.
+`apps/controller/src/auth/google.ts:exchangeGoogleSubject` verifies the ID token
+(`hd` and `email_verified` for allowed domains) and returns `sub` without OIDC
+enrollment policy.
 
 `apps/controller/src/auth/client-address.ts:clientAddressConfiguration` canonicalizes
-IPv4-mapped addresses before prefix validation, refusing entries covering every
-IPv4 or IPv6 address. `resolveClientAddress` uses dotted IPv4 for mapped peers and
-header hops.
+IPv4-mapped addresses before prefix validation (refusing all-IPv4/IPv6 prefixes);
+`resolveClientAddress` emits dotted IPv4 for mapped peers and hops.
 
-Password admission validates email before known-device or State reads.
-Each profile owns its refusal audit. See [errors and failure accounting](../reference/authentication.md#session-lifecycle).
-Google and OIDC share process-local rate and concurrency limits for start,
-callback and result admission (`keyedAdmission`). The key is the client address
-behind trusted proxies or the browser cookie otherwise. Provider HTTP shares a
-deadline and response-byte cap. State limits pending attempts and expired cleanup,
-and stores attempt and session deadlines. Cookie Max-Age subtracts monotonic
-elapsed time. Expired completion releases no cookie.
+Password admission validates email before known-device/State reads; each profile
+owns its refusal audit ([errors and accounting](../reference/authentication.md#session-lifecycle)).
+`auth/human-login.ts:externalProviderEndpoints` admits 4 active callbacks per key
+and 8 per controller with one external provider, or 2 per key and 4 per controller
+per provider when multiple (including Google) are configured (combined caps scale
+with provider count; step rate limits stay shared; see
+[shared limits](../reference/authentication/external-sign-in.md#session-and-recovery-controls)).
+State bounds pending attempts/cleanup and stores deadlines. Cookie Max-Age
+subtracts monotonic elapsed time; expired completion sets no cookie.
 
-`scripts/auth-maintain.ts` calls
-`scripts/lib/auth-maintain-arguments.ts:parseAuthMaintainArguments` before
-configuration or database access. Undeclared commands, including inherited object
-properties, exit `64` with usage. See [maintenance commands and exit codes](../guides/deploy/auth-maintenance.md).
+`scripts/auth-maintain.ts` calls `scripts/lib/auth-maintain-arguments.ts:parseAuthMaintainArguments`
+before config/DB access; undeclared commands (including inherited properties)
+exit `64` ([maintenance commands](../guides/deploy/auth-maintenance.md)).
 
-Stop admission, drain or terminate requests, and stop old controllers before
-activation. Startup leaves live readers unfenced. Both PostgreSQL compositions
-reject Google with native administration. OIDC permits shared-cookie or host-only exchange.
-`apps/controller/src/auth/index.ts:createPostgresControllerAuth` checks the secret,
-canonical origin and profile before activation. Invalid configuration leaves
-sessions, enrollment and recovery designation unchanged.
-On first activation, `PostgresHumanAuthentication.activateRecovery` enrolls
-qualifying password users with their Principals and reports skipped users, who
-cannot sign in until repaired. It requires a usable selected recovery
-administrator, then designates that account and removes unbound historical
-sessions in one State transaction before serving. See the
-[deployment procedure](../guides/deploy/production-installation.md#enable-external-browser-sign-in).
+Stop admission, drain requests and stop old controllers before activation (live
+readers stay unfenced). PostgreSQL compositions reject Google with native admin;
+OIDC allows shared-cookie or host-only exchange.
+`apps/controller/src/auth/index.ts:createPostgresControllerAuth` validates secret,
+canonical origin and profile before activation so invalid config leaves state
+unchanged. First activation via `PostgresHumanAuthentication.activateRecovery`
+enrolls qualifying password users, reports skipped users, validates the recovery
+administrator, and designates it while clearing unbound sessions in one
+transaction ([deployment procedure](../guides/deploy/production-installation.md#enable-external-browser-sign-in)).
 
-`apps/controller/src/index.ts:humanAccountActor` requires a current human session,
-Native IAM Installation `administer`, and the configured `Origin`. For a GET without
-`Origin`, it requires the configured Console `Host` and same-origin browser Fetch
-Metadata. Reads return current state, not prior-operation receipts. The [session and recovery controls](../reference/authentication/external-sign-in.md#session-and-recovery-controls)
-define the headers. Authorized calls without an external provider return `409 RESOURCE_CONFLICT`.
+`apps/controller/src/index.ts:humanAccountActor` requires a human session, Native
+IAM Installation `administer`, and configured `Origin` (or Console `Host` plus
+same-origin Fetch Metadata for GETs without `Origin`). Reads return current
+state; see [session and recovery controls](../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+Calls without an external provider return `409 RESOURCE_CONFLICT`.
 
-State locks actor and target to check `expectedVersion`. After method or recovery
-locks, `human-authentication.ts:guardAuthority` holds six IAM tables through commit
-(`0073_account_administration_policy.sql`), rechecks IAM through the actor
-callback, then rechecks the session. `READ COMMITTED` sees grant changes during
-waits. `NOWAIT` contention returns retryable `503`. HTTP audits after denial rollback.
-Attaching, disabling or revoking advances the account version and ends target sessions
-and proofs. IAM grants persist. Unknown outcomes return a dependency failure.
-Resolve them before another action, without replay or compensation.
-Logout commits session deletion before clearing the cookie.
+After target-grant checks, `auth/index.ts:attachOidc` selects the provider by key
+(unkeyed selects only an unnamed provider). Named providers require matching
+`expectedIssuer` and `expectedClientId` even on the unkeyed `oidc` route; missing
+providers or mismatches return `409` before State mutations.
+
+State locks actor and target (`expectedVersion`), then `human-authentication.ts:guardAuthority`
+holds six IAM tables through commit (`0073_account_administration_policy.sql`),
+rechecks IAM and the session (`READ COMMITTED` sees concurrent grant changes;
+`NOWAIT` contention returns retryable `503`; HTTP audits after denial rollback).
+Adding a method, disabling or revoking bumps account version and ends target
+sessions/proofs while IAM grants persist. Unknown outcomes fail with dependency
+error (resolve without replay/compensation). Logout deletes the session before
+clearing the cookie.
 
 ### 4. Admit and authorize protected API calls
 
@@ -324,6 +324,9 @@ rechecks the proof.
   A `401` indicates credential rejection; `403` indicates identity/scope/policy
   denial. For a failed bootstrap, follow
   [operator recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
+- `tests/integration/postgres-oidc-multi-provider.test.ts` checks discovery,
+  route isolation and audit with fixture providers. `postgres-oidc-admin-attach.test.ts`
+  checks attachment conflicts. `oidc-login-transport.test.ts` checks admission limits.
 - `postgres-oidc-recovery-replacement.test.ts` uses real routes to exercise
   recovery-only sign-in, both session/replacement lock orders, retained sessions
   and lost COMMIT replies. The two-controller fixture checks the State invariant
@@ -347,6 +350,10 @@ rechecks the proof.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-09 23:15: Trace Helm multi-provider OIDC settings and literal dollar-sign escaping. (oidc-cleanup-20261209 - 1d89f589403)
+
+- 2026-12-09 22:47: Trace named OIDC routes, callback limits, audit and keyed attachment checks. (oidc-cleanup-20261209 - 12718f0be67)
 
 - 2026-12-08 10:19: Preserve the SCIM enrollment checks with the updated bootstrap flow. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - 05d11db76c6584d3ea3a91fdd23f23c7e1b15b14)
 

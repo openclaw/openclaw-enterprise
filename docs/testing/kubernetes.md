@@ -202,10 +202,11 @@ suites for those outcomes.
 ## Keycloak OIDC tests
 
 The [`keycloak-oidc` browser tests](../../tests/integration/keycloak-oidc-sign-in.test.mjs)
-use a disposable Keycloak server, generated credentials, PostgreSQL and the
-in-process production API. The `keycloak-oidc-k3d`
-[Full Integration](ci/full-integration.md#scenarios) lane tests
-[Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
+use disposable Keycloak realms, generated credentials, PostgreSQL and the
+in-process production API. They cover single and named providers alongside
+[chart checks](../flows/installation-profile-rendering.md#debugging-and-verification).
+The `keycloak-oidc-k3d` [Full Integration](ci/full-integration.md#scenarios)
+lane tests [Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
 with `k3d`, `kubectl` and `helm`.
 
 ### Verified Keycloak flows
@@ -224,8 +225,9 @@ A skipped or missing case fails the lane.
 
 ### Run the Keycloak lane
 
-You need Node.js 24, Docker or Podman, OpenSSL, and
-[Chromium](local.md#console-browser-checks). Docker requires a free, bindable
+Use Linux with Node.js 24, Docker or Podman, OpenSSL, `certutil` and
+[sandboxed Chromium](local.md#console-browser-checks). The test imports the
+fixture CA into a temporary browser profile. Docker requires a free, bindable
 `127.0.0.1:443`. Set `OCC_DOCKER_BIN=podman` for Podman and keep
 `127.0.0.1:18443` free. The browser and host-side test requests use that socket
 while preserving the HTTPS issuer and certificate checks. Run one Keycloak
