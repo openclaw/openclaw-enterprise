@@ -90,7 +90,11 @@ receives no credential.
    }
    ```
 
-   Redeploy the Agent and start a fresh, ordinary thread. OpenClaw selects [direct tools](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/docs/plugins/codex-harness-reference/dynamic-tools.md#direct-tools-for-a-strict-endpoint)
+   [Stop the Agent](../../../docs/reference/agents/deployment.md#stop-and-resume)
+   and wait for OCC to clear `activeRevisionId`. Deploy again with the override
+   from step 3. When the Agent is ready, start a fresh, ordinary thread.
+
+   OpenClaw selects [direct tools](https://github.com/openclaw/openclaw/blob/779f305ee1e9edfaad4152e807ba914631960df9/docs/plugins/codex-harness-reference/dynamic-tools.md#direct-tools-for-a-strict-endpoint)
    by the native provider's inference URL, even for an unlisted model. If
    OpenClaw confirms a match and native tools are enabled with no deferred
    tools, it asks Codex to disable Code Mode and sends allowed functions
@@ -121,5 +125,6 @@ retries inference. Upstream HTTP errors return an empty 502. An interrupted
 stream can contain partial output. Check audit records before retrying.
 
 Restart after rotating the Entra secret. For a team key change, stop the
-affected Agents, replace the key, restart, [update the Source](../../../docs/reference/credential-sources/managed-static.md#update-a-source)
-and redeploy before restoring traffic.
+affected Agents and wait for OCC to clear each Agent's `activeRevisionId`.
+Replace the key, restart the gateway and [update the Source](../../../docs/reference/credential-sources/managed-static.md#update-a-source).
+Deploy each Agent again with the override from step 3 before restoring traffic.
